@@ -324,7 +324,13 @@ finger being followed. Each turn the loop waits once for something to happen and
 it to exactly one screen: the one in front. A lock or a stop goes instead to the first
 screen under it that takes it (`takes`: the library, a book, the lock screen), and every
 screen in front of that one ends `interrupted` first. A tap whose finger touched while
-another screen was in front is dropped, as it was meant for that one.
+another screen was in front is dropped, as it was meant for that one. A screen that
+draws nothing over the status strip of the one under it says so (`leaves_strip`: the
+library's search, its filters' list, its stats, the battery's bubble, the PIN's pad, a
+locked book's password); while it's in front, the strip's own screen (the library,
+with `strip_setting` and `on_strip_tick`) gets the ticks its strip asks for, and reads
+and draws the strip as it does in front. Each tick still goes to one screen: the
+strip's when it has a step due, else the one in front.
 
 A screen is a struct that says only what makes it different:
 

@@ -94,6 +94,8 @@ pub const Stats = struct {
     /// A tap acts as it lands: held a little long, it would be a hold, which it would
     /// keep waiting through.
     pub const touches = input_modes.Modes.sheet;
+    /// Drawn under the status strip (`stats_ui_top`), which goes on being read.
+    pub const leaves_strip = true;
     a: *app.App,
     summary: stats_ui.Summary,
     tab: stats_ui.Tab,

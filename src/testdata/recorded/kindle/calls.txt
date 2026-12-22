@@ -1035,6 +1035,12 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 -- run
+## the library's clock goes on in its status strip while its search is open over it, and is never drawn over a book's card, which covers the strip
+-- run
+-- run
+-- run
+-- run
+-- run
 ## with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid

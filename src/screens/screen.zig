@@ -30,6 +30,13 @@
 //!     that only leads to others (a book's actions, setting a series): it opens its
 //!     first at once.
 //!   - `fn on_resume(s) !Step(Result)` the screen it opened over itself has ended.
+//!   - `pub const leaves_strip = true;` for a screen that draws nothing over the status
+//!     strip along the top (style.status_height) of the screen under it, so that
+//!     one's strip shows still (the library's search, its stats).
+//!   - `pub fn strip_setting(s) u64` and `fn on_strip_tick(s) !bool`, for a screen with
+//!     a strip a screen over it may leave showing (the library): how soon its strip
+//!     next wants a tick, and a tick for it, taken (true) only if its strip had a step
+//!     due. While the screen in front leaves the strip showing, it goes on so.
 //!   - `pub const host = true;` for a screen that only leads to others (a book's
 //!     actions, setting a series): never in front, as its `on_open` and its
 //!     `on_resume` each open another or end it, so it has neither `draw` nor `on_tap`,
@@ -44,7 +51,9 @@
 //! locks or noface is told to leave, the screens in front of the one that takes it end
 //! `interrupted`, each one under them resuming in turn (to put back what a card
 //! covered, say), and the one that takes it gets the action. Touches and the tick are
-//! the screen in front's, set before each wait.
+//! the screen in front's, set before each wait; while it leaves a status strip under
+//! it showing (`leaves_strip`), the strip's ticks too, each tick either the strip's
+//! or the front's, never both (`Stack.strip_took`).
 const std = @import("std");
 const assert = std.debug.assert;
 /// Which screen opened, which ended and what ended it: noface.log on the device, quiet
@@ -94,6 +103,9 @@ const hooks = [_][]const u8{
     "touches",
     "tick_us",
     "takes",
+    "leaves_strip",
+    "strip_setting",
+    "on_strip_tick",
     "draw",
     "setting",
     "on_tap",
@@ -160,11 +172,24 @@ pub const Frame = struct {
         /// Its own touches, or null to keep those of the screen it opens over.
         touches: ?input_modes.Modes,
         tick_us: ?u64, // Null: no ticks
+        /// It draws nothing over the status strip of the screen under it.
+        leaves_strip: bool,
+        /// Its status strip's ticks, while a screen over it leaves the strip showing;
+        /// null for a screen with no strip.
+        strip: ?Strip,
 
         resumes: bool, // It has `on_resume`, so it may open others
         opens: bool, // It has `on_open`, called once it's drawn as it opens
         call: *const fn (screen: *anyopaque, ending: *anyopaque, c: Call) anyerror!Turn,
         setting: ?*const fn (screen: *anyopaque) input_modes.Scope,
+    };
+
+    /// What `run_root` asks of a screen whose status strip shows under the one in
+    /// front: how soon its strip next wants a tick, and a tick for it, taken only if
+    /// its strip had a step due.
+    const Strip = struct {
+        setting: *const fn (screen: *anyopaque) u64,
+        tick: *const fn (screen: *anyopaque) anyerror!bool,
     };
 
     /// What `run_root` asks of a screen: draw it, hand it an action, tell it it has
@@ -211,6 +236,8 @@ fn Kinds(comptime S: type) type {
             .takes = if (@hasDecl(S, "takes")) S.takes else .{},
             .touches = if (@hasDecl(S, "touches")) S.touches else null,
             .tick_us = if (@hasDecl(S, "tick_us")) S.tick_us else null,
+            .leaves_strip = @hasDecl(S, "leaves_strip"),
+            .strip = if (@hasDecl(S, "on_strip_tick")) StripKinds(S).strip else null,
 
             .resumes = @hasDecl(S, "on_resume"),
             .opens = @hasDecl(S, "on_open"),
@@ -266,6 +293,26 @@ fn Kinds(comptime S: type) type {
     };
 }
 
+/// What runs the status strip of a screen of type `S` that has one (`on_strip_tick`)
+/// through `Frame.Strip`.
+fn StripKinds(comptime S: type) type {
+    return struct {
+        const strip = Frame.Strip{ .setting = setting, .tick = tick };
+
+        fn setting(screen: *anyopaque) u64 {
+            const s: *S = @ptrCast(@alignCast(screen));
+            const tick_us = s.strip_setting();
+            assert(tick_us > 0); // A tick, when there is one, takes time
+            return tick_us;
+        }
+
+        fn tick(screen: *anyopaque) anyerror!bool {
+            const s: *S = @ptrCast(@alignCast(screen));
+            return s.on_strip_tick();
+        }
+    };
+}
+
 /// What runs a host of type `S` (`pub const host = true`) through `Frame`: never in
 /// front, it takes no touches, ticks or actions, and shows nothing of its own, only what
 /// it opens.
@@ -277,6 +324,8 @@ fn HostKinds(comptime S: type) type {
             .takes = .{},
             .touches = null, // Those of the screen it opens over, for the moment it's up
             .tick_us = null,
+            .leaves_strip = false, // Showing nothing, never in front
+            .strip = null,
 
             .resumes = true,
             .opens = true,
@@ -426,6 +475,25 @@ fn check(comptime S: type) void {
     if (@hasDecl(S, "setting") and (@hasDecl(S, "touches") or @hasDecl(S, "tick_us"))) {
         @compileError(name ++ ": `setting` says the touches and the tick itself");
     }
+    check_strip(S);
+}
+
+/// Fails the build when `S`'s status strip declarations aren't as described above: a
+/// strip's ticks come every `strip_setting`, to `on_strip_tick`; and a screen leaving
+/// the strip under it showing has none of its own.
+fn check_strip(comptime S: type) void {
+    const name = @typeName(S);
+    if (@hasDecl(S, "leaves_strip")) {
+        if (@TypeOf(S.leaves_strip) != bool or !S.leaves_strip) {
+            @compileError(name ++ ": `leaves_strip` is `true`");
+        }
+    }
+    if (@hasDecl(S, "strip_setting") != @hasDecl(S, "on_strip_tick")) {
+        @compileError(name ++ ": `strip_setting` and `on_strip_tick` go together");
+    }
+    if (@hasDecl(S, "leaves_strip") and @hasDecl(S, "on_strip_tick")) {
+        @compileError(name ++ ": a screen leaving the strip under it showing has none");
+    }
 }
 
 /// Fails the build when `S`, a host, isn't one: it opens its first screen as it opens
@@ -439,7 +507,8 @@ fn check_host(comptime S: type) void {
         }
     }
     const never = [_][]const u8{
-        "draw", "on_tap", "on_tick", "on_action", "tick_us", "setting", "takes",
+        "draw",  "on_tap",       "on_tick",       "on_action",     "tick_us", "setting",
+        "takes", "leaves_strip", "strip_setting", "on_strip_tick",
     };
     for (never) |hook| {
         if (@hasDecl(S, hook)) {
@@ -509,8 +578,23 @@ const Stack = struct {
         return &stack.frames[stack.depth - 1];
     }
 
-    /// The input as the screen in front wants it.
+    /// The input as the screen in front wants it, with the ticks of a status strip it
+    /// leaves showing, if it does (`strip_shown`): the sooner of the two.
     fn scope(stack: *const Stack) input_modes.Scope {
+        var result = stack.front_scope();
+        const shown = stack.strip_shown() orelse return result;
+        // Each tick is then the strip's or the front's, by which has a step due
+        // (`strip_took`): one asked for sooner than the front asked comes early to it only
+        // when the strip had nothing due, which a screen's tick takes as any other
+        const strip_us = shown.kind.strip.?.setting(shown.screen);
+        result.tick_us = if (result.tick_us) |own| @min(own, strip_us) else strip_us;
+        assert(result.tick_us.? > 0);
+        assert(result.tick_us.? <= strip_us);
+        return result;
+    }
+
+    /// The input as the screen in front itself wants it.
+    fn front_scope(stack: *const Stack) input_modes.Scope {
         const f = stack.top();
         if (f.kind.setting) |setting| return setting(f.screen);
         // Without touches of its own, a screen keeps those it opened over, kept as it
@@ -519,6 +603,34 @@ const Stack = struct {
         const modes = f.kind.touches orelse f.inherited.?;
         if (f.kind.touches) |own| assert(std.meta.eql(modes, own));
         return .{ .modes = modes, .tick_us = f.kind.tick_us };
+    }
+
+    /// The screen whose status strip shows under the one in front, which keeps it up to
+    /// date meanwhile: the first under the front that doesn't leave the strip under it
+    /// showing, when the front and every screen between do (`leaves_strip`), and it has
+    /// a strip (`Kind.strip`). Null when the front covers the strip, or the screen
+    /// showing there has none.
+    fn strip_shown(stack: *const Stack) ?*const Frame {
+        assert(stack.depth > 0);
+        assert(stack.depth <= depth_max);
+        if (!stack.top().kind.leaves_strip) return null;
+        for (1..stack.depth) |back| {
+            const f = &stack.frames[stack.depth - 1 - back];
+            if (f.kind.leaves_strip) continue;
+            return if (f.kind.strip != null) f else null;
+        }
+        unreachable; // The root leaves nothing showing, with nothing under it (`run_root`)
+    }
+
+    /// Whether `action` is a tick the strip shown under the front takes (`strip_shown`):
+    /// its strip's step done, one it had due. Any other action, and a tick the strip had
+    /// nothing due for, is the front's.
+    fn strip_took(stack: *Stack, action: Action) !bool {
+        assert(stack.depth > 0);
+        if (action != .tick) return false;
+        const shown = stack.strip_shown() orelse return false;
+        assert(shown != stack.top()); // Under the front, never it
+        return shown.kind.strip.?.tick(shown.screen);
     }
 
     /// Opens `f` in front, and draws it whole.
@@ -602,9 +714,13 @@ const Stack = struct {
             .stop,
             => {},
         }
-        // Exactly one screen gets it: the one in front, and only once
+        // Exactly one screen gets it: the one in front, and only once, but for a tick the
+        // strip shown under it takes, which changes nothing of the stack
         const sent_before = stack.eink.sent();
-        const turn = try f.kind.call(f.screen, f.ending, .{ .act = action });
+        const took = try stack.strip_took(action);
+        const turn: Turn = if (took) .stay else turn: {
+            break :turn try f.kind.call(f.screen, f.ending, .{ .act = action });
+        };
         // Drawn whole on a tick, no touch asking (a list read again, say): a tap touched
         // before was meant for the screen as it was, whose places may have moved
         const redrawn_unasked = action == .tick and turn == .redraw and turn.redraw == .all;
@@ -716,6 +832,8 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
         const takes: Takes = @TypeOf(root.*).takes;
         assert(takes.lock);
         assert(takes.leave);
+        // Nothing is under it to leave a strip of showing
+        assert(!@hasDecl(@TypeOf(root.*), "leaves_strip"));
     }
     var ending: ?Ending(R) = null;
     var stack = Stack{ .input = a.input, .eink = a.display.screen, .work = a.work };

@@ -1,11 +1,13 @@
-//! What noface asks of the Kindle itself: Wi-Fi while reading, airplane mode, Bluetooth, and the
-//! quick panel's controls.
+//! What noface asks of the Kindle itself: Wi-Fi while reading, airplane mode, Bluetooth, the
+//! quick panel's controls, and the clock the library's status strip reads, which only the
+//! Kindle's fake moves on.
 const std = @import("std");
 const input_mod = @import("../../input/action.zig");
 const menu_ui = @import("../../ui/menu.zig");
 const panel = @import("../../screens/panel.zig");
 const Feature = @import("../../model/offers.zig").Feature;
 const harness = @import("../harness.zig");
+const library_ui = @import("../../ui/library.zig");
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const levels_set = @import("../../testing/kindle/fake.zig").FakeKindle.light_levels_set;
@@ -226,6 +228,34 @@ pub const all = [_]Scenario{
             }
         }.run,
         .needs = needs(&.{.radio}),
+    },
+    .{
+        .name = "the library's clock goes on in its status strip while its search is open " ++
+            "over it, and is never drawn over a book's card, which covers the strip",
+        .run = struct {
+            fn run() !void {
+                const library: World = .{ .library = true };
+                const search = [_]Step{ tap_on(library_ui.place(.search)), settle };
+                // Minutes on, each a new one on the Kindle's clock, settled once it's drawn
+                const minutes_on = [_]Step{ taps.a_minute, taps.a_minute, settle };
+                const opened = try play_on(library, &search);
+                const open_on = try play_on(library, &(search ++ minutes_on));
+                try expect(open_on.screen_hash != opened.screen_hash, "the clock stood still");
+                try expect(open_on.updates > opened.updates, "the clock moved on wasn't shown");
+                // As the search opened once the minutes had passed: the strip as the library
+                // in front drew it, the rest as the search draws it
+                const opened_later = try play_on(library, &(minutes_on ++ search));
+                const same = open_on.screen_hash == opened_later.screen_hash;
+                try expect(same, "the strip under the search isn't the library's");
+                // A book's card dims the whole screen, the strip with it: nothing drawn on it
+                const hero = library_ui.hero_rect(taps.width);
+                const card = [_]Step{ taps.hold_in(hero), lift, settle };
+                const carded = try play_on(library, &card);
+                const card_on = try play_on(library, &(card ++ minutes_on));
+                try expect(card_on.screen_hash == carded.screen_hash, "drawn over the card");
+                try expect(card_on.updates == carded.updates, "shown over the card");
+            }
+        }.run,
     },
     .{
         .name = "with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it",

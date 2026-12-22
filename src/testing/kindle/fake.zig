@@ -15,6 +15,7 @@ const notes_model = @import("../../model/notes.zig");
 const catalog = @import("../../model/catalog.zig");
 const own_paths = @import("../../sys/paths.zig");
 const file = @import("../../sys/file.zig");
+const os = @import("../../sys/os.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -33,8 +34,16 @@ const curl_http_error: u32 = 22;
 const lights_service = "com.lab126.powerd";
 const download_action = "com.lab126.readnow kppDownloadAction";
 
-/// What `date` prints, always the same, so tests see the same screen every run.
-const date_fixed = "12:00 - 01 Jan 2026 +0000";
+/// What `date` prints as a scenario starts, the same every run so tests see the same
+/// screen: its clock then moves on a minute for each the test clock runs, as a Kindle's
+/// does (`date_now`), so a strip read under a minute in shows it still; the day as it
+/// began, which the status strip doesn't show.
+const date_start = "12:00";
+const date_start_minute = 12 * minutes_per_hour;
+const date_after_clock = " - 01 Jan 2026 +0000";
+const date_bytes = date_start.len + date_after_clock.len;
+const minutes_per_hour = std.time.s_per_hour / std.time.s_per_min;
+const minutes_per_day = std.time.s_per_day / std.time.s_per_min;
 
 pub const FakeKindle = struct {
     alloc: std.mem.Allocator,
@@ -73,6 +82,8 @@ pub const FakeKindle = struct {
     run_dir: []const u8 = "",
     /// The web its fetches reach.
     web: world.Web = .{},
+    /// The test clock as it started (`os.unix_time`), which `date` counts on from.
+    started_unix: u64 = 0,
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
     /// compare a transcript cut short.
     calls_overflow: bool = false,
@@ -200,6 +211,7 @@ pub const FakeKindle = struct {
         k.notes_absent = device.notes.absent;
         k.run_dir = run_dir;
         k.web = web;
+        k.started_unix = os.unix_time();
         try k.write_list(device.catalog.books, run_dir);
     }
 
@@ -353,8 +365,10 @@ pub const FakeKindle = struct {
         if (std.mem.eql(u8, program, "lipc-set-prop") and args.len >= 3) {
             return k.answer_set(args) orelse return null;
         }
-        // A fixed time, so tests see the same screen every run
-        if (std.mem.eql(u8, program, "date")) return answer_copy(date_fixed, out);
+        if (std.mem.eql(u8, program, "date")) {
+            var printed: [date_bytes]u8 = undefined;
+            return answer_copy(k.date_now(&printed), out);
+        }
         if (std.mem.eql(u8, program, "initctl") and args.len == 2) return k.answer_job(args, out);
         if (std.mem.eql(u8, program, "lipc-probe") and args.len == 1) {
             // A service there lists its properties; the archive's, while it runs
@@ -605,6 +619,29 @@ pub const FakeKindle = struct {
         return n;
     }
 
+    /// What `date` prints now, into `printed`: `date_start` as the scenario started, on
+    /// by each whole minute the test clock has run since, so every run prints the same
+    /// at each step.
+    fn date_now(k: *const FakeKindle, printed: *[date_bytes]u8) []const u8 {
+        const now = os.unix_time();
+        assert(now >= k.started_unix); // Started first, on a test clock that goes on
+        const ran_minutes = (now - k.started_unix) / std.time.s_per_min;
+        const minutes = (date_start_minute + ran_minutes) % minutes_per_day;
+        const hour: u8 = @intCast(minutes / minutes_per_hour);
+        const minute: u8 = @intCast(minutes % minutes_per_hour);
+        const decimal = 10;
+        printed[0..date_start.len].* = .{
+            '0' + hour / decimal,
+            '0' + hour % decimal,
+            ':',
+            '0' + minute / decimal,
+            '0' + minute % decimal,
+        };
+        @memcpy(printed[date_start.len..], date_after_clock);
+        assert(hour < minutes_per_day / minutes_per_hour);
+        return printed;
+    }
+
     fn answer_copy(value: []const u8, out: []u8) u32 {
         assert(value.len > 0); // An empty answer is a failure, said with null
         const n = @min(value.len, out.len);
@@ -665,6 +702,29 @@ test "the fake Kindle answers and remembers lipc" {
     try std.testing.expectEqualStrings("0", k.get("com.lab126.cmd wirelessEnable"));
     _ = FakeKindle.answer(&k, &.{ paths.launcher, "export" }, &out);
     try std.testing.expect(k.did_run("noface-launch"));
+}
+
+test "the fake Kindle's date starts at its fixed time and moves on a minute a minute" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.s_per_hour * std.time.us_per_s;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var k = try FakeKindle.init(arena.allocator());
+    k.started_unix = os.unix_time(); // As `start` sets it
+    var out: [date_bytes]u8 = undefined;
+    const date = [_][]const u8{"/bin/date"};
+    const n = FakeKindle.answer(&k, &date, &out).?;
+    try std.testing.expectEqualStrings("12:00 - 01 Jan 2026 +0000", out[0..n]);
+    // The same minute till a whole one has run, then the next
+    os.fake_us.? += (std.time.s_per_min - 1) * std.time.us_per_s;
+    try std.testing.expectEqual(n, FakeKindle.answer(&k, &date, &out).?);
+    try std.testing.expectEqualStrings("12:00", out[0..date_start.len]);
+    os.fake_us.? += std.time.us_per_s;
+    try std.testing.expectEqual(n, FakeKindle.answer(&k, &date, &out).?);
+    try std.testing.expectEqualStrings("12:01", out[0..date_start.len]);
+    os.fake_us.? += std.time.s_per_hour * std.time.us_per_s;
+    try std.testing.expectEqual(n, FakeKindle.answer(&k, &date, &out).?);
+    try std.testing.expectEqualStrings("13:01", out[0..date_start.len]);
 }
 
 test "the fake Kindle answers the annotation database's reads with the notes given" {

@@ -22,6 +22,8 @@ pub const Ask = enum { first, wrong };
 pub const Entry = struct {
     pub const Result = Query;
     pub const touches = typing.touches;
+    /// Drawn under the status strip (`search_sheet.top`), which goes on being read.
+    pub const leaves_strip = true;
     a: *app.App,
     ask: Ask,
     typed: Query = .{},

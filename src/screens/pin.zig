@@ -93,6 +93,8 @@ pub const PinEntry = struct {
     pub const Result = void;
     /// A key acts as it's tapped, as on the battery's bubble.
     pub const touches = input_modes.Modes.sheet;
+    /// Drawn under the status strip (`pin_pad`), which goes on being read.
+    pub const leaves_strip = true;
     a: *app.App,
     kept: ?hidden_pin.Kept, // Null: none set, so one is chosen
     note: Note,

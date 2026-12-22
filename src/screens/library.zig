@@ -98,6 +98,8 @@ const SearchEnd = union(enum) { cancel, search, open: u32, save, follow }; // A 
 const LibrarySearch = struct {
     pub const Result = SearchEnd;
     pub const touches = typing.touches;
+    /// Drawn under the status strip (`search_sheet.top`), which goes on being read.
+    pub const leaves_strip = true;
     a: *app.App,
     lib: *Library,
     typed: search.Query, // From the library's search as the sheet opened
@@ -197,6 +199,8 @@ const FilterList = struct {
     pub const Result = library.Choice;
     /// A tap picks or closes as it lands, as on the battery's bubble.
     pub const touches = input_modes.Modes.sheet;
+    /// Drawn in its box under the filter's button, under the status strip.
+    pub const leaves_strip = true;
     a: *app.App,
     hero: bool, // Under the button of the page with the hero's place
     shown: catalog.Filter, // Marked as in use
@@ -758,25 +762,74 @@ const Browser = struct {
     /// status read, or the next look at the catalog. It reads nothing the second core
     /// writes, so the same `now` always decides the same.
     fn due_by_clocks(b: *const Browser, now: Now) Chore {
-        assert(b.status_read_us <= now.mono_us);
-        if (now.minute() != b.status_minute) return .status;
-        const mono = now.mono_us;
-        if (mono < b.status_until and mono >= b.status_read_us + status_poll_us) return .status;
-        if (mono < b.next_look_us) return .idle;
+        if (b.status_due_by_clocks(now)) return .status;
+        if (now.mono_us < b.next_look_us) return .idle;
         return .look;
     }
 
+    /// Whether the clocks make the status due to be read again at `now`: a new minute,
+    /// or its next read while it settles after a book.
+    fn status_due_by_clocks(b: *const Browser, now: Now) bool {
+        assert(b.status_read_us <= now.mono_us);
+        if (now.minute() != b.status_minute) return true;
+        const mono = now.mono_us;
+        return mono < b.status_until and mono >= b.status_read_us + status_poll_us;
+    }
+
     /// How long from `now` till the clocks next make a chore due, with none due by them
-    /// now (`due_by_clocks`): a new minute, the status's next read while it settles, or
-    /// the next look at the catalog.
+    /// now (`due_by_clocks`): the status's next read (`until_status_us`), or the next
+    /// look at the catalog.
     fn until_due(b: *const Browser, now: Now) u64 {
         assert(b.due_by_clocks(now) == .idle); // The same `now`: the same decision
+        const result = @min(b.until_status_us(now), b.next_look_us - now.mono_us);
+        assert(result > 0);
+        assert(result <= idle_tick_us);
+        return result;
+    }
+
+    /// How long from `now` till the clocks next make the status due, with it not due by
+    /// them now (`status_due_by_clocks`): a new minute, or its next read while it settles.
+    fn until_status_us(b: *const Browser, now: Now) u64 {
+        assert(!b.status_due_by_clocks(now)); // The same `now`: the same decision
         const mono = now.mono_us;
-        var result = @min(now.until_minute_us(), b.next_look_us - mono);
+        var result = now.until_minute_us();
         if (mono < b.status_until) result = @min(result, b.status_read_us + status_poll_us - mono);
         assert(result > 0);
         assert(result <= idle_tick_us);
         return result;
+    }
+
+    /// Whether the status strip is due to be read again at `now`, for a screen over the
+    /// library that leaves it showing: drawn whole with the status as last read, or the
+    /// clocks making it due. The rest of what the ticks do waits for the library to be
+    /// in front (`due`).
+    fn strip_due(b: *const Browser, now: Now) bool {
+        assert(b.status_read_us <= now.mono_us);
+        if (b.status_stale) return true;
+        return b.status_due_by_clocks(now);
+    }
+
+    /// How soon the status strip wants a tick while a screen over the library leaves it
+    /// showing (screen.zig `leaves_strip`): at once while it's due (`strip_due`), else
+    /// when it next will be.
+    pub fn strip_setting(b: *const Browser) u64 {
+        assert(b.over != .none); // A screen over it, in front
+        const now: Now = .read();
+        const result = if (b.strip_due(now)) screen.after_shown_us else b.until_status_us(now);
+        assert(result > 0);
+        assert(result <= idle_tick_us);
+        return result;
+    }
+
+    /// A tick while a screen over the library leaves its status strip showing: a step
+    /// of reading the status (`step_status`), the strip drawn again if it moved on, when
+    /// it's due; false, the tick not taken, when it isn't.
+    pub fn on_strip_tick(b: *Browser) !bool {
+        b.invariants();
+        assert(b.over != .none); // A screen over it, in front
+        if (!b.strip_due(.read())) return false;
+        try b.step_status();
+        return true;
     }
 
     /// Whether the page shown, as drawn, isn't what it would be drawn from now, once its

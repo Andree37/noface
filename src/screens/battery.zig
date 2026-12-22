@@ -110,6 +110,8 @@ pub const Bubble = struct {
     /// A tap closes it as it lands: held a little long, it would be a hold, which it
     /// would keep waiting through.
     pub const touches = input_modes.Modes.sheet;
+    /// Drawn under the status strip (`top`), which goes on being read.
+    pub const leaves_strip = true;
     a: *app.App,
     said: Lines, // In `buffer`, so the bubble stays where `open` made it
     buffer: [lines_size]u8,

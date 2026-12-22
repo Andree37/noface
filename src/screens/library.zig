@@ -1562,13 +1562,13 @@ const Browser = struct {
         const band = library.status_height * a.display.screen.stride;
         assert(library.status_height <= a.display.screen.height);
         assert(band <= buf.len);
+        assert(buf.len == a.display.screen.pixels.len); // A whole page, as the screen's
         @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
         const eink = a.display.screen;
         const strip = library.status_height;
-        // Not waited for: whatever's shown next waits for it first (`show_region`), and
-        // meanwhile a touch is read and the ticks go on
-        try eink.show_region(0, 0, eink.width, strip, .clock);
-        assert(eink.in_flight != null);
+        // Not waited for, as anything shown soon: sent once the panel is free, whatever's
+        // shown next waiting for it first, and meanwhile a touch is read and the ticks go on
+        try eink.show_soon(0, 0, eink.width, strip, .clock);
     }
 
     /// The library read again from the device's catalog (after `export`, which has the

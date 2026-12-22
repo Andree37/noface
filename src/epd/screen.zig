@@ -12,10 +12,11 @@
 //!
 //! A refresh asked while one is in flight need not wait for it (`show_soon`): what was
 //! drawn is in the framebuffer at once, and the part it covers is kept, joined with any
-//! asked after it, to send once the one in flight has finished (`catch_up`), so typing
-//! faster than the panel refreshes shows the newest text in one refresh, never two at
-//! once. The waiter says each refresh finished down a pipe too (`wake_fd`), which the
-//! event loop's wait listens to while a refresh is kept.
+//! of the same kind asked after it, to send once the one in flight has finished
+//! (`catch_up`), so typing faster than the panel refreshes shows the newest text in one
+//! refresh, never two at once. One of another kind is kept behind it, each sent by its
+//! own refresh in turn (`Kept`). The waiter says each refresh finished down a pipe too
+//! (`wake_fd`), which the event loop's wait listens to while a refresh is kept.
 const std = @import("std");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.screen);
@@ -66,9 +67,88 @@ pub const WaitError = error{WaitComplete};
 pub const StartError = std.Thread.SpawnError || wake_pipe.Error;
 pub const ShowError = SendError || WaitError;
 
-/// What a refresh asked to be shown soon (`Screen.show_soon`) is sent as: a part of the
-/// screen redrawn as it's used, such as a field as it's typed in.
-const soon_refresh: Refresh = .page;
+/// A part of the screen drawn already, to refresh as soon as the panel is free
+/// (`Screen.show_soon`), and the refresh it was asked for with.
+pub const Soon = struct { area: Area, refresh: Refresh };
+
+/// What was asked to be shown soon and not sent yet: at most one area of each kind of
+/// refresh, in the order each kind was first asked for. An area of a kind already kept
+/// is joined with it, as the framebuffer holds both, and sent with it as one. One of
+/// another kind is never joined: either refresh sent over both would show one of them by
+/// a waveform it wasn't asked for (a strip of grays by the page's, which blinks them
+/// black), so it's kept behind, and each is sent by its own refresh in turn, one update
+/// in flight at a time. The order asked is the order sent: what was drawn first is
+/// shown first, and an area joined is sent at its kind's place.
+pub const Kept = struct {
+    areas: [kinds_count]Soon = undefined,
+    count: u32 = 0,
+
+    /// The kinds of refresh there are: the most areas kept, one of each.
+    pub const kinds_count: u32 = std.enums.values(Refresh).len;
+
+    /// Whether nothing is kept.
+    pub fn empty(k: *const Kept) bool {
+        return k.count == 0;
+    }
+
+    /// The area kept first: the next to send.
+    pub fn first(k: *const Kept) ?Soon {
+        k.invariants();
+        if (k.count == 0) return null;
+        return k.areas[0];
+    }
+
+    /// `soon` kept: joined with the area of its kind, if one is, else kept after the rest.
+    fn keep(k: *Kept, soon: Soon) void {
+        k.invariants();
+        assert(soon.area.w > 0);
+        assert(soon.area.h > 0);
+        for (k.areas[0..k.count]) |*kept| {
+            if (kept.refresh != soon.refresh) continue;
+            kept.area = kept.area.joined(soon.area);
+            return;
+        }
+        assert(k.count < kinds_count); // None of its kind: there's room for it
+        k.areas[k.count] = soon;
+        k.count += 1;
+        k.invariants();
+    }
+
+    /// The first area let go of, as it's sent.
+    fn drop_first(k: *Kept) void {
+        assert(k.count > 0);
+        k.invariants();
+        std.mem.copyForwards(Soon, k.areas[0 .. k.count - 1], k.areas[1..k.count]);
+        k.count -= 1;
+    }
+
+    /// Every area `area` covers let go of, the rest kept in order: shown by the refresh
+    /// of `area`, as the framebuffer holds them, never sent on their own over pixels
+    /// drawn since.
+    fn drop_covered(k: *Kept, area: Area) void {
+        k.invariants();
+        const count_before = k.count;
+        var left: u32 = 0;
+        for (k.areas[0..count_before]) |soon| {
+            if (std.meta.eql(area.joined(soon.area), area)) continue; // Covered
+            k.areas[left] = soon;
+            left += 1;
+        }
+        k.count = left;
+        assert(k.count <= count_before);
+        k.invariants();
+    }
+
+    /// At most one area of each kind, each with something to show.
+    fn invariants(k: *const Kept) void {
+        assert(k.count <= kinds_count);
+        for (k.areas[0..k.count], 0..) |soon, i| {
+            assert(soon.area.w > 0);
+            assert(soon.area.h > 0);
+            for (k.areas[i + 1 .. k.count]) |later| assert(later.refresh != soon.refresh);
+        }
+    }
+};
 
 /// Work done ahead of the reader while a refresh is in flight, such as the pages either
 /// side of the one shown: as many steps as fit before the refresh finishes
@@ -207,7 +287,7 @@ pub fn Screen(comptime P: type) type {
         stride: u32,
         next_marker: u32 = P.marker_first,
         in_flight: ?u32 = null, // The update sent and not yet waited for (`send_area`)
-        pending: ?Area = null, // Drawn since it was sent, to show after it (`show_soon`)
+        kept: Kept = .{}, // Drawn since it was sent, to show after it (`show_soon`)
         sent_us: u64 = 0, // When the update in flight was sent
         memory_refresh_us: u64 = 0, // In memory: each update's time on noface's clock
         done_unread: u32 = 0, // Finished since the driver's were collected (`collect_done`)
@@ -267,19 +347,18 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         pub fn show_region(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             assert(area.within(s.width, s.height));
-            if (s.pending) |kept| {
-                if (std.meta.eql(area.joined(kept), area)) s.pending = null; // Covered
-            }
+            s.kept.drop_covered(area);
             try settle(s);
             s.in_flight = try send_area(P, S, s, area, r);
         }
 
-        /// A page refresh of part of the screen, already drawn in the framebuffer,
-        /// never waited for: sent at once if the panel is free, else kept, joined with
-        /// whatever else is kept, and sent once the update in flight has finished
-        /// (`catch_up`). Only ever one update in flight.
-        pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32) ShowError!void {
-            return show_area_soon(P, S, s, .{ .x = left, .y = top, .w = w, .h = h });
+        /// Refresh `r` of part of the screen, already drawn in the framebuffer, never
+        /// waited for: sent at once if the panel is free, else kept, joined with what's
+        /// kept of its kind, and sent once the updates before it have finished
+        /// (`catch_up`, `Kept`). Only ever one update in flight.
+        pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
+            const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
+            return show_area_soon(P, S, s, .{ .area = area, .refresh = r });
         }
 
         /// What was kept to show soon, sent if the update in flight has finished: never
@@ -294,7 +373,7 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         /// test run's idle line say the panel's refresh is done (input/idle.zig).
         pub fn wake_fd(s: *const S) ?i32 {
             if (s.waiter.thread == null) return null; // In memory: done as time passes
-            if (s.pending == null and in_flight_done(S, s)) return null;
+            if (s.kept.empty() and in_flight_done(S, s)) return null;
             return s.waiter.wake.read_end();
         }
 
@@ -539,45 +618,48 @@ fn wait_in_memory(comptime S: type, s: *const S) void {
     os.sleep_ms(@divFloor(until_us - now + std.time.us_per_ms - 1, std.time.us_per_ms));
 }
 
-/// `area`, drawn already, kept to show soon and sent if the panel is free
+/// `soon`, drawn already, kept to show soon and sent if the panel is free
 /// (`Screen.show_soon`).
-fn show_area_soon(comptime P: type, comptime S: type, s: *S, area: Area) ShowError!void {
-    assert(area.w > 0);
-    assert(area.h > 0);
-    assert(area.within(s.width, s.height));
-    s.pending = if (s.pending) |kept| kept.joined(area) else area;
+fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowError!void {
+    assert(soon.area.w > 0);
+    assert(soon.area.h > 0);
+    assert(soon.area.within(s.width, s.height));
+    s.kept.keep(soon);
     try catch_up_kept(P, S, s);
     // Sent, or kept behind the one in flight
-    if (s.pending != null) assert(s.in_flight != null);
+    if (!s.kept.empty()) assert(s.in_flight != null);
 }
 
-/// What was kept to show soon, sent once the update in flight has finished
-/// (`Screen.catch_up`). The waiter's pipe is emptied before the look, so a byte written
-/// after it, its update finished since, ends the next wait.
+/// The first of what was kept to show soon, sent once the update in flight has
+/// finished (`Screen.catch_up`): one, as one update is in flight at a time, the rest
+/// each by a catch up once the one before it has finished. The waiter's pipe is emptied
+/// before the look, so a byte written after it, its update finished since, ends the
+/// next wait.
 fn catch_up_kept(comptime P: type, comptime S: type, s: *S) ShowError!void {
     drain_wake(S, s);
-    const area = s.pending orelse return;
+    const next = s.kept.first() orelse return;
     if (!in_flight_done(S, s)) return;
     // Finished: let go of at once, nothing left to wait for
     if (s.in_flight) |marker| try wait_marker(P, S, s, marker);
-    s.in_flight = try send_area(P, S, s, area, soon_refresh);
-    s.pending = null;
+    s.in_flight = try send_area(P, S, s, next.area, next.refresh);
+    s.kept.drop_first();
     assert(s.in_flight != null);
 }
 
-/// The update in flight waited for, then what was kept to show soon sent and waited
-/// for (`Screen.settle`). Kept until it's sent, so a send that fails is sent again by
-/// the next settle or catch up.
+/// The update in flight waited for, then each area kept to show soon sent and waited
+/// for in turn (`Screen.settle`). Each is kept until it's sent, so a send that fails is
+/// sent again by the next settle or catch up.
 fn settle_all(comptime P: type, comptime S: type, s: *S) ShowError!void {
     if (s.in_flight) |marker| try wait_marker(P, S, s, marker);
-    if (s.pending) |area| {
-        const marker = try send_area(P, S, s, area, soon_refresh);
+    for (0..Kept.kinds_count) |_| {
+        const next = s.kept.first() orelse break;
+        const marker = try send_area(P, S, s, next.area, next.refresh);
         s.in_flight = marker;
-        s.pending = null;
+        s.kept.drop_first();
         try wait_marker(P, S, s, marker);
     }
     assert(s.in_flight == null);
-    assert(s.pending == null);
+    assert(s.kept.empty());
 }
 
 /// Empties the waiter's pipe of the bytes each finished update wrote: none with no
@@ -966,18 +1048,19 @@ test "refreshes asked while one runs are kept, joined, and sent as one once it's
     const band = own.height_px / 4;
     // The panel free: the first is sent at once, and nothing is kept
     NoPanel.held.store(1, .release);
-    try screen.show_soon(0, 0, own.width_px, band);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
-    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try std.testing.expect(screen.kept.empty());
     // Nothing kept, but the wait still ends as it finishes: idle only once it has
     try std.testing.expect(!readable(screen.wake_fd().?, 0));
     // Two while it runs, as keys typed faster than the panel: drawn, kept, joined
-    try screen.show_soon(0, band, own.width_px, band);
-    try screen.show_soon(0, 2 * band, own.width_px, band);
+    try screen.show_soon(0, band, own.width_px, band, .page);
+    try screen.show_soon(0, 2 * band, own.width_px, band, .page);
     try screen.catch_up();
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
     const joined: Area = .{ .x = 0, .y = band, .w = own.width_px, .h = 2 * band };
-    try std.testing.expectEqual(joined, screen.pending.?);
+    try std.testing.expectEqual(joined, screen.kept.first().?.area);
+    try std.testing.expectEqual(@as(u32, 1), screen.kept.count); // One of its kind
     const wake = screen.wake_fd().?;
     try std.testing.expect(!readable(wake, 0));
     // The panel done: the wake says so, and the next look sends the two as one
@@ -987,10 +1070,93 @@ test "refreshes asked while one runs are kept, joined, and sent as one once it's
     try screen.catch_up();
     try std.testing.expectEqual(@as(u32, 2), screen.updates);
     try std.testing.expectEqual(joined, NoPanel.sent_area);
-    try std.testing.expectEqual(soon_refresh, NoPanel.sent_refresh);
-    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try std.testing.expectEqual(Refresh.page, NoPanel.sent_refresh);
+    try std.testing.expect(screen.kept.empty());
     try screen.settle();
     try std.testing.expectEqual(@as(?i32, null), screen.wake_fd()); // Nothing kept
+}
+
+test "refreshes of another kind asked while one runs are kept behind, each sent as asked" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it
+    try screen.start_waiter();
+    defer stop_screen_waiter(Screen(NoPanel), &screen);
+    const band = own.height_px / 4;
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    // A strip of grays while it runs, then text typed twice: the strip kept first, never
+    // joined with the text, which joins with itself behind it
+    try screen.show_soon(0, band, own.width_px, band, .clock);
+    try screen.show_soon(0, 2 * band, own.width_px, band, .page);
+    try screen.show_soon(0, 3 * band, own.width_px, band, .page);
+    try std.testing.expectEqual(@as(u32, 1), screen.updates);
+    try std.testing.expectEqual(@as(u32, 2), screen.kept.count);
+    const strip: Area = .{ .x = 0, .y = band, .w = own.width_px, .h = band };
+    const text: Area = .{ .x = 0, .y = 2 * band, .w = own.width_px, .h = 2 * band };
+    try std.testing.expectEqual(Soon{ .area = strip, .refresh = .clock }, screen.kept.first().?);
+    // The panel done: the strip next, by its own refresh, the text still kept
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try std.testing.expect(readable(screen.wake_fd().?, -1)); // Bounded: written as let go
+    try screen.catch_up();
+    try std.testing.expectEqual(@as(u32, 2), screen.updates);
+    try std.testing.expectEqual(strip, NoPanel.sent_area);
+    try std.testing.expectEqual(Refresh.clock, NoPanel.sent_refresh);
+    try std.testing.expectEqual(Soon{ .area = text, .refresh = .page }, screen.kept.first().?);
+    // The wait still ends while the text is kept; settling sends it after the strip
+    try std.testing.expect(screen.wake_fd() != null);
+    try screen.settle();
+    try std.testing.expectEqual(@as(u32, 3), screen.updates);
+    try std.testing.expectEqual(text, NoPanel.sent_area);
+    try std.testing.expectEqual(Refresh.page, NoPanel.sent_refresh);
+    try std.testing.expect(screen.kept.empty());
+    // Kept again, both kinds, then a refresh over the strip alone: the strip's shown by
+    // it, never sent on its own, and the text sent first, by its own refresh
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .clock);
+    try screen.show_soon(0, 2 * band, own.width_px, band, .page);
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try screen.show_region(0, band, own.width_px, band, .screen);
+    try std.testing.expectEqual(@as(u32, 6), screen.updates);
+    try std.testing.expectEqual(Refresh.screen, NoPanel.sent_refresh);
+    try std.testing.expect(screen.kept.empty());
+    try screen.settle();
+}
+
+test "what's kept to show soon holds one area of each kind, in the order first asked" {
+    const own = device.screen(device.target);
+    const kinds = std.enums.values(Refresh);
+    const band = own.height_px / Kept.kinds_count; // A band for each kind
+    var kept: Kept = .{};
+    try std.testing.expectEqual(@as(?Soon, null), kept.first());
+    // Every kind, each kept once, in turn, each in a band of its own
+    for (kinds, 0..) |r, i| {
+        const top: u32 = @intCast(i * band);
+        kept.keep(.{ .area = .{ .x = 0, .y = top, .w = own.width_px, .h = band }, .refresh = r });
+    }
+    try std.testing.expectEqual(Kept.kinds_count, kept.count);
+    // One more of a kind kept already joins it, at its place: no room is taken
+    const top_band: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = band };
+    kept.keep(.{ .area = top_band, .refresh = kinds[kinds.len - 1] });
+    try std.testing.expectEqual(Kept.kinds_count, kept.count);
+    try std.testing.expectEqual(kinds[0], kept.first().?.refresh);
+    // Sent in the order asked
+    kept.drop_first();
+    try std.testing.expectEqual(kinds[1], kept.first().?.refresh);
+    // A refresh of the top band covers none: the last kind's reaches down past it
+    kept.drop_covered(top_band);
+    try std.testing.expectEqual(Kept.kinds_count - 1, kept.count);
+    // A refresh of the whole screen covers every one
+    kept.drop_covered(.{ .x = 0, .y = 0, .w = own.width_px, .h = own.height_px });
+    try std.testing.expect(kept.empty());
 }
 
 test "settling, or a refresh of another kind, sends what was kept first" {
@@ -1006,19 +1172,19 @@ test "settling, or a refresh of another kind, sends what was kept first" {
     defer stop_screen_waiter(Screen(NoPanel), &screen);
     const band = own.height_px / 4;
     NoPanel.held.store(1, .release);
-    try screen.show_soon(0, 0, own.width_px, band);
-    try screen.show_soon(0, band, own.width_px, band);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .page);
     NoPanel.held.store(0, .release);
     linux.futex_wake(&NoPanel.held);
     try screen.settle();
     try std.testing.expectEqual(@as(u32, 2), screen.updates);
     try std.testing.expectEqual(@as(?u32, null), screen.in_flight);
-    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try std.testing.expect(screen.kept.empty());
     // Kept again, then a flash of the band under it: the kept one goes first, never
     // under it
     NoPanel.held.store(1, .release);
-    try screen.show_soon(0, 0, own.width_px, band);
-    try screen.show_soon(0, band, own.width_px, band);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .page);
     NoPanel.held.store(0, .release);
     linux.futex_wake(&NoPanel.held);
     try screen.show_region(0, 2 * band, own.width_px, band, .flash);
@@ -1028,14 +1194,14 @@ test "settling, or a refresh of another kind, sends what was kept first" {
     // Kept again, then a whole new screen over it: shown by the screen's own refresh,
     // never sent on its own first, a blink of pixels the screen has drawn over
     NoPanel.held.store(1, .release);
-    try screen.show_soon(0, 0, own.width_px, band);
-    try screen.show_soon(0, band, own.width_px, band);
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .page);
     NoPanel.held.store(0, .release);
     linux.futex_wake(&NoPanel.held);
     try screen.show(.screen);
     try std.testing.expectEqual(@as(u32, 7), screen.updates);
     try std.testing.expectEqual(Refresh.screen, NoPanel.sent_refresh);
-    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try std.testing.expect(screen.kept.empty());
     try screen.settle();
 }
 
@@ -1049,8 +1215,8 @@ test "a screen in memory takes its refresh's time on noface's clock" {
     defer os.fake_us = null;
     screen.memory_refresh_us = device.refreshes(device.target).quickest_ms * std.time.us_per_ms;
     const band = own.height_px / 4;
-    try screen.show_soon(0, 0, own.width_px, band);
-    try screen.show_soon(0, band, own.width_px, band); // Kept: the first still runs
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .page); // Kept: the first still runs
     try screen.catch_up();
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
     os.fake_us = start_us + screen.memory_refresh_us;

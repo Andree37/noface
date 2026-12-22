@@ -200,7 +200,7 @@ pub const Display = struct {
         assert(height > 0);
         assert(left + width <= d.screen.width);
         assert(top + height <= d.screen.height);
-        try d.screen.show_soon(left, top, width, height);
+        try d.screen.show_soon(left, top, width, height, .page);
     }
 
     /// Refreshes a full-width band of the screen as soon as the panel is free (`show_rect`).

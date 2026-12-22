@@ -87,6 +87,6 @@ log screen: Browsing done
 log screen: Sources opened
 still
 tap goto.close
-log screen: Sources done
+log screen: Sources closed
 still
 shot catalog-library

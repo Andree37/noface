@@ -76,6 +76,8 @@ pub const toolbar = @import("ui/toolbar.zig");
 /// Every control a script taps, by name, for the device tests (tools/e2e.zig).
 pub const places = @import("screens/places.zig");
 pub const placed = @import("screens/placed.zig");
+/// The quick panel: its tiles over the library and a book, on this device family.
+pub const quick_panel = @import("screens/panel.zig");
 /// When noface has done all its touches asked, for the device tests to wait on.
 pub const idle = @import("input/idle.zig");
 pub const inputs = @import("sys/inputs.zig");

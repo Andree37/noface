@@ -564,6 +564,43 @@ pub fn tile_of(comptime set: Set, choice: Hit) ?Tile {
     return null;
 }
 
+/// Whether `choice` is one of the radio's two tiles: Wi-Fi, or airplane mode, its other
+/// side, both showing airplane mode's state, as the tiles' table says.
+pub fn is_radio(choice: Hit) bool {
+    for (every_tile) |t| {
+        if (t.hit == choice) return t.state == .airplane;
+    }
+    return false;
+}
+
+/// A way out of the panel: closed, to the device's own screens, or to the reading
+/// lists followed.
+pub const Exit = enum { close, home, sources };
+
+/// The way out of the panel a tap on `h` is, or null for a control or for nothing.
+pub fn exit_of(h: Hit) ?Exit {
+    const exit: ?Exit = switch (h) {
+        .close => .close,
+        .home => .home,
+        .sources => .sources,
+        .none,
+        .dimmer,
+        .brighter,
+        .slider,
+        .cooler,
+        .warmer,
+        .warmth,
+        .schedule,
+        .airplane,
+        .bluetooth,
+        .wifi,
+        .sync,
+        => null,
+    };
+    if (exit) |e| assert(std.mem.eql(u8, @tagName(e), @tagName(h))); // Named as its tap
+    return exit;
+}
+
 /// Where a toggle and its label sit, to redraw it alone: null for one a family with
 /// `offers` doesn't show.
 pub fn shortcut_box(comptime set: Set, choice: Hit) ?style.Rect {

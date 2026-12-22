@@ -217,8 +217,7 @@ fn render(shot: *const Shot, mode: Mode) !void {
         .goto => return render_goto(shot),
         .toolbar => return render_toolbar(shot),
         .panel => {
-            const over_library: menu.Set = .{ .offers = core.offers, .over = .library };
-            try menu.render(over_library, shot.fonts, shot.page, shot.quick, null);
+            try menu.render(core.quick_panel.over_library, shot.fonts, shot.page, shot.quick, null);
             const panel = shot.page.buf[0 .. screen_width * menu.height];
             try write_image(panel, screen_width, menu.height);
         },

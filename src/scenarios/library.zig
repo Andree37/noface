@@ -35,6 +35,7 @@ const sources_ui = @import("../ui/sources.zig");
 const stats_ui = @import("../ui/stats.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
+const panel = @import("../screens/panel.zig");
 const catalog = @import("../model/catalog.zig");
 const hidden_pin = @import("../model/hidden_pin.zig");
 const platform = @import("../platform.zig");
@@ -597,9 +598,8 @@ pub const all = [_]Scenario{
                     .web = .{ .pages = &blog_web },
                 };
                 const open_panel = tap_on(library_ui.place(.menu));
-                const over_library: menu.Set = .{ .offers = platform.offers, .over = .library };
-                const sync = tap_on(menu.place(over_library, .sync).?);
-                const close_panel = tap_on(menu.place(over_library, .close).?);
+                const sync = tap_on(menu.place(panel.over_library, .sync).?);
+                const close_panel = tap_on(menu.place(panel.over_library, .close).?);
                 const checked = follow_blog ++ .{ taps.wait(check_ms), settle };
                 const synced = try play_on(world, &(checked ++ .{
                     open_panel,          settle, sync, settle, close_panel, settle,

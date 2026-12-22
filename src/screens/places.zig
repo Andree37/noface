@@ -27,6 +27,7 @@ const run_view = @import("reader/run_view.zig");
 const back_button = @import("reader/back_button.zig");
 const more = @import("reader/more.zig");
 const picture = @import("reader/picture.zig");
+const panel = @import("panel.zig");
 const platform = @import("../platform.zig");
 
 pub const Point = style.Point;
@@ -151,13 +152,11 @@ pub const all = places: {
     // Every control the panel has, as its `place` says, for what the family offers:
     // over the library by its name alone, over a book with "book." before it, as the
     // tiles sit apart where Sources is offered and where it isn't
-    const over_library: menu.Set = .{ .offers = platform.offers, .over = .library };
-    const over_book: menu.Set = .{ .offers = platform.offers, .over = .book };
     for (std.enums.values(menu.Hit)) |h| {
-        if (menu.place(over_library, h)) |point| {
+        if (menu.place(panel.over_library, h)) |point| {
             list = list ++ .{Place{ .name = "panel." ++ @tagName(h), .point = point }};
         }
-        if (menu.place(over_book, h)) |point| {
+        if (menu.place(panel.over_book, h)) |point| {
             list = list ++ .{Place{ .name = "panel.book." ++ @tagName(h), .point = point }};
         }
     }

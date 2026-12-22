@@ -43,6 +43,9 @@ const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
 const page_cache = @import("../layout/page_cache.zig");
 const quick_model = @import("../model/quick.zig");
+
+/// The quick panel, over the library.
+const LibraryPanel = panel.Panel(.library);
 const Library = books.Library;
 const Picked = books.Picked;
 const load_library = books.load_library;
@@ -656,7 +659,7 @@ const Browser = struct {
         stats: screen.Child(stats_screen.Stats),
         battery: screen.Child(battery_screen.Bubble),
         lock: screen.Child(lock.Lock),
-        panel: screen.Child(panel.Panel),
+        panel: screen.Child(LibraryPanel),
         /// The reading lists followed, from the panel.
         sources: screen.Child(sources_screen.Sources),
         /// The search sheet, and what was shown before it, put back if it's cancelled.
@@ -922,7 +925,7 @@ const Browser = struct {
             },
             .panel => |c| {
                 b.over = .none;
-                return b.step(try b.panel_ended(c.screen.asked_sync, c.ended()), now);
+                return b.step(try b.panel_ended(c.screen.sync.asked, c.ended()), now);
             },
             .sources => |*c| {
                 const ending = c.ended();
@@ -1171,13 +1174,18 @@ const Browser = struct {
     /// for may bring books, watched for as a download is, and the reading lists are
     /// checked with it, saying what it found; then the library back, the device's own
     /// screens, or the reading lists followed.
-    fn panel_ended(b: *Browser, asked_sync: bool, ending: screen.Ending(panel.Left)) !Next {
+    fn panel_ended(
+        b: *Browser,
+        asked_sync: bool,
+        ending: screen.Ending(LibraryPanel.Result),
+    ) !Next {
         assert(b.over == .none);
         if (asked_sync) {
             b.watch(now_us());
             b.ask_check(now_us());
         }
-        const left = try panel.ended(b.a, b.under(), ending) orelse return .nothing;
+        const left = try panel.ended(LibraryPanel.Result, b.a, b.under(), ending) orelse
+            return .nothing;
         return switch (left) {
             .home => .leave,
             .sources => b.open_sources(),

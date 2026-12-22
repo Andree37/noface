@@ -51,6 +51,9 @@ const controls = @import("reader/controls.zig");
 const run_mode = @import("reader/run.zig");
 const card_screen = @import("card.zig");
 
+/// The quick panel, pulled down over a book.
+const BookPanel = panel.Panel(.book);
+
 const save_every = 10;
 
 const clock_check_us = 10 * std.time.us_per_s;
@@ -348,7 +351,7 @@ pub const Reader = struct {
         pause: screen.Child(card_screen.Card), // Running's card: resume, text, or stop
         offer: screen.Child(card_screen.Card), // Another device's later place, offered
         define: screen.Child(define.Define),
-        panel: screen.Child(panel.Panel),
+        panel: screen.Child(BookPanel),
         controls,
         selecting,
         extending,
@@ -489,9 +492,9 @@ pub const Reader = struct {
             .define => |c| try r.defined(c.ended()),
             .panel => |c| {
                 // Leaving noface from it: the book closes as every other way out does
-                if (try panel.ended(r.a, c.screen.background, c.ended())) |left| switch (left) {
+                const left = try panel.ended(BookPanel.Result, r.a, c.screen.background, c.ended());
+                if (left) |way| switch (way) {
                     .home => return r.finish(.quit),
-                    .sources => unreachable, // Offered over the library alone
                 };
                 try r.a.update_clock();
             },

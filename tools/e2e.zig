@@ -11,10 +11,10 @@
 //! "Scenario Book 02.epub", one more book than a later library page holds, so the
 //! library has two pages, and notes/, whose documents/ hold "Notes and
 //! Pictures.epub". It plays them all, says how each went, and exits 1 if any failed.
-//! Given a script instead, it plays that one on a test folder whose documents/ already
-//! hold its books, such as one `all` made. Each run makes data/ (noface's) and out/
-//! (the shots) in its test folder anew, and takes out what a run before saved from the
-//! web into its documents/Articles.
+//! Given a script instead, it plays that one on a test folder named after its shelf,
+//! such as one `all` made (<folder>/books). Each run makes documents/ (the books), data/
+//! (noface's) and out/ (the shots) in its test folder anew, so what a run saves into
+//! its documents, from the web or a catalog, never reaches the next script's library.
 //!
 //! Each line of the script is a step; `#` starts a comment.
 //!   tap <target>                    A finger down and up.
@@ -291,8 +291,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const script = try core.file.map(argv[1]);
     defer core.file.unmap(script);
     if (!script_reads(script)) std.process.exit(1);
+    // The shelf the test folder is named after, as `all` names them
+    const shelf = std.meta.stringToEnum(Shelf, std.fs.path.basename(folder)) orelse
+        return error.Usage;
     var buffers: Folder.Buffers = undefined;
-    if (!try play_on(script, try Folder.in(&buffers, folder))) std.process.exit(1);
+    if (!try play_on(script, try Folder.in(&buffers, folder, shelf))) std.process.exit(1);
 }
 
 /// The scripts `all` plays, built in, and the test folder each plays on.
@@ -403,9 +406,8 @@ fn play_shelved(root: []const u8, script: Script) !bool {
     // Inside the folder given, never beside or above it
     assert(std.mem.startsWith(u8, shelf_root, root));
     assert(shelf_root.len > root.len);
-    try shelve(shelf_root, script.shelf);
     var buffers: Folder.Buffers = undefined;
-    const folder = try Folder.in(&buffers, shelf_root);
+    const folder = try Folder.in(&buffers, shelf_root, script.shelf);
     const passed = try play_on(script.text, folder);
     if (!passed) keep_log(root, script.name, folder);
     return passed;
@@ -433,42 +435,31 @@ fn keep_log(root: []const u8, name: []const u8, folder: Folder) void {
     }
 }
 
-/// Makes the test folder `shelf_root` for `shelf`, its documents/ holding its books.
-/// A book already there as built in is kept: written again, it would count as just
-/// added, and the library's order by date added would change from one run to the next.
-/// One that differs, from an older build, is written over.
-fn shelve(shelf_root: [:0]const u8, shelf: Shelf) !void {
-    assert(shelf_root.len > 0);
-    assert(shelf.copies() > 0); // A shelf holds its book at least once
-    var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-    const documents = try core.path.path_in(&path_buffer, shelf_root, "documents");
-    for ([_][:0]const u8{ shelf_root, documents }) |folder| {
-        const rc = core.calls.mkdir(folder, 0o755);
-        if (core.os.failed(rc) and !core.file.exists(folder)) return error.CantShelve;
+/// Puts `folder`'s books in its documents/, gone before: every copy of its shelf's
+/// book, each dated as the first, so the library's order by date added never hangs on
+/// a second ticking over as they're written: tied, they go by title, run after run.
+fn shelve(folder: Folder) !void {
+    assert(folder.shelf.copies() > 0); // A shelf holds its book at least once
+    assert(core.file.presence(folder.documents) == .absent);
+    for ([_][:0]const u8{ folder.root, folder.documents }) |made| {
+        const rc = core.calls.mkdir(made, 0o755);
+        if (core.os.failed(rc) and !core.file.exists(made)) return error.CantShelve;
     }
+    var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+    const shelf = folder.shelf;
     for (0..shelf.copies()) |i| {
-        const book = try book_path(&path_buffer, shelf_root, shelf, @intCast(i));
-        if (holds(book, shelf.book())) continue;
+        const book = try book_path(&path_buffer, folder.root, shelf, @intCast(i));
         if (!core.file.write_small(book, shelf.book())) return error.CantShelve;
     }
-    // Copies past those, from a build whose layout held more books a page, go: the
-    // library is to hold exactly the books counted on
-    const past_last = shelf.copies() + 1; // The number the next copy would have
-    assert(past_last <= copy_number_max);
-    for (past_last..copy_number_max + 1) |stale_number| {
-        const stale = try copy_path(&path_buffer, shelf_root, shelf, @intCast(stale_number));
-        if (core.os.failed(core.calls.unlink(stale))) break; // None left past this one
+    const first = try book_path(&path_buffer, folder.root, shelf, 0);
+    const written = core.calls.facts_at(first) orelse return error.CantShelve;
+    const at: linux.timespec = .{ .sec = @intCast(written.modified_s), .nsec = 0 };
+    const times = [2]linux.timespec{ at, at }; // Read, and changed
+    for (0..shelf.copies()) |i| {
+        const book = try book_path(&path_buffer, folder.root, shelf, @intCast(i));
+        const rc = linux.utimensat(linux.AT.FDCWD, book, &times, 0);
+        if (core.os.failed(rc)) return error.CantShelve;
     }
-}
-
-/// Whether the file at `path` holds exactly `bytes`.
-fn holds(path: [*:0]const u8, bytes: []const u8) bool {
-    assert(path[0] != 0);
-    assert(bytes.len > 0);
-    if (core.file.size_of(path) != bytes.len) return false;
-    const there = core.file.map(path) catch return false;
-    defer core.file.unmap(there);
-    return std.mem.eql(u8, there, bytes);
 }
 
 /// Copy `i` of `shelf`'s book in `shelf_root`'s documents: the first by the book's
@@ -593,44 +584,52 @@ fn wifi_connects() bool {
 
 /// The test folder (`noface-launch e2e <folder>`): its books in documents/, and what a
 /// run makes in it, noface's data, made fresh for each run so noface starts on its
-/// library with nothing read, and the shots. The reader's own books, places and
+/// library with nothing read, and the shots. Its documents/ are made anew for each run
+/// too, so the run owns all it saves there. The reader's own books, places and
 /// settings are elsewhere, never touched.
-/// The Articles and Catalogs folders in a test folder's documents.
-const articles_in_documents = "documents/" ++ core.catalog.articles_folder;
-const catalogs_in_documents = "documents/" ++ core.opds_catalogs.folder_name;
-
 const Folder = struct {
     root: [:0]const u8,
+    shelf: Shelf,
+    documents: [:0]const u8,
     data: [:0]const u8,
     log: [:0]const u8,
     out: [:0]const u8,
-    /// What a script before saved from the web, articles and books from a catalog, in
-    /// its documents: on another script's library they would come first, where its own
-    /// books are counted on.
-    articles: [:0]const u8,
-    catalogs: [:0]const u8,
 
-    const Buffers = [6][core.file.own_path_bytes_max]u8;
+    const Buffers = [5][core.file.own_path_bytes_max]u8;
 
-    fn in(buffers: *Buffers, root: []const u8) !Folder {
-        assert(root.len > 0);
-        const data = try core.path.path_in(&buffers[1], root, "data");
+    /// The test folder `root`, for `shelf`'s books. Refused unless `root` is a full path
+    /// named after the shelf, as `all` makes them, and its documents/ are neither the
+    /// Kindle's own nor inside them: a run empties its documents/.
+    fn in(buffers: *Buffers, root: []const u8, shelf: Shelf) !Folder {
+        if (root.len == 0 or root[0] != '/') return error.NotTestFolder;
+        const named = std.fs.path.basename(root);
+        if (!std.mem.eql(u8, named, @tagName(shelf))) return error.NotTestFolder;
+        const data = try core.path.path_in(&buffers[2], root, "data");
         const f: Folder = .{
             .root = try std.fmt.bufPrintSentinel(&buffers[0], "{s}", .{root}, 0),
+            .shelf = shelf,
+            .documents = try core.path.path_in(&buffers[1], root, "documents"),
             .data = data,
-            .log = try core.path.path_in(&buffers[2], data, core.own_paths.data.log),
-            .out = try core.path.path_in(&buffers[3], root, "out"),
-            .articles = try core.path.path_in(&buffers[4], root, articles_in_documents),
-            .catalogs = try core.path.path_in(&buffers[5], root, catalogs_in_documents),
+            .log = try core.path.path_in(&buffers[3], data, core.own_paths.data.log),
+            .out = try core.path.path_in(&buffers[4], root, "out"),
         };
+        if (inside_or_is(f.documents, core.storage.documents)) return error.NotTestFolder;
         // What's removed for a fresh run is inside the test folder, never above it
+        assert(std.mem.startsWith(u8, f.documents, root));
+        assert(f.documents.len > root.len);
         assert(std.mem.startsWith(u8, f.data, root));
         assert(std.mem.startsWith(u8, f.out, root));
-        assert(std.mem.startsWith(u8, f.articles, root));
-        assert(std.mem.startsWith(u8, f.catalogs, root));
         return f;
     }
 };
+
+/// Whether `path` is the folder `folder` or a path inside it.
+fn inside_or_is(path: []const u8, folder: []const u8) bool {
+    assert(path.len > 0);
+    assert(folder.len > 0);
+    if (!std.mem.startsWith(u8, path, folder)) return false;
+    return path.len == folder.len or path[folder.len] == '/';
+}
 
 /// Longest wait for noface to start on the test folder and show its library: it says
 /// it's idle once the panel's refresh of it is done, as it takes touches only from then.
@@ -643,11 +642,13 @@ const wake_ms = 3_000;
 const check_ms = 250;
 
 /// Starts noface fresh on `folder`: the Kindle awake and held so for the run, the
-/// folder's data and shots made anew, and noface on its library.
+/// folder's books, data and shots made anew, and noface on its library.
 fn start_noface(folder: Folder) !void {
     // Its log in its data, which is made anew below
     assert(std.mem.startsWith(u8, folder.log, folder.data));
     assert(folder.out.len > folder.root.len);
+    // The test folder's own documents, never the Kindle's: they're emptied below
+    assert(!inside_or_is(folder.documents, core.storage.documents));
     // A Kindle in its screensaver shows noface's lock, which would take the touches
     if (core.power.state() == .asleep) {
         core.power.wake();
@@ -657,13 +658,13 @@ fn start_noface(folder: Folder) !void {
     errdefer core.power.hold_awake(false);
     var out: [64]u8 = undefined;
     const remove = [_:null]?[*:0]const u8{
-        "/bin/rm", "-rf", folder.data, folder.out, folder.articles, folder.catalogs,
+        "/bin/rm", "-rf", folder.documents, folder.data, folder.out,
     };
     _ = core.process.run(&remove, &out) orelse return error.CantClear;
     // Its output says nothing of how it went: the folders gone do
+    if (core.file.presence(folder.documents) != .absent) return error.CantClear;
     if (core.file.presence(folder.data) != .absent) return error.CantClear;
-    if (core.file.presence(folder.articles) != .absent) return error.CantClear;
-    if (core.file.presence(folder.catalogs) != .absent) return error.CantClear;
+    try shelve(folder);
     if (core.os.failed(core.calls.mkdir(folder.out, 0o755))) return error.CantClear;
     const launch = [_:null]?[*:0]const u8{ core.storage.launcher, "e2e", folder.root };
     _ = core.process.run(&launch, &out) orelse return error.CantStart;
@@ -1130,4 +1131,20 @@ test "a shelf's books are named as a reader's copies would be, the first by its 
     try std.testing.expectEqualStrings(named, last);
     const notes = try book_path(&buffer, "t/notes", .notes, 0);
     try std.testing.expectEqualStrings("t/notes/documents/Notes and Pictures.epub", notes);
+}
+
+test "a test folder is a full path named after its shelf, outside the device's books" {
+    var buffers: Folder.Buffers = undefined;
+    const folder = try Folder.in(&buffers, "/t/books", .books);
+    try std.testing.expectEqualStrings("/t/books/documents", folder.documents);
+    const refused = error.NotTestFolder;
+    try std.testing.expectError(refused, Folder.in(&buffers, "/t/books", .notes));
+    try std.testing.expectError(refused, Folder.in(&buffers, "t/books", .books));
+    // The device's own books, and any folder in them, are never emptied
+    const drive = std.fs.path.dirname(core.storage.documents).?;
+    try std.testing.expectError(refused, Folder.in(&buffers, drive, .books));
+    var path: [core.file.own_path_bytes_max]u8 = undefined;
+    const in_books = try core.path.path_in(&path, core.storage.documents, "books");
+    try std.testing.expectError(refused, Folder.in(&buffers, in_books, .books));
+    try std.testing.expect(!inside_or_is("/a/documents2", "/a/documents"));
 }

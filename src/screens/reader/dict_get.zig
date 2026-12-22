@@ -72,7 +72,7 @@ pub fn ask(
         .{ l.download_mb, l.size_mb },
     );
     assert(title.len > 0);
-    return card_screen.over(a, background, title, subtitle, &ask_rows, null);
+    return card_screen.over(a, background, title, subtitle, &ask_rows, .{});
 }
 
 /// The answer to the card from `ask`, which has ended. "Not now" stops the asking; the
@@ -224,7 +224,7 @@ pub const Getting = struct {
         assert(title.len > 0);
         assert(g.phase != .telling);
         g.phase = .telling;
-        g.told = card_screen.over(g.a, g.background, title, subtitle, &ok_rows, null);
+        g.told = card_screen.over(g.a, g.background, title, subtitle, &ok_rows, .{});
         return .{ .push = screen.open(&g.told, &g.told_ending) };
     }
 
@@ -269,7 +269,7 @@ const Progress = struct {
         assert(p.background.holds(&a.display));
         const title = p.title_buffer[0..p.title_size];
         const page = a.display.compose(p.background);
-        try card.render_with(a.ui, page, title, p.subtitle(), &cancel_rows, null);
+        try card.render_with(a.ui, page, title, p.subtitle(), &cancel_rows, .{});
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
     }
@@ -291,7 +291,7 @@ const Progress = struct {
         assert(p.title_size > 0);
         const rows: u32 = cancel_rows.len;
         assert(rows == 1);
-        return if (card.hit_with(t.y, rows, null) == 0) .{ .done = .cancelled } else .stay;
+        return if (card.hit_with(t.y, rows, .{}) == 0) .{ .done = .cancelled } else .stay;
     }
 
     /// Every second: connected yet, or the download further along, or over.

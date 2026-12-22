@@ -27,8 +27,9 @@ pub const Kind = enum { rss, atom, opds, plain };
 const Form = enum { rss, atom, plain };
 
 /// One of a list's items: where it is, what it's called (empty when it doesn't say),
-/// the file it carries, if it carries one, who wrote it and what it's about (empty when
-/// it doesn't say), the catalog's page it leads to, if it leads to one, and whether that
+/// the file it carries, if it carries one, and what its link names that file (empty when
+/// it doesn't say, RFC 4287, 4.2.7.6), who wrote it and what it's about (empty when it
+/// doesn't say), the catalog's page it leads to, if it leads to one, and whether that
 /// page is said to be of sections (`navigation_type`); and from a catalog, its cover's
 /// picture, its thumbnail else its whole image (`Building.pictured`), and its ISBN, its
 /// digits alone, when it gives one (`isbn_of`).
@@ -36,6 +37,7 @@ pub const Item = struct {
     address: []const u8,
     title: []const u8,
     file: ?[]const u8 = null,
+    file_name: []const u8 = "",
     author: []const u8 = "",
     summary: []const u8 = "",
     isbn: ?[]const u8 = null,
@@ -307,7 +309,9 @@ const Reading = struct {
         const decoded = try xml.decoded(r.alloc, href);
         const address = try url.resolve(r.alloc, r.base, decoded) orelse return;
         if (r.item) |*building| {
-            building.link(rel, given_type, address);
+            const given_name = xml.attribute(tag.attributes, "title") orelse ""; // 4.2.7.6
+            const name = try one_line(r.alloc, given_name); // Decoded as it is made one line
+            building.link(.{ .rel = rel, .given_type = given_type, .address = address }, name);
         } else {
             r.feed_link(rel, given_type, address);
         }
@@ -418,8 +422,8 @@ const Building = struct {
     catalog: ?[]const u8 = null,
     leads_to_sections: bool = false,
     /// The first book of each kind it carries.
-    epub: ?[]const u8 = null,
-    pdf: ?[]const u8 = null,
+    epub: ?Carried = null,
+    pdf: ?Carried = null,
     /// Its cover's picture, small and whole (`pictured`).
     thumbnail: ?[]const u8 = null,
     picture: ?[]const u8 = null,
@@ -450,7 +454,11 @@ const Building = struct {
     /// 5.2.1: its acquisition, or open access, never bought, borrowed, sampled or
     /// subscribed to; an indirect acquisition's own type is a page's or a lock's, never
     /// a book's, so it's never taken for one, 5.3).
-    fn link(b: *Building, rel: []const u8, given_type: ?[]const u8, address: []const u8) void {
+    /// A book it carries is kept with `name`, what the link names it.
+    fn link(b: *Building, l: Link, name: []const u8) void {
+        const rel = l.rel;
+        const given_type = l.given_type;
+        const address = l.address;
         assert(url.fetchable(address));
         const catalog_typed = if (given_type) |t| catalog_type(t) else false;
         const own = std.mem.eql(u8, rel, "self") or std.mem.eql(u8, rel, "related");
@@ -462,7 +470,7 @@ const Building = struct {
         const free = std.mem.eql(u8, rel, "enclosure") or
             std.mem.eql(u8, rel, acquisition_rel) or
             std.mem.eql(u8, rel, acquisition_rel ++ "/open-access");
-        if (free) b.offered(given_type, address);
+        if (free) b.offered(given_type, .{ .address = address, .name = name });
         if (std.mem.startsWith(u8, rel, image_rel)) b.pictured(rel, given_type, address);
         if (b.catalog) |catalog| assert(url.fetchable(catalog));
     }
@@ -489,19 +497,19 @@ const Building = struct {
         const given = xml.attribute(attributes, name) orelse return;
         const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
             return;
-        b.offered(xml.attribute(attributes, "type"), address);
+        b.offered(xml.attribute(attributes, "type"), .{ .address = address, .name = "" });
     }
 
     /// A file offered at `address`, of media type `given_type` when it says: kept as the
     /// first of its kind when it's a book noface opens (`book_kind`), else passed over.
-    fn offered(b: *Building, given_type: ?[]const u8, address: []const u8) void {
-        assert(url.fetchable(address));
-        const kind = book_kind(given_type, address) orelse return;
+    fn offered(b: *Building, given_type: ?[]const u8, file: Carried) void {
+        assert(url.fetchable(file.address));
+        const kind = book_kind(given_type, file.address) orelse return;
         const slot = switch (kind) {
             .epub => &b.epub,
             .pdf => &b.pdf,
         };
-        if (slot.* == null) slot.* = address;
+        if (slot.* == null) slot.* = file;
         assert(slot.* != null);
     }
 
@@ -513,7 +521,8 @@ const Building = struct {
             const given = try one_line(alloc, b.link_text.items);
             if (url.fetchable(given)) address = given;
         }
-        const file = b.epub orelse b.pdf;
+        const carried_file = b.epub orelse b.pdf;
+        const file = if (carried_file) |f| f.address else null;
         const where = address orelse file orelse b.catalog orelse return null;
         assert(url.fetchable(where));
         const title = try one_line(alloc, b.title.items);
@@ -523,6 +532,7 @@ const Building = struct {
             .address = where,
             .title = title,
             .file = file,
+            .file_name = if (carried_file) |f| f.name else "",
             .author = try one_line(alloc, b.author.items),
             .summary = try one_line(alloc, about),
             .isbn = b.isbn,
@@ -532,6 +542,12 @@ const Building = struct {
         };
     }
 };
+
+/// An Atom link of an item's: its relation, its media type when it says, and where.
+const Link = struct { rel: []const u8, given_type: ?[]const u8, address: []const u8 };
+
+/// A book an item carries: where, and what its link names it, empty when it doesn't.
+const Carried = struct { address: []const u8, name: []const u8 };
 
 /// Atom's media type (RFC 4287, 7).
 const atom_type = "application/atom+xml";
@@ -946,7 +962,8 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
         \\ href="/buy.epub"/>
         \\<link rel="http://opds-spec.org/acquisition" type="application/pdf" href="/b.pdf"/>
         \\<link rel="http://opds-spec.org/acquisition/open-access"
-        \\ type="application/epub+zip" href="/b.epub"/>
+        \\ type="application/epub+zip" href="/b.epub" title=" EPUB3 &amp;
+        \\ images"/>
         \\</entry>
         \\<entry><title>Only Sold</title><content type="html">&lt;p&gt;Markup</content>
         \\<link rel="http://opds-spec.org/acquisition/borrow" type="application/epub+zip"
@@ -965,10 +982,12 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
     try std.testing.expectEqualStrings("What it's about.", novel.summary);
     try std.testing.expectEqualStrings("https://lib.example/b.epub", novel.file.?);
     try std.testing.expectEqualStrings(novel.file.?, novel.address); // No page of its own
+    try std.testing.expectEqualStrings("EPUB3 & images", novel.file_name); // One line
     // Its thumbnail a data URL, its first image a GIF: its JPEG image its cover
     try std.testing.expectEqualStrings("https://lib.example/cover.jpg", novel.cover.?);
     const sold = feed.items[1];
     try std.testing.expectEqual(null, sold.file);
+    try std.testing.expectEqualStrings("", sold.file_name);
     try std.testing.expectEqual(null, sold.catalog);
     try std.testing.expectEqualStrings("", sold.summary); // Escaped markup, never shown
     try std.testing.expectEqualStrings("https://lib.example/sold", sold.address);

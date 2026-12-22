@@ -241,7 +241,7 @@ pub const Sources = struct {
             .list => &list_rows,
             .catalog => &catalog_rows,
         };
-        s.asking = card_screen.over(s.a, s.under, name, note, rows, null);
+        s.asking = card_screen.over(s.a, s.under, name, note, rows, .{});
         s.over = .asking;
         return .{ .push = screen.open(&s.asking, &s.asking_ending) };
     }

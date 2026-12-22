@@ -191,7 +191,7 @@ pub const Following = struct {
         var rows_buffer: [card.rows_longest]card.Row = undefined;
         const shown = f.rows(&rows_buffer);
         const page = a.display.compose(f.background);
-        try card.render_with(a.ui, page, title, subtitle, shown, null);
+        try card.render_with(a.ui, page, title, subtitle, shown, .{});
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
     }
@@ -201,7 +201,7 @@ pub const Following = struct {
         var rows_buffer: [card.rows_longest]card.Row = undefined;
         const shown = f.rows(&rows_buffer);
         // Above the card, its title, or an item shown: nothing
-        const row = card.hit_with(t.y, @intCast(shown.len), null) orelse return .stay;
+        const row = card.hit_with(t.y, @intCast(shown.len), .{}) orelse return .stay;
         if (row >= shown.len) return .stay;
         if (row == shown.len - 1) return .{ .done = f.ended(.cancelled) }; // Its last row
         if (shown[row].quiet) return .stay;

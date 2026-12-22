@@ -380,7 +380,7 @@ pub const Pause = struct {
         assert(p.under.len == pixels);
         @memcpy(p.under, a.display.screen.pixels);
         const note = line_of(&p.note, "Running for {d} min", .{minutes_run});
-        return card_screen.over(a, .{ .pixels = p.under }, "Paused", note, &pause_rows, null);
+        return card_screen.over(a, .{ .pixels = p.under }, "Paused", note, &pause_rows, .{});
     }
 
     /// The card closed: the phrase screen back as it was, and what was chosen, carrying

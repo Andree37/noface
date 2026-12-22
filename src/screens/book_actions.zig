@@ -279,7 +279,7 @@ pub const Sheet = struct {
         // above it closes it
         const subtitle = book_actions.subtitle(&s.subtitle_buffer, e, s.asking, platform.offers);
         const rows = book_actions.rows(s.list, platform.offers, &s.row_buffer);
-        s.card = card_screen.over(s.a, s.background, e.title, subtitle, rows, null);
+        s.card = card_screen.over(s.a, s.background, e.title, subtitle, rows, .{});
         s.phase = .card;
         return .{ .push = screen.open(&s.card, &s.card_ending) };
     }
@@ -419,7 +419,8 @@ pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.
         book_cover = .{ .pixels = pixels, .width = cover_width, .height = cover_height };
     }
     const rows = &up_next_rows;
-    offer.card = card_screen.over(a, offer.under, next.title, offer.subtitle, rows, book_cover);
+    const head: card.Head = .{ .cover = book_cover };
+    offer.card = card_screen.over(a, offer.under, next.title, offer.subtitle, rows, head);
     return screen.open(&offer.card, &offer.ending);
 }
 

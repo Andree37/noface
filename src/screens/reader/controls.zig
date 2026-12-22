@@ -360,7 +360,7 @@ fn ask_first(
                 "This adds one small startup file to the {device}'s system.",
             );
             const rows = &turn_on_rows;
-            p.start_at_boot.card = card_screen.over(a, background, title, subtitle, rows, null);
+            p.start_at_boot.card = card_screen.over(a, background, title, subtitle, rows, .{});
             break :ask &p.start_at_boot;
         },
         .lock_picture => ask: {
@@ -371,7 +371,7 @@ fn ask_first(
             const title = "Add your picture first";
             const subtitle = "Name it lockscreen.jpg or lockscreen.png, and put it in the " ++
                 "noface-data folder.";
-            p.lock_picture.card = card_screen.over(a, background, title, subtitle, &ok_rows, null);
+            p.lock_picture.card = card_screen.over(a, background, title, subtitle, &ok_rows, .{});
             break :ask &p.lock_picture;
         },
     };

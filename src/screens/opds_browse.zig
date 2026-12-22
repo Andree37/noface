@@ -27,8 +27,6 @@ const path_in = @import("../base/path.zig").path_in;
 const app = @import("../app.zig");
 const display = @import("../display.zig");
 const card = @import("../ui/card.zig");
-const draw_ui = @import("../ui/draw.zig");
-const style = @import("../ui/style.zig");
 const card_screen = @import("card.zig");
 const cover_card = @import("cover_card.zig");
 const opds_catalogs = @import("../opds_catalogs.zig");
@@ -200,11 +198,11 @@ fn row_at(shape: Shape, index: u32) RowIs {
     return .next;
 }
 
-/// What a row of an entry's card does: nothing (its summary's, Cancel), or get its book.
+/// What a row of an entry's card does: nothing (Cancel, or saying it offers no book),
+/// or get its book.
 const Option = enum { none, download };
-/// An entry's card's rows: its summary's, then Download, then Cancel, always as many,
-/// so its rows stand where a finger learns them.
-const summary_rows = card.rows_longest - 2;
+/// An entry's card's rows: Download, else that it offers none, then Cancel.
+pub const card_rows_count = 2;
 /// The card over a book being got.
 const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
 /// What the line under the heading says when Wi-Fi can't be had.
@@ -212,8 +210,7 @@ const airplane_said = "Airplane mode is on. Turn it off in the light panel.";
 const no_wifi_said = "No Wi-Fi. Connect to a network, then try again.";
 
 comptime {
-    assert(summary_rows > 0); // A line of the summary, at least
-    assert(summary_rows + 2 == card.rows_longest); // Then Download and Cancel
+    assert(card_rows_count <= card.rows_under_about); // Under the entry's summary
 }
 
 /// What a fetch is for, once it's read: a page opened from the one shown, the one shown
@@ -267,8 +264,8 @@ pub const Browsing = struct {
     /// The page as it was drawn under the card, and the card, its rows' text the page's.
     under: display.Backdrop = undefined,
     card: cover_card.CoverCard = undefined,
-    card_rows: [card.rows_longest]card.Row = undefined,
-    card_options: [card.rows_longest]Option = undefined,
+    card_rows: [card_rows_count]card.Row = undefined,
+    card_options: [card_rows_count]Option = undefined,
     card_ending: ?screen.Ending(u32) = null,
     /// The words the catalog is searched for, typed (screens/opds_search.zig), and kept
     /// while its description is read; and which screen over it is open.
@@ -315,7 +312,7 @@ pub const Browsing = struct {
         const name = b.title_buffer[0..b.title_len];
         const titled = if (b.page) |shown| shown.title.len > 0 else false;
         const heading = if (titled) b.page.?.title else name;
-        const back_label = if (b.trail.count > 1) "Back" else "Library";
+        const back_label = if (b.trail.count > 1) "Back" else "Sources"; // Opened from it
         var about_buffer: [about_bytes_max]u8 = undefined;
         try goto.render_header(a.ui, page, back_label, heading, b.about(&about_buffer));
         const s = b.shape();
@@ -325,8 +322,10 @@ pub const Browsing = struct {
         assert(end - first <= goto.two_lines.rows); // Only the page of rows shown is made
         var rows: [goto.two_lines.rows]goto.Entry = undefined;
         var notes: [goto.two_lines.rows][isbn_note_bytes_max]u8 = undefined;
-        for (first..end, rows[0 .. end - first], notes[0 .. end - first]) |index, *row, *note| {
-            row.* = b.entry_of(row_at(s, @intCast(index)), note);
+        var abouts: [goto.two_lines.rows][about_bytes_max]u8 = undefined;
+        for (rows[0 .. end - first], notes[0 .. end - first], 0..) |*row, *note, i| {
+            const index: u32 = @intCast(first + i);
+            row.* = b.entry_of(row_at(s, index), note, &abouts[i]);
         }
         const empty = "Nothing to show here.";
         try goto.render_entries(a.ui, page, rows[0 .. end - first], count, b.rows.page, empty);
@@ -334,10 +333,15 @@ pub const Browsing = struct {
     }
 
     /// Row `row` as it's drawn: its label, and for an entry, its ISBN beside it when the
-    /// catalog gives one, written in `note`, who wrote it, else what's said of it (as
-    /// Project Gutenberg's lists give a book's author), and Download, when it gives
-    /// something to download (`feed.Feed.offered`).
-    fn entry_of(b: *const Browsing, row: RowIs, note: *[isbn_note_bytes_max]u8) goto.Entry {
+    /// catalog gives one, written in `note`, the line under it (`about_of`), written in
+    /// `about_line`, and Download, when it gives something to download
+    /// (`feed.Feed.offered`).
+    fn entry_of(
+        b: *const Browsing,
+        row: RowIs,
+        note: *[isbn_note_bytes_max]u8,
+        about_line: *[about_bytes_max]u8,
+    ) goto.Entry {
         assert(b.page != null); // Rows are a page's
         const label = b.label_of(row);
         const index = switch (row) {
@@ -346,7 +350,7 @@ pub const Browsing = struct {
         };
         const item = b.page.?.items[index];
         const offered = b.page.?.offered(index) != .none;
-        const about_text = if (item.author.len > 0) item.author else item.summary;
+        const about_text = about_of(item, about_line);
         const isbn = item.isbn orelse "";
         assert(isbn.len <= feed.isbn_len_max);
         @memcpy(note[0..isbn_note.len], isbn_note);
@@ -370,7 +374,7 @@ pub const Browsing = struct {
         assert(b.under.holds(&a.display));
         const page = a.display.compose(b.under);
         const title = b.entry_title(b.entry);
-        try card.render_with(a.ui, page, "Downloading", title, &cancel_rows, null);
+        try card.render_with(a.ui, page, "Downloading", title, &cancel_rows, .{});
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
     }
@@ -417,7 +421,7 @@ pub const Browsing = struct {
         assert(b.title_len > 0);
         if (b.step == .downloading) {
             // Its card's Cancel; anything else on it, or above it, does nothing
-            if (card.hit_with(t.y, cancel_rows.len, null) != 0) return .stay;
+            if (card.hit_with(t.y, cancel_rows.len, .{}) != 0) return .stay;
             if (b.book.job != null) b.book.cancel();
             if (b.job) |*job| job.cancel(); // The page of its editions
             b.job = null;
@@ -498,8 +502,8 @@ pub const Browsing = struct {
         }
     }
 
-    /// Entry `index`'s card: its title, its author (or its site), its summary on the
-    /// quiet rows the card has, then Download, when it offers a book freely, and Cancel.
+    /// Entry `index`'s card: its title, its author (or its site), its summary under them,
+    /// then Download, when it offers a book freely, and Cancel.
     /// Its cover beside its title once it comes (screens/cover_card.zig), where it gives
     /// one. Its rows' text is the page's, kept in the budget while the card is open.
     fn open_card(b: *Browsing, index: u32) screen.Step(u32) {
@@ -507,29 +511,20 @@ pub const Browsing = struct {
         const a = b.a;
         const item = b.page.?.items[index];
         b.entry = index;
-        const width: f32 = @floatFromInt(a.display.screen.width - 2 * style.margin);
-        var rest = item.summary;
-        for (0..summary_rows) |i| {
-            // Wrapped a row's width at a time, the last clipped where it runs out
-            const last = i + 1 == summary_rows;
-            const end = if (last or rest.len == 0) rest.len else wrapped: {
-                break :wrapped draw_ui.line_end(a.ui.small, rest, width) catch rest.len;
-            };
-            b.card_rows[i] = .{ .label = rest[0..end], .quiet = true };
-            b.card_options[i] = .none;
-            rest = std.mem.trimStart(u8, rest[end..], " ");
-        }
-        b.card_rows[summary_rows] = if (item.file != null)
+        b.card_rows[0] = if (item.file != null)
             .{ .label = "Download" }
         else
             .{ .label = "Not offered to download freely", .quiet = true };
-        b.card_options[summary_rows] = if (item.file != null) .download else .none;
-        b.card_rows[summary_rows + 1] = .{ .label = "Cancel" };
-        b.card_options[summary_rows + 1] = .none;
+        b.card_options[0] = if (item.file != null) .download else .none;
+        b.card_rows[1] = .{ .label = "Cancel" };
+        b.card_options[1] = .none;
         const subtitle = if (item.author.len > 0) item.author else url.host(item.address);
         b.under = a.display.keep_screen();
         const title = b.entry_title(index);
-        b.card = cover_card.over(a, b.under, title, subtitle, &b.card_rows, item.cover);
+        b.card = cover_card.over(a, b.under, title, subtitle, &b.card_rows, .{
+            .picture = item.cover,
+            .about = item.summary,
+        });
         b.over = .card;
         return .{ .push = screen.open(&b.card, &b.card_ending) };
     }
@@ -628,7 +623,8 @@ pub const Browsing = struct {
             .book => {
                 b.saved += 1;
                 var buffer: [about_bytes_max]u8 = undefined;
-                return b.said(line_of(&buffer, "Saved: {s}", .{b.entry_title(b.entry)}));
+                const title = b.entry_title(b.entry);
+                return b.said(line_of(&buffer, "Saved in Catalogs: {s}", .{title}));
             },
             .not_book => return b.said("What came wasn't a book noface opens."),
             .not_fetched => |failure| return b.said(failure.said()),
@@ -920,8 +916,27 @@ pub const Browsing = struct {
     }
 };
 
-/// The most the line under the heading takes: a failure's words, or a title saved.
+/// The line under an entry's title: who wrote it, else what's said of it (as Project
+/// Gutenberg's lists give a book's author), then what its file's link names the file, as
+/// a book's editions differ by it (feed.zig `Item`), the two written in `out`.
+fn about_of(item: feed.Item, out: *[about_bytes_max]u8) []const u8 {
+    const said = if (item.author.len > 0) item.author else item.summary;
+    if (item.file_name.len == 0) return said;
+    if (said.len == 0) return item.file_name;
+    const first = unicode.copy_cut(out, said);
+    const between = unicode.copy_cut(out[first.len..], about_between);
+    const rest = unicode.copy_cut(out[first.len + between.len ..], item.file_name);
+    const length = first.len + between.len + rest.len;
+    assert(length <= out.len);
+    assert(length > 0);
+    return out[0..length];
+}
+
+/// The most the line under the heading takes, a failure's words or a title saved, and
+/// the line under an entry's title (`about_of`): past it, cut, as the line is anyway.
 const about_bytes_max = 160;
+/// Between who wrote an entry and its file's name, as the library writes its bylines.
+const about_between = "  \u{b7}  ";
 /// An entry's note of its ISBN, beside its title: the word, and the number.
 const isbn_note = "ISBN ";
 const isbn_note_bytes_max = isbn_note.len + feed.isbn_len_max;
@@ -957,4 +972,20 @@ test "a page's rows are its search, its previous page, its entries, then its nex
     const plain: Shape = .{ .search = false, .previous = false, .entries = 1, .next = false };
     try std.testing.expectEqual(@as(u32, 1), row_count(plain));
     try std.testing.expectEqual(RowIs{ .entry = 0 }, row_at(plain, 0));
+}
+
+test "an entry's line says who wrote it, then its file's name when its link gives one" {
+    var out: [about_bytes_max]u8 = undefined;
+    const plain: feed.Item = .{ .address = "https://c.example/1", .title = "T", .author = "A" };
+    try std.testing.expectEqualStrings("A", about_of(plain, &out));
+    var named = plain;
+    named.file_name = "EPUB3";
+    try std.testing.expectEqualStrings("A  \u{b7}  EPUB3", about_of(named, &out));
+    named.author = "";
+    try std.testing.expectEqualStrings("EPUB3", about_of(named, &out));
+    const many: [about_bytes_max]u8 = @splat('a');
+    var long = plain;
+    long.author = &many;
+    long.file_name = "EPUB3";
+    try std.testing.expectEqual(about_bytes_max, about_of(long, &out).len); // Cut, as shown
 }

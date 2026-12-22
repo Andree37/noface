@@ -21,7 +21,7 @@ const card_row = taps.card_row;
 const tap_on = taps.tap_on;
 const wait = taps.wait;
 const goto_ui = @import("../ui/goto.zig");
-const card_ui = @import("../ui/card.zig");
+const opds_browse = @import("../screens/opds_browse.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const library_ui = @import("../ui/library.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
@@ -52,12 +52,15 @@ fn card_of(index: u32) [2]Step {
     return .{ tap_on(goto_ui.two_lines.place(.{ .row = index })), settle };
 }
 
-/// A book's card's Download, under the rows of what it's about: always the row before
-/// its last, as the card always has as many.
-const download = card_row(card_ui.rows_longest, card_ui.rows_longest - 2);
+/// A book's card's Download, its first row, under what it's said to be about.
+const download = card_row(opds_browse.card_rows_count, 0);
 
 /// The back link tapped, and the page it goes back to waited for.
 const back = [_]Step{ taps.list_back_to_library, settle, wait(page_ms), settle };
+/// From the catalog's sections, back to Sources, which it was opened from, then the
+/// library.
+const leave_sources = [_]Step{ taps.list_back_to_library, settle } ++
+    .{ taps.list_back_to_library, settle };
 
 /// Sources opened and its first row, the catalog listed, browsed: following nothing, the
 /// catalog is that row. Its root's rows: its search, then Popular and Poetry.
@@ -168,7 +171,8 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "a catalog that can't be reached says why, and its back link leaves it",
+        .name = "a catalog that can't be reached says why, and its back link goes back to " ++
+            "Sources, which it was opened from",
         .run = struct {
             fn run() !void {
                 const world: World = .{
@@ -179,11 +183,8 @@ pub const all = [_]Scenario{
                 const reached = try play_on(online, &root);
                 try expect(failed.screen_hash != reached.screen_hash, "it said nothing");
                 const left = try play_on(world, &(root ++ .{ taps.list_back_to_library, settle }));
-                const closed = try play_on(world, &(taps.open_sources ++ .{
-                    taps.list_back_to_library,
-                    settle,
-                }));
-                try expect(left.screen_hash == closed.screen_hash, "Library didn't leave it");
+                const sources = try play_on(world, &taps.open_sources);
+                try expect(left.screen_hash == sources.screen_hash, "Sources wasn't back");
             }
         }.run,
     },
@@ -224,7 +225,7 @@ pub const all = [_]Scenario{
             "PDF for one offered only as that, and the library shows it once the catalog's left",
         .run = struct {
             fn run() !void {
-                const leave = back ++ .{ taps.list_back_to_library, settle };
+                const leave = back ++ leave_sources;
                 const got = popular ++ card_of(popular_rows.novel) ++
                     .{ download, settle, wait(page_ms), settle };
                 var saved_world = online;
@@ -247,7 +248,7 @@ pub const all = [_]Scenario{
             "editions, the first given freely; and one whose editions give none says so",
         .run = struct {
             fn run() !void {
-                const leave = back ++ .{ taps.list_back_to_library, settle };
+                const leave = back ++ leave_sources;
                 const carded = popular ++ card_of(popular_rows.novel) ++
                     .{ download, settle, wait(page_ms), settle } ++ leave;
                 const by_card = try play_on(online, &carded);
@@ -368,7 +369,7 @@ const catalog_web = [_]World.Web.Page{
     \\<summary>A reader finds a lamp that lights only the pages still to be read, and
     \\follows its glow through three plain chapters to the last line of the book.</summary>
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
-    \\ href="/files/novel.epub"/>
+    \\ href="/files/novel.epub" title="EPUB, no images"/>
     \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
     \\ href="/buy/novel.epub"/><link rel="http://opds-spec.org/image/thumbnail"
     \\ type="image/png" href="/covers/novel.png"/></entry>

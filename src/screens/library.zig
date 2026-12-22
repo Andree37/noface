@@ -972,9 +972,12 @@ const Browser = struct {
     }
 
     /// Browsing a catalog ended: the library read again when a book was saved, which
-    /// its walk of the documents finds in the Catalogs folder, saying so.
+    /// its walk of the documents finds in the Catalogs folder. Gone back from, Sources,
+    /// which it was opened from, again, each book saved having been said as it was;
+    /// interrupted, the library, saying where books saved went.
     fn catalog_ended(b: *Browser, c: *screen.Child(opds_browse.Browsing)) Next {
-        const saved: u32 = switch (c.ended()) {
+        const ending = c.ended();
+        const saved: u32 = switch (ending) {
             .done => |saved| saved,
             .closed, .interrupted => opds_browse.interrupted(&c.screen),
         };
@@ -982,6 +985,10 @@ const Browser = struct {
         assert(b.a.regions.book.empty()); // The browsing gave back what it read pages in
         b.reload_due = b.reload_due or saved > 0;
         b.reload_if_due();
+        switch (ending) {
+            .done => return b.open_sources(),
+            .closed, .interrupted => {},
+        }
         if (saved == 0) return .{ .page = .{} };
         return .{ .page = .{ .notice = "Books saved in Catalogs." } };
     }

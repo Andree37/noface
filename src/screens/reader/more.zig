@@ -129,7 +129,7 @@ pub const More = struct {
     ) screen.Step(Outcome) {
         assert(rows.len > 0);
         assert(m.phase != .page_number);
-        m.card = card_screen.over(m.a, m.background, title, subtitle, rows, null);
+        m.card = card_screen.over(m.a, m.background, title, subtitle, rows, .{});
         return .{ .push = screen.open(&m.card, &m.card_ending) };
     }
 

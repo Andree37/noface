@@ -119,7 +119,7 @@ pub const OutsidePlace = struct {
             .this_device => unreachable, // Only another device's place is offered
         };
         const note = line_of(&o.note, "Last read on {s}", .{device});
-        return card_screen.over(a, .{ .pixels = o.under }, title, note, &offer_rows, null);
+        return card_screen.over(a, .{ .pixels = o.under }, title, note, &offer_rows, .{});
     }
 
     /// The card closed: the page back as it was, and the place to go to, if chosen.

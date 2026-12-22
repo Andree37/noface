@@ -2,9 +2,10 @@
 # catalog offered from the start, opened from Sources; searched for a word, the search
 # its line gives; a section opened, a book saved from its row's Download, its editions'
 # page fetched for it; another book's own page, its edition's card, and Download saving
-# it in Catalogs; then back out to the library, which shows them. Gutenberg's lists
-# change daily, so each step taps a row by its place, never a book by its name. Needs
-# Wi-Fi and gutenberg.org up: without Wi-Fi the script passes over the rest
+# it in Catalogs; then back out to Sources and the library, which shows them.
+# Gutenberg's lists change daily, so each step taps a row by its place, never a book by
+# its name. Needs Wi-Fi and gutenberg.org up: without Wi-Fi the script passes over the
+# rest
 online
 still
 
@@ -64,16 +65,17 @@ log_within 60000 catalog page:
 still
 shot catalog-editions
 
-# Its first edition's card, then Download, the card's fifth row
+# Its first edition's card, then Download, the first of the card's two rows
 tap catalog.row.1
 log screen: CoverCard opened
 still
 shot catalog-card
-tap card.6.4
+tap card.2.0
 log_within 120000 catalog book: book
 still
 
-# Back out, a level at a time, to the library, which shows the books saved
+# Back out, a level at a time, to Sources, which the catalog was opened from, then the
+# library, which shows the books saved
 tap goto.close
 log_within 60000 catalog page:
 still
@@ -82,6 +84,9 @@ log_within 60000 catalog page:
 still
 tap goto.close
 log screen: Browsing done
-log library notice: Books saved in Catalogs.
+log screen: Sources opened
+still
+tap goto.close
+log screen: Sources done
 still
 shot catalog-library

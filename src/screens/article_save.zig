@@ -124,7 +124,7 @@ pub const Saving = struct {
         };
         assert(subtitle.len > 0);
         const page = a.display.compose(s.background);
-        try card.render_with(a.ui, page, "Saving article", subtitle, &cancel_rows, null);
+        try card.render_with(a.ui, page, "Saving article", subtitle, &cancel_rows, .{});
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
     }
@@ -132,7 +132,7 @@ pub const Saving = struct {
     pub fn on_tap(s: *Saving, t: screen.Tap) !screen.Step(Saved) {
         assert(cancel_rows.len == 1);
         assert(s.address_len > 0);
-        if (card.hit_with(t.y, cancel_rows.len, null) != 0) return .stay;
+        if (card.hit_with(t.y, cancel_rows.len, .{}) != 0) return .stay;
         return .{ .done = s.ended(.cancelled) };
     }
 

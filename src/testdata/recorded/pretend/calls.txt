@@ -1111,7 +1111,7 @@ mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
 test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /opt/pretend/bin/pretend-ctl awake 0
-## a catalog that can't be reached says why, and its back link leaves it
+## a catalog that can't be reached says why, and its back link goes back to Sources, which it was opened from
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /bin/sh -c set -e

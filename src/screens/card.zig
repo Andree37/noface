@@ -17,7 +17,7 @@ pub fn over(
     title: []const u8,
     subtitle: []const u8,
     rows: []const card.Row,
-    book_cover: ?card.Cover,
+    head: card.Head,
 ) Card {
     assert(background.holds(&a.display)); // Put back over the whole screen
     // A card may have no rows: one that only says something, as a book downloading,
@@ -29,7 +29,7 @@ pub fn over(
         .title = title,
         .subtitle = subtitle,
         .rows = rows,
-        .cover = book_cover,
+        .head = head,
     };
 }
 
@@ -67,7 +67,7 @@ pub const Card = struct {
     title: []const u8,
     subtitle: []const u8,
     rows: []const card.Row,
-    cover: ?card.Cover,
+    head: card.Head,
 
     pub const Result = u32;
     pub const touches = input_modes.Modes.sheet;
@@ -77,14 +77,14 @@ pub const Card = struct {
         assert(c.background.holds(&a.display));
         assert(c.rows.len <= card.rows_longest);
         const page = a.display.compose(c.background);
-        try card.render_with(a.ui, page, c.title, c.subtitle, c.rows, c.cover);
+        try card.render_with(a.ui, page, c.title, c.subtitle, c.rows, c.head);
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height); // The whole screen dims behind it
     }
 
     pub fn on_tap(c: *Card, t: screen.Tap) !screen.Step(Result) {
         const rows: u32 = @intCast(c.rows.len);
-        const index = card.hit_with(t.y, rows, c.cover) orelse return .close; // Above it
+        const index = card.hit_with(t.y, rows, c.head) orelse return .close; // Above it
         return if (index < c.rows.len) .{ .done = index } else .stay; // Its title: nothing
     }
 };

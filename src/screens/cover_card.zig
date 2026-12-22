@@ -41,20 +41,26 @@ comptime {
     assert(cover_width < cover_height); // A book's shape
 }
 
-/// A card of `rows` over `background`, titled `title` over `subtitle`, its cover fetched
-/// from `picture` where it's given one, to open over a screen (`screen.open`). Once it's
-/// ended, whatever way, `ended` stops its fetch.
+/// What a book's card shows of it besides its title and the line under it: its cover,
+/// fetched from `picture` where it's given one, and `about`, what's said of it, under
+/// them (card.zig `Head`).
+pub const Shown = struct { picture: ?[]const u8 = null, about: []const u8 = "" };
+
+/// A card of `rows` over `background`, titled `title` over `subtitle`, showing `shown`,
+/// to open over a screen (`screen.open`). Once it's ended, whatever way, `ended` stops
+/// its cover's fetch.
 pub fn over(
     a: *app.App,
     background: display.Backdrop,
     title: []const u8,
     subtitle: []const u8,
     rows: []const card.Row,
-    picture: ?[]const u8,
+    shown: Shown,
 ) CoverCard {
-    assert(rows.len <= card.rows_longest);
-    var c: CoverCard = .{ .card = card_screen.over(a, background, title, subtitle, rows, null) };
-    const address = picture orelse return c;
+    assert(rows.len <= card.rows_under_about);
+    const head: card.Head = .{ .about = shown.about };
+    var c: CoverCard = .{ .card = card_screen.over(a, background, title, subtitle, rows, head) };
+    const address = shown.picture orelse return c;
     assert(url.fetchable(address));
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     // A cover whose fetch can't start leaves the card as it is, without one
@@ -106,7 +112,7 @@ pub const CoverCard = struct {
         defer c.picture_taken_out();
         if (code != 0) return .stay; // None to show
         if (!c.decoded()) return .stay;
-        assert(c.card.cover != null);
+        assert(c.card.head.cover != null);
         return .{ .redraw = .all };
     }
 
@@ -114,12 +120,12 @@ pub const CoverCard = struct {
     /// it was a picture noface decodes.
     fn decoded(c: *CoverCard) bool {
         assert(c.job == null);
-        assert(c.card.cover == null); // Fetched once
+        assert(c.card.head.cover == null); // Fetched once
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const path = c.picture_path(&path_buffer) orelse return false;
         const size: image.Size = .{ .width = cover_width, .height = cover_height };
         if (!image.load_into(&c.pixels, path, size)) return false;
-        c.card.cover = .{ .pixels = &c.pixels, .width = cover_width, .height = cover_height };
+        c.card.head.cover = .{ .pixels = &c.pixels, .width = cover_width, .height = cover_height };
         return true;
     }
 

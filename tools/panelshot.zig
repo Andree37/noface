@@ -258,7 +258,12 @@ fn render_library(shot: *const Shot) !void {
     const filter: catalog.Filter = if (shot.argv.len > 3) .read else .all;
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
     const documents = core.storage.documents;
-    const view: catalog.Through = .{ .filter = filter, .words = "", .documents = documents };
+    const view: catalog.Through = .{
+        .filter = filter,
+        .words = "",
+        .documents = documents,
+        .lists = &.every,
+    };
     const count = catalog.select(entries, view, lead, visible);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
@@ -286,7 +291,12 @@ fn render_library_search(shot: *const Shot) !void {
     const visible = try shot.allocator.alloc(u32, entries.len);
     const query = if (shot.argv.len > 2) std.mem.sliceTo(shot.argv[2], 0) else "the";
     const documents = core.storage.documents;
-    const view: catalog.Through = .{ .filter = .all, .words = query, .documents = documents };
+    const view: catalog.Through = .{
+        .filter = .all,
+        .words = query,
+        .documents = documents,
+        .lists = &.every,
+    };
     const count = catalog.select(entries, view, null, visible);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
@@ -342,7 +352,12 @@ fn render_sheet(shot: *const Shot) !void {
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
     const visible = try shot.allocator.alloc(u32, entries.len);
     const documents = core.storage.documents;
-    const view: catalog.Through = .{ .filter = .all, .words = "", .documents = documents };
+    const view: catalog.Through = .{
+        .filter = .all,
+        .words = "",
+        .documents = documents,
+        .lists = &.every,
+    };
     const count = catalog.select(entries, view, lead, visible);
     if (count == 0) return error.EmptyLibrary;
     assert(count <= entries.len);

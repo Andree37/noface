@@ -36,9 +36,6 @@ const Fonts = @import("../ui/fonts.zig").Fonts;
 const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
-const article_download = @import("../article_download.zig");
-const source_lines = @import("../source_lines.zig");
-const unicode = @import("../text/unicode.zig");
 const png_write = @import("../gfx/png_write.zig");
 const pdf_cover = @import("../render/cover.zig");
 const zip_write = @import("../epub/zip_write.zig");
@@ -153,15 +150,16 @@ pub const Look = struct {
     order: catalog.Order = .recent,
     filter: catalog.Filter = .all,
     words: search.Query = .{},
-    /// The one reading list the articles shown are of; null for every article.
-    list: ?OneList = null,
+    /// The reading lists the articles shown are of, and whose waiting items the
+    /// Articles' button counts and gets: every list's, or one's alone.
+    lists: catalog.Lists = .every,
 
     /// What holds of a look: a search looks through the books listed, never the hidden,
     /// and one reading list is shown of the articles alone.
     fn invariants(look: *const Look) void {
         assert(look.words.len <= look.words.buf.len);
         if (look.filter == .hidden) assert(look.words.len == 0);
-        if (look.list != null) assert(look.filter == .articles);
+        if (look.lists == .one) assert(look.filter == .articles);
     }
 
     /// The index's run of ids the look's books are among: the hidden filter's, the
@@ -172,40 +170,6 @@ pub const Look = struct {
             .hidden => .hidden,
             .all, .unread, .read, .downloaded, .articles => .listed,
         };
-    }
-};
-
-/// One reading list the Articles view shows alone: its name, as the heading says it, and
-/// its folder in the Articles folder, named from it as a getting names it
-/// (article_download.zig `titled_folder`).
-pub const OneList = struct {
-    /// Its key, by which its items wait to be got (reading_lists.zig `Of`).
-    key: u64 = 0,
-    name_buffer: [source_lines.title_bytes_max]u8 = undefined,
-    name_len: u32 = 0,
-    folder_buffer: [article_download.name_bytes_max]u8 = undefined,
-    folder_len: u32 = 0,
-
-    /// The list of key `key` named `list_name`, cut on a character to what a list's
-    /// line keeps.
-    pub fn of(key: u64, list_name: []const u8) OneList {
-        assert(list_name.len > 0);
-        var one: OneList = .{ .key = key };
-        one.name_len = @intCast(unicode.copy_cut(&one.name_buffer, list_name).len);
-        const folder_name = article_download.file_name(&one.folder_buffer, one.name());
-        assert(folder_name.ptr == &one.folder_buffer); // Named in place
-        one.folder_len = @intCast(folder_name.len);
-        return one;
-    }
-
-    pub fn name(one: *const OneList) []const u8 {
-        assert(one.name_len > 0);
-        return one.name_buffer[0..one.name_len];
-    }
-
-    pub fn folder(one: *const OneList) []const u8 {
-        assert(one.folder_len > 0);
-        return one.folder_buffer[0..one.folder_len];
     }
 };
 
@@ -355,12 +319,11 @@ const State = struct {
     fn through(s: *const State, documents: []const u8) catalog.Through {
         s.look.invariants();
         assert(documents.len > 0);
-        const list = if (s.look.list) |*one| one.folder() else "";
         return .{
             .filter = s.look.filter,
             .words = s.look.words.words(),
             .documents = documents,
-            .list = list,
+            .lists = &s.look.lists,
         };
     }
 };
@@ -572,7 +535,10 @@ pub const Library = struct {
             .query = look_now.words.words(),
             .notice = notice,
             .today = today,
-            .list = if (look_now.list) |*one| one.name() else "",
+            .list = switch (look_now.lists) {
+                .every => "",
+                .one => |*one| one.name(),
+            },
         };
     }
 
@@ -2707,11 +2673,4 @@ test "a large library takes the same memory as a small one, and is looked throug
         }
     }
     try std.testing.expectEqual(sizes[0], sizes[1]);
-}
-
-test "a reading list named by nothing a file keeps has the folder its articles go to" {
-    const one = OneList.of(1, "???");
-    try std.testing.expectEqualStrings("???", one.name());
-    var buffer: [article_download.name_bytes_max]u8 = undefined;
-    try std.testing.expectEqualStrings(article_download.file_name(&buffer, "???"), one.folder());
 }

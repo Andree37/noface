@@ -18,13 +18,14 @@ const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
+const catalog = @import("model/catalog.zig");
 const unicode = @import("text/unicode.zig");
 const test_paths = @import("sys/test_paths.zig");
 
 /// The most a file is read to: thousands of addresses.
 pub const bytes_max = 256 << 10;
-/// The most of a line's title kept, cut on a character: a card's line.
-pub const title_bytes_max = 160;
+/// The most of a line's title kept, cut on a character: a card's line, the model's.
+pub const title_bytes_max = catalog.source_title_bytes_max;
 /// What a rewriting writes through.
 const rewrite_buffer_bytes = 4096;
 /// The seed of a line's key: what the reading lists' waiting file has named its lists by
@@ -105,13 +106,11 @@ pub fn line_in(text: []const u8) ?Line {
     return .{ .address = address, .title = title, .rest = others };
 }
 
-/// A line as a page shows it: its key, and its name, by what named it: a title (its
-/// line's, or one a store gave it since), else its site.
+/// A line as a page shows it: its key, and its name: its line's title, else its site.
 pub const Named = struct {
     key: u64,
     name_buffer: [title_bytes_max]u8 = undefined,
     name_len: u32 = 0,
-    titled: bool = false,
 
     pub fn name(n: *const Named) []const u8 {
         assert(n.name_len > 0);
@@ -120,10 +119,9 @@ pub const Named = struct {
     }
 
     /// Named `text`, a title, cut on a character to fit.
-    pub fn titled_as(n: *Named, text: []const u8) void {
+    fn titled_as(n: *Named, text: []const u8) void {
         assert(text.len > 0);
         n.name_len = @intCast(unicode.copy_cut(&n.name_buffer, text).len);
-        n.titled = true;
         assert(n.name_len > 0); // A first character fits
     }
 
@@ -131,7 +129,6 @@ pub const Named = struct {
     fn sited(n: *Named, address: []const u8) void {
         assert(url.fetchable(address));
         n.name_len = @intCast(unicode.copy_cut(&n.name_buffer, url.host(address)).len);
-        n.titled = false;
         assert(n.name_len > 0);
     }
 };
@@ -154,15 +151,18 @@ pub const Mapped = struct {
         assert(m.data.len <= bytes_max);
     }
 
-    /// Whether a line of it has key `wanted`: read through, a line at a time.
-    pub fn holds(m: Mapped, wanted: u64) bool {
+    /// Its first line of key `wanted`, a slice of it: read through, a line at a time;
+    /// null for none.
+    pub fn line_of(m: Mapped, wanted: u64) ?Line {
         assert(m.data.len <= bytes_max);
         var lines = std.mem.splitScalar(u8, m.data, '\n');
         while (lines.next()) |text| {
-            const address = address_in(text) orelse continue;
-            if (key(address) == wanted) return true;
+            const line = line_in(text) orelse continue;
+            if (key(line.address) != wanted) continue;
+            assert(line.address.len <= text.len);
+            return line;
         }
-        return false;
+        return null;
     }
 };
 
@@ -250,7 +250,7 @@ pub const Store = struct {
         // One line, its fields apart
         assert(std.mem.indexOfAny(u8, title, "\t\n") == null);
         const m = s.mapped(data_dir) orelse return false; // Past what's read: never grown
-        const held = m.holds(key(address));
+        const held = m.line_of(key(address)) != null;
         const from = m.from;
         m.done();
         if (held) return true;
@@ -389,10 +389,8 @@ test "a page of lines is named by title or site, and counts them all" {
     var out: [1]Named = undefined;
     try std.testing.expectEqual(Shown{ .filled = 1, .count = 2 }, test_store.page(dir, 0, &out));
     try std.testing.expectEqualStrings("A's", out[0].name());
-    try std.testing.expect(out[0].titled);
     try std.testing.expectEqual(Shown{ .filled = 1, .count = 2 }, test_store.page(dir, 1, &out));
     try std.testing.expectEqualStrings("c.org", out[0].name());
-    try std.testing.expect(!out[0].titled);
 }
 
 test "a line's title ends at the next tab, the rest after it a store's own" {

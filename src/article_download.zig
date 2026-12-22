@@ -36,8 +36,9 @@ const picture_bytes_max = 8 << 20;
 const pictures_bytes_max = 48 << 20;
 /// The most a link may take, fetched: a book as large as a book opens, or a page.
 const link_bytes_max = 128 << 20;
-/// The longest a saved book's file name, its title's, is kept to.
-pub const name_bytes_max = 96;
+/// The longest a saved book's file name, its title's, is kept to: the model's, as a
+/// reading list's folder is named so too.
+pub const name_bytes_max = catalog.saved_name_bytes_max;
 /// The longest title a link's book is named by, as its list gives it.
 const title_bytes_max = 256;
 /// The longest address fetched (url.zig).

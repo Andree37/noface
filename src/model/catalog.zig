@@ -902,26 +902,89 @@ pub fn is_article(path: []const u8, documents: []const u8) bool {
     return result;
 }
 
-/// Whether the book at `path` is an article of the reading list whose folder in the
-/// Articles folder is named `folder`: any article for an empty one.
-pub fn is_article_in(path: []const u8, documents: []const u8, folder: []const u8) bool {
-    if (!is_article(path, documents)) return false;
-    if (folder.len == 0) return true;
-    const inside = path[documents.len + "/".len + articles_folder.len + "/".len ..];
-    const result = std.mem.startsWith(u8, inside, folder) and
-        inside.len > folder.len and inside[folder.len] == '/';
-    if (result) assert(path.len > folder.len);
-    return result;
-}
+/// The longest a source's title is kept, a reading list's or a catalog's, cut on a
+/// character: a card's line, and a reading list's heading (`OneList`).
+pub const source_title_bytes_max = 160;
+/// The longest name a saved book's file or folder is given, its title's: a reading
+/// list's folder in the Articles folder (`OneList`) among them.
+pub const saved_name_bytes_max = 96;
+
+/// One reading list whose articles a view shows alone: its key, which its line and its
+/// items are known by (source_lines.zig `key`), its name, as its heading says it, and
+/// the folder in the Articles folder its articles are saved in, as noface keeps it for
+/// the list (reading_lists.zig `folder_of`), whatever its title is now.
+pub const OneList = struct {
+    key: u64,
+    name_buffer: [source_title_bytes_max]u8 = undefined,
+    name_len: u32 = 0,
+    folder_buffer: [saved_name_bytes_max]u8 = undefined,
+    folder_len: u32 = 0,
+
+    /// The list of key `key` named `list_name`, its articles in folder `list_folder`,
+    /// each cut on a character to what's kept.
+    pub fn of(key: u64, list_name: []const u8, list_folder: []const u8) OneList {
+        assert(list_name.len > 0);
+        assert(list_folder.len > 0);
+        assert(std.mem.indexOfScalar(u8, list_folder, '/') == null); // One folder
+        var one: OneList = .{ .key = key };
+        one.name_len = @intCast(unicode.copy_cut(&one.name_buffer, list_name).len);
+        one.folder_len = @intCast(unicode.copy_cut(&one.folder_buffer, list_folder).len);
+        assert(one.folder_len > 0); // A first character fits
+        return one;
+    }
+
+    pub fn name(one: *const OneList) []const u8 {
+        assert(one.name_len > 0);
+        assert(one.name_len <= one.name_buffer.len);
+        return one.name_buffer[0..one.name_len];
+    }
+
+    pub fn folder(one: *const OneList) []const u8 {
+        assert(one.folder_len > 0);
+        assert(one.folder_len <= one.folder_buffer.len);
+        return one.folder_buffer[0..one.folder_len];
+    }
+};
+
+/// Which reading lists a view's articles are of, and whose waiting items are counted
+/// and got (reading_lists.zig): every list's, or one's alone.
+pub const Lists = union(enum) {
+    every,
+    one: OneList,
+
+    /// Whether the items of the list of key `list_key` are among them.
+    pub fn takes(lists: *const Lists, list_key: u64) bool {
+        return switch (lists.*) {
+            .every => true,
+            .one => |*one| one.key == list_key,
+        };
+    }
+
+    /// Whether the book at `path` in `documents` is an article they're of: any article
+    /// for every list, else one in the one list's folder in the Articles folder.
+    pub fn have_article(lists: *const Lists, path: []const u8, documents: []const u8) bool {
+        if (!is_article(path, documents)) return false;
+        const one = switch (lists.*) {
+            .every => return true,
+            .one => |*one| one,
+        };
+        const list_folder = one.folder();
+        const inside = path[documents.len + "/".len + articles_folder.len + "/".len ..];
+        const result = std.mem.startsWith(u8, inside, list_folder) and
+            inside.len > list_folder.len and inside[list_folder.len] == '/';
+        if (result) assert(path.len > list_folder.len);
+        return result;
+    }
+};
 
 /// What a view of the library lets through: its filter, the words searched for (empty
-/// for none), the documents folder, its articles' (`is_article`), and for the articles,
-/// the folder of the one reading list shown (`is_article_in`), empty for them all.
+/// for none), the documents folder, its articles' (`is_article`), and, for the
+/// articles, the reading lists they're of (`Lists`), the look's.
 pub const Through = struct {
     filter: Filter,
     words: []const u8,
     documents: []const u8,
-    list: []const u8 = "",
+    lists: *const Lists,
 };
 
 /// Whether view `through` lets book `e` through. A hidden book is let through by the
@@ -938,7 +1001,7 @@ pub fn lets_through(e: Entry, through: Through) bool {
         .unread => !e.is_read(),
         .read => e.is_read(),
         .downloaded => e.is_local(),
-        .articles => is_article_in(e.path, through.documents, through.list),
+        .articles => through.lists.have_article(e.path, through.documents),
     };
     const result = in_view and by_filter and (query.len == 0 or matches_query(e, query));
     if (result) assert(e.hidden == (filter == .hidden));
@@ -1201,7 +1264,7 @@ test "hero is the latest book in progress, and leaves the grid" {
 
 /// A view of the tests' books, in documents folder `/d`.
 fn look(filter: Filter, words: []const u8) Through {
-    return .{ .filter = filter, .words = words, .documents = "/d" };
+    return .{ .filter = filter, .words = words, .documents = "/d", .lists = &.every };
 }
 
 test "an article is a book in the documents' Articles folder, or a list's in it" {
@@ -1214,13 +1277,21 @@ test "an article is a book in the documents' Articles folder, or a list's in it"
 
 test "a reading list's articles are those in its own folder, and every article with none" {
     const own = "/d/Articles/My List/A post.epub";
-    try std.testing.expect(is_article_in(own, "/d", "My List"));
-    try std.testing.expect(is_article_in(own, "/d", "")); // Every article
-    try std.testing.expect(!is_article_in("/d/Articles/My Lists/x.epub", "/d", "My List"));
-    try std.testing.expect(!is_article_in("/d/Articles/Other/x.epub", "/d", "My List"));
+    // Retitled since: its articles still those of the folder kept for it
+    const one: Lists = .{ .one = .of(1, "Retitled", "My List") };
+    const every: Lists = .every;
+    try std.testing.expect(one.have_article(own, "/d"));
+    try std.testing.expect(every.have_article(own, "/d"));
+    try std.testing.expect(!one.have_article("/d/Articles/My Lists/x.epub", "/d"));
+    try std.testing.expect(!one.have_article("/d/Articles/Retitled/x.epub", "/d"));
     // Saved alone, not from the list
-    try std.testing.expect(!is_article_in("/d/Articles/A post.epub", "/d", "My List"));
-    try std.testing.expect(!is_article_in("/d/Articles/My List", "/d", "My List")); // Its folder
+    try std.testing.expect(!one.have_article("/d/Articles/A post.epub", "/d"));
+    try std.testing.expect(!one.have_article("/d/Articles/My List", "/d")); // Its folder
+    try std.testing.expect(!every.have_article("/d/Notes/x.epub", "/d"));
+    // Its items alone counted and got, or every list's
+    try std.testing.expect(one.takes(1));
+    try std.testing.expect(!one.takes(2));
+    try std.testing.expect(every.takes(2));
 }
 
 test "a hidden book shows under the hidden filter alone, and a downloaded one is here" {

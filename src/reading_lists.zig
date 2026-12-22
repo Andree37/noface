@@ -1,13 +1,15 @@
 //! The reading lists noface follows: web addresses of lists of links a reader saves
 //! elsewhere (a read-later service's feed, a blog's, a plain list), kept one a line in
 //! `reading-lists.txt` in the data folder, each with its title after a tab, written as
-//! it's followed or at its first check, which names its folder; a reader may write it over USB
-//! too, and take a line out of to follow a list no more. Each list is checked now and
+//! it's followed or at its first check; a reader may write it over USB too, retitle a
+//! list there, and take a line out of it to follow a list no more. A list is known by
+//! its key (source_lines.zig `key`), its title only shown. Each list is checked now and
 //! then while Wi-Fi is on (`Check`), and each item not seen before, its book file when
 //! it carries one, else its link, is written down as waiting: nothing is fetched until
 //! the reader asks. Then each waiting item is saved in its list's folder in the
-//! Articles folder (`Get`, article_download.zig `Link`), and noted as tried once its
-//! try is over (`reading-lists-tried`), whatever came of it, so none is fetched again.
+//! Articles folder (`Get`, article_download.zig `Link`), named after its title once and
+//! kept for it by its key (`folder_of`), and noted as tried once its try is over
+//! (`reading-lists-tried`), whatever came of it, so none is fetched again.
 //! A list followed for the first time gives its newest items alone (`first_items`),
 //! the rest noted as tried.
 const std = @import("std");
@@ -135,8 +137,10 @@ const list_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 /// The items found new and waiting for the reader to get them (`Get`), one a line, by
 /// tabs: how many times its fetch failed in a way that may pass (a digit, `tries_max`
 /// at most), what's fetched for it (its book file, else its link), its title, its
-/// list's title, and its list's key (source_lines.zig `key`, as hex). An item done with, saved or
-/// given up on, has its line's first byte written over with `done_mark` where it lies;
+/// list's title as it was written down (which names the list's folder only where none
+/// is kept for it yet, `folder_of`), and its list's key (source_lines.zig `key`, as
+/// hex), which it's known by. An item done with, saved or given up on, has its line's
+/// first byte written over with `done_mark` where it lies;
 /// a line whose list is followed no more waits no more either. Pruned now and then
 /// (`prune_waiting`).
 const waiting_name = "reading-lists-waiting";
@@ -200,46 +204,52 @@ fn fields_of(line: []const u8) ?Waiting {
     };
 }
 
+/// The most of the waiting file read: what a getting's place in it reaches (`Get`, its
+/// offsets u32s).
+const waiting_bytes_max: u64 = std.math.maxInt(u32);
+
+/// The waiting file of `data_dir` mapped, for the caller to unmap: null for none, or
+/// one that can't be read or is past `waiting_bytes_max`, which reads as none waiting.
+fn waiting_mapped(data_dir: []const u8) ?[]const u8 {
+    assert(data_dir.len > 0);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, waiting_name) catch return null;
+    if (file.size_of(path) > waiting_bytes_max) return null;
+    const data = file.map(path) catch return null;
+    if (data.len > waiting_bytes_max) { // Grown since its size was read
+        file.unmap(data);
+        return null;
+    }
+    assert(data.len > 0); // An empty file is never mapped
+    return data;
+}
+
 /// Whether the list of key `list_key` is followed in `data_dir`: the lists' file read
 /// through, a line at a time.
 fn is_followed(data_dir: []const u8, list_key: u64) bool {
     assert(data_dir.len > 0);
     const followed = lists.mapped(data_dir) orelse return false;
     defer followed.done();
-    return followed.holds(list_key);
+    return followed.line_of(list_key) != null;
 }
-
-/// Which lists' items a count or a getting takes: every list's, or one's, by its key.
-pub const Of = union(enum) {
-    every,
-    one: u64,
-
-    fn takes(of: Of, list_key: u64) bool {
-        return switch (of) {
-            .every => true,
-            .one => |key| key == list_key,
-        };
-    }
-};
 
 /// How many items wait to be got in `data_dir` of the lists `of` takes, read through a
 /// line at a time: those not done with, of lists still followed.
-pub fn waiting_count(data_dir: []const u8, of: Of) u32 {
+pub fn waiting_count(data_dir: []const u8, of: *const catalog.Lists) u32 {
     assert(data_dir.len > 0);
-    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, waiting_name) catch return 0;
-    const data = file.map(path) catch return 0;
+    const data = waiting_mapped(data_dir) orelse return 0;
     defer file.unmap(data);
     const followed = lists.mapped(data_dir) orelse return 0; // Following none
     defer followed.done();
     // One list followed no more has nothing waiting, whatever its lines say
-    if (of == .one and !followed.holds(of.one)) return 0;
+    const one = of.* == .one;
+    if (one and followed.line_of(of.one.key) == null) return 0;
     var count: u32 = 0;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
         if (!of.takes(item.list_key)) continue;
-        if (of == .one or followed.holds(item.list_key)) count += 1;
+        if (one or followed.line_of(item.list_key) != null) count += 1;
     }
     assert(count <= data.len);
     return count;
@@ -249,9 +259,7 @@ pub fn waiting_count(data_dir: []const u8, of: Of) u32 {
 fn is_waiting(data_dir: []const u8, target: []const u8) bool {
     assert(url.fetchable(target));
     assert(data_dir.len > 0);
-    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, waiting_name) catch return false;
-    const data = file.map(path) catch return false;
+    const data = waiting_mapped(data_dir) orelse return false;
     defer file.unmap(data);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
@@ -286,7 +294,7 @@ fn prune_waiting(data_dir: []const u8) void {
     assert(data_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = data_path(&path_buffer, data_dir, waiting_name) catch return;
-    const data = file.map(path) catch return;
+    const data = waiting_mapped(data_dir) orelse return;
     defer file.unmap(data);
     var write_buffer: [prune_buffer_bytes]u8 = undefined;
     var out: file.Beside = undefined;
@@ -299,7 +307,7 @@ fn prune_waiting(data_dir: []const u8) void {
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
-        if (!followed.holds(item.list_key)) continue;
+        if (followed.line_of(item.list_key) == null) continue;
         out.writer.write(line);
         out.writer.write("\n");
         kept += 1;
@@ -314,9 +322,9 @@ fn prune_waiting(data_dir: []const u8) void {
 const prune_buffer_bytes = 4096;
 
 /// The line of the list of `list_key` in `data_dir` given `title` after its address,
-/// where it has none: the title its articles' folder is named by, written as a check
-/// notes its items or a getting saves one, so Sources finds them by it. Left as it is,
-/// to be named the next time, if it can't be written.
+/// where it has none (one written by hand): the list's own title, written as a check
+/// notes its items, so Sources and the Articles' heading show it by the name its list
+/// gives. Left as it is, to be named the next time, if it can't be written.
 fn name_list(data_dir: []const u8, list_key: u64, title: []const u8) void {
     assert(title.len > 0);
     assert(title.len <= title_bytes_max);
@@ -324,19 +332,80 @@ fn name_list(data_dir: []const u8, list_key: u64, title: []const u8) void {
     const line = untitled: {
         const followed = lists.mapped(data_dir) orelse return;
         defer followed.done();
-        var lines = std.mem.splitScalar(u8, followed.data, '\n');
-        while (lines.next()) |text| {
-            const list = source_lines.line_in(text) orelse continue;
-            if (source_lines.key(list.address) != list_key) continue;
-            if (list.title.len > 0) return; // Named already
-            if (list.address.len > address_bytes_max) return; // Past any fetched
-            const parts = .{ list.address, title };
-            const written = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts);
-            break :untitled written catch return; // Ignored: sized for the longest of each
-        }
-        return; // Followed no more
+        const list = followed.line_of(list_key) orelse return; // Followed no more
+        if (list.title.len > 0) return; // Named already
+        if (list.address.len > address_bytes_max) return; // Past any fetched
+        const parts = .{ list.address, title };
+        const written = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts);
+        break :untitled written catch return; // Ignored: sized for the longest of each
     };
     if (!lists.rewrite(data_dir, list_key, line)) log.info("list not named", .{});
+}
+
+/// The folder in the Articles folder each list's articles are saved in, one a line: the
+/// list's key (source_lines.zig `key`) as hex, a tab, the folder's name. A list's line is
+/// written the first time its folder is wanted (`folder_of`), the folder named after its
+/// title then, and never written again: a list retitled after, by hand, keeps saving its
+/// articles in the folder they're in, and its filter keeps showing them all. A list
+/// followed again, once followed no more, takes its folder back.
+const folders_name = "reading-lists-folders";
+/// The most of the folders' file read: what the lists' file is, thousands of lists.
+const folders_bytes_max = source_lines.bytes_max;
+/// The longest line of the folders' file: a key's digits, a tab, a folder's name.
+const folder_line_bytes_max = key_hex_bytes + "\t".len + folder_bytes_max;
+/// The longest name of a list's folder: a saved book's file name's.
+const folder_bytes_max = article_download.name_bytes_max;
+
+/// The name of the folder the list of key `list_key` in `data_dir` saves its articles
+/// in, into `out`: the one kept for it (`folders_name`), else, kept for it from now on,
+/// the one named after `title` (article_download.zig `file_name`), where a list followed
+/// before folders were kept has its articles. Named so again the next time when it
+/// can't be kept.
+pub fn folder_of(
+    data_dir: []const u8,
+    list_key: u64,
+    title: []const u8,
+    out: *[folder_bytes_max]u8,
+) []const u8 {
+    assert(data_dir.len > 0);
+    assert(title.len > 0);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, folders_name) catch
+        return article_download.file_name(out, title);
+    if (kept_folder(path, list_key, out)) |kept| return kept;
+    const named = article_download.file_name(out, title);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    var line_buffer: [folder_line_bytes_max]u8 = undefined;
+    const parts = .{ key_hex(&hex_buffer, list_key), named };
+    // Ignored: sized for a key and the longest name
+    const line = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts) catch unreachable;
+    if (!file.append_line(path, line)) log.info("list's folder not kept", .{});
+    assert(named.len > 0);
+    return named;
+}
+
+/// The folder kept for the list of key `list_key` in the folders' file at `path`, copied
+/// into `out`: null for none, or a line damaged, its name one `file_name` wouldn't give.
+fn kept_folder(path: [:0]const u8, list_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
+    assert(path.len > 0);
+    if (file.size_of(path) > folders_bytes_max) return null;
+    const data = file.map(path) catch return null;
+    defer file.unmap(data);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const hex = key_hex(&hex_buffer, list_key);
+    var lines = std.mem.splitScalar(u8, data[0..@min(data.len, folders_bytes_max)], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, hex)) continue;
+        const named = line[hex.len..];
+        if (!std.mem.startsWith(u8, named, "\t")) continue;
+        const name = named["\t".len..];
+        if (name.len == 0 or name.len > out.len) continue;
+        // Named as a title is, else not a folder of its own (a "..", a path)
+        if (!std.mem.eql(u8, article_download.file_name(out, name), name)) continue;
+        assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
+        return out[0..name.len];
+    }
+    return null;
 }
 
 /// The list of `list_key` followed no more in `data_dir`: its line taken out of the
@@ -351,8 +420,8 @@ pub fn unfollow(data_dir: []const u8, list_key: u64) bool {
 }
 
 /// The lists followed in `data_dir` from the `first`th on, as many as `out` holds, each
-/// named by its line's title, else the list its waiting items name, else its site, and
-/// how many of its items wait to be got, into `waiting`, and how many lists are followed
+/// named by its line's title, else its site, and how many of its items wait to be got,
+/// into `waiting`, and how many lists are followed
 /// in all: read from disk a line at a time, so only what's shown is kept, however many
 /// are followed.
 pub fn sources(
@@ -370,24 +439,19 @@ pub fn sources(
     return shown;
 }
 
-/// Each of `shown` given how many of its items wait, into `waiting`, and, named by its
-/// site alone, the name its items give their list: the waiting file read through a line
-/// at a time.
-fn sources_counted(data_dir: []const u8, shown: []source_lines.Named, waiting: []u32) void {
+/// Each of `shown` given how many of its items wait, into `waiting`: the waiting file
+/// read through a line at a time.
+fn sources_counted(data_dir: []const u8, shown: []const source_lines.Named, waiting: []u32) void {
     assert(data_dir.len > 0);
     assert(waiting.len == shown.len);
     if (shown.len == 0) return;
-    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, waiting_name) catch return;
-    const data = file.map(path) catch return;
+    const data = waiting_mapped(data_dir) orelse return;
     defer file.unmap(data);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
-        const item = fields_of(line) orelse continue;
+        const item = waiting_of(line) orelse continue;
         for (shown, waiting) |*source, *count| {
-            if (source.key != item.list_key) continue;
-            if (!item.done) count.* += 1;
-            if (!source.titled) source.titled_as(item.list);
+            if (source.key == item.list_key) count.* += 1;
         }
     }
 }
@@ -522,13 +586,16 @@ pub const Check = struct {
         const feed = try fetched_list(alloc, data_dir, c.address()) orelse
             return error.NoList;
         const list_key = source_lines.key(c.address());
-        // Named as it was followed, the folder its articles go to the one its filter
-        // shows; a line without one named now by the list, for the next check too
+        // Named as its line names it; a line without a title named now by the list
         const list_title = if (c.title_len > 0) c.title_buffer[0..c.title_len] else named: {
             const title = title_kept(title_of(feed, c.address()));
             name_list(data_dir, list_key, title);
             break :named title;
         };
+        // Its folder kept from its first check, so its items are got into it however
+        // the list is retitled before they are
+        var folder_buffer: [folder_bytes_max]u8 = undefined;
+        _ = folder_of(data_dir, list_key, list_title, &folder_buffer);
         const first = !was_tried(data_dir, list_key);
         // The new items chosen first, and those past a first check's newest noted as
         // tried with the list itself, so a write cut short below leaves only the chosen
@@ -583,10 +650,7 @@ pub const Get = struct {
     done: u32 = 0,
     total: u32 = 0,
     /// Which lists' items it gets.
-    of: Of = .every,
-    /// The list whose line was last named as its items are got (`name_list`): items of
-    /// one list run in a row, so its line is looked at once for them all.
-    named_key: ?u64 = null,
+    of: catalog.Lists = .every,
     saved: u32 = 0,
     /// How the last item got that wasn't saved ended, kept from its start till the next
     /// getting's: what the library says of a getting that saved none of them.
@@ -606,12 +670,11 @@ pub const Get = struct {
     }
 
     /// Starts getting what's waiting in `places`: false when nothing is.
-    pub fn start(g: *Get, places: Places, of: Of) bool {
+    pub fn start(g: *Get, places: Places, of: *const catalog.Lists) bool {
         assert(g.step == .idle);
         prune_waiting(places.data_dir); // What earlier gettings were done with
-        g.of = of;
-        g.named_key = null;
-        g.total = waiting_count(places.data_dir, of);
+        g.of = of.*;
+        g.total = waiting_count(places.data_dir, &g.of);
         if (g.total == 0) return false;
         g.next_offset = 0;
         g.done = 0;
@@ -659,11 +722,9 @@ pub const Get = struct {
     fn next_item(g: *Get, places: Places) void {
         assert(g.step == .between);
         g.step = .idle; // Unless an item starts
-        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const path = data_path(&path_buffer, places.data_dir, waiting_name) catch return;
-        const data = file.map(path) catch return;
+        const data_dir = places.data_dir;
+        const data = waiting_mapped(data_dir) orelse return;
         defer file.unmap(data);
-        if (data.len > std.math.maxInt(u32)) return; // Past any a drive's file mapped holds
         // Bounded: each line moves the offset on through the file
         while (g.next_offset < data.len) {
             const line_start = g.next_offset;
@@ -671,20 +732,17 @@ pub const Get = struct {
             g.next_offset = @intCast(end + 1);
             const item = waiting_of(data[line_start..end]) orelse continue;
             if (!g.of.takes(item.list_key)) continue;
-            if (!is_followed(places.data_dir, item.list_key)) continue;
+            if (!is_followed(data_dir, item.list_key)) continue;
+            // The list's own folder, else, for an item written down before folders were
+            // kept, the one its title then names, where the list's articles are
+            var name_buffer: [folder_bytes_max]u8 = undefined;
+            const name = folder_of(data_dir, item.list_key, item.list, &name_buffer);
             var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
             const docs = places.documents;
-            const folder = article_download.titled_folder(
-                &folder_buffer,
-                docs,
-                catalog.articles_folder,
-                item.list,
-            ) catch continue;
-            const data_dir = places.data_dir;
-            // Named, if it isn't, as its folder is: Sources then finds its articles by it
-            const list_title = title_kept(item.list);
-            if (g.named_key != item.list_key) name_list(data_dir, item.list_key, list_title);
-            g.named_key = item.list_key;
+            const articles = catalog.articles_folder;
+            // A folder's name named again as a title is the same name (`kept_folder`)
+            const titled = article_download.titled_folder(&folder_buffer, docs, articles, name);
+            const folder = titled catch continue;
             const now_us = places.now_us;
             if (!g.link.start(data_dir, folder, item.target, item.title, now_us)) continue;
             g.line_offset = line_start;
@@ -822,27 +880,20 @@ test "a list's new items wait once each, its first check its newest alone" {
         try list.print(alloc, "<item><link>https://a.org/{d}</link></item>", .{i});
     }
     try list.appendSlice(alloc, "</channel></rss>");
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try data_path(&folder_buffer, dir, working_folder);
-    _ = linux.mkdir(folder, 0o755);
-    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const fetched = try path_in(&list_buffer, folder, fetched_model.fetched_name);
-    try std.testing.expect(file.write_small(fetched, list.items));
+    try test_fetched(dir, list.items);
     var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
     const address = "https://a.org/feed";
     // Followed before titles were kept: a note, then its line, its address alone
     var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
     const lists_path = try data_path(&lists_buffer, dir, lists.name);
     try std.testing.expect(file.write_small(lists_path, "# Mine\nhttps://a.org/feed\n"));
-    @memcpy(check.address_buffer[0..address.len], address);
-    check.address_len = address.len;
-    check.step = .list;
+    test_checking(&check, address, "");
     const places: Places = .{ .data_dir = dir, .documents = dir, .now_us = 0, .now_s = 0 };
     try std.testing.expectEqual(@as(u32, first_items), try check.waiting_items(places));
     // Named now by the list, the note kept
     const named = try file.read_whole(alloc, lists_path);
     try std.testing.expectEqualStrings("# Mine\nhttps://a.org/feed\tMy List\n", named);
-    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, .every));
+    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, &.every));
     // The book file in its item's place, with its list; the link listed twice once
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
     const waiting_path = try data_path(&waiting_buffer, dir, waiting_name);
@@ -857,15 +908,15 @@ test "a list's new items wait once each, its first check its newest alone" {
     try std.testing.expectEqual(@as(u32, 0), try check.waiting_items(places));
     // One tried once, waiting on; one done with: no longer waiting, and pruned
     mark_waiting(dir, 0, '1');
-    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, .every));
+    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, &.every));
     mark_waiting(dir, 0, done_mark);
-    try std.testing.expectEqual(@as(u32, first_items - 1), waiting_count(dir, .every));
+    try std.testing.expectEqual(@as(u32, first_items - 1), waiting_count(dir, &.every));
     prune_waiting(dir);
     const pruned = try file.read_whole(alloc, waiting_path);
     try std.testing.expect(std.mem.indexOf(u8, pruned, "0.epub") == null);
     // Its list followed no more: nothing of it waits
     try std.testing.expect(file.write_small(lists_path, "\n"));
-    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .every));
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, &.every));
 }
 
 test "a list checked names its items by the title it was followed as" {
@@ -875,14 +926,8 @@ test "a list checked names its items by the title it was followed as" {
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "reading-titled");
     defer test_paths.remove_folder(dir);
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try data_path(&folder_buffer, dir, working_folder);
-    _ = linux.mkdir(folder, 0o755);
-    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const fetched = try path_in(&list_buffer, folder, fetched_model.fetched_name);
-    const list = "<rss><channel><title>Renamed</title>" ++
-        "<item><link>https://a.org/1</link></item></channel></rss>";
-    try std.testing.expect(file.write_small(fetched, list));
+    try test_fetched(dir, "<rss><channel><title>Renamed</title>" ++
+        "<item><link>https://a.org/1</link></item></channel></rss>");
     const address = "https://a.org/feed";
     try std.testing.expect(try lists.add(alloc, dir, address, "As followed"));
     var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
@@ -890,12 +935,12 @@ test "a list checked names its items by the title it was followed as" {
     // Its line read as a check begins it, its fetch stood in for by the file above
     const lines = try lists.read(alloc, dir);
     try std.testing.expectEqualStrings("As followed", lines[0].title);
-    @memcpy(check.address_buffer[0..address.len], address);
-    check.address_len = address.len;
-    @memcpy(check.title_buffer[0..lines[0].title.len], lines[0].title);
-    check.title_len = @intCast(lines[0].title.len);
-    check.step = .list;
+    test_checking(&check, address, lines[0].title);
     try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
+    // Its folder named after its line's title, not its list's own
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    const key = source_lines.key(address);
+    try std.testing.expectEqualStrings("As followed", folder_of(dir, key, "Other", &name_buffer));
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
     const waiting = try file.read_whole(alloc, try data_path(&waiting_buffer, dir, waiting_name));
     try std.testing.expect(std.mem.indexOf(u8, waiting, "\tAs followed\t") != null);
@@ -911,7 +956,7 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     defer test_paths.remove_folder(dir);
     var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
     const lists_path = try data_path(&lists_buffer, dir, lists.name);
-    // Titled; untitled with an item waiting named by its list; untitled alone
+    // Titled; untitled with items waiting; untitled alone: each untitled named by its site
     const written = "# Mine\nhttps://a.org/feed\tA's\nhttps://b.org/rss\nhttps://c.org/atom\n";
     try std.testing.expect(file.write_small(lists_path, written));
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -929,14 +974,16 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     const first = sources(dir, 0, &out, &counts);
     try std.testing.expectEqual(Shown{ .filled = 2, .count = 3 }, first);
     try std.testing.expectEqualStrings("A's", out[0].name());
-    try std.testing.expectEqualStrings("B news", out[1].name());
+    try std.testing.expectEqualStrings("b.org", out[1].name());
     try std.testing.expectEqual(@as(u32, 2), counts[1]); // Not the one done with
     // Counted for one list alone, or every list
     const b_key = source_lines.key("https://b.org/rss");
-    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, .{ .one = b_key }));
+    const b_alone: catalog.Lists = .{ .one = .of(b_key, "b.org", "b.org") };
+    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, &b_alone));
     const a_key = source_lines.key("https://a.org/feed");
-    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .{ .one = a_key }));
-    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, .every));
+    const a_alone: catalog.Lists = .{ .one = .of(a_key, "A's", "A's") };
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, &a_alone));
+    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, &.every));
     const second = sources(dir, 2, &out, &counts);
     try std.testing.expectEqual(Shown{ .filled = 1, .count = 3 }, second);
     try std.testing.expectEqualStrings("c.org", out[0].name());
@@ -945,7 +992,7 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     const left = try file.read_whole(alloc, lists_path);
     const kept = "# Mine\nhttps://a.org/feed\tA's\nhttps://c.org/atom\n";
     try std.testing.expectEqualStrings(kept, left);
-    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .every));
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, &.every));
     try std.testing.expectEqual(@as(u32, 2), sources(dir, 0, &out, &counts).count);
 }
 
@@ -963,4 +1010,96 @@ test "an untitled line is named once" {
     name_list(dir, key, "Renamed"); // Named already: kept
     const named = try file.read_whole(arena.allocator(), lists_path);
     try std.testing.expectEqualStrings("https://a.org/feed\tX Weekly\n", named);
+}
+
+/// `list` written as a check's fetch of it would leave it, in the working folder of `dir`.
+fn test_fetched(dir: []const u8, list: []const u8) !void {
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try data_path(&folder_buffer, dir, working_folder);
+    _ = linux.mkdir(folder, 0o755); // Ignored: there already from the last
+    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const fetched = try path_in(&list_buffer, folder, fetched_model.fetched_name);
+    try std.testing.expect(file.write_small(fetched, list));
+}
+
+/// `check` checking the list at `address`, titled `title` as a check begins it.
+fn test_checking(check: *Check, address: []const u8, title: []const u8) void {
+    @memcpy(check.address_buffer[0..address.len], address);
+    check.address_len = @intCast(address.len);
+    @memcpy(check.title_buffer[0..title.len], title);
+    check.title_len = @intCast(title.len);
+    check.step = .list;
+}
+
+test "a list retitled by hand keeps its first folder, its filter showing all its articles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-retitled");
+    defer test_paths.remove_folder(dir);
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, lists.name);
+    const address = "https://a.org/feed";
+    const key = source_lines.key(address);
+    var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
+    const places: Places = .{ .data_dir = dir, .documents = dir, .now_us = 0, .now_s = 0 };
+    // Checked as first titled: its folder named after that title
+    try std.testing.expect(file.write_small(lists_path, "https://a.org/feed\tFirst\n"));
+    try test_fetched(dir, "<rss><channel><item><link>https://a.org/1</link></item>" ++
+        "</channel></rss>");
+    test_checking(&check, address, "First");
+    try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
+    // Retitled over USB, then checked again with a post new since
+    try std.testing.expect(file.write_small(lists_path, "https://a.org/feed\tRetitled\n"));
+    try test_fetched(dir, "<rss><channel><item><link>https://a.org/1</link></item>" ++
+        "<item><link>https://a.org/2</link></item></channel></rss>");
+    test_checking(&check, address, "Retitled");
+    try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
+    // Each post got into the first folder, whichever title it was written down with
+    const data = waiting_mapped(dir).?;
+    defer file.unmap(data);
+    var got: u32 = 0;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const item = waiting_of(line) orelse continue;
+        var name_buffer: [folder_bytes_max]u8 = undefined;
+        const name = folder_of(dir, item.list_key, item.list, &name_buffer);
+        try std.testing.expectEqualStrings("First", name);
+        got += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 2), got);
+    // Chosen on Sources by its title now: its filter shows the articles of both checks
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    const folder = folder_of(dir, key, "Retitled", &name_buffer);
+    const shown: catalog.Lists = .{ .one = .of(key, "Retitled", folder) };
+    const docs = "/d";
+    try std.testing.expect(shown.have_article("/d/Articles/First/1.epub", docs));
+    try std.testing.expect(shown.have_article("/d/Articles/First/2.epub", docs));
+    try std.testing.expect(!shown.have_article("/d/Articles/Retitled/2.epub", docs));
+    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, &shown));
+}
+
+test "a list's folder is kept once, and a damaged line of the folders' file passed over" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-folders");
+    defer test_paths.remove_folder(dir);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try data_path(&folders_buffer, dir, folders_name);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const key = source_lines.key("https://a.org/feed");
+    var damaged_buffer: [folder_line_bytes_max]u8 = undefined;
+    // A path, then nothing after the tab: neither is a folder of the Articles folder
+    const damaged = try std.fmt.bufPrint(&damaged_buffer, "{s}\t../x\n{s}\t\n", .{
+        key_hex(&hex_buffer, key),
+        key_hex(&hex_buffer, key),
+    });
+    try std.testing.expect(file.write_small(folders_path, damaged));
+    // Named after its title as a file is, then kept whatever it's titled
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    try std.testing.expectEqualStrings("A B", folder_of(dir, key, "A/B", &name_buffer));
+    try std.testing.expectEqualStrings("A B", folder_of(dir, key, "Other", &name_buffer));
+    // Titled by nothing a file's name keeps: the name any article has
+    const other = source_lines.key("https://b.org/feed");
+    try std.testing.expectEqualStrings("Article", folder_of(dir, other, "???", &name_buffer));
 }

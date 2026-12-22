@@ -561,7 +561,7 @@ pub fn run_library(a: *app.App) !void {
             .region = &a.regions.book,
             .limit = a.regions.book.bytes.len,
         } },
-        .lists_waiting = reading_lists.waiting_count(a.state_dir, .every), // All shown first
+        .lists_waiting = reading_lists.waiting_count(a.state_dir, &.every), // All shown first
     };
     defer b.lib.deinit();
     // A check's or a getting's fetch stopped as the library ends, never left running:
@@ -931,7 +931,7 @@ const Browser = struct {
                 const ending = c.ended();
                 // Its list or catalog kept before the page is let go of: the look, and
                 // the catalog's browsing, hold their own copies
-                const chosen = chosen_list(&c.screen, ending);
+                const chosen = chosen_list(&c.screen, ending, b.a.state_dir);
                 const catalog_chosen = chosen_catalog(&c.screen, ending);
                 b.over = .none;
                 return b.step(try b.sources_ended(ending, chosen, catalog_chosen), now);
@@ -1074,7 +1074,7 @@ const Browser = struct {
         // Any other filter puts the hidden books behind their PIN again, and shows every
         // article, of whichever list
         look.filter = picked;
-        look.list = null;
+        look.lists = .every;
         b.arrange(look);
         return .{ .page = .{} };
     }
@@ -1096,7 +1096,7 @@ const Browser = struct {
         var look = b.lib.look().*;
         assert(look.filter != .hidden); // Asked for only while they don't show
         look.filter = .hidden;
-        look.list = null;
+        look.lists = .every;
         look.words = .{}; // A search looks through the books listed alone
         b.lib.unlock_hidden(look);
         b.unlocked_at_lock = b.a.lock_kept.locks;
@@ -1201,12 +1201,14 @@ const Browser = struct {
         return .{ .open = b.over.sources.frame() };
     }
 
-    /// The list the Sources page `s` ended with, tapped, as the library's look keeps it;
-    /// null for none.
+    /// The list the Sources page `s` ended with, tapped, as the library's look keeps it:
+    /// named as the page names it, its articles in the folder `data_dir` keeps for it by
+    /// its key; null for none.
     fn chosen_list(
         s: *const sources_screen.Sources,
         ending: screen.Ending(sources_screen.Chosen),
-    ) ?books.OneList {
+        data_dir: []const u8,
+    ) ?catalog.OneList {
         const done = switch (ending) {
             .done => |done| done,
             .closed, .interrupted => return null,
@@ -1216,7 +1218,10 @@ const Browser = struct {
             .catalog, .check, .add => return null,
         };
         assert(row < s.lists_filled); // A row tapped has a list on it
-        return books.OneList.of(s.lists[row].key, s.lists[row].name());
+        const list = &s.lists[row];
+        var folder_buffer: [article_download.name_bytes_max]u8 = undefined;
+        const folder = reading_lists.folder_of(data_dir, list.key, list.name(), &folder_buffer);
+        return catalog.OneList.of(list.key, list.name(), folder);
     }
 
     /// The catalog the Sources page `s` ended with, tapped, copied; null for none.
@@ -1261,7 +1266,7 @@ const Browser = struct {
     fn sources_ended(
         b: *Browser,
         ending: screen.Ending(sources_screen.Chosen),
-        chosen: ?books.OneList,
+        chosen: ?catalog.OneList,
         catalog_chosen: ?opds_catalogs.Catalog,
     ) !Next {
         assert(b.over == .none);
@@ -1277,7 +1282,7 @@ const Browser = struct {
                 var look = b.lib.look().*;
                 look.filter = .articles;
                 look.words = .{};
-                look.list = chosen.?; // Kept as the page ended
+                look.lists = .{ .one = chosen.? }; // Kept as the page ended
                 b.arrange(look);
                 return .{ .page = .{} };
             },
@@ -1315,9 +1320,9 @@ const Browser = struct {
     }
 
     /// The reading lists' items waiting counted again, for the Articles' button, of the
-    /// lists it gets (`lists_of`).
+    /// lists it gets: the look's.
     fn count_waiting(b: *Browser) void {
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, &b.lib.look().lists);
         assert(b.lists_waiting <= std.math.maxInt(u32));
     }
 
@@ -2033,15 +2038,6 @@ const Browser = struct {
         return b.lists_checked(found, b.reading.unread);
     }
 
-    /// The lists whose items the Articles' button counts and gets: the one list shown
-    /// alone, or every list.
-    fn lists_of(b: *const Browser) reading_lists.Of {
-        const look = b.lib.look();
-        const one = if (look.list) |*list| list else return .every;
-        assert(look.filter == .articles); // One list is shown of the articles alone
-        return .{ .one = one.key };
-    }
-
     /// What a check or a getting reads and writes, at `now`.
     fn list_places(b: *const Browser, now: u64) reading_lists.Places {
         const places: reading_lists.Places = .{
@@ -2171,7 +2167,7 @@ const Browser = struct {
         assert(!b.reading.running());
         assert(!b.getting.running());
         b.lib.settle_cover(); // A getting starts by reading the waiting file
-        if (!b.getting.start(b.list_places(now), b.lists_of())) return false;
+        if (!b.getting.start(b.list_places(now), &b.lib.look().lists)) return false;
         platform.power.hold_awake(true);
         b.next_look_us = @min(b.next_look_us, now);
         return true;

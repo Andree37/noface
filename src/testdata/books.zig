@@ -5,6 +5,9 @@
 pub const scenario = @embedFile("scenario.epub");
 /// A footnote's mark and a picture on its first page, then long paragraphs after.
 pub const notes = @embedFile("notes.epub");
+/// One short chapter, "A Short Novel" by Ann Writer: the book a test catalog gives, so
+/// the library tells it from the scenario's own once it's saved.
+pub const novel = @embedFile("novel.epub");
 /// A PDF of three pages of text in a font it doesn't embed, a gray bar on each, titled
 /// "Three Pages": made for the tests with pypdf.
 pub const pages = @embedFile("pages.pdf");

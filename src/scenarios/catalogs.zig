@@ -431,7 +431,7 @@ const catalog_web = [_]World.Web.Page{
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
     \\ href="/files/novel.epub"/></entry></feed>
     },
-    .{ .address = "https://www.gutenberg.org/files/novel.epub", .body = test_books.scenario },
+    .{ .address = "https://www.gutenberg.org/files/novel.epub", .body = test_books.novel },
     .{ .address = "https://www.gutenberg.org/files/pages.pdf", .body = test_books.pages },
     // Another catalog, found from its address typed in the library's search, searched
     // where its description says

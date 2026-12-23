@@ -1899,6 +1899,872 @@ mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
 test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /opt/pretend/bin/pretend-ctl awake 0
+## A book saved is noted by its entry's address and its file: the catalog browsed again says Saved on its row, got from its card, its row, or the page of its editions
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+## A book saved from a catalog and taken off the device since offers Download again, and gets it; one still there says Saved
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/novel.epub 134217728
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
 ## Search on a catalog's page takes the words typed, and its results are found where the template its line gives says, a book among them
 -- run
 /opt/pretend/bin/pretend-ctl awake 1

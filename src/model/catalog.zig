@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const search = @import("search.zig");
 const unicode = @import("../text/unicode.zig");
 const stats = @import("stats.zig");
+const saved_name = @import("saved_name.zig");
 
 pub const Availability = enum { local, cloud, downloading };
 
@@ -905,9 +906,6 @@ pub fn is_article(path: []const u8, documents: []const u8) bool {
 /// The longest a source's title is kept, a reading list's or a catalog's, cut on a
 /// character: a card's line, and a reading list's heading (`OneList`).
 pub const source_title_bytes_max = 160;
-/// The longest name a saved book's file or folder is given, its title's: a reading
-/// list's folder in the Articles folder (`OneList`) among them.
-pub const saved_name_bytes_max = 96;
 
 /// One reading list whose articles a view shows alone: its key, which its line and its
 /// items are known by (source_lines.zig `key`), its name, as its heading says it, and
@@ -917,7 +915,7 @@ pub const OneList = struct {
     key: u64,
     name_buffer: [source_title_bytes_max]u8 = undefined,
     name_len: u32 = 0,
-    folder_buffer: [saved_name_bytes_max]u8 = undefined,
+    folder_buffer: [saved_name.bytes_max]u8 = undefined,
     folder_len: u32 = 0,
 
     /// The list of key `key` named `list_name`, its articles in folder `list_folder`,

@@ -375,9 +375,10 @@ What a screen redraws as it's used, such as a field as it's typed in, it shows w
 status strip does too: drawn while the last refresh still runs, it's kept, joined with
 anything else of its kind of refresh drawn meanwhile, and sent once the panel is free,
 each kind by its own refresh, in the order asked (`epd/screen.zig` `show_soon`), never
-two at once. Only one whose join would reach over what's kept of another kind waits,
-for what's kept to be shown first. Any other refresh, and a new screen put up, waits
-for what's kept first.
+two at once. One wholly inside what's kept of another kind is shown by that one's
+refresh, and one covering it whole is kept in its place. Only one that would reach over
+part of what's kept of another kind, alone or joined, waits for what's kept to be shown
+first. Any other refresh, and a new screen put up, waits for what's kept first.
 
 ## Where common changes go
 

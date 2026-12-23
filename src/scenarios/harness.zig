@@ -228,6 +228,9 @@ pub const World = struct {
     /// Room left in the app's budget once it's assembled, when it's to run out (the
     /// device's whole budget when null).
     app_bytes_spare: ?u64 = null,
+    /// What an earlier run left in the scenario's folder, its documents' and its data's
+    /// both, made in it before the app starts, by the code that writes it: none for null.
+    left_before: ?*const fn (dir: [:0]const u8) anyerror!void = null,
     /// Files of the data folder that are there but can't be read, as on a drive that
     /// fails a read: each a link to itself, which noface must never write over.
     unreadable: []const []const u8 = &.{},
@@ -998,6 +1001,7 @@ pub fn play_on_folder(
         const link = try path_in(&link_buffer, dir, name);
         if (os.failed(linux.symlink(link, link))) return error.CantWrite;
     }
+    if (world.left_before) |leave| try leave(dir);
 }
 
 /// Whether every file the scenario made unreadable is still the link it was: open

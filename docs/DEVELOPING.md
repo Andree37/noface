@@ -208,7 +208,9 @@ What noface saves on the device carries a version in each store's head. When a c
 alters what a store holds or how it works it out, raise that store's version with a
 note saying why, and record its print again where it has one (its test prints the new
 one and fails until it's recorded). Each store gets one raise per release. A reader's
-files of an older version are made again once.
+files of an older version are made again once, unless the store says its older lines
+still read as they are (`source_lines.zig` `Keyed.older`), as the folders' files do,
+whose loss would move a source's books out of its folder.
 
 | Store | Version |
 |---|---|
@@ -218,6 +220,8 @@ files of an older version are made again once.
 | A book's cover, and how a page is drawn | `drawn_by` in `src/render/cover.zig` |
 | The PDF page a book was left on, as shown | `version` in `src/screens/reader/shown_store.zig` |
 | The reading lists followed and the catalogs browsed | `version` in `src/source_lines.zig` |
+| The folder a reading list's or a catalog's books are saved in | `folders`' `version` in `src/reading_lists.zig` and `src/opds_catalogs.zig` |
+| The books saved from catalogs | `saved`'s `version` in `src/opds_catalogs.zig` |
 
 ## The one dependency
 

@@ -401,12 +401,17 @@ pub const Browsing = struct {
         return path;
     }
 
-    /// Whether entry `index`'s book is saved already, noted by its address
-    /// (opds_catalogs.zig `was_saved`): its row says so, never Download again.
+    /// Whether entry `index`'s book is saved already, noted by its address, and still in
+    /// the Catalogs folder (opds_catalogs.zig `was_saved`): its row says so, never
+    /// Download again.
     fn saved_already(b: *const Browsing, index: u32) bool {
         assert(b.page != null);
         assert(index < b.page.?.items.len);
-        return opds_catalogs.was_saved(b.a.state_dir, b.catalog_key, b.page.?.items[index].address);
+        var catalogs_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const catalogs = path_in(&catalogs_buffer, b.a.documents, opds_catalogs.folder_name) catch
+            return false; // Never saved in
+        const address = b.page.?.items[index].address;
+        return opds_catalogs.was_saved(b.a.state_dir, b.catalog_key, address, catalogs);
     }
 
     /// What entry `index` of the page shown is called: its title, or its site.
@@ -654,7 +659,15 @@ pub const Browsing = struct {
             .book => {
                 b.saved += 1;
                 const item = b.page.?.items[b.entry];
-                opds_catalogs.note_saved(b.a.state_dir, b.catalog_key, item.address);
+                const folder = b.folder_buffer[0..b.folder_len]; // As `saved_in` names it
+                const kept_as = b.book.saved_file();
+                opds_catalogs.note_saved(
+                    b.a.state_dir,
+                    b.catalog_key,
+                    item.address,
+                    folder,
+                    kept_as,
+                );
                 var buffer: [about_bytes_max]u8 = undefined;
                 const title = b.entry_title(b.entry);
                 return b.said(line_of(&buffer, "Saved in Catalogs: {s}", .{title}));

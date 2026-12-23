@@ -26,6 +26,12 @@ const keyboard = @import("../ui/keyboard.zig");
 const library_ui = @import("../ui/library.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const test_books = @import("../testdata/books.zig");
+const opds_catalogs = @import("../opds_catalogs.zig");
+const source_lines = @import("../source_lines.zig");
+const file = @import("../sys/file.zig");
+const linux = @import("../sys/calls.zig");
+const os = @import("../sys/os.zig");
+const path_in = @import("../base/path.zig").path_in;
 
 /// Time for a page of a catalog to come: Wi-Fi on the first tick, the page read on the
 /// next, a second each, and room to spare.
@@ -312,6 +318,33 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "A book saved from a catalog and taken off the device since offers Download " ++
+            "again, and gets it; one still there says Saved",
+        .run = struct {
+            fn run() !void {
+                const fresh = try play_on(online, &popular);
+                var gone_world = online;
+                gone_world.left_before = novel_noted;
+                const gone = try play_on(gone_world, &popular);
+                try expect(gone.screen_hash == fresh.screen_hash, "its row says Saved");
+                // Its Download gets it, as the first did
+                const got = popular ++ downloaded(popular_rows.novel);
+                const got_again = try play_on(gone_world, &got);
+                const got_first = try play_on(online, &got);
+                try expect(got_again.screen_hash == got_first.screen_hash, "it wasn't got");
+                // Its book still there: Saved, its button's place opening its card
+                var kept_world = online;
+                kept_world.left_before = novel_kept;
+                const kept = try play_on(kept_world, &popular);
+                try expect(kept.screen_hash != fresh.screen_hash, "its row offers Download");
+                const tapped = popular ++ downloaded(popular_rows.novel);
+                const tapped_kept = try play_on(kept_world, &tapped);
+                const carded = try play_on(kept_world, &(popular ++ card_of(popular_rows.novel)));
+                try expect(tapped_kept.screen_hash == carded.screen_hash, "it was got again");
+            }
+        }.run,
+    },
+    .{
         .name = "Search on a catalog's page takes the words typed, and its results are found " ++
             "where the template its line gives says, a book among them",
         .run = struct {
@@ -380,6 +413,35 @@ pub const all = [_]Scenario{
 
 /// The catalog Sources lists until it's removed (opds_catalogs.zig), at its address.
 const root_address = "https://www.gutenberg.org/ebooks.opds/";
+
+/// The novel on Popular's first page as a download of it saves it: its entry's address,
+/// its file's, which it has no other; its catalog's folder, named after its title; and
+/// its file's name, its title's.
+const novel_address = "https://www.gutenberg.org/files/novel.epub";
+const novel_folder = "Project Gutenberg";
+const novel_file = "A Short Novel.epub";
+
+/// The novel noted as saved from the catalog by an earlier run in `dir`, its book taken
+/// off the device since.
+fn novel_noted(dir: [:0]const u8) !void {
+    const catalog_key = source_lines.key(root_address);
+    opds_catalogs.note_saved(dir, catalog_key, novel_address, novel_folder, novel_file);
+}
+
+/// The novel noted as saved by an earlier run in `dir`, and its book there still.
+fn novel_kept(dir: [:0]const u8) !void {
+    try novel_noted(dir);
+    var catalogs_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const catalogs = try path_in(&catalogs_buffer, dir, opds_catalogs.folder_name);
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try path_in(&folder_buffer, catalogs, novel_folder);
+    for ([_][:0]const u8{ catalogs, folder }) |made| {
+        if (os.failed(linux.mkdir(made, 0o755))) return error.CantWrite;
+    }
+    var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const book = try path_in(&book_buffer, folder, novel_file);
+    if (!file.write_small(book, test_books.novel)) return error.CantWrite;
+}
 
 /// The scenario's catalog: its root, two sections, the first two pages long, a book on
 /// each page and one only sold, its search, and its books' files; and another catalog.

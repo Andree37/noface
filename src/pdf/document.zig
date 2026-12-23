@@ -1098,8 +1098,10 @@ fn encrypted_stream(dict: Dict, encrypt_metadata: bool) bool {
     return true;
 }
 
-/// Every string in `value`, nested ones too, undone with object `number` `generation`'s key: walked
-/// with a stack of the arrays and dictionaries still to go through.
+/// Every string in `value`, nested ones too, undone with object `number` `generation`'s
+/// key: walked depth first in place, with a frame for each array or dictionary entered
+/// and not yet gone through, so no more frames than the parser lets values nest
+/// (object.zig `depth_max`), however many values sit side by side.
 fn decrypt_strings(
     alloc: std.mem.Allocator,
     handler: *const crypt.Handler,
@@ -1108,15 +1110,12 @@ fn decrypt_strings(
     generation: u16,
 ) Error!void {
     assert(number < xref.objects_max);
-    var stack: [object.depth_max + 1]*Object = undefined;
-    stack[0] = value;
-    var depth: u32 = 1;
-    // Each turn takes one value off; a value is put on once, so the turns are bounded
-    // by the values an object can hold, which its bytes bound
+    var stack: [object.depth_max]Container = undefined;
+    var depth: u32 = 0;
+    var current = value;
+    // Each turn goes to one value, each value once, so the turns are bounded by the
+    // values an object can hold, which its bytes bound
     for (0..lexer.file_size_max) |_| {
-        if (depth == 0) return;
-        depth -= 1;
-        const current = stack[depth];
         switch (current.*) {
             .string => |string| current.* = .{
                 .string = try handler.decrypt(
@@ -1127,28 +1126,44 @@ fn decrypt_strings(
                     handler.strings,
                 ),
             },
-            .array => |array| for (@constCast(array)) |*item| {
-                if (!contains_string(item.*)) continue;
-                if (depth == stack.len) return error.Malformed;
-                stack[depth] = item;
-                depth += 1;
-            },
-            .dict => |dict| for (@constCast(dict.entries)) |*entry| {
-                if (!contains_string(entry.value)) continue;
-                if (depth == stack.len) return error.Malformed;
-                stack[depth] = &entry.value;
+            .array, .dict => {
+                if (depth == stack.len) return error.Malformed; // Deeper than read
+                stack[depth] = .{ .value = current };
                 depth += 1;
             },
             .null, .boolean, .integer, .real, .name, .ref => {},
         }
         assert(depth <= stack.len);
+        // The next value: the innermost container's next, those gone through left
+        current = while (depth > 0) {
+            if (stack[depth - 1].next()) |item| break item;
+            depth -= 1;
+        } else return;
     }
     return error.Malformed; // More values than bytes can't be
 }
 
-fn contains_string(value: Object) bool {
-    return value == .string or value == .array or value == .dict;
-}
+/// An array or a dictionary being walked by `decrypt_strings`, and how far.
+const Container = struct {
+    value: *Object,
+    /// Of its values (a dictionary's entries' values), the index of the next one
+    index: usize = 0,
+
+    /// Its next value, null when every one has been gone to.
+    fn next(container: *Container) ?*Object {
+        const at = container.index;
+        const item: *Object = switch (container.value.*) {
+            .array => |array| if (at < array.len) &@constCast(array)[at] else return null,
+            .dict => |dict| if (at < dict.entries.len)
+                &@constCast(dict.entries)[at].value
+            else
+                return null,
+            .null, .boolean, .integer, .real, .name, .ref, .string => unreachable,
+        };
+        container.index += 1;
+        return item;
+    }
+};
 
 /// What a page takes from its ancestors when it doesn't give its own (7.7.3.4).
 const Inherited = struct {

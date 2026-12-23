@@ -40,15 +40,21 @@ const key_seed = 1;
 
 /// The version of what the files hold: 1, the first, its lines as `line_in` reads them.
 pub const version = 1;
-/// How a version's note line starts.
+/// How a version's note line starts, and how the line is written: its mark, its number.
 const version_mark = "# version ";
+const version_format = "{s}{d}\n";
 /// The line saying this noface's version, written under a file's header.
-const version_line = std.fmt.comptimePrint("{s}{d}\n", .{ version_mark, version });
+const version_line = std.fmt.comptimePrint(version_format, .{ version_mark, version });
+/// The longest line saying a version: its mark, any number's digits, its newline.
+const version_line_bytes_max = std.fmt.count(version_format, .{
+    version_mark,
+    std.math.maxInt(u32),
+});
 
 /// The version `data`, a file's bytes, says it holds: the first note line saying one,
 /// else the first version, as files written before versions were hold.
+// Assertions: it only reads outside data, a file's bytes, of any length
 fn version_of(data: []const u8) u32 {
-    assert(data.len <= bytes_max);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |text| {
         if (!std.mem.startsWith(u8, text, version_mark)) continue;
@@ -73,6 +79,90 @@ pub fn key_hex(buffer: *[key_hex_bytes]u8, key_of: u64) []const u8 {
     const hex = std.fmt.bufPrint(buffer, "{x:0>16}", .{key_of}) catch unreachable;
     assert(hex.len == key_hex_bytes);
     return hex;
+}
+
+/// A file of keyed lines in the data folder, only ever grown, a line at a time: each a
+/// key (`key_hex`), a tab, and what the file keeps for it, its version said on its first
+/// line as a store's file says its own (`version_of`), a file without one of the first.
+/// Read through whole, mapped, a line at a time (`pass`), so it takes no memory however
+/// long it grows. One of an older version than its own reads as holding nothing and is
+/// made again as a line is next added; one of a newer, a later noface's, reads as
+/// nothing too, and is never written.
+pub const Keyed = struct {
+    name: []const u8,
+    version: u32,
+
+    /// What a pass read its file as: of its own version; none there, or empty; of an
+    /// older or a newer version; or there and not read this time.
+    pub const From = enum {
+        file,
+        none,
+        older,
+        newer,
+        unread,
+
+        /// Whether a line may be added after what was read: never to a file not read,
+        /// which may hold lines, or to a later noface's.
+        pub fn growable(from: From) bool {
+            return switch (from) {
+                .file, .none, .older => true,
+                .newer, .unread => false,
+            };
+        }
+    };
+
+    /// A pass over its file: its bytes, mapped, where they're of its own version, else
+    /// nothing; and what they were read from.
+    pub const Pass = struct {
+        data: []const u8,
+        from: From,
+
+        /// Let go of, once the pass is over.
+        pub fn done(p: Pass) void {
+            if (p.from == .file) file.unmap(p.data) else assert(p.data.len == 0);
+        }
+    };
+
+    /// Its file in `data_dir` mapped for a pass, for the caller to let go of (`done`).
+    pub fn pass(k: Keyed, data_dir: []const u8) Pass {
+        assert(data_dir.len > 0);
+        assert(k.version > 0);
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = path_in(&path_buffer, data_dir, k.name) catch
+            return .{ .data = "", .from = .unread };
+        const data = file.map(at) catch |err| return .{ .data = "", .from = switch (err) {
+            error.NotFound, error.EmptyFile => .none,
+            error.OpenFailed, error.SeekFailed, error.MmapFailed => .unread,
+        } };
+        const said = version_of(data);
+        if (said == k.version) return .{ .data = data, .from = .file };
+        file.unmap(data);
+        return .{ .data = "", .from = if (said < k.version) .older else .newer };
+    }
+
+    /// `line` added at the foot of its file in `data_dir`, read by a pass just made as
+    /// `from`: the file made first, its version's line at its head, where it held none
+    /// of its own version. Whether it was.
+    pub fn add(k: Keyed, data_dir: []const u8, from: From, line: []const u8) bool {
+        assert(from.growable());
+        assert(std.mem.indexOfScalar(u8, line, '\n') == null); // One line
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = path_in(&path_buffer, data_dir, k.name) catch return false;
+        if (from == .file) return file.append_line(at, line);
+        var version_buffer: [version_line_bytes_max]u8 = undefined;
+        const parts = .{ version_line_of(&version_buffer, k.version), line, "\n" };
+        return file.write_parts(at, &parts);
+    }
+};
+
+/// The line saying version `v`, into `buffer`, as `version_line` says this noface's.
+fn version_line_of(buffer: *[version_line_bytes_max]u8, v: u32) []const u8 {
+    assert(v > 0);
+    const parts = .{ version_mark, v };
+    // Ignored: sized for any version
+    const line = std.fmt.bufPrint(buffer, version_format, parts) catch unreachable;
+    assert(version_of(line) == v);
+    return line;
 }
 
 /// The longest name of a line's folder: a saved book's file name's.
@@ -191,8 +281,8 @@ pub const Mapped = struct {
 /// A file of lines in the data folder: its `name`, the note it starts with when noface
 /// writes it first (`header`), and the lines read as its own while there's none
 /// (`defaults`, each ended with a newline, or none); and its folders' file beside it
-/// (`folders`): the folder each line's books are saved in, one a line, the line's key
-/// (`key_hex`), a tab, the folder's name. A line's is written the first time its folder
+/// (`folders`, `Keyed`): the folder each line's books are saved in, one a line, the
+/// line's key, a tab, the folder's name. A line's is written the first time its folder
 /// is wanted (`folder_of`), the folder named after its title then, and never written
 /// again: a line retitled after, by hand or by noface naming an untitled one, keeps
 /// saving its books in the folder they're in. A line taken out and added again takes its
@@ -201,14 +291,15 @@ pub const Store = struct {
     name: []const u8,
     header: []const u8,
     defaults: []const u8,
-    folders: []const u8,
+    folders: Keyed,
 
     /// The name of the folder the line of key `line_key` in `data_dir` saves its books in,
     /// into `out`: the one kept for it (`folders`), else, kept for it from now on, the one
     /// named after `title` (model/saved_name.zig `of`), where a line saved into
     /// before folders were kept has its books. Kept only once the folders' file is read
     /// through with none for it, so never a second for a line that has one: named so
-    /// again the next time when it can't be kept, or the file can't be read.
+    /// again the next time when it can't be kept, or the file can't be read or is a later
+    /// noface's.
     pub fn folder_of(
         s: Store,
         data_dir: []const u8,
@@ -218,21 +309,18 @@ pub const Store = struct {
     ) []const u8 {
         assert(data_dir.len > 0);
         assert(title.len > 0);
-        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const at = path_in(&path_buffer, data_dir, s.folders) catch
-            return saved_name.of(out, title);
-        switch (kept_folder(at, line_key, out)) {
-            .folder => |kept| return kept,
-            .unread => return saved_name.of(out, title),
-            .none => {},
-        }
+        const folders = s.folders.pass(data_dir);
+        const kept = folder_in(folders.data, line_key, out);
+        folders.done();
+        if (kept) |folder| return folder;
         const named = saved_name.of(out, title);
+        if (!folders.from.growable()) return named; // Its lines unknown, or a later noface's
         var hex_buffer: [key_hex_bytes]u8 = undefined;
         var line_buffer: [folder_line_bytes_max]u8 = undefined;
         const parts = .{ key_hex(&hex_buffer, line_key), named };
         // Ignored: sized for a key and the longest name
         const line = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts) catch unreachable;
-        if (!file.append_line(at, line)) log.info("folder not kept", .{});
+        if (!s.folders.add(data_dir, folders.from, line)) log.info("folder not kept", .{});
         assert(named.len > 0);
         return named;
     }
@@ -390,23 +478,14 @@ pub const Store = struct {
     }
 };
 
-/// What the folders' file says of a line's folder: the one kept for it; none, read
-/// through; or nothing known, the file there but not read this time.
-const FolderKept = union(enum) { folder: []const u8, none, unread };
-
-/// The folder kept for the line of key `line_key` in the folders' file at `path`, copied
-/// into `out`: none for none, or a line damaged, its name one `saved_name.of` wouldn't
-/// give. The whole file mapped and read through a line at a time, so it takes no memory
-/// however many lines it holds, and a line far into it is found.
-fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) FolderKept {
-    assert(path.len > 0);
-    const data = file.map(path) catch |err| return switch (err) {
-        error.NotFound, error.EmptyFile => .none,
-        error.OpenFailed, error.SeekFailed, error.MmapFailed => .unread,
-    };
-    defer file.unmap(data);
+/// The folder kept for the line of key `line_key` in `data`, a folders' file's bytes
+/// (`Store.folders`), copied into `out`: null for none, or a line damaged, its name one
+/// `saved_name.of` wouldn't give. Read through whole, a line at a time, so a line far
+/// into it is found.
+fn folder_in(data: []const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
     var hex_buffer: [key_hex_bytes]u8 = undefined;
     const hex = key_hex(&hex_buffer, line_key);
+    assert(hex.len < folder_line_bytes_max);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (!std.mem.startsWith(u8, line, hex)) continue;
@@ -417,9 +496,9 @@ fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) Fo
         // Named as a title is, else not a folder of its own (a "..", a path)
         if (!std.mem.eql(u8, saved_name.of(out, name), name)) continue;
         assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
-        return .{ .folder = out[0..name.len] };
+        return out[0..name.len];
     }
-    return .none;
+    return null;
 }
 
 /// A store for the tests: a note, and one line by default.
@@ -427,7 +506,7 @@ const test_store: Store = .{
     .name = "lines.txt",
     .header = "# Lines\n",
     .defaults = "https://d.org/feed\tDefault\n",
-    .folders = "lines-folders",
+    .folders = .{ .name = "lines-folders", .version = 1 },
 };
 
 test "a line's key is the one the waiting file has kept lists by" {
@@ -529,7 +608,7 @@ test "a line's folder is kept once, and a damaged line of the folders' file pass
     const dir = try test_paths.folder_path(&dir_buffer, "source-folders");
     defer test_paths.remove_folder(dir);
     var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folders_path = try path_in(&folders_buffer, dir, test_store.folders);
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders.name);
     var hex_buffer: [key_hex_bytes]u8 = undefined;
     const line_key = key("https://a.org/feed");
     var damaged_buffer: [folder_line_bytes_max]u8 = undefined;
@@ -559,7 +638,7 @@ test "a folders' file far past what a store's file is read to is read through, g
     const dir = try test_paths.folder_path(&dir_buffer, "source-folders-large");
     defer test_paths.remove_folder(dir);
     var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folders_path = try path_in(&folders_buffer, dir, test_store.folders);
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders.name);
     // Other lines' folders, past the most a store's own file is read to, then this one's
     var hex_buffer: [key_hex_bytes]u8 = undefined;
     var text: std.ArrayList(u8) = .empty;
@@ -584,4 +663,28 @@ test "a folders' file far past what a store's file is read to is read through, g
         try std.testing.expectEqualStrings("Near", again);
     }
     try std.testing.expectEqual(grown, file.size_of(folders_path));
+}
+
+test "a folders' file is made with its version first; a later noface's is never grown" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-folders-version");
+    defer test_paths.remove_folder(dir);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders.name);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const line_key = key("https://a.org/feed");
+    const hex = key_hex(&hex_buffer, line_key);
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    try std.testing.expectEqualStrings("A", test_store.folder_of(dir, line_key, "A", &name_buffer));
+    const made = try std.mem.concat(alloc, u8, &.{ "# version 1\n", hex, "\tA\n" });
+    try std.testing.expectEqualStrings(made, try file.read_whole(alloc, folders_path));
+    // A later noface's: read as none kept, and kept as it is
+    const newer = try std.mem.concat(alloc, u8, &.{ "# version 2\n", hex, "\tKept\n" });
+    try std.testing.expect(file.write_small(folders_path, newer));
+    const named = test_store.folder_of(dir, line_key, "Titled", &name_buffer);
+    try std.testing.expectEqualStrings("Titled", named);
+    try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, folders_path));
 }

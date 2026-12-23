@@ -218,6 +218,8 @@ files of an older version are made again once.
 | A book's cover, and how a page is drawn | `drawn_by` in `src/render/cover.zig` |
 | The PDF page a book was left on, as shown | `version` in `src/screens/reader/shown_store.zig` |
 | The reading lists followed and the catalogs browsed | `version` in `src/source_lines.zig` |
+| The folder a reading list's or a catalog's books are saved in | `folders`' `version` in `src/reading_lists.zig` and `src/opds_catalogs.zig` |
+| The books saved from catalogs | `saved`'s `version` in `src/opds_catalogs.zig` |
 
 ## The one dependency
 

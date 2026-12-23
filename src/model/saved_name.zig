@@ -8,6 +8,16 @@ const assert = std.debug.assert;
 /// list's folder in the Articles folder (catalog.zig `OneList`) among them.
 pub const bytes_max = 96;
 
+/// The most a name is numbered to, after it, to tell the files of one title in one
+/// folder apart (article_download.zig `free_name`).
+pub const numbers_max = std.math.maxInt(u16);
+/// The longest extension a saved book's file has: an EPUB's, or a PDF's.
+pub const extension_bytes_max = "epub".len;
+/// The longest name a saved book's file is given: its title's, a space and its number,
+/// a dot and its extension.
+pub const file_bytes_max = bytes_max + std.fmt.count(" {d}", .{numbers_max}) + ".".len +
+    extension_bytes_max;
+
 /// The name given a title with nothing a name keeps: the name any article has.
 const fallback = "Article";
 

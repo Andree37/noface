@@ -37,7 +37,8 @@ pub const lists: source_lines.Store = .{
     .name = "reading-lists.txt",
     .header = header,
     .defaults = "", // None followed until the reader follows one
-    .folders = "reading-lists-folders",
+    // Version 1, the first: a list's key, a tab, its folder's name
+    .folders = .{ .name = "reading-lists-folders", .version = 1 },
 };
 /// The links tried, one a line, each by `link_key`, and the lists checked, by theirs.
 const tried_name = "reading-lists-tried";

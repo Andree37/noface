@@ -353,9 +353,10 @@ pub const Link = struct {
     fn fetched(l: *Link, alloc: std.mem.Allocator, deadline_us: u64) ?Outcome {
         assert(l.step == .fetching);
         assert(l.job == null);
-        const kept = keep_fetched(l.to.data_dir, l.to.folder(), l.to.title()) catch
+        var kept_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const kept = keep_fetched(l.to.data_dir, l.to.folder(), l.to.title(), &kept_buffer) catch
             return l.ended(.not_saved);
-        if (kept) return l.ended(.book);
+        if (kept != null) return l.ended(.book);
         const article = article_of(alloc, l.to.data_dir, l.to.address()) catch
             return l.ended(.not_saved);
         list_pictures(alloc, l.to.data_dir, article orelse return l.ended(.no_article)) catch
@@ -401,26 +402,31 @@ pub const Link = struct {
 };
 
 /// What was fetched into the working folder of `data_dir` kept as a book in `folder`,
-/// named after `title`, when its bytes are one noface opens (EPUB or PDF): whether it
-/// was one. The folder, and the one it's in, made where they aren't there yet. Copied
-/// there, never renamed: the Kindle's documents are a device of their own to noface's
-/// data (a rename across them fails, EXDEV), and the copy is whole before it's named a
-/// book (`file.copy_file`); the working folder is cleared after, by whoever fetched.
-fn keep_fetched(data_dir: []const u8, folder: []const u8, title: []const u8) !bool {
+/// named after `title`, when its bytes are one noface opens (EPUB or PDF): the path it's
+/// kept at, in `out`, or null for none. The folder, and the one it's in, made where they
+/// aren't there yet. Copied there, never renamed: the Kindle's documents are a device of
+/// their own to noface's data (a rename across them fails, EXDEV), and the copy is whole
+/// before it's named a book (`file.copy_file`); the working folder is cleared after, by
+/// whoever fetched.
+fn keep_fetched(
+    data_dir: []const u8,
+    folder: []const u8,
+    title: []const u8,
+    out: *[file.own_path_bytes_max]u8,
+) !?[:0]const u8 {
     assert(data_dir.len > 0);
     assert(folder.len > 0);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const working_dir = try working(&folder_buffer, data_dir);
     var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
     const fetched_path = try path_in(&fetched_buffer, working_dir, fetched_name);
-    const extension = book_extension(fetched_path) orelse return false;
+    const extension = book_extension(fetched_path) orelse return null;
     var made_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder_z = try made(&made_buffer, folder);
-    var out: [file.own_path_bytes_max]u8 = undefined;
-    const path = try free_name(&out, folder_z, title, extension);
+    const path = try free_name(out, folder_z, title, extension);
     if (!file.copy_file(fetched_path, path)) return error.NotCopied;
     assert(path.len > folder.len);
-    return true;
+    return path;
 }
 
 /// The longest a book's fetch may take: one fetch's most.
@@ -447,6 +453,9 @@ pub const BookOutcome = union(enum) {
 pub const Book = struct {
     to: Target = .{},
     job: ?Fetch = null,
+    /// The name of the file its book was kept as in its folder, once it was.
+    saved_buffer: [saved_name.file_bytes_max]u8 = undefined,
+    saved_len: u32 = 0,
 
     /// Starts getting the book at `target` into folder `saved_in` (`titled_folder`),
     /// named after `title`, or its site for none: false when its fetch couldn't start.
@@ -460,6 +469,7 @@ pub const Book = struct {
     ) bool {
         assert(b.job == null);
         b.to.set(data_dir, saved_in, target, title);
+        b.saved_len = 0;
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const working_dir = working(&folder_buffer, data_dir) catch return false;
         b.job = fetch(working_dir, target, link_bytes_max, now_us + book_us_max) orelse
@@ -488,15 +498,29 @@ pub const Book = struct {
         };
     }
 
-    /// What was fetched kept, when it's a book.
-    fn kept(b: *const Book) BookOutcome {
+    /// The name of the file its book was kept as in its folder: once `tick` said `book`.
+    pub fn saved_file(b: *const Book) []const u8 {
+        assert(b.saved_len > 0);
+        assert(b.saved_len <= b.saved_buffer.len);
+        return b.saved_buffer[0..b.saved_len];
+    }
+
+    /// What was fetched kept, when it's a book, the name of its file kept with it.
+    fn kept(b: *Book) BookOutcome {
         assert(b.job == null);
         assert(b.to.folder_len > 0);
-        const book = keep_fetched(b.to.data_dir, b.to.folder(), b.to.title()) catch |err| {
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder = b.to.folder();
+        const book = keep_fetched(b.to.data_dir, folder, b.to.title(), &path_buffer) catch |err| {
             log.warn("book: not kept, {s}", .{@errorName(err)});
             return .not_saved;
         };
-        return if (book) .book else .not_book;
+        const path = book orelse return .not_book;
+        const name = path[folder.len + "/".len ..]; // In its folder (`free_name`)
+        assert(name.len <= b.saved_buffer.len);
+        @memcpy(b.saved_buffer[0..name.len], name);
+        b.saved_len = @intCast(name.len);
+        return .book;
     }
 
     /// Stopped where it is, while it runs, its working folder cleared.
@@ -628,6 +652,11 @@ fn made(buffer: *[file.own_path_bytes_max]u8, folder: []const u8) ![:0]const u8 
 /// The extensions of the books noface keeps: an EPUB's, then a PDF's.
 const book_extensions = [_][]const u8{ "epub", "pdf" };
 
+comptime {
+    // A saved book's file name holds any of them (`free_name`)
+    for (book_extensions) |extension| assert(extension.len <= saved_name.extension_bytes_max);
+}
+
 /// The extension of the book at `path`, by its bytes: null for none noface opens.
 fn book_extension(path: [:0]const u8) ?[]const u8 {
     assert(path.len > 0);
@@ -692,9 +721,10 @@ fn free_name(
     var name_buffer: [saved_name.bytes_max]u8 = undefined;
     const name = saved_name.of(&name_buffer, title);
     assert(name.len > 0);
+    assert(extension.len <= saved_name.extension_bytes_max);
     // A number for each article of the name saved before: as many as there are files
-    for (1..std.math.maxInt(u16)) |number| {
-        var full_buffer: [saved_name.bytes_max + 16]u8 = undefined;
+    for (1..saved_name.numbers_max) |number| {
+        var full_buffer: [saved_name.file_bytes_max]u8 = undefined;
         const full = if (number == 1)
             try std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension })
         else

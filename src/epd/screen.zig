@@ -78,7 +78,10 @@ pub const Soon = struct { area: Area, refresh: Refresh };
 /// a waveform it wasn't asked for (a strip of grays by the page's, which blinks them
 /// black), so it's kept behind, and each is sent by its own refresh in turn, one update
 /// in flight at a time. The order asked is the order sent: what was drawn first is
-/// shown first, and an area joined is sent at its kind's place.
+/// shown first, and an area joined is sent at its kind's place. Nor is an area joined
+/// with its kind's when the box of the two would reach over an area of another kind
+/// kept: that one would be shown by the joined one's waveform, and before its turn.
+/// Then it isn't kept (`keep`), and whoever asked shows what's kept first.
 pub const Kept = struct {
     areas: [kinds_count]Soon = undefined,
     count: u32 = 0,
@@ -99,19 +102,35 @@ pub const Kept = struct {
     }
 
     /// `soon` kept: joined with the area of its kind, if one is, else kept after the rest.
-    fn keep(k: *Kept, soon: Soon) void {
+    /// Whether it was: never when joined it would reach over an area of another kind
+    /// (`reaches_other`), which is left as it was.
+    fn keep(k: *Kept, soon: Soon) bool {
         k.invariants();
         assert(soon.area.w > 0);
         assert(soon.area.h > 0);
         for (k.areas[0..k.count]) |*kept| {
             if (kept.refresh != soon.refresh) continue;
-            kept.area = kept.area.joined(soon.area);
-            return;
+            const joined = kept.area.joined(soon.area);
+            if (k.reaches_other(joined, soon.refresh)) return false;
+            kept.area = joined;
+            return true;
         }
         assert(k.count < kinds_count); // None of its kind: there's room for it
         k.areas[k.count] = soon;
         k.count += 1;
         k.invariants();
+        return true;
+    }
+
+    /// Whether `area`, sent by `refresh`, reaches over an area kept of another kind.
+    fn reaches_other(k: *const Kept, area: Area, refresh: Refresh) bool {
+        assert(area.w > 0);
+        assert(area.h > 0);
+        for (k.areas[0..k.count]) |other| {
+            if (other.refresh == refresh) continue;
+            if (area.overlaps(other.area)) return true;
+        }
+        return false;
     }
 
     /// The first area let go of, as it's sent.
@@ -352,10 +371,10 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             s.in_flight = try send_area(P, S, s, area, r);
         }
 
-        /// Refresh `r` of part of the screen, already drawn in the framebuffer, never
-        /// waited for: sent at once if the panel is free, else kept, joined with what's
-        /// kept of its kind, and sent once the updates before it have finished
-        /// (`catch_up`, `Kept`). Only ever one update in flight.
+        /// Refresh `r` of part of the screen, already drawn in the framebuffer: sent at
+        /// once if the panel is free, else kept, joined with what's kept of its kind, and
+        /// sent once the updates before it have finished (`catch_up`), waited for only
+        /// where `Kept` says. Only ever one update in flight.
         pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             return show_area_soon(P, S, s, .{ .area = area, .refresh = r });
@@ -624,7 +643,13 @@ fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowErr
     assert(soon.area.w > 0);
     assert(soon.area.h > 0);
     assert(soon.area.within(s.width, s.height));
-    s.kept.keep(soon);
+    if (!s.kept.keep(soon)) {
+        // Joined, it would show another kind's area by its waveform: what's kept shown
+        // first, each by its own refresh, then it's kept alone
+        try settle_all(P, S, s);
+        const kept_alone = s.kept.keep(soon);
+        assert(kept_alone);
+    }
     try catch_up_kept(P, S, s);
     // Sent, or kept behind the one in flight
     if (!s.kept.empty()) assert(s.in_flight != null);
@@ -1140,23 +1165,64 @@ test "what's kept to show soon holds one area of each kind, in the order first a
     // Every kind, each kept once, in turn, each in a band of its own
     for (kinds, 0..) |r, i| {
         const top: u32 = @intCast(i * band);
-        kept.keep(.{ .area = .{ .x = 0, .y = top, .w = own.width_px, .h = band }, .refresh = r });
+        const area: Area = .{ .x = 0, .y = top, .w = own.width_px, .h = band };
+        try std.testing.expect(kept.keep(.{ .area = area, .refresh = r }));
     }
     try std.testing.expectEqual(Kept.kinds_count, kept.count);
     // One more of a kind kept already joins it, at its place: no room is taken
-    const top_band: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = band };
-    kept.keep(.{ .area = top_band, .refresh = kinds[kinds.len - 1] });
+    const last_top: u32 = @intCast((kinds.len - 1) * band);
+    const last_half: Area = .{ .x = 0, .y = last_top, .w = own.width_px, .h = band / 2 };
+    try std.testing.expect(kept.keep(.{ .area = last_half, .refresh = kinds[kinds.len - 1] }));
     try std.testing.expectEqual(Kept.kinds_count, kept.count);
+    // One whose join would reach over the other kinds' bands is kept by none
+    const top_band: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = band };
+    try std.testing.expect(!kept.keep(.{ .area = top_band, .refresh = kinds[kinds.len - 1] }));
+    const last = kept.areas[kinds.len - 1];
+    try std.testing.expectEqual(last_top, last.area.y); // As it was
+    try std.testing.expectEqual(band, last.area.h);
     try std.testing.expectEqual(kinds[0], kept.first().?.refresh);
     // Sent in the order asked
     kept.drop_first();
     try std.testing.expectEqual(kinds[1], kept.first().?.refresh);
-    // A refresh of the top band covers none: the last kind's reaches down past it
-    kept.drop_covered(top_band);
-    try std.testing.expectEqual(Kept.kinds_count - 1, kept.count);
+    // A refresh of the second band covers the second kind's alone
+    kept.drop_covered(.{ .x = 0, .y = band, .w = own.width_px, .h = band });
+    try std.testing.expectEqual(Kept.kinds_count - 2, kept.count);
+    try std.testing.expectEqual(kinds[2], kept.first().?.refresh);
     // A refresh of the whole screen covers every one
     kept.drop_covered(.{ .x = 0, .y = 0, .w = own.width_px, .h = own.height_px });
     try std.testing.expect(kept.empty());
+}
+
+test "text whose join would reach over a strip kept is shown after it, never over it" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it
+    try screen.start_waiter();
+    defer stop_screen_waiter(Screen(NoPanel), &screen);
+    const band = own.height_px / 4;
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 3 * band, own.width_px, band, .screen); // In flight
+    // Text above a strip of grays, then text below it: joined, the text would reach
+    // over the strip, so what's kept is shown first, each by its own refresh
+    try screen.show_soon(0, 0, own.width_px, band, .page);
+    try screen.show_soon(0, band, own.width_px, band, .clock);
+    try std.testing.expectEqual(@as(u32, 2), screen.kept.count);
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try screen.show_soon(0, 2 * band, own.width_px, band, .page);
+    // The first, the two kept in turn, then the text below alone, by the page's
+    try std.testing.expectEqual(@as(u32, 4), screen.updates);
+    try std.testing.expectEqual(Refresh.page, NoPanel.sent_refresh);
+    const below: Area = .{ .x = 0, .y = 2 * band, .w = own.width_px, .h = band };
+    try std.testing.expectEqual(below, NoPanel.sent_area);
+    try std.testing.expect(screen.kept.empty());
+    try screen.settle();
+    try std.testing.expectEqual(@as(u32, 4), screen.updates);
 }
 
 test "settling, or a refresh of another kind, sends what was kept first" {

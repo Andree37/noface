@@ -370,11 +370,13 @@ So a new screen never writes a wait loop, redraw flags or touch settings: there 
 only the one loop.
 
 What a screen redraws as it's used, such as a field as it's typed in, it shows with
-`display.show_band` or `show_rect`, which never wait for the panel, as the library's
+`display.show_band` or `show_rect`, which don't wait for the panel, as the library's
 status strip does too: drawn while the last refresh still runs, it's kept, joined with
 anything else of its kind of refresh drawn meanwhile, and sent once the panel is free,
 each kind by its own refresh, in the order asked (`epd/screen.zig` `show_soon`), never
-two at once. Any other refresh, and a new screen put up, waits for what's kept first.
+two at once. Only one whose join would reach over what's kept of another kind waits,
+for what's kept to be shown first. Any other refresh, and a new screen put up, waits
+for what's kept first.
 
 ## Where common changes go
 

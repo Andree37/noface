@@ -65,6 +65,18 @@ pub fn now_us() u64 {
         @as(u64, @intCast(time.nsec)) / std.time.ns_per_us;
 }
 
+/// Seconds since the device booted, sleep included, on a clock nothing sets: what two
+/// programs compare times by when the wall clock may be stepped between their looks.
+pub fn boot_s() u64 {
+    // On the test clock, the monotonic clock's seconds: the tests never sleep the device
+    if (fake_us) |t| return t / std.time.us_per_s;
+    var time: linux.timespec = undefined;
+    const rc = linux.clock_gettime(.BOOTTIME, &time);
+    assert(!failed(rc)); // Every Linux since 2.6.39 has this clock, and `time` is ours
+    assert(time.sec >= 0);
+    return @intCast(time.sec);
+}
+
 /// Seconds since 1970, for dates people see and that survive a restart.
 pub fn unix_time() u64 {
     // On the test clock, a fixed day moving with it, so dates are the same every run

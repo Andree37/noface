@@ -83,12 +83,10 @@ fn pause_radio(
     // On already: noface's own doing if its note is there (the ask made at the last
     // try), else the reader's
     switch (airplane_of(Radio, note)) {
-        // Still off with noface's note: the last ask didn't take. The note goes, as it's
-        // no pause of noface's, and the next try asks again
-        .off => if (note_marked(note)) {
-            note_forget(note);
-            return .later;
-        },
+        // Still off, with or without noface's note: asked below. A note there is from an
+        // ask that hasn't shown yet (a connection manager busy with it) and stays, so the
+        // ask landing late is still noface's to undo
+        .off => {},
         .noface => {
             log.info("wifi: off while reading", .{});
             return .paused;
@@ -179,13 +177,13 @@ test "an ask for airplane mode slower than the check is still noface's to undo" 
     // Asked off; the connection manager answers the next read before it has acted
     try std.testing.expectEqual(wifi_pause.Outcome.asked, saver.pause(&note, false));
     LaggingRadio.reads_left = 1;
-    // Looked at again `check_us` later: still on, so the note is forgotten
-    try std.testing.expectEqual(wifi_pause.Outcome.later, saver.pause(&note, false));
-    // The ask lands: airplane mode on, by noface's doing
-    try std.testing.expect(LaggingRadio.off().?);
-    // The retry: taken for the reader's airplane mode
-    try std.testing.expectEqual(wifi_pause.Outcome.never, saver.pause(&note, false));
-    // The book closes: noface should turn back on what it turned off
+    // Looked at again `check_us` later: still on, so it's asked again, its note kept
+    try std.testing.expectEqual(wifi_pause.Outcome.asked, saver.pause(&note, false));
+    try std.testing.expect(note_marked(&note));
+    // The ask lands: airplane mode on, by noface's doing, so the retry settles it
+    try std.testing.expectEqual(wifi_pause.Outcome.paused, saver.pause(&note, false));
+    // The book closes: noface turns back on what it turned off
     saver.restore(&note);
-    try std.testing.expect(!LaggingRadio.off().?); // Fails: left off for good
+    try std.testing.expect(!LaggingRadio.off().?);
+    try std.testing.expect(!note_marked(&note));
 }

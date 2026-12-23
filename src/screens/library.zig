@@ -1647,8 +1647,10 @@ const Browser = struct {
         @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
         const eink = a.display.screen;
         const strip = library.status_height;
-        // Not waited for, as anything shown soon: sent once the panel is free, whatever's
-        // shown next waiting for it first, and meanwhile a touch is read and the ticks go on
+        // Not waited for, as anything shown soon that reaches over no part of what's kept
+        // of another kind: sent once the panel is free, or by a band kept over it whole,
+        // whatever's shown next waiting for it first, and meanwhile a touch is read and
+        // the ticks go on
         try eink.show_soon(0, 0, eink.width, strip, .clock);
     }
 

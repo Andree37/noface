@@ -71,6 +71,11 @@ pub const ShowError = SendError || WaitError;
 /// (`Screen.show_soon`), and the refresh it was asked for with.
 pub const Soon = struct { area: Area, refresh: Refresh };
 
+/// Whether `outer` covers `inner` whole: a refresh of it shows all of `inner` too.
+fn covers(outer: Area, inner: Area) bool {
+    return std.meta.eql(outer.joined(inner), outer);
+}
+
 /// What was asked to be shown soon and not sent yet: at most one area of each kind of
 /// refresh, in the order each kind was first asked for. An area of a kind already kept
 /// is joined with it, as the framebuffer holds both, and sent with it as one. One of
@@ -80,9 +85,12 @@ pub const Soon = struct { area: Area, refresh: Refresh };
 /// in flight at a time. The order asked is the order sent: what was drawn first is
 /// shown first, and an area joined is sent at its kind's place. No area kept reaches
 /// over one of another kind: the one sent first would show the other by its waveform,
-/// and before its turn. So an area isn't kept (`keep`) when it, or the box of it and
-/// its kind's, would reach over another kind's, and whoever asked shows what's kept
-/// first.
+/// and before its turn. An area wholly inside another kind's kept is shown by that one's
+/// refresh, as the framebuffer holds it, so nothing more is kept for it; one that covers
+/// another kind's whole is kept in its place, and shows it, as a refresh over an area
+/// kept does (`Screen.show_region`). Only one that, alone or joined with its kind's,
+/// would reach over part of another kind's isn't kept (`keep`), and whoever asked shows
+/// what's kept first.
 pub const Kept = struct {
     areas: [kinds_count]Soon = undefined,
     count: u32 = 0,
@@ -102,38 +110,64 @@ pub const Kept = struct {
         return k.areas[0];
     }
 
-    /// `soon` kept: joined with the area of its kind, if one is, else kept after the rest.
-    /// Whether it was: never when the area it would be kept as, joined or alone, would
-    /// reach over an area of another kind (`reaches_other`), all left as they were.
+    /// `soon` kept: nothing more where it lies inside an area of another kind kept,
+    /// which shows it; else joined with the area of its kind, if one is, and kept in
+    /// place of the first area it covers, every one it covers let go of (its kind's
+    /// among them), or after the rest for none. Whether it was: never when the area it
+    /// would be kept as, joined or alone, reaches over part of an area of another kind
+    /// (`reaches_part_of_other`), all left as they were.
     fn keep(k: *Kept, soon: Soon) bool {
         k.invariants();
         assert(soon.area.w > 0);
         assert(soon.area.h > 0);
-        const own: ?*Soon = for (k.areas[0..k.count]) |*kept| {
+        if (k.inside_other(soon.area, soon.refresh)) return true; // Shown by that one's
+        const own: ?Soon = for (k.areas[0..k.count]) |kept| {
             if (kept.refresh == soon.refresh) break kept;
         } else null;
         const area = if (own) |kept| kept.area.joined(soon.area) else soon.area;
-        if (k.reaches_other(area, soon.refresh)) return false;
-        if (own) |kept| {
-            kept.area = area;
-        } else {
-            assert(k.count < kinds_count); // None of its kind: there's room for it
-            k.areas[k.count] = soon;
-            k.count += 1;
-        }
+        if (k.reaches_part_of_other(area, soon.refresh)) return false;
+        const place = k.first_covered(area); // Its kind's, joined, is covered by it
+        k.drop_covered(area);
+        assert(place <= k.count);
+        assert(k.count < kinds_count); // Its kind's let go of, or none: there's room
+        std.mem.copyBackwards(Soon, k.areas[place + 1 .. k.count + 1], k.areas[place..k.count]);
+        k.areas[place] = .{ .area = area, .refresh = soon.refresh };
+        k.count += 1;
         k.invariants();
         return true;
     }
 
-    /// Whether `area`, sent by `refresh`, reaches over an area kept of another kind.
-    fn reaches_other(k: *const Kept, area: Area, refresh: Refresh) bool {
+    /// Whether `area`, sent by `refresh`, reaches over part of an area kept of another
+    /// kind: over it without covering it whole.
+    fn reaches_part_of_other(k: *const Kept, area: Area, refresh: Refresh) bool {
         assert(area.w > 0);
         assert(area.h > 0);
         for (k.areas[0..k.count]) |other| {
             if (other.refresh == refresh) continue;
-            if (area.overlaps(other.area)) return true;
+            if (area.overlaps(other.area) and !covers(area, other.area)) return true;
         }
         return false;
+    }
+
+    /// Whether `area` lies wholly inside an area kept of another kind than `refresh`:
+    /// shown by that one's refresh, as the framebuffer holds it.
+    fn inside_other(k: *const Kept, area: Area, refresh: Refresh) bool {
+        assert(area.w > 0);
+        assert(area.h > 0);
+        for (k.areas[0..k.count]) |other| {
+            if (other.refresh != refresh and covers(other.area, area)) return true;
+        }
+        return false;
+    }
+
+    /// Where the first area kept that `area` covers is, in the order they're sent: past
+    /// the last for none.
+    fn first_covered(k: *const Kept, area: Area) u32 {
+        assert(k.count <= kinds_count);
+        for (k.areas[0..k.count], 0..) |kept, i| {
+            if (covers(area, kept.area)) return @intCast(i);
+        }
+        return k.count;
     }
 
     /// The first area let go of, as it's sent.
@@ -152,7 +186,7 @@ pub const Kept = struct {
         const count_before = k.count;
         var left: u32 = 0;
         for (k.areas[0..count_before]) |soon| {
-            if (std.meta.eql(area.joined(soon.area), area)) continue; // Covered
+            if (covers(area, soon.area)) continue;
             k.areas[left] = soon;
             left += 1;
         }
@@ -380,8 +414,9 @@ fn Refreshing(comptime P: type, comptime S: type) type {
 
         /// Refresh `r` of part of the screen, already drawn in the framebuffer: sent at
         /// once if the panel is free, else kept, joined with what's kept of its kind, and
-        /// sent once the updates before it have finished (`catch_up`), waited for only
-        /// where `Kept` says. Only ever one update in flight.
+        /// sent once the updates before it have finished (`catch_up`): waited for only
+        /// where it would reach over part of what's kept of another kind (`Kept`). Only
+        /// ever one update in flight.
         pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             return show_area_soon(P, S, s, .{ .area = area, .refresh = r });
@@ -651,8 +686,8 @@ fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowErr
     assert(soon.area.h > 0);
     assert(soon.area.within(s.width, s.height));
     if (!s.kept.keep(soon)) {
-        // Kept, alone or joined, it would reach over another kind's area: what's kept
-        // shown first, each by its own refresh, then it's kept alone
+        // Kept, alone or joined, it would reach over part of another kind's area: what's
+        // kept shown first, each by its own refresh, then it's kept alone
         try settle_all(P, S, s);
         const kept_alone = s.kept.keep(soon);
         assert(kept_alone);
@@ -1181,9 +1216,9 @@ test "what's kept to show soon holds one area of each kind, in the order first a
     const last_half: Area = .{ .x = 0, .y = last_top, .w = own.width_px, .h = band / 2 };
     try std.testing.expect(kept.keep(.{ .area = last_half, .refresh = kinds[kinds.len - 1] }));
     try std.testing.expectEqual(Kept.kinds_count, kept.count);
-    // One whose join would reach over the other kinds' bands is kept by none
-    const top_band: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = band };
-    try std.testing.expect(!kept.keep(.{ .area = top_band, .refresh = kinds[kinds.len - 1] }));
+    // One whose join would reach over part of the band before is kept by none
+    const half: Area = .{ .x = 0, .y = last_top - band / 2, .w = own.width_px, .h = band };
+    try std.testing.expect(!kept.keep(.{ .area = half, .refresh = kinds[kinds.len - 1] }));
     const last = kept.areas[kinds.len - 1];
     try std.testing.expectEqual(last_top, last.area.y); // As it was
     try std.testing.expectEqual(band, last.area.h);
@@ -1200,22 +1235,65 @@ test "what's kept to show soon holds one area of each kind, in the order first a
     try std.testing.expect(kept.empty());
 }
 
-test "an area of a new kind reaching over another kind's kept is kept by none" {
+test "an area of a new kind is shown by another kind's it's inside, kept for one it covers" {
     const own = device.screen(device.target);
     const band = own.height_px / 4;
     var kept: Kept = .{};
-    // A page kept over the top half, then a clock in it: never kept behind the page,
-    // which, sent first, would show the clock's grays by its own waveform
+    // A page kept over the top half, then a clock inside it: shown by the page's, which
+    // the framebuffer holds it for, nothing more kept
     const page: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = 2 * band };
     try std.testing.expect(kept.keep(.{ .area = page, .refresh = .page }));
     const clock: Area = .{ .x = 0, .y = band, .w = own.width_px / 2, .h = band };
-    try std.testing.expect(!kept.keep(.{ .area = clock, .refresh = .clock }));
+    try std.testing.expect(kept.keep(.{ .area = clock, .refresh = .clock }));
     try std.testing.expectEqual(@as(u32, 1), kept.count);
+    try std.testing.expectEqual(Soon{ .area = page, .refresh = .page }, kept.first().?);
+    // One reaching over part of it is kept by none, the page as it was
+    const across: Area = .{ .x = 0, .y = band, .w = own.width_px, .h = 2 * band };
+    try std.testing.expect(!kept.keep(.{ .area = across, .refresh = .clock }));
     try std.testing.expectEqual(Soon{ .area = page, .refresh = .page }, kept.first().?);
     // One beside it, reaching over none, is kept behind it
     const below: Area = .{ .x = 0, .y = 2 * band, .w = own.width_px, .h = band };
     try std.testing.expect(kept.keep(.{ .area = below, .refresh = .clock }));
     try std.testing.expectEqual(@as(u32, 2), kept.count);
+    // A screen over both, covering each whole: kept in the place of the first, alone
+    const whole: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = 3 * band };
+    try std.testing.expect(kept.keep(.{ .area = whole, .refresh = .screen }));
+    try std.testing.expectEqual(@as(u32, 1), kept.count);
+    try std.testing.expectEqual(Soon{ .area = whole, .refresh = .screen }, kept.first().?);
+}
+
+test "a strip inside a page kept behind a refresh is never waited for, shown by the page" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it
+    try screen.start_waiter();
+    defer stop_screen_waiter(Screen(NoPanel), &screen);
+    const band = own.height_px / 4;
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 3 * band, own.width_px, band, .screen); // In flight, held
+    // A page band from the top, kept behind it, then the clock's strip inside it: the
+    // panel still held, so a wait here would never end; nothing is sent meanwhile
+    try screen.show_soon(0, 0, own.width_px, 2 * band, .page);
+    try screen.show_soon(0, 0, own.width_px, band / 2, .clock);
+    try std.testing.expectEqual(@as(u32, 1), screen.updates);
+    try std.testing.expectEqual(@as(u32, 1), screen.kept.count);
+    const page: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = 2 * band };
+    try std.testing.expectEqual(Soon{ .area = page, .refresh = .page }, screen.kept.first().?);
+    // The panel done: the page sent, the strip shown by it, nothing left
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try std.testing.expect(readable(screen.wake_fd().?, -1)); // Bounded: written as let go
+    try screen.catch_up();
+    try std.testing.expectEqual(@as(u32, 2), screen.updates);
+    try std.testing.expectEqual(page, NoPanel.sent_area);
+    try std.testing.expectEqual(Refresh.page, NoPanel.sent_refresh);
+    try std.testing.expect(screen.kept.empty());
+    try screen.settle();
 }
 
 test "text whose join would reach over a strip kept is shown after it, never over it" {
@@ -1232,18 +1310,20 @@ test "text whose join would reach over a strip kept is shown after it, never ove
     const band = own.height_px / 4;
     NoPanel.held.store(1, .release);
     try screen.show_soon(0, 3 * band, own.width_px, band, .screen); // In flight
-    // Text above a strip of grays, then text below it: joined, the text would reach
-    // over the strip, so what's kept is shown first, each by its own refresh
-    try screen.show_soon(0, 0, own.width_px, band, .page);
+    // Text above a strip of grays, then text below it, each half as wide: joined, the
+    // text would reach over part of the strip, so what's kept is shown first, each by
+    // its own refresh
+    const text_w = own.width_px / 2;
+    try screen.show_soon(0, 0, text_w, band, .page);
     try screen.show_soon(0, band, own.width_px, band, .clock);
     try std.testing.expectEqual(@as(u32, 2), screen.kept.count);
     NoPanel.held.store(0, .release);
     linux.futex_wake(&NoPanel.held);
-    try screen.show_soon(0, 2 * band, own.width_px, band, .page);
+    try screen.show_soon(0, 2 * band, text_w, band, .page);
     // The first, the two kept in turn, then the text below alone, by the page's
     try std.testing.expectEqual(@as(u32, 4), screen.updates);
     try std.testing.expectEqual(Refresh.page, NoPanel.sent_refresh);
-    const below: Area = .{ .x = 0, .y = 2 * band, .w = own.width_px, .h = band };
+    const below: Area = .{ .x = 0, .y = 2 * band, .w = text_w, .h = band };
     try std.testing.expectEqual(below, NoPanel.sent_area);
     try std.testing.expect(screen.kept.empty());
     try screen.settle();

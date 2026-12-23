@@ -191,7 +191,8 @@ pub const Display = struct {
     }
 
     /// Refreshes part of the screen, drawn already, with the page waveform as soon as
-    /// the panel is free, never waiting for it (epd/screen.zig `show_soon`): what changes
+    /// the panel is free, waiting for it only where it would reach over part of what's
+    /// kept of another kind (epd/screen.zig `show_soon`, `Kept`): what changes
     /// as a screen is used, such as a field as it's typed in, so a key typed while the
     /// last one's refresh still runs is drawn at once, and shown with it in the next.
     pub fn show_rect(d: *Display, left: u32, top: u32, width: u32, height: u32) !void {

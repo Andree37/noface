@@ -20,6 +20,7 @@ const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
 const wifi_pause = @import("model/wifi_pause.zig");
+const test_paths = @import("sys/test_paths.zig");
 
 const Airplane = wifi_pause.Airplane;
 
@@ -137,4 +138,54 @@ fn note_forget(note: *const NotePath) void {
     note.invariants();
     // Ignored: A note already gone is what forgetting wants, so its failing to go is no matter
     _ = linux.unlink(note.path());
+}
+
+/// A radio whose airplane mode takes `reads_left` reads to show an ask that has landed,
+/// as a connection manager busy with the ask does. For the test below.
+const LaggingRadio = struct {
+    pub const cuts_bluetooth = false;
+    var shown_off = false; // What a read says
+    var asked_off = false; // What was last asked
+    var reads_left: u32 = 0; // Reads before an ask shows
+
+    pub fn off() ?bool {
+        if (reads_left > 0) {
+            reads_left -= 1;
+        } else {
+            shown_off = asked_off;
+        }
+        return shown_off;
+    }
+    pub fn set_off(radio_off: bool) void {
+        asked_off = radio_off;
+    }
+};
+
+const NoBluetooth = struct {
+    pub fn on() ?bool {
+        return false;
+    }
+};
+
+test "an ask for airplane mode slower than the check is still noface's to undo" {
+    var folder_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&folder_buffer, "wifi-saver-lag");
+    defer test_paths.remove_folder(dir);
+    const note = try NotePath.in(dir);
+    const saver = Saver(LaggingRadio, NoBluetooth, 1);
+    LaggingRadio.shown_off = false;
+    LaggingRadio.asked_off = false;
+    LaggingRadio.reads_left = 0;
+    // Asked off; the connection manager answers the next read before it has acted
+    try std.testing.expectEqual(wifi_pause.Outcome.asked, saver.pause(&note, false));
+    LaggingRadio.reads_left = 1;
+    // Looked at again `check_us` later: still on, so the note is forgotten
+    try std.testing.expectEqual(wifi_pause.Outcome.later, saver.pause(&note, false));
+    // The ask lands: airplane mode on, by noface's doing
+    try std.testing.expect(LaggingRadio.off().?);
+    // The retry: taken for the reader's airplane mode
+    try std.testing.expectEqual(wifi_pause.Outcome.never, saver.pause(&note, false));
+    // The book closes: noface should turn back on what it turned off
+    saver.restore(&note);
+    try std.testing.expect(!LaggingRadio.off().?); // Fails: left off for good
 }

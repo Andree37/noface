@@ -73,6 +73,18 @@ test "noface is stuck only once its beat is past stale" {
     try std.testing.expect(!stuck(1000, "2000\n"));
 }
 
+test "a beat just written isn't stale when the wall clock is stepped forward" {
+    // The network sets the clock forward past the stale limit (a drifted RTC, or one
+    // reset by a flat battery) a moment after noface beat: noface is turning still, its
+    // next beat a beat's interval away, yet the watchdog's two looks 30 s apart can both
+    // land before it, and end a healthy noface mid-book
+    const beat_s: u64 = 1_800_000_000;
+    const stepped_s = beat_s + stale_s + 1; // A second after the beat, by the monotonic clock
+    var stamp: [24]u8 = undefined;
+    const text = try std.fmt.bufPrint(&stamp, "{d}\n", .{beat_s});
+    try std.testing.expect(!stuck(stepped_s, text)); // Fails: taken for stuck
+}
+
 test "a long job beats once a beat's interval has passed, and not while the clock stands" {
     var path_buffer: [64]u8 = undefined;
     const at = try test_paths.file_path(&path_buffer, "beat");

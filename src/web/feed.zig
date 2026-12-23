@@ -12,9 +12,11 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
+const encoding = @import("../text/encoding.zig");
 const url = @import("url.zig");
 
-/// The largest list read: past any service's feed of saved links.
+/// The largest list read, as fetched and as read into UTF-8: past any service's feed
+/// of saved links.
 pub const list_bytes_max = 2 << 20;
 /// The most items read from one list: past any feed's page of them.
 pub const items_max = 512;
@@ -84,15 +86,20 @@ pub const Feed = struct {
     }
 };
 
-/// The list in `data`, fetched from `address`, read into `alloc`: null for data that is
-/// no list (a page, a picture), so the address is said not to be one.
+/// The list in `data`, fetched from `address`, read into `alloc` in the encoding its
+/// XML declaration names (`xml.declared_encoding`), UTF-8 where it names none read
+/// here: null for data that is no list (a page, a picture), so the address is said not
+/// to be one.
 pub fn read(alloc: std.mem.Allocator, data: []const u8, address: []const u8) !?Feed {
     assert(url.fetchable(address));
     if (data.len > list_bytes_max) return null;
-    const form = form_of(xml.without_mark(data)) orelse return null;
+    const declared = encoding.of(data, xml.declared_encoding(data));
+    const text = try encoding.utf8(alloc, xml.without_mark(data), declared);
+    if (text.len > list_bytes_max) return null; // Grown so by its decoding
+    const form = form_of(text) orelse return null;
     const feed = switch (form) {
-        .rss, .atom => try read_markup(alloc, xml.without_mark(data), form, address),
-        .plain => try read_plain(alloc, xml.without_mark(data)),
+        .rss, .atom => try read_markup(alloc, text, form, address),
+        .plain => try read_plain(alloc, text),
     };
     if (feed.items.len == 0 and form == .plain) return null; // No address in it at all
     assert(feed.items.len <= items_max);
@@ -816,6 +823,18 @@ test "an RSS feed's items are read with their titles and files" {
     try std.testing.expectEqualStrings(first, feed.items[0].address);
     try std.testing.expectEqualStrings("Why async Rust?", feed.items[0].title);
     try std.testing.expectEqualStrings("https://s.org/files/b.epub", feed.items[1].file.?);
+}
+
+test "a feed in ISO-8859-1, as its XML declaration says, keeps its accented letters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // "Café" in Latin-1: é is E9 (WHATWG Encoding, windows-1252)
+    const rss = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss version=\"2.0\">" ++
+        "<channel><title>Caf\xe9</title><item><title>\xc0 la gare</title>" ++
+        "<link>https://s.org/a</link></item></channel></rss>";
+    const feed = (try read(arena.allocator(), rss, "https://s.org/rss")).?;
+    try std.testing.expectEqualStrings("Caf\u{e9}", feed.title);
+    try std.testing.expectEqualStrings("\u{c0} la gare", feed.items[0].title);
 }
 
 test "an Atom feed's entries are read by their links" {

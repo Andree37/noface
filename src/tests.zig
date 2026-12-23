@@ -165,6 +165,7 @@ test {
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
     _ = @import("text/line_break.zig");
+    _ = @import("text/encoding.zig");
     _ = @import("web/article.zig");
     _ = @import("web/article_book.zig");
     _ = @import("web/url.zig");

@@ -149,43 +149,76 @@ fn skip_whitespace(text: []const u8, from: u32) u32 {
     return at;
 }
 
+/// A tag's attributes, read from its raw attribute text one at a time: each one's name
+/// without prefix, and its raw value. One with no value is passed over.
+pub const Attributes = struct {
+    text: []const u8,
+    at: u32 = 0,
+
+    pub const Attribute = struct { name: []const u8, value: []const u8 };
+
+    /// The next attribute, or null past the last.
+    pub fn next(a: *Attributes) ?Attribute {
+        assert(a.text.len <= data_size_max);
+        assert(a.at <= a.text.len);
+        const text = a.text;
+        while (a.at < text.len) {
+            const start = a.at;
+            a.at = skip_whitespace(text, a.at);
+            const name_start = a.at;
+            while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
+            const name = local_name(text[name_start..a.at]);
+            a.at = skip_whitespace(text, a.at);
+            if (a.at >= text.len or text[a.at] != '=') {
+                if (a.at == name_start) a.at += 1; // Never stall on a stray character
+                assert(a.at > start);
+                continue;
+            }
+            a.at = skip_whitespace(text, a.at + 1);
+            if (a.at >= text.len) return null;
+            const quote = text[a.at];
+            var value: []const u8 = undefined;
+            if (quote == '"' or quote == '\'') {
+                const end = std.mem.indexOfScalarPos(u8, text, a.at + 1, quote) orelse text.len;
+                value = text[a.at + 1 .. end];
+                a.at = @intCast(@min(text.len, end + 1));
+            } else {
+                const rest = text[a.at..];
+                const end = std.mem.indexOfAny(u8, rest, whitespace) orelse rest.len;
+                value = rest[0..end];
+                a.at += @intCast(end);
+            }
+            assert(a.at > start);
+            return .{ .name = name, .value = value };
+        }
+        return null;
+    }
+};
+
 /// An attribute's raw value, matching its name without prefix: `attribute(a, "href")`.
 pub fn attribute(attributes: []const u8, name: []const u8) ?[]const u8 {
     assert(attributes.len <= data_size_max);
     assert(name.len > 0);
-    var at: u32 = 0;
-    while (at < attributes.len) {
-        const start = at;
-        at = skip_whitespace(attributes, at);
-        const name_start = at;
-        while (at < attributes.len and attributes[at] != '=' and
-            !is_space(attributes[at])) at += 1;
-        const this = local_name(attributes[name_start..at]);
-        at = skip_whitespace(attributes, at);
-        if (at >= attributes.len or attributes[at] != '=') {
-            if (at == name_start) at += 1; // Never stall on a stray character
-            assert(at > start);
-            continue;
-        }
-        at = skip_whitespace(attributes, at + 1);
-        if (at >= attributes.len) return null;
-        const quote = attributes[at];
-        var value: []const u8 = undefined;
-        if (quote == '"' or quote == '\'') {
-            const end = std.mem.indexOfScalarPos(u8, attributes, at + 1, quote) orelse
-                attributes.len;
-            value = attributes[at + 1 .. end];
-            at = @intCast(@min(attributes.len, end + 1));
-        } else {
-            const rest = attributes[at..];
-            const end = std.mem.indexOfAny(u8, rest, whitespace) orelse rest.len;
-            value = rest[0..end];
-            at += @intCast(end);
-        }
-        assert(at > start);
-        if (std.mem.eql(u8, this, name)) return value;
+    var all: Attributes = .{ .text = attributes };
+    // An attribute a turn
+    while (all.next()) |one| {
+        if (std.mem.eql(u8, one.name, name)) return one.value;
     }
     return null;
+}
+
+/// The label of the encoding `data`'s XML declaration names (XML 1.0, 2.8 `XMLDecl`
+/// and 4.3.3 `EncodingDecl`): null for no declaration, or one naming none. The
+/// declaration comes first, past a byte order mark.
+pub fn declared_encoding(data: []const u8) ?[]const u8 {
+    assert(data.len <= data_size_max);
+    const rest = without_mark(data);
+    const opening = "<?xml";
+    if (!std.mem.startsWith(u8, rest, opening)) return null;
+    if (rest.len == opening.len or !is_space(rest[opening.len])) return null; // `<?xml-…`
+    const end = std.mem.indexOf(u8, rest, "?>") orelse return null;
+    assert(end >= opening.len);
+    return attribute(rest[opening.len..end], "encoding");
 }
 
 /// `data` past a UTF-8 byte order mark, if it starts with one (XML 1.0, 4.3.3).
@@ -281,6 +314,17 @@ test "attributes read with any quoting, and missing ones are null" {
     try std.testing.expectEqualStrings("en", attribute(a, "lang").?);
     try std.testing.expectEqualStrings("y", attribute(a, "data-x").?);
     try std.testing.expect(attribute(a, "src") == null);
+}
+
+test "an XML declaration's encoding is read from it, at the start alone (XML 1.0, 4.3.3)" {
+    const latin = "<?xml version=\"1.0\" encoding='ISO-8859-1'?><rss/>";
+    try std.testing.expectEqualStrings("ISO-8859-1", declared_encoding(latin).?);
+    const marked = "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"utf-8\" ?><rss/>";
+    try std.testing.expectEqualStrings("utf-8", declared_encoding(marked).?);
+    try std.testing.expectEqual(null, declared_encoding("<?xml version=\"1.0\"?><rss/>"));
+    try std.testing.expectEqual(null, declared_encoding(" <?xml encoding=\"latin1\"?>"));
+    try std.testing.expectEqual(null, declared_encoding("<?xml-stylesheet encoding=\"x\"?>"));
+    try std.testing.expectEqual(null, declared_encoding("<?xml encoding=\"latin1\""));
 }
 
 test "white space is XML's four, no vertical tab or form feed" {

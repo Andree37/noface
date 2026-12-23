@@ -5,17 +5,20 @@
 //! starting with # is a note, kept as it is whenever noface writes the file again. A
 //! store may name lines it holds before its file is ever written (`defaults`): read as
 //! the file while there's none, and written with the file the first time noface
-//! changes it, so one taken out stays out. Every read of its file is bounded
-//! (`bytes_max`), the file mapped rather than read where only a pass over it is wanted.
-//! Its folders' file (`Store.folders`), a line for every line ever saved into, is read
-//! through whole instead, mapped, a line at a time: it takes no memory however long.
+//! changes it, so one taken out stays out. Its file is mapped and read through a line
+//! at a time, however long, so it takes no memory: only what a pass keeps of it is
+//! copied (`Store.page`). A UTF-8 byte order mark, as an editor may write first, is
+//! passed over. So is its folders' file (`Store.folders`), a line for every line ever
+//! saved into.
 //!
 //! A file says the version of what it holds on a note line of its own, "# version N",
-//! written under its header as noface makes it (`version_line`); a file without one,
-//! written before versions were, is of the first. One of a version newer than this
-//! noface's, written by a later noface, reads as holding nothing, and is never written
-//! over, so going back to an older noface loses none of it; and so does one whose
-//! version line says no version noface has had (`version_of`), as a hand may leave it.
+//! written under its header as noface makes it (`version_line`), among the notes it
+//! starts with, before its first line (a reader's note further on never says one); a
+//! file without one, written before versions were, is of the first. One of a version
+//! newer than this noface's, written by a later noface, reads as holding nothing, and
+//! is never written over, so going back to an older noface loses none of it; and so
+//! does one whose version line says no version noface has had (`version_of`), as a
+//! hand may leave it.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
@@ -24,13 +27,12 @@ const url = @import("web/url.zig");
 const catalog = @import("model/catalog.zig");
 const saved_name = @import("model/saved_name.zig");
 const unicode = @import("text/unicode.zig");
+const xml = @import("base/xml.zig");
 const test_paths = @import("sys/test_paths.zig");
 
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.source_lines);
 
-/// The most a file is read to: thousands of addresses.
-pub const bytes_max = 256 << 10;
 /// The most of a line's title kept, cut on a character: a card's line, the model's.
 pub const title_bytes_max = catalog.source_title_bytes_max;
 /// What a rewriting writes through.
@@ -52,14 +54,15 @@ const version_line_bytes_max = std.fmt.count(version_format, .{
     std.math.maxInt(u32),
 });
 
-/// The version `data`, a file's bytes, says it holds: the first note line saying one,
-/// else the first version, as files written before versions were hold. Null when that
-/// line says no version noface has had: no number, or one below the first, as a hand
-/// may leave it, which noface can't tell how to read.
+/// The version `data`, a file's bytes, says it holds: the first note line saying one
+/// among the notes it starts with, else the first version, as files written before
+/// versions were hold. Null when that line says no version noface has had: no number,
+/// or one below the first, as a hand may leave it, which noface can't tell how to read.
 // Assertions: it only reads outside data, a file's bytes, of any length
 fn version_of(data: []const u8) ?u32 {
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |text| {
+        if (!std.mem.startsWith(u8, text, "#")) break; // Past the notes it starts with
         if (!std.mem.startsWith(u8, text, version_mark)) continue;
         const number = std.mem.trim(u8, text[version_mark.len..], " \r");
         const said = std.fmt.parseInt(u32, number, 10) catch return null;
@@ -191,7 +194,6 @@ const folder_line_bytes_max = key_hex_bytes + "\t".len + folder_bytes_max;
 /// A line's key, by which others name it: its address's hash.
 pub fn key(address: []const u8) u64 {
     assert(address.len > 0);
-    assert(address.len <= bytes_max);
     return std.hash.Wyhash.hash(key_seed, address);
 }
 
@@ -266,25 +268,26 @@ pub const Named = struct {
 /// A page of a file's lines: how many it holds, of how many in all.
 pub const Shown = struct { filled: u32, count: u32 };
 
-/// A file's bytes as a pass over it reads them: mapped from the file, or nothing for
-/// an empty one or one of a newer version, or the store's defaults while it has no file.
+/// A file's bytes as a pass over it reads them: mapped from the file (`mapping`), past
+/// any byte order mark it starts with, or nothing for an empty one or one of a newer
+/// version, or the store's defaults while it has no file.
 pub const Mapped = struct {
     data: []const u8,
     from: enum { file, empty, newer, defaults },
+    /// The file's whole mapping, `data` and its mark, while `from` is `file`.
+    mapping: []const u8 = "",
 
     /// Nothing: what a file that can't be read holds, for a pass that goes on without.
     pub const none: Mapped = .{ .data = "", .from = .empty };
 
     /// Let go of, once the pass is over.
     pub fn done(m: Mapped) void {
-        if (m.from == .file) file.unmap(m.data);
-        assert(m.data.len <= bytes_max);
+        if (m.from == .file) file.unmap(m.mapping) else assert(m.mapping.len == 0);
     }
 
     /// Its first line of key `wanted`, a slice of it: read through, a line at a time;
     /// null for none.
     pub fn line_of(m: Mapped, wanted: u64) ?Line {
-        assert(m.data.len <= bytes_max);
         var lines = std.mem.splitScalar(u8, m.data, '\n');
         while (lines.next()) |text| {
             const line = line_in(text) orelse continue;
@@ -356,29 +359,27 @@ pub const Store = struct {
         return at;
     }
 
-    /// Its file in `data_dir` mapped (`Mapped`), for the caller to let go of: null for
-    /// one that can't be read, or past `bytes_max`, which reads as holding nothing.
+    /// Its file in `data_dir` mapped (`Mapped`), however long, for the caller to let go
+    /// of: null for one that can't be read.
     pub fn mapped(s: Store, data_dir: []const u8) ?Mapped {
-        assert(s.defaults.len <= bytes_max);
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const at = s.path(&path_buffer, data_dir) catch return null;
-        if (file.size_of(at) > bytes_max) return null;
-        const data = file.map(at) catch |err| return switch (err) {
+        const mapping = file.map(at) catch |err| return switch (err) {
             error.NotFound => .{ .data = s.defaults, .from = .defaults },
             error.EmptyFile => .{ .data = "", .from = .empty },
             error.OpenFailed, error.SeekFailed, error.MmapFailed => null,
         };
-        if (data.len > bytes_max) { // Grown since its size was read
-            file.unmap(data);
-            return null;
-        }
+        // Past a mark an editor writes first (Unicode 16.0, 23.8, "Byte Order Mark"), so
+        // its first line is read as any other
+        const data = xml.without_mark(mapping);
         // A later noface's, or one whose version line says none: read as nothing
         const readable = if (version_of(data)) |said| said <= version else false;
         if (!readable) {
-            file.unmap(data);
+            file.unmap(mapping);
             return .{ .data = "", .from = .newer };
         }
-        return .{ .data = data, .from = .file };
+        assert(data.len <= mapping.len);
+        return .{ .data = data, .from = .file, .mapping = mapping };
     }
 
     /// What a file made by noface starts with: its header, the line saying its version,
@@ -389,8 +390,9 @@ pub const Store = struct {
         return .{ s.header, version_line, s.defaults };
     }
 
-    /// Its lines, in the order its file gives them, read into `alloc`: none for a file
-    /// that can't be read.
+    /// Its lines, in the order its file gives them, read into `alloc`, the file copied
+    /// whole: none for a file that can't be read. For the tests, which look at every
+    /// line; noface reads a line at a time from the mapping (`mapped`).
     pub fn read(s: Store, alloc: std.mem.Allocator, data_dir: []const u8) ![]const Line {
         assert(data_dir.len > 0);
         const m = s.mapped(data_dir) orelse return &.{};
@@ -416,6 +418,7 @@ pub const Store = struct {
         title: []const u8,
     ) !bool {
         assert(url.fetchable(address));
+        assert(url.is_one_word(address)); // Read back whole (`address_in`)
         assert(title.len > 0);
         assert(title.len <= title_bytes_max);
         // One line, its fields apart
@@ -599,6 +602,88 @@ test "a line's title ends at the next tab, the rest after it a store's own" {
     try std.testing.expectEqual(null, line_in("# https://a.org/feed"));
 }
 
+test "a file saved with a byte order mark keeps its first line, and loses only the mark" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-mark");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    // Written by hand in an editor that marks UTF-8 first
+    const marked = "\xef\xbb\xbfhttps://a.org/f\tA\nhttps://b.org/f\tB\n";
+    try std.testing.expect(file.write_small(at, marked));
+    var out: [2]Named = undefined;
+    try std.testing.expectEqual(Shown{ .filled = 2, .count = 2 }, test_store.page(dir, 0, &out));
+    try std.testing.expectEqualStrings("A", out[0].name());
+    try std.testing.expect(test_store.rewrite(dir, key("https://b.org/f"), null));
+    try std.testing.expectEqualStrings("https://a.org/f\tA\n", try file.read_whole(alloc, at));
+}
+
+test "an address a page gives with a space in it is added once, and read back whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-space");
+    defer test_paths.remove_folder(dir);
+    // As a page's head links its feed (list_follow.zig): made one word by `resolve`
+    const address = (try url.resolve(alloc, "https://books.example/", "my catalog.xml")).?;
+    try std.testing.expect(try test_store.add(alloc, dir, address, "Mine"));
+    try std.testing.expect(try test_store.add(alloc, dir, address, "Mine"));
+    const lines = try test_store.read(alloc, dir);
+    try std.testing.expectEqual(@as(usize, 2), lines.len); // The default, and this once
+    try std.testing.expectEqualStrings(address, lines[1].address);
+}
+
+test "a file far past a few hundred kilobytes is read through, its last line found" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-large");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    // Past the 256 KB a store's file was once read to, as a reader following many has
+    const old_most = 256 << 10;
+    var text: std.ArrayList(u8) = .empty;
+    var count: u32 = 0;
+    while (text.items.len <= old_most) : (count += 1) {
+        try text.print(alloc, "https://site{d}.example.org/feed.xml\tA site's\n", .{count});
+    }
+    try std.testing.expect(file.write_small(at, text.items));
+    var out: [1]Named = undefined;
+    const shown = test_store.page(dir, count - 1, &out);
+    try std.testing.expectEqual(Shown{ .filled = 1, .count = count }, shown);
+    var last_buffer: [url.address_bytes_max]u8 = undefined;
+    const last = try std.fmt.bufPrint(&last_buffer, "https://site{d}.example.org/feed.xml", .{
+        count - 1,
+    });
+    try std.testing.expect(try test_store.add(alloc, dir, last, "Again")); // Held already
+    try std.testing.expectEqual(text.items.len, file.size_of(at));
+}
+
+test "a reader's note starting as the version line does, among the lines, says no version" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-version-note");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    const noted = "# Lines\n# version 1\nhttps://a.org/f\tA\n# version 2 of my list\n" ++
+        "https://b.org/f\tB\n";
+    try std.testing.expectEqual(@as(?u32, 1), version_of(noted));
+    try std.testing.expect(file.write_small(at, noted));
+    try std.testing.expectEqual(@as(usize, 2), (try test_store.read(alloc, dir)).len);
+    try std.testing.expect(try test_store.add(alloc, dir, "https://c.org/f", "C"));
+    // Without its own: the first version's, whatever a note among the lines says
+    try std.testing.expectEqual(@as(?u32, 1), version_of("https://a.org/f\n# version 9\n"));
+}
+
 test "a file of a newer version reads as nothing and is never written; one without says 1" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -658,7 +743,7 @@ test "a line's folder is kept once, and a damaged line of the folders' file pass
     try std.testing.expectEqualStrings("Article", untitled);
 }
 
-test "a folders' file far past what a store's file is read to is read through, grown once" {
+test "a folders' file far past a few hundred kilobytes is read through, grown once" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -667,11 +752,13 @@ test "a folders' file far past what a store's file is read to is read through, g
     defer test_paths.remove_folder(dir);
     var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folders_path = try path_in(&folders_buffer, dir, test_store.folders.name);
-    // Other lines' folders, past the most a store's own file is read to, then this one's
+    // Other lines' folders, past the 256 KB a store's own file was once read to, then
+    // this one's
+    const old_most = 256 << 10;
     var hex_buffer: [key_hex_bytes]u8 = undefined;
     var text: std.ArrayList(u8) = .empty;
     var number: u64 = 0;
-    while (text.items.len <= bytes_max) : (number += 1) {
+    while (text.items.len <= old_most) : (number += 1) {
         try text.print(alloc, "{s}\tSome list {d}\n", .{ key_hex(&hex_buffer, number), number });
     }
     const far = key("https://far.org/feed");

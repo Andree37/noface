@@ -431,21 +431,27 @@ pub const Check = struct {
     }
 
     /// The first list from number `c.list` on whose fetch starts, fetched: the check over
-    /// when there's none left.
+    /// when there's none left. The lists' file read through, mapped, a line at a time, so
+    /// only the list fetched is copied, however many are followed.
     fn begin_list(c: *Check, places: Places) void {
         assert(c.job == null);
         c.step = .idle;
-        const followed = lists.read(c.budget.allocator(), places.data_dir) catch &.{};
-        while (c.list < followed.len) : (c.list += 1) {
-            const list_address = followed[c.list].address;
-            if (list_address.len > c.address_buffer.len) continue; // Past any to fetch
-            @memcpy(c.address_buffer[0..list_address.len], list_address);
-            c.address_len = @intCast(list_address.len);
+        const followed = lists.mapped(places.data_dir) orelse source_lines.Mapped.none;
+        defer followed.done();
+        var number: u32 = 0;
+        var texts = std.mem.splitScalar(u8, followed.data, '\n');
+        while (texts.next()) |text| {
+            const list = source_lines.line_in(text) orelse continue;
+            defer number += 1;
+            if (number < c.list) continue; // Checked already
+            c.list = number;
+            if (list.address.len > c.address_buffer.len) continue; // Past any to fetch
+            @memcpy(c.address_buffer[0..list.address.len], list.address);
+            c.address_len = @intCast(list.address.len);
             // Cut, if written by hand
-            const title = followed[c.list].title;
-            c.title_len = @intCast(unicode.copy_cut(&c.title_buffer, title).len);
+            c.title_len = @intCast(unicode.copy_cut(&c.title_buffer, list.title).len);
             const deadline_us = places.now_us + list_us_max;
-            c.job = fetch_list(places.data_dir, list_address, deadline_us) orelse continue;
+            c.job = fetch_list(places.data_dir, c.address(), deadline_us) orelse continue;
             c.step = .list;
             return;
         }
@@ -945,6 +951,109 @@ test "an untitled line is named once" {
     name_list(dir, key, "Renamed"); // Named already: kept
     const named = try file.read_whole(arena.allocator(), lists_path);
     try std.testing.expectEqualStrings("https://a.org/feed\tX Weekly\n", named);
+}
+
+test "a list titled in Latin-1 keeps one folder, its one-list view showing its articles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-latin1");
+    defer test_paths.remove_folder(dir);
+    // An ISO-8859-1 feed, its title "Café?": whether read as its bytes or as the text
+    // its encoding says, its folder is named once (saved_name.zig `of`)
+    try test_fetched(dir, "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>" ++
+        "<rss><channel><title>Caf\xe9?</title>" ++
+        "<item><link>https://a.org/1</link></item></channel></rss>");
+    const address = "https://a.org/feed";
+    const key = source_lines.key(address);
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, lists.name);
+    try std.testing.expect(file.write_small(lists_path, "https://a.org/feed\n"));
+    var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
+    const places: Places = .{ .data_dir = dir, .documents = dir, .now_us = 0, .now_s = 0 };
+    test_checking(&check, address, "");
+    try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
+    // Its folder asked for again, as each getting and each tap on Sources asks
+    var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+    const lines = try lists.read(alloc, dir);
+    const kept = lists.folder_of(dir, key, lines[0].title, &name_buffer);
+    // Its articles got into the folder a getting makes of it (`Get.next_item`), and
+    // its one-list view, as Sources makes it, shows them
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const articles = catalog.articles_folder;
+    const got_in = try article_download.titled_folder(&folder_buffer, "/d", articles, kept);
+    var article_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const article = try std.fmt.bufPrint(&article_buffer, "{s}/1.epub", .{got_in});
+    const shown: catalog.Lists = .{ .one = .of(key, lines[0].title, kept) };
+    const seen = shown.have_article(article, "/d");
+    _ = lists.folder_of(dir, key, lines[0].title, &name_buffer);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try data_path(&folders_buffer, dir, lists.folders.name);
+    const folders = try file.read_whole(alloc, folders_path);
+    var hex_buffer: [source_lines.key_hex_bytes]u8 = undefined;
+    const hex = source_lines.key_hex(&hex_buffer, key);
+    const times_kept = std.mem.count(u8, folders, hex);
+    try std.testing.expect(seen);
+    try std.testing.expectEqual(@as(usize, 1), times_kept); // Kept once
+}
+
+test "a feed a page names with a space in its address is followed at that address" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-spaced");
+    defer test_paths.remove_folder(dir);
+    // As list_follow.zig finds it: the page's head names its feed (`feed.linked`)
+    const page = "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" " ++
+        "href=\"/my feed.xml\"></head><body></body></html>";
+    const found = (try feed_mod.linked(alloc, page, "https://a.org/")).?;
+    try std.testing.expect(try lists.add(alloc, dir, found, "Mine"));
+    // Followed twice, as the reader may: still one line
+    try std.testing.expect(try lists.add(alloc, dir, found, "Mine"));
+    const followed = try lists.read(alloc, dir);
+    try std.testing.expectEqual(@as(usize, 1), followed.len);
+    try std.testing.expectEqualStrings(found, followed[0].address);
+    try std.testing.expectEqualStrings("Mine", followed[0].title);
+}
+
+test "lists far past a few hundred kilobytes are all followed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-many");
+    defer test_paths.remove_folder(dir);
+    // A reader following many lists: past the 256 KB the lists' file was once read to
+    const old_most = 256 << 10;
+    var text: std.ArrayList(u8) = .empty;
+    var count: u32 = 0;
+    while (text.items.len <= old_most) : (count += 1) {
+        try text.print(alloc, "https://site{d}.example.org/feed.xml\tA site's list\n", .{count});
+    }
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, lists.name);
+    try std.testing.expect(file.write_small(lists_path, text.items));
+    var out: [1]source_lines.Named = undefined;
+    var counts: [1]u32 = undefined;
+    try std.testing.expectEqual(count, sources(dir, 0, &out, &counts).count);
+    const first = source_lines.key("https://site0.example.org/feed.xml");
+    try std.testing.expect(is_followed(dir, first));
+}
+
+test "a list's line written by a Windows editor, a byte order mark first, is followed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-bom");
+    defer test_paths.remove_folder(dir);
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, lists.name);
+    try std.testing.expect(file.write_small(lists_path, "\xef\xbb\xbfhttps://a.org/feed\tA\r\n"));
+    const followed = try lists.read(alloc, dir);
+    try std.testing.expectEqual(@as(usize, 1), followed.len);
 }
 
 /// `list` written as a check's fetch of it would leave it, in the working folder of `dir`.

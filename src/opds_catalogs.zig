@@ -10,6 +10,7 @@
 //! catalog (model/catalog.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
 const opensearch = @import("web/opensearch.zig");
@@ -49,6 +50,71 @@ const gutenberg_line = "https://www.gutenberg.org/ebooks.opds/\tProject Gutenber
 /// The folder in the documents the books got from catalogs are saved in, a folder of
 /// each catalog's in it (`store`'s `folder_of`, article_download.zig `titled_folder`).
 pub const folder_name = "Catalogs";
+
+/// The books saved from catalogs, in the data folder, one a line: the catalog's key, a
+/// tab, and the key of the address of the entry the book was saved from
+/// (source_lines.zig `key`), each in hex (`key_hex`). An entry's row says Saved by it
+/// (`was_saved`), never by the title its book is named after, which another entry may
+/// share. A book saved before these were kept has no line: its entry offers Download
+/// again, which saves another beside it, numbered.
+const saved_name = "catalogs-saved";
+/// A line of the saved file: two keys, a tab between.
+const saved_line_bytes = 2 * source_lines.key_hex_bytes + "\t".len;
+
+/// The saved file's line for the entry at `entry_address` saved from catalog
+/// `catalog_key`, into `buffer`.
+fn saved_line(
+    buffer: *[saved_line_bytes]u8,
+    catalog_key: u64,
+    entry_address: []const u8,
+) []const u8 {
+    assert(entry_address.len > 0);
+    assert(entry_address.len <= url.address_bytes_max);
+    var catalog_hex: [source_lines.key_hex_bytes]u8 = undefined;
+    var entry_hex: [source_lines.key_hex_bytes]u8 = undefined;
+    const parts = .{
+        source_lines.key_hex(&catalog_hex, catalog_key),
+        source_lines.key_hex(&entry_hex, source_lines.key(entry_address)),
+    };
+    // Ignored: sized for two keys and a tab
+    const line = std.fmt.bufPrint(buffer, "{s}\t{s}", parts) catch unreachable;
+    assert(line.len == saved_line_bytes);
+    return line;
+}
+
+/// The entry at `entry_address` noted as saved from catalog `catalog_key` in `data_dir`,
+/// once its book is: not noted when it can't be written, or its address is past any
+/// fetched, and then its row offers Download again.
+pub fn note_saved(data_dir: []const u8, catalog_key: u64, entry_address: []const u8) void {
+    assert(data_dir.len > 0);
+    assert(entry_address.len > 0);
+    if (entry_address.len > url.address_bytes_max) return; // Past any fetched
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = path_in(&path_buffer, data_dir, saved_name) catch return;
+    var line_buffer: [saved_line_bytes]u8 = undefined;
+    const line = saved_line(&line_buffer, catalog_key, entry_address);
+    if (!file.append_line(path, line)) log.info("saved book not noted", .{});
+}
+
+/// Whether the entry at `entry_address` was saved from catalog `catalog_key` in
+/// `data_dir` (`note_saved`): the saved file read through, a line at a time, so it takes
+/// no memory however many books were saved.
+pub fn was_saved(data_dir: []const u8, catalog_key: u64, entry_address: []const u8) bool {
+    assert(data_dir.len > 0);
+    assert(entry_address.len > 0);
+    if (entry_address.len > url.address_bytes_max) return false; // Never noted
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = path_in(&path_buffer, data_dir, saved_name) catch return false;
+    const data = file.map(path) catch return false; // None saved yet
+    defer file.unmap(data);
+    var line_buffer: [saved_line_bytes]u8 = undefined;
+    const wanted = saved_line(&line_buffer, catalog_key, entry_address);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.eql(u8, line, wanted)) return true;
+    }
+    return false;
+}
 
 /// A catalog as Sources lists it: its key and its name.
 pub const Catalog = source_lines.Named;
@@ -250,4 +316,23 @@ test "a catalog's folder is named after it once, and kept for it however it's re
     try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Books", &name_buffer));
     try std.testing.expect(store.rewrite(dir, key, address ++ "\tRenamed"));
     try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Renamed", &name_buffer));
+}
+
+test "a book saved is known by its entry's address, never by a title another shares" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-saved");
+    defer test_paths.remove_folder(dir);
+    const catalog = source_lines.key("https://books.example/opds");
+    const other_catalog = source_lines.key("https://other.example/opds");
+    // Two entries, both "Poems" to a reader, at addresses of their own
+    const first = "https://books.example/poems/1";
+    const second = "https://books.example/poems/2";
+    try std.testing.expect(!was_saved(dir, catalog, first)); // No file yet
+    note_saved(dir, catalog, first);
+    try std.testing.expect(was_saved(dir, catalog, first));
+    try std.testing.expect(!was_saved(dir, catalog, second));
+    try std.testing.expect(!was_saved(dir, other_catalog, first)); // Saved from another
+    note_saved(dir, catalog, second);
+    try std.testing.expect(was_saved(dir, catalog, first));
+    try std.testing.expect(was_saved(dir, catalog, second));
 }

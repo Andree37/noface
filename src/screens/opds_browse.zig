@@ -86,9 +86,10 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
         },
     };
     b.title_len = @intCast(unicode.copy_cut(&b.title_buffer, title).len);
-    const catalog_key = source_lines.key(listed.address);
+    b.catalog_key = source_lines.key(listed.address);
     const store = opds_catalogs.store;
-    b.folder_len = @intCast(store.folder_of(a.state_dir, catalog_key, title, &b.folder_buffer).len);
+    const folder = store.folder_of(a.state_dir, b.catalog_key, title, &b.folder_buffer);
+    b.folder_len = @intCast(folder.len);
     @memcpy(b.line_search_buffer[0..listed.search.len], listed.search);
     b.line_search_len = @intCast(listed.search.len);
     b.aim(listed.address, .open);
@@ -251,8 +252,9 @@ pub const Browsing = struct {
     /// The catalog's name, as Sources lists it.
     title_buffer: [source_lines.title_bytes_max]u8 = undefined,
     title_len: u32 = 0,
-    /// The name of its folder in the Catalogs folder, kept for it by its key
-    /// (source_lines.zig `Store.folder_of`).
+    /// Its key (source_lines.zig `key`), and the name of its folder in the Catalogs
+    /// folder, kept for it by it (source_lines.zig `Store.folder_of`).
+    catalog_key: u64 = 0,
     folder_buffer: [source_lines.folder_bytes_max]u8 = undefined,
     folder_len: u32 = 0,
     /// The template its line gives its search (opds_catalogs.zig `Listed`), empty for
@@ -402,13 +404,12 @@ pub const Browsing = struct {
         return path;
     }
 
-    /// Whether entry `index`'s book is saved already, named after it in the catalog's
-    /// folder (article_download.zig `kept_in`): its row says so, never Download again.
+    /// Whether entry `index`'s book is saved already, noted by its address
+    /// (opds_catalogs.zig `was_saved`): its row says so, never Download again.
     fn saved_already(b: *const Browsing, index: u32) bool {
         assert(b.page != null);
-        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const folder = b.saved_in(&folder_buffer) catch return false; // Never saved there
-        return article_download.kept_in(folder, b.entry_title(index));
+        assert(index < b.page.?.items.len);
+        return opds_catalogs.was_saved(b.a.state_dir, b.catalog_key, b.page.?.items[index].address);
     }
 
     /// What entry `index` of the page shown is called: its title, or its site.
@@ -655,6 +656,8 @@ pub const Browsing = struct {
         switch (outcome) {
             .book => {
                 b.saved += 1;
+                const item = b.page.?.items[b.entry];
+                opds_catalogs.note_saved(b.a.state_dir, b.catalog_key, item.address);
                 var buffer: [about_bytes_max]u8 = undefined;
                 const title = b.entry_title(b.entry);
                 return b.said(line_of(&buffer, "Saved in Catalogs: {s}", .{title}));

@@ -643,24 +643,6 @@ fn clear(data_dir: []const u8) void {
     assert(folder.len > data_dir.len);
 }
 
-/// Whether a book named after `title` is in `folder` already, as `free_name` names the
-/// first of a title, of any kind noface keeps: false where its path can't be made.
-pub fn kept_in(folder: []const u8, title: []const u8) bool {
-    assert(folder.len > 0);
-    var name_buffer: [name_bytes_max]u8 = undefined;
-    const name = file_name(&name_buffer, title);
-    assert(name.len > 0);
-    for (book_extensions) |extension| {
-        var full_buffer: [name_bytes_max + 16]u8 = undefined;
-        const full = std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension }) catch
-            return false;
-        var out: [file.own_path_bytes_max]u8 = undefined;
-        const path = path_in(&out, folder, full) catch return false;
-        if (file.exists(path)) return true;
-    }
-    return false;
-}
-
 /// A book's path in `folder` named after `title`, not yet taken: the title made a file's
 /// name (`file_name`), with a number after it where one is there already.
 fn free_name(

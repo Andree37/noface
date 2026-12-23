@@ -57,23 +57,28 @@ pub const folder_name = "Catalogs";
 
 /// The books saved from catalogs, in the data folder (source_lines.zig `Keyed`), one a
 /// line: the catalog's key, a tab, the key of the address of the entry the book was
-/// saved from (source_lines.zig `key`), each in hex (`key_hex`), another tab, and the
-/// name of the book's file in the catalog's folder. An entry's row says Saved by its
-/// address (`was_saved`), never by the title its book is named after, which another
-/// entry may share, and only while its book is there. A book saved before these were
-/// kept has no line: its entry offers Download again, which saves another beside it,
-/// numbered.
+/// saved from (source_lines.zig `key`), each in hex (`key_hex`), another tab, and where
+/// the book's file is in the Catalogs folder: its catalog's folder, a slash, its name.
+/// An entry's row says Saved by its address (`was_saved`), never by the title its book
+/// is named after, which another entry may share, and only while its book is there. A
+/// book saved before these were kept has no line: its entry offers Download again,
+/// which saves another beside it, numbered.
 const saved: source_lines.Keyed = .{
     .name = "catalogs-saved",
-    // 2: the book's file's name after the keys. 1, which said no version, had none, so a
-    // book taken off the device still said Saved: read as none saved
-    .version = 2,
+    // 3: where the book is, its catalog's folder before its file's name: two catalogs of
+    // one title share a folder, and a file of one may be named as another's taken off.
+    // 2, its file's name alone, and 1, which said no version and named none, read as
+    // none saved
+    .version = 3,
     .older = .none, // Lost, a book saved before offers Download again: nothing worse
 };
 /// How a line of the saved file starts: two keys, a tab after each.
 const saved_keys_bytes = 2 * (source_lines.key_hex_bytes + "\t".len);
-/// The longest line of the saved file: its keys, and the longest file name.
-const saved_line_bytes_max = saved_keys_bytes + saved_name.file_bytes_max;
+/// The longest place of a book in the Catalogs folder: a folder, a slash, a file.
+const saved_place_bytes_max = source_lines.folder_bytes_max + "/".len +
+    saved_name.file_bytes_max;
+/// The longest line of the saved file: its keys, and the longest place.
+const saved_line_bytes_max = saved_keys_bytes + saved_place_bytes_max;
 
 /// How the saved file's line for the entry of key `entry_key` saved from catalog
 /// `catalog_key` starts, into `buffer`.
@@ -92,23 +97,28 @@ fn saved_keys(buffer: *[saved_keys_bytes]u8, catalog_key: u64, entry_key: u64) [
 }
 
 /// The entry at `entry_address` noted as saved from catalog `catalog_key` in `data_dir`,
-/// once its book is, as `file_name` in the catalog's folder: not noted when it can't be
-/// written, or its address is past any fetched, and then its row offers Download again.
+/// once its book is, as `file_name` in `folder`, the catalog's folder in the Catalogs
+/// folder (`store`'s `folder_of`): not noted when it can't be written, or its address
+/// is past any fetched, and then its row offers Download again.
 pub fn note_saved(
     data_dir: []const u8,
     catalog_key: u64,
     entry_address: []const u8,
+    folder: []const u8,
     file_name: []const u8,
 ) void {
     assert(data_dir.len > 0);
     assert(entry_address.len > 0);
-    assert(one_file(file_name)); // As article_download.zig names it
     if (entry_address.len > url.address_bytes_max) return; // Past any fetched
     var line_buffer: [saved_line_bytes_max]u8 = undefined;
     const entry_key = source_lines.key(entry_address);
     const keys = saved_keys(line_buffer[0..saved_keys_bytes], catalog_key, entry_key);
-    @memcpy(line_buffer[keys.len..][0..file_name.len], file_name);
-    const line = line_buffer[0 .. keys.len + file_name.len];
+    const after_keys = line_buffer[keys.len..];
+    const parts = .{ folder, file_name };
+    // Ignored: sized for the longest folder and the longest file
+    const place = std.fmt.bufPrint(after_keys, "{s}/{s}", parts) catch unreachable;
+    assert(one_place(place)); // As article_download.zig and `folder_of` name them
+    const line = line_buffer[0 .. keys.len + place.len];
     const read = saved.pass(data_dir);
     read.done(); // Only what it was read as is wanted: where the line goes
     const noted = read.from.growable() and saved.add(data_dir, read.from, line);
@@ -116,58 +126,63 @@ pub fn note_saved(
 }
 
 /// Whether the entry at `entry_address` was saved from catalog `catalog_key` in
-/// `data_dir` (`note_saved`) and its book is still in `folder`, the catalog's folder:
+/// `data_dir` (`note_saved`) and its book is still in `catalogs`, the Catalogs folder:
 /// the file its last saving named there (`last_saved`). The saved file read through, a
 /// line at a time, so it takes no memory however many books were saved.
 pub fn was_saved(
     data_dir: []const u8,
     catalog_key: u64,
     entry_address: []const u8,
-    folder: []const u8,
+    catalogs: []const u8,
 ) bool {
     assert(data_dir.len > 0);
-    assert(folder.len > 0);
+    assert(catalogs.len > 0);
     if (entry_address.len > url.address_bytes_max) return false; // Never noted
     const read = saved.pass(data_dir);
     defer read.done();
-    const name = last_saved(read.data, catalog_key, source_lines.key(entry_address)) orelse
+    const place = last_saved(read.data, catalog_key, source_lines.key(entry_address)) orelse
         return false;
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = path_in(&path_buffer, folder, name) catch return false; // Never saved there
+    const path = path_in(&path_buffer, catalogs, place) catch return false; // Never there
     return file.exists(path);
 }
 
-/// The name of the file the entry of key `entry_key` was last saved as from catalog
-/// `catalog_key`, in `data`, the saved file's bytes: null for none, or one another
-/// entry of the catalog was saved as since, the first's taken off the device and its
-/// name free again (article_download.zig `free_name`). A line damaged, or naming
-/// anything but a file in the catalog's folder, is passed over.
+/// Where in the Catalogs folder the entry of key `entry_key` from catalog `catalog_key`
+/// was last saved, in `data`, the saved file's bytes: null for none, or one any entry,
+/// of any catalog, was saved as since, the first's taken off the device and its name
+/// free again (article_download.zig `free_name`) in a folder catalogs of one title
+/// share. A line damaged, or naming anything but a file in a catalog's folder, is
+/// passed over.
 fn last_saved(data: []const u8, catalog_key: u64, entry_key: u64) ?[]const u8 {
     var wanted_buffer: [saved_keys_bytes]u8 = undefined;
     const wanted = saved_keys(&wanted_buffer, catalog_key, entry_key);
-    const catalog_hex = wanted[0 .. source_lines.key_hex_bytes + "\t".len]; // Its first key
     var found: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
-        if (line.len <= saved_keys_bytes) continue; // A note, or no name
-        if (!std.mem.startsWith(u8, line, catalog_hex)) continue; // Another catalog's
-        const name = line[saved_keys_bytes..];
-        if (!one_file(name)) continue;
+        if (line.len <= saved_keys_bytes) continue; // A note, or no place
+        const place = line[saved_keys_bytes..];
+        if (!one_place(place)) continue;
         if (std.mem.startsWith(u8, line, wanted)) {
-            found = name;
+            found = place;
         } else if (found) |last| {
-            if (std.mem.eql(u8, last, name)) found = null; // Another's now
+            if (std.mem.eql(u8, last, place)) found = null; // Another's now
         }
     }
-    if (found) |name| assert(one_file(name));
+    if (found) |place| assert(one_place(place));
     return found;
 }
 
-/// Whether `name` names a file in a folder, as a saved book's is named
-/// (model/saved_name.zig): no folder's, never a path, never a hidden file's.
-fn one_file(name: []const u8) bool {
+/// Whether `place` names a file in a folder of the Catalogs folder, as a saved book's
+/// and its catalog's folder are named (model/saved_name.zig): a folder, a slash, a
+/// file, neither hidden, never a path past them.
+fn one_place(place: []const u8) bool {
+    if (place.len > saved_place_bytes_max) return false;
+    const slash = std.mem.indexOfScalar(u8, place, '/') orelse return false;
+    const folder = place[0..slash];
+    const name = place[slash + 1 ..];
+    if (folder.len == 0 or folder.len > source_lines.folder_bytes_max) return false;
     if (name.len == 0 or name.len > saved_name.file_bytes_max) return false;
-    if (name[0] == '.') return false;
+    if (folder[0] == '.' or name[0] == '.') return false;
     return std.mem.indexOfScalar(u8, name, '/') == null;
 }
 
@@ -377,38 +392,81 @@ test "a book saved is known by its entry's address and file, never by a title an
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "opds-saved");
     defer test_paths.remove_folder(dir);
+    var catalogs_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const catalogs = try test_paths.folder_path(&catalogs_buffer, "opds-saved-books");
+    defer test_paths.remove_folder(catalogs);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try test_paths.folder_path(&folder_buffer, "opds-saved-books");
-    defer test_paths.remove_folder(folder);
+    const books = try path_in(&folder_buffer, catalogs, "Books");
+    try std.testing.expect(!failed(linux.mkdir(books, 0o755)));
     const catalog = source_lines.key("https://books.example/opds");
     const other_catalog = source_lines.key("https://other.example/opds");
     // Two entries, both "Poems" to a reader, at addresses of their own, saved beside
     const first = "https://books.example/poems/1";
     const second = "https://books.example/poems/2";
     var first_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const first_book = try path_in(&first_buffer, folder, "Poems.epub");
+    const first_book = try path_in(&first_buffer, catalogs, "Books/Poems.epub");
     var second_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const second_book = try path_in(&second_buffer, folder, "Poems 2.epub");
-    try std.testing.expect(!was_saved(dir, catalog, first, folder)); // No file yet
+    const second_book = try path_in(&second_buffer, catalogs, "Books/Poems 2.epub");
+    try std.testing.expect(!was_saved(dir, catalog, first, catalogs)); // No file yet
     try std.testing.expect(file.write_small(first_book, "book"));
-    note_saved(dir, catalog, first, "Poems.epub");
-    try std.testing.expect(was_saved(dir, catalog, first, folder));
-    try std.testing.expect(!was_saved(dir, catalog, second, folder));
-    try std.testing.expect(!was_saved(dir, other_catalog, first, folder)); // From another
+    note_saved(dir, catalog, first, "Books", "Poems.epub");
+    try std.testing.expect(was_saved(dir, catalog, first, catalogs));
+    try std.testing.expect(!was_saved(dir, catalog, second, catalogs));
+    try std.testing.expect(!was_saved(dir, other_catalog, first, catalogs)); // From another
     try std.testing.expect(file.write_small(second_book, "book"));
-    note_saved(dir, catalog, second, "Poems 2.epub");
-    try std.testing.expect(was_saved(dir, catalog, first, folder));
-    try std.testing.expect(was_saved(dir, catalog, second, folder));
+    note_saved(dir, catalog, second, "Books", "Poems 2.epub");
+    try std.testing.expect(was_saved(dir, catalog, first, catalogs));
+    try std.testing.expect(was_saved(dir, catalog, second, catalogs));
     // The first's book taken off the device: it offers Download again, the second not
     try std.testing.expect(!failed(linux.unlink(first_book)));
-    try std.testing.expect(!was_saved(dir, catalog, first, folder));
-    try std.testing.expect(was_saved(dir, catalog, second, folder));
+    try std.testing.expect(!was_saved(dir, catalog, first, catalogs));
+    try std.testing.expect(was_saved(dir, catalog, second, catalogs));
     // Its name given to a third saved since: the third's, never the first's again
     const third = "https://books.example/poems/3";
     try std.testing.expect(file.write_small(first_book, "book"));
-    note_saved(dir, catalog, third, "Poems.epub");
-    try std.testing.expect(was_saved(dir, catalog, third, folder));
-    try std.testing.expect(!was_saved(dir, catalog, first, folder));
+    note_saved(dir, catalog, third, "Books", "Poems.epub");
+    try std.testing.expect(was_saved(dir, catalog, third, catalogs));
+    try std.testing.expect(!was_saved(dir, catalog, first, catalogs));
+}
+
+test "a book's name given in a folder two catalogs share is the later catalog's book's" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-saved-shared");
+    defer test_paths.remove_folder(dir);
+    var catalogs_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const catalogs = try test_paths.folder_path(&catalogs_buffer, "opds-saved-shared-books");
+    defer test_paths.remove_folder(catalogs);
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const books = try path_in(&folder_buffer, catalogs, "Books");
+    try std.testing.expect(!failed(linux.mkdir(books, 0o755)));
+    // Two catalogs of one title, so of one folder, each with a "Poems" of its own
+    const x = source_lines.key("http://books.example/opds");
+    const y = source_lines.key("https://books.example/opds");
+    const x_entry = "http://books.example/poems";
+    const y_entry = "https://books.example/poems";
+    var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const book = try path_in(&book_buffer, catalogs, "Books/Poems.epub");
+    try std.testing.expect(file.write_small(book, "book"));
+    note_saved(dir, x, x_entry, "Books", "Poems.epub");
+    try std.testing.expect(was_saved(dir, x, x_entry, catalogs));
+    // X's taken off, then Y's saved by the name it had: Y's, never X's
+    try std.testing.expect(!failed(linux.unlink(book)));
+    try std.testing.expect(file.write_small(book, "book"));
+    note_saved(dir, y, y_entry, "Books", "Poems.epub");
+    try std.testing.expect(was_saved(dir, y, y_entry, catalogs));
+    try std.testing.expect(!was_saved(dir, x, x_entry, catalogs));
+    // A file of that name in another catalog's folder is another file
+    var other_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const other = try path_in(&other_buffer, catalogs, "Other");
+    try std.testing.expect(!failed(linux.mkdir(other, 0o755)));
+    const z = source_lines.key("https://other.example/opds");
+    const z_entry = "https://other.example/poems";
+    var other_book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const other_book = try path_in(&other_book_buffer, catalogs, "Other/Poems.epub");
+    try std.testing.expect(file.write_small(other_book, "b"));
+    note_saved(dir, z, z_entry, "Other", "Poems.epub");
+    try std.testing.expect(was_saved(dir, z, z_entry, catalogs));
+    try std.testing.expect(was_saved(dir, y, y_entry, catalogs));
 }
 
 test "a saved file of another version reads as none saved; an older one is made again" {
@@ -420,23 +478,32 @@ test "a saved file of another version reads as none saved; an older one is made 
     defer test_paths.remove_folder(dir);
     const catalog = source_lines.key("https://books.example/opds");
     const entry = "https://books.example/poems/1";
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    try std.testing.expect(!failed(linux.mkdir(try path_in(&folder_buffer, dir, "Books"), 0o755)));
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
-    try std.testing.expect(file.write_small(try path_in(&book_buffer, dir, "Poems.epub"), "b"));
+    const book = try path_in(&book_buffer, dir, "Books/Poems.epub");
+    try std.testing.expect(file.write_small(book, "b"));
     var keys_buffer: [saved_keys_bytes]u8 = undefined;
     const keys = saved_keys(&keys_buffer, catalog, source_lines.key(entry));
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = try path_in(&path_buffer, dir, saved.name);
     // A later noface's: read as none, and kept as it is
-    const newer = try std.mem.concat(alloc, u8, &.{ "# version 3\n", keys, "Poems.epub\n" });
+    const later = "# version 4\n";
+    const newer = try std.mem.concat(alloc, u8, &.{ later, keys, "Books/Poems.epub\n" });
     try std.testing.expect(file.write_small(path, newer));
     try std.testing.expect(!was_saved(dir, catalog, entry, dir));
-    note_saved(dir, catalog, entry, "Poems.epub");
+    note_saved(dir, catalog, entry, "Books", "Poems.epub");
     try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, path));
-    // The first, which said no version and named no file: read as none, made again
-    try std.testing.expect(file.write_small(path, keys[0 .. keys.len - 1]));
-    try std.testing.expect(!was_saved(dir, catalog, entry, dir));
-    note_saved(dir, catalog, entry, "Poems.epub");
-    try std.testing.expect(was_saved(dir, catalog, entry, dir));
-    const made = try std.mem.concat(alloc, u8, &.{ "# version 2\n", keys, "Poems.epub\n" });
-    try std.testing.expectEqualStrings(made, try file.read_whole(alloc, path));
+    // The second, its file's name alone, and the first, which said no version and named
+    // no file: read as none, made again
+    const second = try std.mem.concat(alloc, u8, &.{ "# version 2\n", keys, "Poems.epub\n" });
+    for ([_][]const u8{ second, keys[0 .. keys.len - 1] }) |older| {
+        try std.testing.expect(file.write_small(path, older));
+        try std.testing.expect(!was_saved(dir, catalog, entry, dir));
+        note_saved(dir, catalog, entry, "Books", "Poems.epub");
+        try std.testing.expect(was_saved(dir, catalog, entry, dir));
+        const made_parts = .{ "# version 3\n", keys, "Books/Poems.epub\n" };
+        const made = try std.mem.concat(alloc, u8, &made_parts);
+        try std.testing.expectEqualStrings(made, try file.read_whole(alloc, path));
+    }
 }

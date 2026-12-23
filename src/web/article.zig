@@ -57,6 +57,18 @@ pub fn picture_name(buffer: *[picture_name_bytes_max]u8, index: u32) []const u8 
     return std.fmt.bufPrint(buffer, "pictures/{d}", .{index}) catch unreachable;
 }
 
+/// The index of the picture kept under `name` (`picture_name`): null for a name that
+/// is no picture's, or one written otherwise ("pictures/01").
+pub fn picture_index(name: []const u8) ?u32 {
+    const folder = "pictures/";
+    if (!std.mem.startsWith(u8, name, folder)) return null;
+    const index = std.fmt.parseInt(u32, name[folder.len..], 10) catch return null;
+    if (index >= pictures_max) return null;
+    var buffer: [picture_name_bytes_max]u8 = undefined;
+    if (!std.mem.eql(u8, picture_name(&buffer, index), name)) return null;
+    return index;
+}
+
 /// The article in `page`, the page at `page_url`, read into `alloc` in the encoding its
 /// `meta` declares (`html.declared_encoding`), UTF-8 where it declares none read here:
 /// null for a page whose content has no text at all.

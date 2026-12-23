@@ -42,6 +42,9 @@ const platform = @import("../platform.zig");
 const lock_it = taps.lock_it;
 const lock_shown = taps.lock_shown;
 const wake = taps.wake;
+const state = @import("../sys/state.zig");
+const file = @import("../sys/file.zig");
+const path_in = @import("../base/path.zig").path_in;
 
 /// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
 /// either side are looked at again on it.
@@ -1045,6 +1048,105 @@ pub const all = [_]Scenario{
                 });
                 try expect(r.finished[0], "the first wasn't marked finished");
                 try expect(r.opened[1], "the next one didn't open");
+            }
+        }.run,
+    },
+    .{
+        .name = "BUG: a hidden book is put in a new series from its card among the hidden books",
+        .run = struct {
+            fn run() !void {
+                const new_series = tap_on(goto_ui.lines.place(.{ .row = 0 }));
+                const r = try play_on(.{ .library = true }, &(unlocked() ++ [_]Step{
+                    hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
+                    lift,
+                    settle,
+                    book_series, // Its card: mark read, Series, Unhide
+                    settle,
+                    new_series,
+                    settle,
+                } ++ typed("saga") ++ [_]Step{
+                    taps.enter,
+                    settle,
+                    // The series' list: the book to add at its top
+                    tap_on(goto_ui.lines.place(.{ .row = 0 })),
+                    settle,
+                    list_back_to_library,
+                    settle,
+                }));
+                try expect(r.hidden == 1, "the book wasn't hidden still");
+            }
+        }.run,
+    },
+    .{
+        .name = "BUG: a book of the device's with no title, being read, shows in the stats",
+        .needs = .initOne(.catalog),
+        .run = struct {
+            fn run() !void {
+                const untitled: World.Device = .{
+                    .catalog = .{
+                        .books = &.{.{
+                            .path = "/mnt/us/documents/Untitled.kfx",
+                            .title = "", // The catalog's title empty (none in its database)
+                            .author = "Some Author",
+                            .percent = 30,
+                            .last = 5,
+                            .key = "KEYUNTITLED",
+                            .kind = "PDOC",
+                            .guid = "u",
+                        }},
+                    },
+                };
+                const r = try play_on(.{ .library = true, .device = untitled }, &.{
+                    settle,
+                    tap_on(library_ui.place(.stats)),
+                    settle,
+                });
+                try expect(r.updates > 0, "the stats weren't drawn");
+            }
+        }.run,
+    },
+    .{
+        .name = "BUG: finishing the hero of a series, with another book under way, still " ++
+            "offers the next of its series",
+        .run = struct {
+            fn run() !void {
+                const r = try play_on(.{
+                    .library = true,
+                    .books = &.{
+                        "Scenario Book -- noface tests -- Scenario Saga #1.epub",
+                        "Scenario Book -- noface tests -- Scenario Saga #2.epub",
+                        other_book,
+                    },
+                    .read_before = .{},
+                    .left_before = other_under_way,
+                }, &.{
+                    tap_in(library_ui.hero_rect(width)), settle, // Continue the first
+                    top, tool(.more), tap_on(more.place(.finished)), // Mark as finished
+                    tool(.home), // Home, where the next one is offered
+                    card_row(1, 0), // Up next: Read it now
+                    settle, top, tool(.home), // Home
+                });
+                try expect(r.finished[0], "the first wasn't marked finished");
+                try expect(r.opened[1], "the next of the series wasn't offered");
+            }
+
+            const other_book = "Other Book.epub";
+
+            /// Another book read to 5% before the first was (read_before), so the hero
+            /// is the first until it's finished, then this one.
+            fn other_under_way(dir: [:0]const u8) !void {
+                var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const book = try path_in(&book_buffer, dir, other_book);
+                var state_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const at = try state.path_for(&state_buffer, dir, book);
+                const saved = state.save(&file.Kept.at(at), .{
+                    .para = 0,
+                    .byte = 0,
+                    .percent = 5,
+                    .opened = 1_600_000_000,
+                    .seconds = 600,
+                });
+                if (!saved) return error.CantWrite;
             }
         }.run,
     },

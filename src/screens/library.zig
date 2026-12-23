@@ -30,6 +30,7 @@ const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
 const reading_lists = @import("../reading_lists.zig");
 const article_download = @import("../article_download.zig");
+const saved_name = @import("../model/saved_name.zig");
 const article_save = @import("article_save.zig");
 const online = @import("online.zig");
 const list_follow = @import("list_follow.zig");
@@ -1285,7 +1286,7 @@ const Browser = struct {
         };
         assert(row < s.lists_filled); // A row tapped has a list on it
         const list = &s.lists[row];
-        var folder_buffer: [article_download.name_bytes_max]u8 = undefined;
+        var folder_buffer: [saved_name.bytes_max]u8 = undefined;
         const lists = reading_lists.lists;
         const folder = lists.folder_of(data_dir, list.key, list.name(), &folder_buffer);
         return catalog.OneList.of(list.key, list.name(), folder);

@@ -19,7 +19,7 @@ const path_in = @import("base/path.zig").path_in;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
 const catalog = @import("model/catalog.zig");
-const article_download = @import("article_download.zig");
+const saved_name = @import("model/saved_name.zig");
 const unicode = @import("text/unicode.zig");
 const test_paths = @import("sys/test_paths.zig");
 
@@ -74,7 +74,7 @@ pub fn key_hex(buffer: *[key_hex_bytes]u8, key_of: u64) []const u8 {
 }
 
 /// The longest name of a line's folder: a saved book's file name's.
-pub const folder_bytes_max = article_download.name_bytes_max;
+pub const folder_bytes_max = saved_name.bytes_max;
 /// The longest line of a folders' file: a key's digits, a tab, a folder's name.
 const folder_line_bytes_max = key_hex_bytes + "\t".len + folder_bytes_max;
 
@@ -203,7 +203,7 @@ pub const Store = struct {
 
     /// The name of the folder the line of key `line_key` in `data_dir` saves its books in,
     /// into `out`: the one kept for it (`folders`), else, kept for it from now on, the one
-    /// named after `title` (article_download.zig `file_name`), where a line saved into
+    /// named after `title` (model/saved_name.zig `of`), where a line saved into
     /// before folders were kept has its books. Named so again the next time when it can't
     /// be kept.
     pub fn folder_of(
@@ -217,9 +217,9 @@ pub const Store = struct {
         assert(title.len > 0);
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const at = path_in(&path_buffer, data_dir, s.folders) catch
-            return article_download.file_name(out, title);
+            return saved_name.of(out, title);
         if (kept_folder(at, line_key, out)) |kept| return kept;
-        const named = article_download.file_name(out, title);
+        const named = saved_name.of(out, title);
         var hex_buffer: [key_hex_bytes]u8 = undefined;
         var line_buffer: [folder_line_bytes_max]u8 = undefined;
         const parts = .{ key_hex(&hex_buffer, line_key), named };
@@ -384,7 +384,7 @@ pub const Store = struct {
 };
 
 /// The folder kept for the line of key `line_key` in the folders' file at `path`, copied
-/// into `out`: null for none, or a line damaged, its name one `file_name` wouldn't give.
+/// into `out`: null for none, or a line damaged, its name one `saved_name.of` wouldn't give.
 fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
     assert(path.len > 0);
     if (file.size_of(path) > bytes_max) return null;
@@ -400,7 +400,7 @@ fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[
         const name = named["\t".len..];
         if (name.len == 0 or name.len > out.len) continue;
         // Named as a title is, else not a folder of its own (a "..", a path)
-        if (!std.mem.eql(u8, article_download.file_name(out, name), name)) continue;
+        if (!std.mem.eql(u8, saved_name.of(out, name), name)) continue;
         assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
         return out[0..name.len];
     }

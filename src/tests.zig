@@ -171,6 +171,7 @@ test {
     _ = @import("web/feed.zig");
     _ = @import("web/opensearch.zig");
     _ = @import("article_download.zig");
+    _ = @import("model/saved_name.zig");
     _ = @import("reading_lists.zig");
     _ = @import("source_lines.zig");
     _ = @import("opds_catalogs.zig");

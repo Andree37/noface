@@ -20,6 +20,7 @@ const article_book = @import("web/article_book.zig");
 const url = @import("web/url.zig");
 const formats = @import("formats.zig");
 const catalog = @import("model/catalog.zig");
+const saved_name = @import("model/saved_name.zig");
 const fetched_model = @import("model/fetched.zig");
 const test_paths = @import("sys/test_paths.zig");
 
@@ -36,9 +37,6 @@ const picture_bytes_max = 8 << 20;
 const pictures_bytes_max = 48 << 20;
 /// The most a link may take, fetched: a book as large as a book opens, or a page.
 const link_bytes_max = 128 << 20;
-/// The longest a saved book's file name, its title's, is kept to: the model's, as a
-/// reading list's folder is named so too.
-pub const name_bytes_max = catalog.saved_name_bytes_max;
 /// The longest title a link's book is named by, as its list gives it.
 const title_bytes_max = 256;
 /// The longest address fetched (url.zig).
@@ -46,7 +44,7 @@ pub const address_bytes_max = url.address_bytes_max;
 
 comptime {
     assert(picture_bytes_max <= pictures_bytes_max);
-    assert(name_bytes_max < file.own_path_bytes_max);
+    assert(saved_name.bytes_max < file.own_path_bytes_max);
     assert(article_mod.page_bytes_max < link_bytes_max);
 }
 
@@ -591,8 +589,8 @@ pub fn articles_path(buffer: *[file.own_path_bytes_max]u8, documents: []const u8
 
 /// The folder in `documents` the books of a source are kept in, into `buffer`: `title`,
 /// its folder's name as its store keeps it (source_lines.zig `Store.folder_of`), named as
-/// a file is (`file_name`, the same name again for one), in folder `folder_name` of the
-/// documents (a reading list's in the Articles folder, a catalog's in the Catalogs
+/// a file is (`saved_name.of`, the same name again for one), in folder `folder_name` of
+/// the documents (a reading list's in the Articles folder, a catalog's in the Catalogs
 /// folder).
 pub fn titled_folder(
     buffer: *[file.own_path_bytes_max]u8,
@@ -603,8 +601,8 @@ pub fn titled_folder(
     assert(std.mem.indexOfScalar(u8, folder_name, '/') == null); // A folder of the documents
     var outer_buffer: [file.own_path_bytes_max]u8 = undefined;
     const outer = try path_in(&outer_buffer, documents, folder_name);
-    var name_buffer: [name_bytes_max]u8 = undefined;
-    const name = file_name(&name_buffer, title);
+    var name_buffer: [saved_name.bytes_max]u8 = undefined;
+    const name = saved_name.of(&name_buffer, title);
     assert(std.mem.indexOfScalar(u8, name, '/') == null); // One folder, never a path
     const path = try path_in(buffer, outer, name);
     assert(path.len > outer.len);
@@ -683,7 +681,7 @@ fn clear(data_dir: []const u8) void {
 }
 
 /// A book's path in `folder` named after `title`, not yet taken: the title made a file's
-/// name (`file_name`), with a number after it where one is there already.
+/// name (`saved_name.of`), with a number after it where one is there already.
 fn free_name(
     out: *[file.own_path_bytes_max]u8,
     folder: []const u8,
@@ -691,12 +689,12 @@ fn free_name(
     extension: []const u8,
 ) ![:0]const u8 {
     assert(folder.len > 0);
-    var name_buffer: [name_bytes_max]u8 = undefined;
-    const name = file_name(&name_buffer, title);
+    var name_buffer: [saved_name.bytes_max]u8 = undefined;
+    const name = saved_name.of(&name_buffer, title);
     assert(name.len > 0);
     // A number for each article of the name saved before: as many as there are files
     for (1..std.math.maxInt(u16)) |number| {
-        var full_buffer: [name_bytes_max + 16]u8 = undefined;
+        var full_buffer: [saved_name.bytes_max + 16]u8 = undefined;
         const full = if (number == 1)
             try std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension })
         else
@@ -705,43 +703,6 @@ fn free_name(
         if (!file.exists(path)) return path;
     }
     return error.NoName;
-}
-
-/// `title` as a file's name, into `buffer`: what a file system's name can't hold, or a
-/// reader wouldn't want in one, made spaces, runs of them one, cut on a character to
-/// fit, never starting with a dot (a hidden file's, which the library's walk passes
-/// over); "Article" for a title with nothing left.
-pub fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
-    assert(buffer.len > "Article".len);
-    var length: u32 = 0;
-    var space = true; // None at the start
-    for (title) |byte| {
-        const kept = byte >= 0x80 or std.ascii.isAlphanumeric(byte) or
-            std.mem.indexOfScalar(u8, " -_,.'()&!", byte) != null;
-        const c: u8 = if (kept and byte != ' ') byte else ' ';
-        if (c == ' ' and space) continue;
-        if (c == '.' and length == 0) continue; // A hidden file's start: the walk skips it
-        if (length == buffer.len) break;
-        buffer[length] = c;
-        length += 1;
-        space = c == ' ';
-    }
-    // Never ending on half a character, a space or a dot (a hidden file's)
-    var lead = length; // Where the last character starts
-    while (lead > 0 and (buffer[lead - 1] & 0xc0) == 0x80) lead -= 1;
-    if (lead > 0) {
-        const wanted = std.unicode.utf8ByteSequenceLength(buffer[lead - 1]) catch 1;
-        if (length - (lead - 1) < wanted) length = lead - 1;
-    }
-    while (length > 0 and (buffer[length - 1] == ' ' or buffer[length - 1] == '.')) length -= 1;
-    // Nothing a file name keeps: the name any article has, in `buffer` as every name is
-    if (length == 0) {
-        const fallback = "Article";
-        @memcpy(buffer[0..fallback.len], fallback); // Fits, as asserted at the start
-        return buffer[0..fallback.len];
-    }
-    assert(length <= buffer.len);
-    return buffer[0..length];
 }
 
 /// An ISO 8601 date and time in UTC, as EPUB's `dcterms:modified` takes it.
@@ -759,18 +720,6 @@ fn iso_date(buffer: *[iso_bytes]u8, now_s: u64) []const u8 {
     }) catch unreachable; // Ignored: sized for any year of four digits
     assert(written.len == iso_bytes);
     return written;
-}
-
-test "an article's title is made a file's name a file system holds" {
-    var buffer: [name_bytes_max]u8 = undefined;
-    try std.testing.expectEqualStrings("Why async Rust", file_name(&buffer, "Why async Rust?"));
-    try std.testing.expectEqualStrings("a b c", file_name(&buffer, "a/b:c"));
-    try std.testing.expectEqualStrings("Article", file_name(&buffer, "...///"));
-    try std.testing.expectEqualStrings("NET Blog", file_name(&buffer, ".NET Blog"));
-    try std.testing.expectEqualStrings("Caf\u{e9}", file_name(&buffer, "Caf\u{e9}"));
-    var many: [name_bytes_max + 20]u8 = undefined;
-    @memset(&many, 'y');
-    try std.testing.expectEqual(@as(usize, name_bytes_max), file_name(&buffer, &many).len);
 }
 
 test "a date is written as EPUB's modified date wants it" {

@@ -17,6 +17,10 @@
 //! refresh, never two at once. One of another kind is kept behind it, each sent by its
 //! own refresh in turn (`Kept`). The waiter says each refresh finished down a pipe too
 //! (`wake_fd`), which the event loop's wait listens to while a refresh is kept.
+//!
+//! The framebuffer is shared with the device's own software, which may draw into it as
+//! the device locks or wakes. The screen keeps a print of each row as noface last sent
+//! it (`row_prints`), so it can tell its own pixels from another's (`shows_own`).
 const std = @import("std");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.screen);
@@ -270,6 +274,9 @@ pub const Ahead = struct {
 /// update queued, the work done meanwhile, and the refresh finished.
 pub const Shown = struct { queued_us: u64, ahead_us: u64, done_us: u64 };
 
+/// The rows of the screen this build is laid out for, one print each (`row_prints`).
+const rows_max = device.screen(device.target).height_px;
+
 /// The one thread that waits for the panel's refreshes, so the screen can tell whether
 /// the one in flight has finished without waiting for it (`in_flight_done`): the driver
 /// only has a wait that blocks. Started once, before memory is sealed, as a thread's
@@ -353,6 +360,9 @@ pub fn Screen(comptime P: type) type {
         done_unread: u32 = 0, // Finished since the driver's were collected (`collect_done`)
         waiter: Waiter = .{}, // Its thread holds its address: the screen never moves
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
+        /// Each row's print as noface last sent it (`send_area`): none sent yet is 0,
+        /// which no row's print is taken for (`row_print`).
+        row_prints: [rows_max]u64 = @splat(0),
 
         /// The framebuffer, if its driver is `P`'s, as `P` prepares it.
         pub fn open() OpenError!S {
@@ -383,6 +393,14 @@ pub fn Screen(comptime P: type) type {
         pub const settle = refreshing.settle;
         pub const settle_driver = refreshing.settle_driver;
         pub const show_ahead = refreshing.show_ahead;
+
+        /// Whether the framebuffer holds, row for row, what noface last sent: false
+        /// once another program (the device's own, locking or waking) has drawn into
+        /// it, or where noface never sent a row. What's drawn and kept to show soon
+        /// isn't sent yet: settled first, it is.
+        pub fn shows_own(s: *const S) bool {
+            return shows_own_rows(S, s);
+        }
 
         /// The whole screen flashed, from none held: for the launcher handing it back.
         pub fn flash_whole() void {
@@ -604,12 +622,38 @@ fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) 
     s.next_marker += 1;
     s.updates += 1;
     s.sent_us = os.now_us();
+    print_rows(S, s, area);
     // In memory: nothing to send, but waited for all the same
     const fd = s.fd orelse return marker;
     collect_done(P, S, s, fd);
     if (!P.send(fd, area, r, marker)) return error.SendUpdate;
     if (s.waiter.thread != null) s.waiter.post(marker);
     return marker;
+}
+
+/// Keeps the print of each row `area` reaches, as it's sent (`shows_own`).
+fn print_rows(comptime S: type, s: *S, area: Area) void {
+    assert(area.within(s.width, s.height));
+    assert(s.height <= rows_max);
+    for (area.y..area.y + area.h) |y| s.row_prints[y] = row_print(S, s, @intCast(y));
+}
+
+/// Whether every row of the framebuffer is as noface last sent it (`Screen.shows_own`).
+fn shows_own_rows(comptime S: type, s: *const S) bool {
+    assert(s.height <= rows_max);
+    for (0..s.height) |y| {
+        if (s.row_prints[y] != row_print(S, s, @intCast(y))) return false;
+    }
+    return true;
+}
+
+/// Row `y`'s pixels' print: never 0, which says no print was kept (`row_prints`).
+fn row_print(comptime S: type, s: *const S, y: u32) u64 {
+    assert(y < s.height);
+    const row = s.pixels[y * s.stride ..][0..s.width];
+    const result = std.hash.Wyhash.hash(y, row) | 1;
+    assert(result != 0);
+    return result;
 }
 
 /// Collects the markers the driver keeps of the updates finished: kept for whoever
@@ -884,6 +928,24 @@ fn show_settled(screen: *Screen(NoPanel), r: Refresh) !void {
     try screen.show(r);
     try screen.settle();
     assert(screen.in_flight == null);
+}
+
+test "the screen tells its own pixels, as last sent, from another program's" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    try std.testing.expect(!screen.shows_own()); // Nothing sent yet
+    try show_settled(&screen, .page);
+    try std.testing.expect(screen.shows_own());
+    // A row of another's, drawn into the framebuffer the device's software shares
+    const last_row = (own.height_px - 1) * screen.stride;
+    screen.pixels[last_row] ^= 1;
+    try std.testing.expect(!screen.shows_own());
+    // Noface's own drawn over it and sent, part of the screen alone: its own again
+    try screen.show_region(0, own.height_px - 1, own.width_px, 1, .page);
+    try screen.settle();
+    try std.testing.expect(screen.shows_own());
 }
 
 test "a screen in memory is refused at a size noface isn't laid out for" {

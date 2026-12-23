@@ -456,10 +456,16 @@ pub const Reader = struct {
             // Leaving: what comes next takes the stop
             // A hidden book's page shows again only behind its PIN, as the hidden books
             // do in the library: the lock put nothing back (`on_lock`)
-            .lock => |c| if (c.ended() == .done) {
-                if (r.entry.hidden) {
+            .lock => |c| switch (c.ended()) {
+                .done => |put_back| if (r.entry.hidden) {
                     r.open_child(.{ .pin = .{ .screen = pin_screen.make(r.a) } });
-                } else try r.woken();
+                } else {
+                    // Not put back (the device's own screensaver drawn over the page
+                    // before the lock was heard): the page alone, drawn afresh
+                    if (!put_back) try r.to_page(@intCast(r.s.current));
+                    try r.woken();
+                },
+                .closed, .interrupted => {},
             },
             .pin => |c| switch (c.ended()) {
                 // Typed: the page alone, drawn afresh from the book, never a screen kept

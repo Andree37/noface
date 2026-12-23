@@ -78,10 +78,11 @@ pub const Soon = struct { area: Area, refresh: Refresh };
 /// a waveform it wasn't asked for (a strip of grays by the page's, which blinks them
 /// black), so it's kept behind, and each is sent by its own refresh in turn, one update
 /// in flight at a time. The order asked is the order sent: what was drawn first is
-/// shown first, and an area joined is sent at its kind's place. Nor is an area joined
-/// with its kind's when the box of the two would reach over an area of another kind
-/// kept: that one would be shown by the joined one's waveform, and before its turn.
-/// Then it isn't kept (`keep`), and whoever asked shows what's kept first.
+/// shown first, and an area joined is sent at its kind's place. No area kept reaches
+/// over one of another kind: the one sent first would show the other by its waveform,
+/// and before its turn. So an area isn't kept (`keep`) when it, or the box of it and
+/// its kind's, would reach over another kind's, and whoever asked shows what's kept
+/// first.
 pub const Kept = struct {
     areas: [kinds_count]Soon = undefined,
     count: u32 = 0,
@@ -102,22 +103,24 @@ pub const Kept = struct {
     }
 
     /// `soon` kept: joined with the area of its kind, if one is, else kept after the rest.
-    /// Whether it was: never when joined it would reach over an area of another kind
-    /// (`reaches_other`), which is left as it was.
+    /// Whether it was: never when the area it would be kept as, joined or alone, would
+    /// reach over an area of another kind (`reaches_other`), all left as they were.
     fn keep(k: *Kept, soon: Soon) bool {
         k.invariants();
         assert(soon.area.w > 0);
         assert(soon.area.h > 0);
-        for (k.areas[0..k.count]) |*kept| {
-            if (kept.refresh != soon.refresh) continue;
-            const joined = kept.area.joined(soon.area);
-            if (k.reaches_other(joined, soon.refresh)) return false;
-            kept.area = joined;
-            return true;
+        const own: ?*Soon = for (k.areas[0..k.count]) |*kept| {
+            if (kept.refresh == soon.refresh) break kept;
+        } else null;
+        const area = if (own) |kept| kept.area.joined(soon.area) else soon.area;
+        if (k.reaches_other(area, soon.refresh)) return false;
+        if (own) |kept| {
+            kept.area = area;
+        } else {
+            assert(k.count < kinds_count); // None of its kind: there's room for it
+            k.areas[k.count] = soon;
+            k.count += 1;
         }
-        assert(k.count < kinds_count); // None of its kind: there's room for it
-        k.areas[k.count] = soon;
-        k.count += 1;
         k.invariants();
         return true;
     }
@@ -158,13 +161,17 @@ pub const Kept = struct {
         k.invariants();
     }
 
-    /// At most one area of each kind, each with something to show.
+    /// At most one area of each kind, each with something to show, and none reaching
+    /// over another, as each other is of another kind.
     fn invariants(k: *const Kept) void {
         assert(k.count <= kinds_count);
         for (k.areas[0..k.count], 0..) |soon, i| {
             assert(soon.area.w > 0);
             assert(soon.area.h > 0);
-            for (k.areas[i + 1 .. k.count]) |later| assert(later.refresh != soon.refresh);
+            for (k.areas[i + 1 .. k.count]) |later| {
+                assert(later.refresh != soon.refresh);
+                assert(!later.area.overlaps(soon.area));
+            }
         }
     }
 };
@@ -644,8 +651,8 @@ fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowErr
     assert(soon.area.h > 0);
     assert(soon.area.within(s.width, s.height));
     if (!s.kept.keep(soon)) {
-        // Joined, it would show another kind's area by its waveform: what's kept shown
-        // first, each by its own refresh, then it's kept alone
+        // Kept, alone or joined, it would reach over another kind's area: what's kept
+        // shown first, each by its own refresh, then it's kept alone
         try settle_all(P, S, s);
         const kept_alone = s.kept.keep(soon);
         assert(kept_alone);
@@ -1191,6 +1198,24 @@ test "what's kept to show soon holds one area of each kind, in the order first a
     // A refresh of the whole screen covers every one
     kept.drop_covered(.{ .x = 0, .y = 0, .w = own.width_px, .h = own.height_px });
     try std.testing.expect(kept.empty());
+}
+
+test "an area of a new kind reaching over another kind's kept is kept by none" {
+    const own = device.screen(device.target);
+    const band = own.height_px / 4;
+    var kept: Kept = .{};
+    // A page kept over the top half, then a clock in it: never kept behind the page,
+    // which, sent first, would show the clock's grays by its own waveform
+    const page: Area = .{ .x = 0, .y = 0, .w = own.width_px, .h = 2 * band };
+    try std.testing.expect(kept.keep(.{ .area = page, .refresh = .page }));
+    const clock: Area = .{ .x = 0, .y = band, .w = own.width_px / 2, .h = band };
+    try std.testing.expect(!kept.keep(.{ .area = clock, .refresh = .clock }));
+    try std.testing.expectEqual(@as(u32, 1), kept.count);
+    try std.testing.expectEqual(Soon{ .area = page, .refresh = .page }, kept.first().?);
+    // One beside it, reaching over none, is kept behind it
+    const below: Area = .{ .x = 0, .y = 2 * band, .w = own.width_px, .h = band };
+    try std.testing.expect(kept.keep(.{ .area = below, .refresh = .clock }));
+    try std.testing.expectEqual(@as(u32, 2), kept.count);
 }
 
 test "text whose join would reach over a strip kept is shown after it, never over it" {

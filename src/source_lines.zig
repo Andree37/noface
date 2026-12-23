@@ -5,8 +5,10 @@
 //! starting with # is a note, kept as it is whenever noface writes the file again. A
 //! store may name lines it holds before its file is ever written (`defaults`): read as
 //! the file while there's none, and written with the file the first time noface
-//! changes it, so one taken out stays out. Every read is bounded (`bytes_max`), the file
-//! mapped rather than read where only a pass over it is wanted.
+//! changes it, so one taken out stays out. Every read of its file is bounded
+//! (`bytes_max`), the file mapped rather than read where only a pass over it is wanted.
+//! Its folders' file (`Store.folders`), a line for every line ever saved into, is read
+//! through whole instead, mapped, a line at a time: it takes no memory however long.
 //!
 //! A file says the version of what it holds on a note line of its own, "# version N",
 //! written under its header as noface makes it (`version_line`); a file without one,
@@ -204,8 +206,9 @@ pub const Store = struct {
     /// The name of the folder the line of key `line_key` in `data_dir` saves its books in,
     /// into `out`: the one kept for it (`folders`), else, kept for it from now on, the one
     /// named after `title` (model/saved_name.zig `of`), where a line saved into
-    /// before folders were kept has its books. Named so again the next time when it can't
-    /// be kept.
+    /// before folders were kept has its books. Kept only once the folders' file is read
+    /// through with none for it, so never a second for a line that has one: named so
+    /// again the next time when it can't be kept, or the file can't be read.
     pub fn folder_of(
         s: Store,
         data_dir: []const u8,
@@ -218,7 +221,11 @@ pub const Store = struct {
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const at = path_in(&path_buffer, data_dir, s.folders) catch
             return saved_name.of(out, title);
-        if (kept_folder(at, line_key, out)) |kept| return kept;
+        switch (kept_folder(at, line_key, out)) {
+            .folder => |kept| return kept,
+            .unread => return saved_name.of(out, title),
+            .none => {},
+        }
         const named = saved_name.of(out, title);
         var hex_buffer: [key_hex_bytes]u8 = undefined;
         var line_buffer: [folder_line_bytes_max]u8 = undefined;
@@ -383,16 +390,24 @@ pub const Store = struct {
     }
 };
 
+/// What the folders' file says of a line's folder: the one kept for it; none, read
+/// through; or nothing known, the file there but not read this time.
+const FolderKept = union(enum) { folder: []const u8, none, unread };
+
 /// The folder kept for the line of key `line_key` in the folders' file at `path`, copied
-/// into `out`: null for none, or a line damaged, its name one `saved_name.of` wouldn't give.
-fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
+/// into `out`: none for none, or a line damaged, its name one `saved_name.of` wouldn't
+/// give. The whole file mapped and read through a line at a time, so it takes no memory
+/// however many lines it holds, and a line far into it is found.
+fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) FolderKept {
     assert(path.len > 0);
-    if (file.size_of(path) > bytes_max) return null;
-    const data = file.map(path) catch return null;
+    const data = file.map(path) catch |err| return switch (err) {
+        error.NotFound, error.EmptyFile => .none,
+        error.OpenFailed, error.SeekFailed, error.MmapFailed => .unread,
+    };
     defer file.unmap(data);
     var hex_buffer: [key_hex_bytes]u8 = undefined;
     const hex = key_hex(&hex_buffer, line_key);
-    var lines = std.mem.splitScalar(u8, data[0..@min(data.len, bytes_max)], '\n');
+    var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (!std.mem.startsWith(u8, line, hex)) continue;
         const named = line[hex.len..];
@@ -402,9 +417,9 @@ fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[
         // Named as a title is, else not a folder of its own (a "..", a path)
         if (!std.mem.eql(u8, saved_name.of(out, name), name)) continue;
         assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
-        return out[0..name.len];
+        return .{ .folder = out[0..name.len] };
     }
-    return null;
+    return .none;
 }
 
 /// A store for the tests: a note, and one line by default.
@@ -534,4 +549,39 @@ test "a line's folder is kept once, and a damaged line of the folders' file pass
     const other = key("https://b.org/feed");
     const untitled = test_store.folder_of(dir, other, "???", &name_buffer);
     try std.testing.expectEqualStrings("Article", untitled);
+}
+
+test "a folders' file far past what a store's file is read to is read through, grown once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-folders-large");
+    defer test_paths.remove_folder(dir);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders);
+    // Other lines' folders, past the most a store's own file is read to, then this one's
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    var text: std.ArrayList(u8) = .empty;
+    var number: u64 = 0;
+    while (text.items.len <= bytes_max) : (number += 1) {
+        try text.print(alloc, "{s}\tSome list {d}\n", .{ key_hex(&hex_buffer, number), number });
+    }
+    const far = key("https://far.org/feed");
+    try text.print(alloc, "{s}\tFar\n", .{key_hex(&hex_buffer, far)});
+    try std.testing.expect(file.write_small(folders_path, text.items));
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    try std.testing.expectEqualStrings("Far", test_store.folder_of(dir, far, "New", &name_buffer));
+    try std.testing.expectEqual(text.items.len, file.size_of(folders_path)); // Never grown
+    // One with none kept: kept once, then found, the file grown by its line alone
+    const near = key("https://near.org/feed");
+    const kept = test_store.folder_of(dir, near, "Near", &name_buffer);
+    try std.testing.expectEqualStrings("Near", kept);
+    const grown = file.size_of(folders_path);
+    try std.testing.expect(grown > text.items.len);
+    for (0..3) |_| {
+        const again = test_store.folder_of(dir, near, "Retitled", &name_buffer);
+        try std.testing.expectEqualStrings("Near", again);
+    }
+    try std.testing.expectEqual(grown, file.size_of(folders_path));
 }

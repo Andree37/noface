@@ -13,6 +13,7 @@ const screen = @import("screen.zig");
 const style = @import("../ui/style.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
+const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
 
 const width = style.screen_width / 2;
@@ -86,15 +87,9 @@ fn lines(
 /// Makes the bubble in place, its lines in its own buffer; `put_back` puts what was
 /// under it back once it closes.
 pub fn open(a: *app.App, bubble: *Bubble) void {
-    var samples: [2048]battery.Sample = undefined;
-    const logged = battery_log.load(a.battery_path, &samples);
-    assert(logged.len <= samples.len);
-    const per_day = a.user.journal.seconds_over(a.today(), usual_days) / usual_days;
     bubble.a = a;
-    bubble.said = lines(&bubble.buffer, logged, battery_log.now(), per_day);
+    bubble.read();
     assert(bubble.said.title.len > 0);
-    assert(bubble.said.detail.len > 0);
-    log.info("battery: {s} ({d} samples)", .{ bubble.said.title, logged.len });
 }
 
 /// The library as it was under the bubble, `under`, back on the screen.
@@ -135,6 +130,34 @@ pub const Bubble = struct {
 
     pub fn on_tap(_: *Bubble, _: screen.Tap) !screen.Step(void) {
         return .close;
+    }
+
+    /// The charger come or gone: what it says read again, as plugged in or how long
+    /// the battery lasts, and drawn again, so it never disagrees with the strip's bolt.
+    pub fn on_action(b: *Bubble, action: input_mod.Action) !screen.Step(void) {
+        assert(b.said.title.len > 0);
+        switch (action) {
+            .charger => {
+                b.read();
+                return .{ .redraw = .all };
+            },
+            .hold, .pull, .drag, .swipe, .page_key, .drag_end, .tick => return .stay,
+            .tap, .lock, .unlock, .computer, .stop => return .stay,
+        }
+    }
+
+    /// What it says, from the battery's log, its level now and recent reading, into
+    /// its own buffer.
+    fn read(b: *Bubble) void {
+        const a = b.a;
+        var samples: [2048]battery.Sample = undefined;
+        const logged = battery_log.load(a.battery_path, &samples);
+        assert(logged.len <= samples.len);
+        const per_day = a.user.journal.seconds_over(a.today(), usual_days) / usual_days;
+        b.said = lines(&b.buffer, logged, battery_log.now(), per_day);
+        assert(b.said.title.len > 0);
+        assert(b.said.detail.len > 0);
+        log.info("battery: {s} ({d} samples)", .{ b.said.title, logged.len });
     }
 };
 

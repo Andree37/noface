@@ -821,6 +821,19 @@ const Browser = struct {
         return result;
     }
 
+    /// The charger come or gone while a screen over the library leaves its status strip
+    /// showing: the strip, which shows it, read again at once, as in front.
+    pub fn on_strip_charger(b: *Browser) void {
+        assert(b.over != .none); // A screen over it, in front
+        b.charger_changed();
+    }
+
+    /// The charger come or gone: the status, which shows it, read on the next tick, at
+    /// once (`strip_due`).
+    fn charger_changed(b: *Browser) void {
+        b.status_stale = true;
+    }
+
     /// A tick while a screen over the library leaves its status strip showing: a step
     /// of reading the status (`step_status`), the strip drawn again if it moved on, when
     /// it's due; false, the tick not taken, when it isn't.
@@ -917,7 +930,7 @@ const Browser = struct {
             .pull => b.open_panel(),
             .lock => b.on_lock(),
             .charger => blk: {
-                b.status_stale = true; // Read on the next tick, at once
+                b.charger_changed();
                 break :blk .nothing;
             },
             .computer, .stop => .leave,

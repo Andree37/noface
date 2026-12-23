@@ -30,11 +30,9 @@ pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]co
     assert(typed.len <= url.typed_most);
     const address = url.typed_address(buffer, typed) orelse return null;
     if (std.mem.indexOf(u8, address, terms_parameter) == null) return null;
-    var room: [4 * url.address_bytes_max]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&room);
+    var room: [fill_bytes_max]u8 = undefined;
     const words = "words"; // Any word filled in, to see it makes an address
-    const made = filled(fixed.allocator(), .{ .address = address }, words) catch null;
-    if (made == null) return null;
+    if (fill_into(&room, .{ .address = address }, words) == null) return null;
     assert(url.fetchable(address));
     return address;
 }
@@ -113,6 +111,22 @@ pub fn filled(alloc: std.mem.Allocator, t: Template, terms: []const u8) !?[]cons
     const address = out.items;
     if (address.len > url.address_bytes_max) return null;
     return if (url.fetchable(address)) address else null;
+}
+
+/// The room `fill_into` fills a template in: the longest address it gives, and the
+/// list it's built in grown past that before it's turned down.
+pub const fill_bytes_max = 4 * url.address_bytes_max;
+
+/// The address of `t` searching for `terms` (`filled`), into `buffer`: null for one past
+/// what noface fetches, or past the room.
+pub fn fill_into(buffer: *[fill_bytes_max]u8, t: Template, terms: []const u8) ?[]const u8 {
+    assert(terms.len > 0);
+    assert(url.fetchable(t.address));
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    // Out of room is an address past the longest fetched
+    const address = filled(fixed.allocator(), t, terms) catch return null;
+    if (address) |made| assert(made.len <= url.address_bytes_max);
+    return address;
 }
 
 /// Parameter `name` of `t` filled into `out`: the words, percent-encoded; the counts'

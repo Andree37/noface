@@ -577,10 +577,9 @@ pub const Browsing = struct {
         switch (search) {
             .description => |address| return b.ask(address, .describe),
             .template => |address| {
-                var buffer: [4 * url.address_bytes_max]u8 = undefined;
-                var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+                var buffer: [opensearch.fill_bytes_max]u8 = undefined;
                 const t: opensearch.Template = .{ .address = address };
-                const filled = opensearch.filled(fixed.allocator(), t, b.terms.slice()) catch null;
+                const filled = opensearch.fill_into(&buffer, t, b.terms.slice());
                 return b.ask(filled orelse return b.said(search_unusable), .open);
             },
         }

@@ -90,10 +90,16 @@ pub fn text_string(
     return out.list.items;
 }
 
+/// What opens and closes a text string's language escape (7.9.2.2.1): U+001B, a
+/// language code, then U+001B again. PDFDocEncoding has no character for it.
+const language_escape = 0x1B;
+
 /// UTF-8 written into room for `bytes_max` bytes, a whole character at a time.
 const Utf8 = struct {
     list: std.ArrayList(u8),
     bytes_max: u32,
+    /// Inside a language escape, whose characters aren't the text's
+    in_escape: bool = false,
 
     fn init(alloc: std.mem.Allocator, bytes_max: u32) error{OutOfMemory}!Utf8 {
         assert(bytes_max > 0);
@@ -106,8 +112,11 @@ const Utf8 = struct {
     }
 
     /// `code_point` written when it fits: false once it doesn't, the text ending there. A
-    /// character that says nothing (0, half a surrogate pair) is passed over.
+    /// character that says nothing (0, half a surrogate pair, a language escape and what
+    /// it holds) is passed over.
     fn append(utf8: *Utf8, code_point: u21) bool {
+        if (code_point == language_escape) utf8.in_escape = !utf8.in_escape;
+        if (code_point == language_escape or utf8.in_escape) return true;
         if (code_point == 0 or utf16.is_surrogate(code_point)) return true;
         var out: [4]u8 = undefined;
         const encoded = unicode.encode(code_point, &out).?; // Surrogates were passed over

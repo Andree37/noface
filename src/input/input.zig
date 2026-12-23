@@ -559,6 +559,35 @@ pub const Moment = struct { now_us: u64, locked: bool, last_input_us: u64 };
 /// how many times, this far apart. None on a device whose software leaves it alone.
 pub const LockRepaints = struct { count: u32, gap_us: u64 };
 
+/// What the device's own sources said after one wait (a family's `after_wait`), in
+/// the order it's to be acted on: one read of the device's news can bring a lock, a
+/// wake and a charger at once, and each is handed out in turn, none dropped.
+pub const Told = struct {
+    actions: [told_max]Action = undefined,
+    count: u32 = 0,
+
+    /// The most one read says: a charger, and a lock and a wake in either order.
+    pub const told_max = 3;
+    pub const none: Told = .{};
+
+    pub fn one(action: Action) Told {
+        var result: Told = .none;
+        result.add(action);
+        return result;
+    }
+
+    pub fn add(t: *Told, action: Action) void {
+        assert(t.count < told_max);
+        t.actions[t.count] = action;
+        t.count += 1;
+    }
+
+    pub fn said(t: *const Told) []const Action {
+        assert(t.count <= told_max);
+        return t.actions[0..t.count];
+    }
+};
+
 /// Touch input with the device's own event sources, `E`: one turn of the event loop's
 /// wait. The panel's state is `panel`'s; the sources are `E`'s, used only through it.
 /// Each turn beats the launcher's watchdog's heartbeat (sys/heartbeat.zig), on any
@@ -571,6 +600,10 @@ pub fn Input(comptime E: type) type {
         sources: E.Sources,
         /// When the watchdog last heard noface is alive, on the monotonic clock.
         heartbeat_us: u64 = 0,
+        /// What the device's sources said after the last wait, and how much of it has
+        /// been handed out: the rest comes before the next wait.
+        told: Told = .none,
+        told_next: u32 = 0,
 
         /// How the lock screen is drawn again on this device.
         pub const lock_repaints: LockRepaints = E.lock_repaints;
@@ -652,6 +685,7 @@ pub const Wakes = struct {
 fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action {
     in.panel.invariants();
     if (in.panel.ready()) |action| return action;
+    if (take_told(I, in)) |action| return action;
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
     // Idle only once the panel's refresh and the work beside are done too: while
     // either runs, its wake ends the wait as it finishes, and the next turn says it
@@ -660,13 +694,23 @@ fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action
     heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
     E.before_wait(&in.sources, in.panel.moment());
     wait_for_events(E, I, in, wakes);
-    const action = E.after_wait(&in.sources, in.panel.moment()) orelse return null;
+    in.told = E.after_wait(&in.sources, in.panel.moment());
+    in.told_next = 0;
+    return take_told(I, in);
+}
+
+/// The next of what the device's sources said after the last wait, if any is left.
+fn take_told(comptime I: type, in: *I) ?Action {
+    assert(in.told_next <= in.told.count);
+    if (in.told_next == in.told.count) return null;
+    const action = in.told.said()[in.told_next];
+    in.told_next += 1;
     if (action == .unlock) beat_awake(I, in);
     return action;
 }
 
 /// Waking up: the monotonic clock stood still while the device slept, so the last beat
-/// may be hours old by the wall clock the watchdog uses. Beat before it looks.
+/// may be hours old by the boot clock the watchdog uses. Beat before it looks.
 fn beat_awake(comptime I: type, in: *I) void {
     const now = now_us();
     assert(now >= in.heartbeat_us); // The monotonic clock never goes back
@@ -738,9 +782,9 @@ const TestEvents = struct {
     pub const lock_repaints: LockRepaints = .{ .count = 0, .gap_us = 0 };
 
     const Turn = enum { news_waiting, before_wait, poll_fds, locked_wait_ms, after_wait };
-    const Told = struct { points: [8]Turn = undefined, count: u32 = 0 };
+    const Heard = struct { points: [8]Turn = undefined, count: u32 = 0 };
 
-    pub const Sources = struct { news: i32, told: *Told };
+    pub const Sources = struct { news: i32, told: *Heard };
 
     fn tell(s: *const Sources, point: Turn) void {
         assert(s.told.count < s.told.points.len);
@@ -773,13 +817,16 @@ const TestEvents = struct {
         return -1;
     }
 
-    /// The device's news, read: the device locking.
-    pub fn after_wait(s: *Sources, _: Moment) ?Action {
+    /// The device's news, read: the device locking, or locking and waking in one read.
+    pub fn after_wait(s: *Sources, _: Moment) Told {
         tell(s, .after_wait);
-        if (!has_news(s)) return null;
+        if (!has_news(s)) return .none;
         var byte: [1]u8 = undefined;
         assert(linux.read(s.news, &byte, 1) == 1);
-        return .lock;
+        if (byte[0] != 'w') return .one(.lock);
+        var both: Told = .one(.lock);
+        both.add(.unlock);
+        return both;
     }
 };
 
@@ -787,7 +834,7 @@ const TestInput = Input(TestEvents);
 
 /// A panel on a pipe nothing is written into, and the pretend sources on another, its
 /// write end in `news_write`. `pipes` holds all four, for the test to close.
-fn test_input(told: *TestEvents.Told, pipes: *[2][2]i32) !TestInput {
+fn test_input(told: *TestEvents.Heard, pipes: *[2][2]i32) !TestInput {
     for (pipes) |*pipe| {
         if (failed(linux.pipe2(pipe, .{ .CLOEXEC = true }))) return error.NoPipe;
         // As a device's input is opened: a read with nothing there returns at once
@@ -811,7 +858,7 @@ fn test_close(pipes: *const [2][2]i32) void {
 }
 
 test "the device's news ends the wait, its sources told before it and after" {
-    var told: TestEvents.Told = .{};
+    var told: TestEvents.Heard = .{};
     var pipes: [2][2]i32 = undefined;
     var in = try test_input(&told, &pipes);
     defer test_close(&pipes);
@@ -822,8 +869,21 @@ test "the device's news ends the wait, its sources told before it and after" {
     try std.testing.expectEqualSlices(TestEvents.Turn, &want, told.points[0..told.count]);
 }
 
+test "every action of one read is handed out, the rest before the next wait" {
+    var told: TestEvents.Heard = .{};
+    var pipes: [2][2]i32 = undefined;
+    var in = try test_input(&told, &pipes);
+    defer test_close(&pipes);
+    try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "w", 1));
+    try std.testing.expectEqual(Action.lock, next_action(TestEvents, TestInput, &in, .none).?);
+    const waited = told.count;
+    // The wake read with the lock comes next, with no wait for news
+    try std.testing.expectEqual(Action.unlock, next_action(TestEvents, TestInput, &in, .none).?);
+    try std.testing.expectEqual(waited, told.count);
+}
+
 test "a tick due is taken at once with no news in, and waits for news already in" {
-    var told: TestEvents.Told = .{};
+    var told: TestEvents.Heard = .{};
     var pipes: [2][2]i32 = undefined;
     var in = try test_input(&told, &pipes);
     defer test_close(&pipes);
@@ -842,7 +902,7 @@ test "a tick due is taken at once with no news in, and waits for news already in
 }
 
 test "the screen's wake ends the wait at once, with nothing to act on" {
-    var told: TestEvents.Told = .{};
+    var told: TestEvents.Heard = .{};
     var pipes: [2][2]i32 = undefined;
     var in = try test_input(&told, &pipes);
     defer test_close(&pipes);

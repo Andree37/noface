@@ -599,7 +599,8 @@ pub fn Panel(comptime M: type) type {
 /// `open` finds itself besides the touch panel and power button found; `slots` the poll
 /// slots `poll_fds` fills; the verbs run at the input's two points each turn, before the
 /// wait and after it (input/input.zig), where `after_wait` says what the device did:
-/// `.lock`, `.unlock`, `.page_key`, `.charger` or `.computer`.
+/// `.lock`, `.unlock`, `.page_key`, `.charger` or `.computer`, as many as one read
+/// brought, in order (`input.Told`).
 pub fn Events(comptime M: type) type {
     comptime assert(@typeInfo(M.Sources) == .@"struct");
     comptime assert(@typeInfo(M.OpenError) == .error_set);
@@ -614,7 +615,7 @@ pub fn Events(comptime M: type) type {
         pub const poll_fds = fn (*const M.Sources, input.Moment, []linux.pollfd) void;
         pub const locked_wait_ms = fn (*const M.Sources) i32;
         pub const before_wait = fn (*M.Sources, input.Moment) void;
-        pub const after_wait = fn (*M.Sources, input.Moment) ?input.Action;
+        pub const after_wait = fn (*M.Sources, input.Moment) input.Told;
         pub const news_waiting = fn (*const M.Sources) bool;
     };
 }

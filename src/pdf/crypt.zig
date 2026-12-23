@@ -798,3 +798,20 @@ test "a revision 3 password typed with an accent opens what it locked" {
     _ = try Handler.of(accented, id, "caf\xe9"); // PDFDocEncoding: opens
     _ = try Handler.of(accented, id, "caf\u{e9}"); // As typed, UTF-8: must open too
 }
+
+test "a revision 2 key is 5 bytes whatever /Length says" {
+    // 7.6.4.3.2 algorithm 2 step i: "n shall always be 5 for security handlers of
+    // revision 2". /O and /U made so for user "user" and owner "owner", outside noface:
+    // version 1 reads them; version 2 with a /Length of 128 makes a 16-byte key instead
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const entries = "/R 2 /P -4 " ++
+        "/O <94e8094419662a774442fb072e3d9f19e9d130ec09a4d0061e78fe920f7ab62f> " ++
+        "/U <b1f625689bca1356d125453c43cfa750c0296b5c271c03f1cc359fa658a4fa21> >>";
+    const one = try test_dict(alloc, "<< /Filter /Standard /V 1 " ++ entries);
+    _ = try Handler.of(one, id, "user");
+    const two = try test_dict(alloc, "<< /Filter /Standard /V 2 /Length 128 " ++ entries);
+    _ = try Handler.of(two, id, "user");
+}

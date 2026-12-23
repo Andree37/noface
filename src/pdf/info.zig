@@ -133,6 +133,16 @@ test "text strings in each encoding come out as UTF-8" {
     try std.testing.expectEqualStrings("ok", try text_string(alloc, "\xEF\xBB\xBFok", max));
 }
 
+test "a text string's language escape is no part of its text" {
+    // 7.9.2.2.1: in a UTF-16BE text string, U+001B, a language code and U+001B again
+    // mark the language of what follows, and are not shown
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const marked = "\xFE\xFF\x00\x1B\x00e\x00n\x00\x1B\x00H\x00i";
+    try std.testing.expectEqualStrings("Hi", try text_string(alloc, marked, test_bytes_max));
+}
+
 test "a long title is cut between characters, as long as is kept and no longer" {
     // Six hundred bullets, each three bytes as UTF-8: once, a title was read from a
     // kilobyte of the string and asserted at most three times the most kept, which

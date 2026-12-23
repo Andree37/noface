@@ -8,8 +8,9 @@
 //! it carries one, else its link, is written down as waiting: nothing is fetched until
 //! the reader asks. Then each waiting item is saved in its list's folder in the
 //! Articles folder (`Get`, article_download.zig `Link`), named after its title once and
-//! kept for it by its key (`folder_of`), and noted as tried once its try is over
-//! (`reading-lists-tried`), whatever came of it, so none is fetched again.
+//! kept for it by its key (source_lines.zig `Store.folder_of`), and noted as tried once
+//! its try is over (`reading-lists-tried`), whatever came of it, so none is fetched
+//! again.
 //! A list followed for the first time gives its newest items alone (`first_items`),
 //! the rest noted as tried.
 const std = @import("std");
@@ -36,6 +37,7 @@ pub const lists: source_lines.Store = .{
     .name = "reading-lists.txt",
     .header = header,
     .defaults = "", // None followed until the reader follows one
+    .folders = "reading-lists-folders",
 };
 /// The links tried, one a line, each by `link_key`, and the lists checked, by theirs.
 const tried_name = "reading-lists-tried";
@@ -88,24 +90,14 @@ fn was_tried(data_dir: []const u8, key: u64) bool {
     const path = data_path(&path_buffer, data_dir, tried_name) catch return false;
     const data = file.map(path) catch return false;
     defer file.unmap(data);
-    var hex_buffer: [key_hex_bytes]u8 = undefined;
-    const hex = key_hex(&hex_buffer, key);
+    var hex_buffer: [source_lines.key_hex_bytes]u8 = undefined;
+    const hex = source_lines.key_hex(&hex_buffer, key);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (std.mem.eql(u8, line, hex)) return true;
     }
-    assert(hex.len == key_hex_bytes);
+    assert(hex.len == source_lines.key_hex_bytes);
     return false;
-}
-
-/// The hex digits a key is written in, a line of the tried file.
-const key_hex_bytes = 16;
-
-fn key_hex(buffer: *[key_hex_bytes]u8, key: u64) []const u8 {
-    // Ignored: the buffer holds any 64-bit number's digits
-    const hex = std.fmt.bufPrint(buffer, "{x:0>16}", .{key}) catch unreachable;
-    assert(hex.len == key_hex_bytes);
-    return hex;
 }
 
 /// `key` noted in the tried file of `data_dir`.
@@ -114,9 +106,9 @@ fn note_tried(data_dir: []const u8, key: u64) void {
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = data_path(&path_buffer, data_dir, tried_name) catch return;
     assert(path.len > data_dir.len);
-    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    var hex_buffer: [source_lines.key_hex_bytes]u8 = undefined;
     // Not noted when it can't be written: the link is tried once more, at the next check
-    _ = file.append_line(path, key_hex(&hex_buffer, key));
+    _ = file.append_line(path, source_lines.key_hex(&hex_buffer, key));
 }
 
 /// What a check or a getting reads and writes besides its own: the data folder, the
@@ -138,9 +130,9 @@ const list_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 /// tabs: how many times its fetch failed in a way that may pass (a digit, `tries_max`
 /// at most), what's fetched for it (its book file, else its link), its title, its
 /// list's title as it was written down (which names the list's folder only where none
-/// is kept for it yet, `folder_of`), and its list's key (source_lines.zig `key`, as
-/// hex), which it's known by. An item done with, saved or given up on, has its line's
-/// first byte written over with `done_mark` where it lies;
+/// is kept for it yet, source_lines.zig `Store.folder_of`), and its list's key
+/// (source_lines.zig `key`, as hex), which it's known by. An item done with, saved or
+/// given up on, has its line's first byte written over with `done_mark` where it lies;
 /// a line whose list is followed no more waits no more either. Pruned now and then
 /// (`prune_waiting`).
 const waiting_name = "reading-lists-waiting";
@@ -342,72 +334,6 @@ fn name_list(data_dir: []const u8, list_key: u64, title: []const u8) void {
     if (!lists.rewrite(data_dir, list_key, line)) log.info("list not named", .{});
 }
 
-/// The folder in the Articles folder each list's articles are saved in, one a line: the
-/// list's key (source_lines.zig `key`) as hex, a tab, the folder's name. A list's line is
-/// written the first time its folder is wanted (`folder_of`), the folder named after its
-/// title then, and never written again: a list retitled after, by hand, keeps saving its
-/// articles in the folder they're in, and its filter keeps showing them all. A list
-/// followed again, once followed no more, takes its folder back.
-const folders_name = "reading-lists-folders";
-/// The most of the folders' file read: what the lists' file is, thousands of lists.
-const folders_bytes_max = source_lines.bytes_max;
-/// The longest line of the folders' file: a key's digits, a tab, a folder's name.
-const folder_line_bytes_max = key_hex_bytes + "\t".len + folder_bytes_max;
-/// The longest name of a list's folder: a saved book's file name's.
-const folder_bytes_max = article_download.name_bytes_max;
-
-/// The name of the folder the list of key `list_key` in `data_dir` saves its articles
-/// in, into `out`: the one kept for it (`folders_name`), else, kept for it from now on,
-/// the one named after `title` (article_download.zig `file_name`), where a list followed
-/// before folders were kept has its articles. Named so again the next time when it
-/// can't be kept.
-pub fn folder_of(
-    data_dir: []const u8,
-    list_key: u64,
-    title: []const u8,
-    out: *[folder_bytes_max]u8,
-) []const u8 {
-    assert(data_dir.len > 0);
-    assert(title.len > 0);
-    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, folders_name) catch
-        return article_download.file_name(out, title);
-    if (kept_folder(path, list_key, out)) |kept| return kept;
-    const named = article_download.file_name(out, title);
-    var hex_buffer: [key_hex_bytes]u8 = undefined;
-    var line_buffer: [folder_line_bytes_max]u8 = undefined;
-    const parts = .{ key_hex(&hex_buffer, list_key), named };
-    // Ignored: sized for a key and the longest name
-    const line = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts) catch unreachable;
-    if (!file.append_line(path, line)) log.info("list's folder not kept", .{});
-    assert(named.len > 0);
-    return named;
-}
-
-/// The folder kept for the list of key `list_key` in the folders' file at `path`, copied
-/// into `out`: null for none, or a line damaged, its name one `file_name` wouldn't give.
-fn kept_folder(path: [:0]const u8, list_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
-    assert(path.len > 0);
-    if (file.size_of(path) > folders_bytes_max) return null;
-    const data = file.map(path) catch return null;
-    defer file.unmap(data);
-    var hex_buffer: [key_hex_bytes]u8 = undefined;
-    const hex = key_hex(&hex_buffer, list_key);
-    var lines = std.mem.splitScalar(u8, data[0..@min(data.len, folders_bytes_max)], '\n');
-    while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, hex)) continue;
-        const named = line[hex.len..];
-        if (!std.mem.startsWith(u8, named, "\t")) continue;
-        const name = named["\t".len..];
-        if (name.len == 0 or name.len > out.len) continue;
-        // Named as a title is, else not a folder of its own (a "..", a path)
-        if (!std.mem.eql(u8, article_download.file_name(out, name), name)) continue;
-        assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
-        return out[0..name.len];
-    }
-    return null;
-}
-
 /// The list of `list_key` followed no more in `data_dir`: its line taken out of the
 /// lists' file, and its items waiting with it; what was got of it stays. Whether it was.
 pub fn unfollow(data_dir: []const u8, list_key: u64) bool {
@@ -594,8 +520,8 @@ pub const Check = struct {
         };
         // Its folder kept from its first check, so its items are got into it however
         // the list is retitled before they are
-        var folder_buffer: [folder_bytes_max]u8 = undefined;
-        _ = folder_of(data_dir, list_key, list_title, &folder_buffer);
+        var folder_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+        _ = lists.folder_of(data_dir, list_key, list_title, &folder_buffer);
         const first = !was_tried(data_dir, list_key);
         // The new items chosen first, and those past a first check's newest noted as
         // tried with the list itself, so a write cut short below leaves only the chosen
@@ -735,12 +661,13 @@ pub const Get = struct {
             if (!is_followed(data_dir, item.list_key)) continue;
             // The list's own folder, else, for an item written down before folders were
             // kept, the one its title then names, where the list's articles are
-            var name_buffer: [folder_bytes_max]u8 = undefined;
-            const name = folder_of(data_dir, item.list_key, item.list, &name_buffer);
+            var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+            const name = lists.folder_of(data_dir, item.list_key, item.list, &name_buffer);
             var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
             const docs = places.documents;
             const articles = catalog.articles_folder;
-            // A folder's name named again as a title is the same name (`kept_folder`)
+            // A folder's name named again as a title is the same name
+            // (source_lines.zig `kept_folder`)
             const titled = article_download.titled_folder(&folder_buffer, docs, articles, name);
             const folder = titled catch continue;
             const now_us = places.now_us;
@@ -938,9 +865,10 @@ test "a list checked names its items by the title it was followed as" {
     test_checking(&check, address, lines[0].title);
     try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
     // Its folder named after its line's title, not its list's own
-    var name_buffer: [folder_bytes_max]u8 = undefined;
+    var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
     const key = source_lines.key(address);
-    try std.testing.expectEqualStrings("As followed", folder_of(dir, key, "Other", &name_buffer));
+    const folder = lists.folder_of(dir, key, "Other", &name_buffer);
+    try std.testing.expectEqualStrings("As followed", folder);
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
     const waiting = try file.read_whole(alloc, try data_path(&waiting_buffer, dir, waiting_name));
     try std.testing.expect(std.mem.indexOf(u8, waiting, "\tAs followed\t") != null);
@@ -1063,43 +991,19 @@ test "a list retitled by hand keeps its first folder, its filter showing all its
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
-        var name_buffer: [folder_bytes_max]u8 = undefined;
-        const name = folder_of(dir, item.list_key, item.list, &name_buffer);
+        var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+        const name = lists.folder_of(dir, item.list_key, item.list, &name_buffer);
         try std.testing.expectEqualStrings("First", name);
         got += 1;
     }
     try std.testing.expectEqual(@as(u32, 2), got);
     // Chosen on Sources by its title now: its filter shows the articles of both checks
-    var name_buffer: [folder_bytes_max]u8 = undefined;
-    const folder = folder_of(dir, key, "Retitled", &name_buffer);
+    var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+    const folder = lists.folder_of(dir, key, "Retitled", &name_buffer);
     const shown: catalog.Lists = .{ .one = .of(key, "Retitled", folder) };
     const docs = "/d";
     try std.testing.expect(shown.have_article("/d/Articles/First/1.epub", docs));
     try std.testing.expect(shown.have_article("/d/Articles/First/2.epub", docs));
     try std.testing.expect(!shown.have_article("/d/Articles/Retitled/2.epub", docs));
     try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, &shown));
-}
-
-test "a list's folder is kept once, and a damaged line of the folders' file passed over" {
-    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const dir = try test_paths.folder_path(&dir_buffer, "reading-folders");
-    defer test_paths.remove_folder(dir);
-    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folders_path = try data_path(&folders_buffer, dir, folders_name);
-    var hex_buffer: [key_hex_bytes]u8 = undefined;
-    const key = source_lines.key("https://a.org/feed");
-    var damaged_buffer: [folder_line_bytes_max]u8 = undefined;
-    // A path, then nothing after the tab: neither is a folder of the Articles folder
-    const damaged = try std.fmt.bufPrint(&damaged_buffer, "{s}\t../x\n{s}\t\n", .{
-        key_hex(&hex_buffer, key),
-        key_hex(&hex_buffer, key),
-    });
-    try std.testing.expect(file.write_small(folders_path, damaged));
-    // Named after its title as a file is, then kept whatever it's titled
-    var name_buffer: [folder_bytes_max]u8 = undefined;
-    try std.testing.expectEqualStrings("A B", folder_of(dir, key, "A/B", &name_buffer));
-    try std.testing.expectEqualStrings("A B", folder_of(dir, key, "Other", &name_buffer));
-    // Titled by nothing a file's name keeps: the name any article has
-    const other = source_lines.key("https://b.org/feed");
-    try std.testing.expectEqualStrings("Article", folder_of(dir, other, "???", &name_buffer));
 }

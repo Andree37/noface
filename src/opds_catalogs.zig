@@ -4,8 +4,10 @@
 //! template its search is made from, where the line gives one (`Listed`). Project
 //! Gutenberg's is listed until the reader writes the file otherwise: taken out, it
 //! stays out. Books got from a catalog are saved in the documents' Catalogs folder, in a
-//! folder named after it. "Catalog" is the screens' word; the code says `opds_`, as the
-//! device's own list of its books is its catalog (model/catalog.zig).
+//! folder named after it the first time one is browsed and kept for it by its key from
+//! then on (source_lines.zig `Store.folder_of`), however it's retitled. "Catalog" is
+//! the screens' word; the code says `opds_`, as the device's own list of its books is its
+//! catalog (model/catalog.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("sys/file.zig");
@@ -23,6 +25,7 @@ pub const store: source_lines.Store = .{
     .name = "catalogs.txt",
     .header = header,
     .defaults = gutenberg_line,
+    .folders = "catalogs-folders",
 };
 
 /// What the file says to a reader who opens it, ahead of the catalogs: the line saying
@@ -44,7 +47,7 @@ const gutenberg_line = "https://www.gutenberg.org/ebooks.opds/\tProject Gutenber
     "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}\n";
 
 /// The folder in the documents the books got from catalogs are saved in, a folder of
-/// each catalog's in it (article_download.zig `titled_folder`).
+/// each catalog's in it (`store`'s `folder_of`, article_download.zig `titled_folder`).
 pub const folder_name = "Catalogs";
 
 /// A catalog as Sources lists it: its key and its name.
@@ -230,4 +233,21 @@ test "a search written by hand that noface doesn't search by is read as none" {
     const d = source_lines.key("https://d.example/opds");
     const searched = listed(dir, d, &address_buffer, &search_buffer).?;
     try std.testing.expectEqualStrings("https://d.example/s?q={searchTerms}", searched.search);
+}
+
+test "a catalog's folder is named after it once, and kept for it however it's retitled" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-folder");
+    defer test_paths.remove_folder(dir);
+    const address = "https://books.example/opds";
+    try std.testing.expect(try store.add(alloc, dir, address, "Books"));
+    const key = source_lines.key(address);
+    var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+    // None kept yet: the folder its title names, as before folders were kept
+    try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Books", &name_buffer));
+    try std.testing.expect(store.rewrite(dir, key, address ++ "\tRenamed"));
+    try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Renamed", &name_buffer));
 }

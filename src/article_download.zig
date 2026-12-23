@@ -550,9 +550,11 @@ pub fn articles_path(buffer: *[file.own_path_bytes_max]u8, documents: []const u8
     return path;
 }
 
-/// The folder in `documents` the books of a source titled `title` are kept in, into
-/// `buffer`: named as a file is (`file_name`), in folder `folder_name` of the documents
-/// (a reading list's in the Articles folder, a catalog's in the Catalogs folder).
+/// The folder in `documents` the books of a source are kept in, into `buffer`: `title`,
+/// its folder's name as its store keeps it (source_lines.zig `Store.folder_of`), named as
+/// a file is (`file_name`, the same name again for one), in folder `folder_name` of the
+/// documents (a reading list's in the Articles folder, a catalog's in the Catalogs
+/// folder).
 pub fn titled_folder(
     buffer: *[file.own_path_bytes_max]u8,
     documents: []const u8,

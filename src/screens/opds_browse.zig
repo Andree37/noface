@@ -86,6 +86,9 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
         },
     };
     b.title_len = @intCast(unicode.copy_cut(&b.title_buffer, title).len);
+    const catalog_key = source_lines.key(listed.address);
+    const store = opds_catalogs.store;
+    b.folder_len = @intCast(store.folder_of(a.state_dir, catalog_key, title, &b.folder_buffer).len);
     @memcpy(b.line_search_buffer[0..listed.search.len], listed.search);
     b.line_search_len = @intCast(listed.search.len);
     b.aim(listed.address, .open);
@@ -248,6 +251,10 @@ pub const Browsing = struct {
     /// The catalog's name, as Sources lists it.
     title_buffer: [source_lines.title_bytes_max]u8 = undefined,
     title_len: u32 = 0,
+    /// The name of its folder in the Catalogs folder, kept for it by its key
+    /// (source_lines.zig `Store.folder_of`).
+    folder_buffer: [source_lines.folder_bytes_max]u8 = undefined,
+    folder_len: u32 = 0,
     /// The template its line gives its search (opds_catalogs.zig `Listed`), empty for
     /// none: its pages' own searches then.
     line_search_buffer: [url.address_bytes_max]u8 = undefined,
@@ -387,8 +394,8 @@ pub const Browsing = struct {
     /// The catalog's folder in the Catalogs folder of the documents, its books saved in,
     /// into `buffer`.
     fn saved_in(b: *const Browsing, buffer: *[file.own_path_bytes_max]u8) ![]const u8 {
-        assert(b.title_len > 0);
-        const name = b.title_buffer[0..b.title_len];
+        assert(b.folder_len > 0);
+        const name = b.folder_buffer[0..b.folder_len];
         const folder = opds_catalogs.folder_name;
         const path = try article_download.titled_folder(buffer, b.a.documents, folder, name);
         assert(path.len > b.a.documents.len);

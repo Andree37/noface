@@ -96,18 +96,19 @@ pub const Fetch = struct {
         return f.job.done() == null;
     }
 
-    /// Null while it runs at `now_us`, within its time; else how it ended, stopped when
-    /// it's past its time.
+    /// Null while it runs at `now_us`, within its time; else how it ended: by its code
+    /// once it has, however late it's ticked, what it fetched there to read; or, still
+    /// running past its time, stopped.
     pub fn tick(f: *Fetch, now_us: u64) ?Result {
         assert(f.job.pid > 0);
         assert(f.deadline_us > 0);
-        if (now_us >= f.deadline_us) {
-            f.job.cancel();
-            return .too_long;
+        if (f.job.done()) |code| {
+            if (code != 0) return .{ .failure = platform.downloads.failure_of(code) };
+            return .done;
         }
-        const code = f.job.done() orelse return null;
-        if (code != 0) return .{ .failure = platform.downloads.failure_of(code) };
-        return .done;
+        if (now_us < f.deadline_us) return null;
+        f.job.cancel();
+        return .too_long;
     }
 
     /// Stopped, if it still runs.
@@ -779,6 +780,15 @@ test "a fetch ticked says how it ended: done, failed and why, past its time or s
             }
             return error.NeverEnded;
         }
+
+        /// `f`'s process looked at, without a tick, until it has ended.
+        fn exited(f: *Fetch) !void {
+            for (0..polls_max) |_| {
+                if (f.job.done() != null) return;
+                os.sleep_ms(poll_ms);
+            }
+            return error.NeverEnded;
+        }
     };
     var done = try ticked.fetch_of("exit 0", os.now_us() + far_us);
     try std.testing.expectEqual(Fetch.Result.done, try ticked.ended(&done));
@@ -786,8 +796,14 @@ test "a fetch ticked says how it ended: done, failed and why, past its time or s
     var failed_fetch = try ticked.fetch_of("exit 1", os.now_us() + far_us);
     const failure: Fetch.Result = .{ .failure = platform.downloads.failure_of(1) };
     try std.testing.expectEqual(failure, try ticked.ended(&failed_fetch));
+    // Ended before its time, but ticked only after it: what it fetched is there to read
+    var late = try ticked.fetch_of("exit 0", os.now_us() + far_us);
+    defer late.cancel(); // Ended already: never signalled
+    try ticked.exited(&late);
+    try std.testing.expectEqual(Fetch.Result.done, late.tick(late.deadline_us).?);
     // Still running at its time: stopped, and never read as done
     var slow = try ticked.fetch_of("sleep 10", os.now_us() + far_us);
+    defer slow.cancel(); // Stopped, should a check fail first: nothing left running
     try std.testing.expect(slow.waiting(os.now_us()));
     try std.testing.expectEqual(@as(?Fetch.Result, null), slow.tick(os.now_us()));
     try std.testing.expectEqual(Fetch.Result.too_long, slow.tick(slow.deadline_us).?);
@@ -795,6 +811,7 @@ test "a fetch ticked says how it ended: done, failed and why, past its time or s
     try std.testing.expect(!slow.waiting(os.now_us()));
     // Stopped by hand: ended, and read after as failed, never as done
     var stopped = try ticked.fetch_of("sleep 10", os.now_us() + far_us);
+    defer stopped.cancel(); // As above
     stopped.cancel();
     try std.testing.expectEqual(@as(?u32, process.lost_code), stopped.job.code);
     const after = stopped.tick(os.now_us()).?;

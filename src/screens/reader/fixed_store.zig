@@ -165,14 +165,22 @@ const workspace = @import("../../gfx/workspace.zig");
 /// a map of ranges past any character reads fewer codes; and curves cut and filter
 /// chains charged to the page's time (render/path.zig, pdf/document.zig), so a page of
 /// them inks less once its time is spent.
-const version: u32 = 14;
+/// 15: a Latin ligature's character (U+FB00 to U+FB06, as a TeX font's `fi` glyph reads)
+/// read as its letters when a page's text is built (pdf/walk.zig `place`, through
+/// text/unicode.zig `letters_of`), so a book's saved text holds "find" where it held
+/// "\u{FB01}nd", and search and the dictionary find it. And an encrypted file's object of
+/// more side-by-side values than objects nest deep decrypted (pdf/document.zig
+/// `decrypt_strings`), and an AES string that isn't whole blocks losing only its tail
+/// (pdf/crypt.zig `aes_cbc`), so such a file's fonts' widths and its text read where
+/// they were lost. The test PDFs' print moves with the header alone.
+const version: u32 = 15;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0xf027facd8420e9fc;
+const made_by_print: u64 = 0x1deff828d5c1819f;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in faces its
 /// pages are measured in today (`stand_in_print`), how many of its pages the file on

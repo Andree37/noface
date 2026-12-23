@@ -832,7 +832,6 @@ const Browser = struct {
     /// once (`strip_due`).
     fn charger_changed(b: *Browser) void {
         b.status_stale = true;
-        assert(b.strip_due(.read()));
     }
 
     /// A tick while a screen over the library leaves its status strip showing: a step

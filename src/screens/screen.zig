@@ -55,7 +55,8 @@
 //! covered, say), and the one that takes it gets the action. Touches and the tick are
 //! the screen in front's, set before each wait; while it leaves a status strip under
 //! it showing (`leaves_strip`), the strip's ticks too, each tick either the strip's
-//! or the front's, never both, and the charger the strip's (`Stack.strip_took`).
+//! or the front's, never both; the charger is heard by the strip and by the front, as
+//! both may show it (`Stack.strip_took`).
 const std = @import("std");
 const assert = std.debug.assert;
 /// Which screen opened, which ended and what ended it: noface.log on the device, quiet
@@ -636,9 +637,10 @@ const Stack = struct {
     }
 
     /// Whether the strip shown under the front (`strip_shown`) takes `action`: a tick
-    /// its strip had a step due for, that step done; the charger come or gone, which the
-    /// strip shows, its own to read again. Any other action, and a tick the strip had
-    /// nothing due for, is the front's.
+    /// its strip had a step due for, that step done. The charger come or gone is told
+    /// to the strip, which shows it, and is the front's still, which may show it too (a
+    /// battery's bubble). Any other action, and a tick the strip had nothing due for, is
+    /// the front's.
     fn strip_took(stack: *Stack, action: Action) !bool {
         assert(stack.depth > 0);
         const shown = stack.strip_shown() orelse return false;
@@ -646,9 +648,9 @@ const Stack = struct {
         const strip = shown.kind.strip.?;
         return switch (action) {
             .tick => strip.tick(shown.screen),
-            .charger => charged: {
+            .charger => told: {
                 strip.charger(shown.screen);
-                break :charged true;
+                break :told false;
             },
             .tap, .hold, .pull, .drag, .swipe, .page_key, .drag_end => false,
             .lock, .unlock, .computer, .stop => false,
@@ -737,7 +739,8 @@ const Stack = struct {
             => {},
         }
         // Exactly one screen gets it: the one in front, and only once, but for a tick the
-        // strip shown under it takes, which changes nothing of the stack
+        // strip shown under it takes, which changes nothing of the stack (the charger is
+        // told to that strip too, and is still the front's)
         const sent_before = stack.eink.sent();
         const took = try stack.strip_took(action);
         const turn: Turn = if (took) .stay else turn: {
@@ -1148,49 +1151,69 @@ const LeavesStrip = struct {
     }
 };
 
-/// A root with a status strip, opening a LeavesStrip over itself at once, which counts
-/// the charger events its strip hears.
-const StripRoot = struct {
+/// A screen over the strip, covering it, which counts the charger events it's handed.
+const CoversStrip = struct {
     pub const Result = void;
-    pub const takes = Takes{ .lock = true, .leave = true };
-    child: LeavesStrip = .{},
-    child_ending: ?Ending(void) = null,
+    pub const touches = input_modes.Modes.sheet;
     chargers: u32 = 0,
 
-    pub fn draw(_: *StripRoot, _: Part) !void {}
+    pub fn draw(_: *CoversStrip, _: Part) !void {}
 
-    pub fn on_open(r: *StripRoot) !Step(void) {
-        return .{ .push = open(&r.child, &r.child_ending) };
-    }
-
-    pub fn on_resume(r: *StripRoot) !Step(void) {
-        assert(r.child_ending != null);
+    pub fn on_tap(_: *CoversStrip, _: Tap) !Step(void) {
         return .{ .done = {} };
     }
 
-    pub fn on_tap(_: *StripRoot, _: Tap) !Step(void) {
-        unreachable; // The screen over it is in front till it ends, and so does this
-    }
-
-    pub fn on_action(_: *StripRoot, action: Action) !Step(void) {
-        assert(action == .stop); // A script that runs out stops noface
-        return .{ .done = {} };
-    }
-
-    pub fn strip_setting(_: *const StripRoot) u64 {
-        return after_shown_us;
-    }
-
-    pub fn on_strip_tick(_: *StripRoot) !bool {
-        return false; // Nothing due: every tick the front's
-    }
-
-    pub fn on_strip_charger(r: *StripRoot) void {
-        r.chargers += 1;
+    pub fn on_action(s: *CoversStrip, action: Action) !Step(void) {
+        if (action == .charger) s.chargers += 1;
+        return .stay;
     }
 };
 
-test "the charger come or gone goes to the strip a screen over it leaves showing" {
+/// A root with a status strip, opening `Over` over itself at once, which counts the
+/// charger events its strip hears.
+fn StripRoot(comptime Over: type) type {
+    return struct {
+        pub const Result = void;
+        pub const takes = Takes{ .lock = true, .leave = true };
+        child: Over = .{},
+        child_ending: ?Ending(void) = null,
+        chargers: u32 = 0,
+
+        pub fn draw(_: *@This(), _: Part) !void {}
+
+        pub fn on_open(r: *@This()) !Step(void) {
+            return .{ .push = open(&r.child, &r.child_ending) };
+        }
+
+        pub fn on_resume(r: *@This()) !Step(void) {
+            assert(r.child_ending != null);
+            return .{ .done = {} };
+        }
+
+        pub fn on_tap(_: *@This(), _: Tap) !Step(void) {
+            unreachable; // The screen over it is in front till it ends, and so does this
+        }
+
+        pub fn on_action(_: *@This(), action: Action) !Step(void) {
+            assert(action == .stop); // A script that runs out stops noface
+            return .{ .done = {} };
+        }
+
+        pub fn strip_setting(_: *const @This()) u64 {
+            return after_shown_us;
+        }
+
+        pub fn on_strip_tick(_: *@This()) !bool {
+            return false; // Nothing due: every tick the front's
+        }
+
+        pub fn on_strip_charger(r: *@This()) void {
+            r.chargers += 1;
+        }
+    };
+}
+
+test "the charger come or gone is told to the strip a screen over it leaves showing" {
     defer os.fake_us = null; // Scripted touches move the test clock
     const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
     var steps = [_]input_mod.Step{ .{ .act = .charger }, middle };
@@ -1210,9 +1233,35 @@ test "the charger come or gone goes to the strip a screen over it leaves showing
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
-    var root = StripRoot{};
+    var root = StripRoot(LeavesStrip){};
     _ = try run_root(&a, &root);
-    try std.testing.expectEqual(@as(u32, 1), root.chargers); // The strip read it
-    try std.testing.expectEqual(@as(u32, 0), root.child.chargers); // Never both
+    try std.testing.expectEqual(@as(u32, 1), root.chargers); // The strip reads it again
+    try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // And the front hears it
     try std.testing.expect(root.child_ending.? == .done); // The tap was the front's
+}
+
+test "the charger come or gone is the covering front's alone, the strip under it hidden" {
+    defer os.fake_us = null; // Scripted touches move the test clock
+    const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
+    var steps = [_]input_mod.Step{ .{ .act = .charger }, middle };
+    var script = input_mod.Script{ .steps = &steps };
+    var input = platform.Input.scripted(.{
+        .touch = -1,
+        .width = test_screen.width_px,
+        .height = test_screen.height_px,
+        .x_max = test_screen.width_px,
+        .y_max = test_screen.height_px,
+        .script = &script,
+    });
+    var a: app.App = undefined;
+    a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
+    var root = StripRoot(CoversStrip){};
+    _ = try run_root(&a, &root);
+    try std.testing.expectEqual(@as(u32, 0), root.chargers); // Its strip unseen, untold
+    try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // The front's, in front
 }

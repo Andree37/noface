@@ -467,33 +467,73 @@ fn stream_end(data: []const u8, begin: u32, length: ?Object) ?u32 {
 }
 
 /// The table found by scanning the whole file for `num gen obj`, the last of each
-/// number kept as the newest, with the trailer the last `trailer` gives or, failing
+/// number kept as the newest, with the trailer the newest the file gives or, failing
 /// that, the catalog found among the objects. Only each object's head is read, so a
 /// damaged file's objects cost nothing to find.
 fn recover(alloc: std.mem.Allocator, data: []const u8) Error!Table {
     assert(data.len <= lexer.file_size_max);
-    var root: ?Object = null;
-    const found = try scan(alloc, data, &root);
-    var trailer: ?Dict = null;
-    if (std.mem.lastIndexOf(u8, data, "trailer")) |trailer_at| {
-        var tokens = Lexer.init(data, @intCast(trailer_at + "trailer".len));
-        if (object.parse(alloc, &tokens)) |parsed| {
-            if (parsed == .dict and parsed.dict.get("Root") != null) trailer = parsed.dict;
-        } else |err| switch (err) {
-            error.Malformed => {}, // A damaged trailer: the catalog found instead
-            error.OutOfMemory => return error.OutOfMemory,
-        }
-    }
-    const dict = trailer orelse try root_trailer(alloc, root orelse return error.Malformed);
+    var marks: Marks = .{};
+    const found = try scan(alloc, data, &marks);
+    // A trailer is the dictionary after the last `trailer` (7.5.5) or the last
+    // cross-reference stream's (7.5.8.2): the later in the file is the newer, the
+    // other taken when the later holds no `/Root`
+    const keyword: ?Trailer = if (std.mem.lastIndexOf(u8, data, "trailer")) |at|
+        .{ .at = @intCast(at + "trailer".len), .in = .keyword }
+    else
+        null;
+    const stream: ?Trailer = if (marks.xref_stream) |at| .{ .at = at, .in = .stream } else null;
+    var newest_first: [2]?Trailer = .{ keyword, stream };
+    const stream_later = stream != null and (keyword == null or stream.?.at > keyword.?.at);
+    if (stream_later) std.mem.swap(?Trailer, &newest_first[0], &newest_first[1]);
+    const trailer = for (newest_first) |candidate| {
+        const given = candidate orelse continue;
+        if (try trailer_at(alloc, data, given)) |dict| break dict;
+    } else null;
+    const dict = trailer orelse try root_trailer(alloc, marks.root orelse return error.Malformed);
     assert(dict.get("Root") != null);
     return .{ .nums = found.nums, .entries = found.entries, .trailer = dict };
 }
 
+/// Where a scanned file's trailer may be: after `trailer`, or a cross-reference
+/// stream's object.
+const Trailer = struct { at: u32, in: enum { keyword, stream } };
+
+/// The dictionary `trailer` places, when it reads as one holding `/Root`: null when it
+/// doesn't, or is damaged.
+fn trailer_at(alloc: std.mem.Allocator, data: []const u8, trailer: Trailer) Error!?Dict {
+    assert(trailer.at <= data.len);
+    const given: Error!Object = switch (trailer.in) {
+        .keyword => parsed: {
+            var tokens = Lexer.init(data, trailer.at);
+            break :parsed object.parse(alloc, &tokens);
+        },
+        .stream => if (indirect_at(alloc, data, trailer.at)) |indirect|
+            indirect.value
+        else |err|
+            err,
+    };
+    const parsed = given catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // Damaged: the other trailer, or the catalog, instead
+        error.Malformed, error.Unsupported, error.TooLarge => return null,
+    };
+    if (parsed != .dict or parsed.dict.get("Root") == null) return null;
+    return parsed.dict;
+}
+
+/// What a scan marks as it finds each object's head: the last catalog, and where the
+/// last cross-reference stream's object starts.
+const Marks = struct {
+    root: ?Object = null,
+    xref_stream: ?u32 = null,
+};
+
 /// Every `num gen obj` head in the file, the last of each number kept as the newest, as
-/// a table with no trailer; `root` set to the last catalog's. Each head's object is
-/// looked into no further than the next ` obj` found, so no byte is read for two heads
-/// and the scan is as long as the file, however its objects are left open.
-fn scan(alloc: std.mem.Allocator, data: []const u8, root: *?Object) Error!Table {
+/// a table with no trailer; `marks` set to the last catalog and cross-reference stream.
+/// Each head's object is looked into no further than the next ` obj` found, so no byte
+/// is read for two heads and the scan is as long as the file, however its objects are
+/// left open.
+fn scan(alloc: std.mem.Allocator, data: []const u8, marks: *Marks) Error!Table {
     assert(data.len <= lexer.file_size_max);
     var builder: Builder = .of(.last, data); // Scanned in file order: a later one is newer
     var next = std.mem.indexOf(u8, data, " obj");
@@ -508,7 +548,9 @@ fn scan(alloc: std.mem.Allocator, data: []const u8, root: *?Object) Error!Table 
         assert(tokens.at == after); // Just past its `obj`
         const object_end = next orelse data.len;
         var object_tokens = Lexer.init(data[0..object_end], tokens.at);
-        if (starts_catalog(&object_tokens)) root.* = .{ .ref = ref };
+        const kind = dict_type(&object_tokens) orelse continue;
+        if (name_is(kind, "Catalog")) marks.root = .{ .ref = ref };
+        if (name_is(kind, "XRef")) marks.xref_stream = begin;
     }
     assert(next == null);
     return builder.finish(alloc, .{});
@@ -526,8 +568,8 @@ fn repaired(alloc: std.mem.Allocator, data: []const u8, table: Table) Error!Tabl
         if (!holds(data, num, entry)) break true;
     } else false;
     if (!wrong) return table; // As nearly every file's
-    var root: ?Object = null;
-    const scanned = try scan(alloc, data, &root);
+    var marks: Marks = .{};
+    const scanned = try scan(alloc, data, &marks);
     const entries = try alloc.dupe(Entry, table.entries);
     for (table.nums, entries) |num, *entry| {
         if (holds(data, num, entry.*)) continue;
@@ -604,17 +646,18 @@ fn head(tokens: *Lexer) ?object.Ref {
     };
 }
 
-/// Whether the object after its head in `tokens` is a dictionary saying `/Type /Catalog`,
-/// read by its tokens alone: no more of the object than its own entries is read.
-fn starts_catalog(tokens: *Lexer) bool {
+/// The `/Type` the object after its head in `tokens` gives, as the file spells it, when
+/// it's a dictionary giving one: read by its tokens alone, no more of the object than its
+/// own entries. Null for any other object.
+fn dict_type(tokens: *Lexer) ?[]const u8 {
     assert(tokens.at <= tokens.data.len);
-    const open = (tokens.next() catch return false) orelse return false;
-    if (open != .dict_open) return false;
+    const open = (tokens.next() catch return null) orelse return null;
+    if (open != .dict_open) return null;
     var depth: u32 = 1;
     var after_type = false; // The token before was the dictionary's own `/Type`
     // Each turn reads a token, and a file has no more tokens than bytes
     for (0..tokens.data.len) |_| {
-        const token = (tokens.next() catch return false) orelse return false;
+        const token = (tokens.next() catch return null) orelse return null;
         switch (token) {
             .dict_open, .array_open => depth += 1,
             .dict_close, .array_close => {
@@ -622,16 +665,16 @@ fn starts_catalog(tokens: *Lexer) bool {
                 depth -= 1;
             },
             .name => |name| {
-                if (after_type) return name_is(name, "Catalog");
+                if (after_type) return name;
                 after_type = depth == 1 and name_is(name, "Type");
                 continue;
             },
             .integer, .real, .literal, .hex, .keyword => {},
         }
-        if (depth == 0) return false;
+        if (depth == 0) return null;
         after_type = false;
     }
-    return false;
+    return null;
 }
 
 /// Whether the name `raw`, as the file spells it, is `want` once its `#xx` escapes are

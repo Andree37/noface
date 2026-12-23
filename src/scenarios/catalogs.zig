@@ -282,6 +282,36 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "A book saved is noted by its entry's address and its file: the catalog " ++
+            "browsed again says Saved on its row, got from its card, its row, or the page " ++
+            "of its editions",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ leave_sources;
+                const fresh = try play_on(online, &popular);
+                const by_card = popular ++ card_of(popular_rows.novel) ++
+                    .{ download, settle, wait(page_ms), settle } ++ leave;
+                const by_row = popular ++ downloaded(popular_rows.novel) ++ leave;
+                const by_editions = popular ++ downloaded(popular_rows.editions) ++ leave;
+                const ways = .{
+                    .{ by_card, popular_rows.novel },
+                    .{ by_row, popular_rows.novel },
+                    .{ by_editions, popular_rows.editions },
+                };
+                inline for (ways) |way| {
+                    // Browsed again, by a new browsing that reads what was noted
+                    const again = way[0] ++ popular;
+                    const shown = try play_on(online, &again);
+                    try expect(shown.screen_hash != fresh.screen_hash, "its row offers Download");
+                    // Its button's place opens its card: nothing got again
+                    const tapped = try play_on(online, &(again ++ downloaded(way[1])));
+                    const carded = try play_on(online, &(again ++ card_of(way[1])));
+                    try expect(tapped.screen_hash == carded.screen_hash, "it was got again");
+                }
+            }
+        }.run,
+    },
+    .{
         .name = "Search on a catalog's page takes the words typed, and its results are found " ++
             "where the template its line gives says, a book among them",
         .run = struct {

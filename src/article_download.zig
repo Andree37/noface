@@ -14,6 +14,7 @@ const path_in = @import("base/path.zig").path_in;
 const process = @import("sys/process.zig");
 const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
+const os = @import("sys/os.zig");
 const platform = @import("platform.zig");
 const article_mod = @import("web/article.zig");
 const article_book = @import("web/article_book.zig");
@@ -756,6 +757,48 @@ test "a date is written as EPUB's modified date wants it" {
     var buffer: [iso_bytes]u8 = undefined;
     try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", iso_date(&buffer, 0));
     try std.testing.expectEqualStrings("2026-12-18T10:30:05Z", iso_date(&buffer, 1797589805));
+}
+
+test "a fetch ticked says how it ended: done, failed and why, past its time or stopped" {
+    const poll_ms = 10;
+    const polls_max = 500; // Five seconds: far past a shell's start and end
+    const far_us = std.time.us_per_min; // A time no fetch here reaches
+    const ticked = struct {
+        /// The fetch running `command` in a shell, given up on at `deadline_us`.
+        fn fetch_of(command: [*:0]const u8, deadline_us: u64) !Fetch {
+            const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command };
+            const job = started(&argv) orelse return error.NotStarted;
+            return .{ .job = job, .deadline_us = deadline_us };
+        }
+
+        /// `f` ticked, within its time, until it ends.
+        fn ended(f: *Fetch) !Fetch.Result {
+            for (0..polls_max) |_| {
+                if (f.tick(os.now_us())) |result| return result;
+                os.sleep_ms(poll_ms);
+            }
+            return error.NeverEnded;
+        }
+    };
+    var done = try ticked.fetch_of("exit 0", os.now_us() + far_us);
+    try std.testing.expectEqual(Fetch.Result.done, try ticked.ended(&done));
+    // A code of the family's: the failure it reads it as
+    var failed_fetch = try ticked.fetch_of("exit 1", os.now_us() + far_us);
+    const failure: Fetch.Result = .{ .failure = platform.downloads.failure_of(1) };
+    try std.testing.expectEqual(failure, try ticked.ended(&failed_fetch));
+    // Still running at its time: stopped, and never read as done
+    var slow = try ticked.fetch_of("sleep 10", os.now_us() + far_us);
+    try std.testing.expect(slow.waiting(os.now_us()));
+    try std.testing.expectEqual(@as(?Fetch.Result, null), slow.tick(os.now_us()));
+    try std.testing.expectEqual(Fetch.Result.too_long, slow.tick(slow.deadline_us).?);
+    try std.testing.expectEqual(@as(?u32, process.lost_code), slow.job.code);
+    try std.testing.expect(!slow.waiting(os.now_us()));
+    // Stopped by hand: ended, and read after as failed, never as done
+    var stopped = try ticked.fetch_of("sleep 10", os.now_us() + far_us);
+    stopped.cancel();
+    try std.testing.expectEqual(@as(?u32, process.lost_code), stopped.job.code);
+    const after = stopped.tick(os.now_us()).?;
+    try std.testing.expect(after == .failure);
 }
 
 test "a book got from a catalog is kept in its folder, a second beside it; a page never" {

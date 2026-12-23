@@ -65,8 +65,7 @@ pub fn over(
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     // A cover whose fetch can't start leaves the card as it is, without one
     const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch return c;
-    c.job = article_download.fetch(folder, address, picture_bytes_max);
-    c.deadline_us = os.now_us() + fetch_us_max;
+    c.job = article_download.fetch(folder, address, picture_bytes_max, os.now_us() + fetch_us_max);
     return c;
 }
 
@@ -84,9 +83,8 @@ pub const CoverCard = struct {
     pub const touches = input_modes.Modes.sheet;
     pub const tick_us = std.time.us_per_s;
     card: card_screen.Card,
-    /// The cover's fetch while it runs, and when it's given up on.
-    job: ?article_download.Job = null,
-    deadline_us: u64 = 0,
+    /// The cover's fetch while it runs.
+    job: ?article_download.Fetch = null,
     /// The cover, once it's come, at its size.
     pixels: [cover_width * cover_height]u8 = undefined,
 
@@ -103,14 +101,13 @@ pub const CoverCard = struct {
     pub fn on_tick(c: *CoverCard) !screen.Step(u32) {
         assert(c.card.rows.len <= card.rows_longest);
         const job = if (c.job) |*running| running else return .stay;
-        if (os.now_us() >= c.deadline_us) {
-            ended(c);
-            return .stay;
-        }
-        const code = job.done() orelse return .stay;
+        const result = job.tick(os.now_us()) orelse return .stay;
         c.job = null;
         defer c.picture_taken_out();
-        if (code != 0) return .stay; // None to show
+        switch (result) {
+            .done => {},
+            .failure, .too_long => return .stay, // None to show
+        }
         if (!c.decoded()) return .stay;
         assert(c.card.head.cover != null);
         return .{ .redraw = .all };

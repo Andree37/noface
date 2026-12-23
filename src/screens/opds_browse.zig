@@ -45,7 +45,6 @@ const search_model = @import("../model/search.zig");
 const feed = @import("../web/feed.zig");
 const url = @import("../web/url.zig");
 const fetched = @import("../model/fetched.zig");
-const platform = @import("../platform.zig");
 const unicode = @import("../text/unicode.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
@@ -74,6 +73,8 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
     assert(url.fetchable(listed.address));
     assert(listed.address.len <= url.address_bytes_max);
     assert(listed.search.len <= url.address_bytes_max);
+    // A line's search is one noface searches by, else none (`opds_catalogs.listed`)
+    if (listed.search.len > 0) assert(opensearch.searchable(listed.search));
     assert(a.regions.book.empty()); // No book open beside the library
     var b: Browsing = .{
         .a = a,
@@ -84,6 +85,10 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
         },
     };
     b.title_len = @intCast(unicode.copy_cut(&b.title_buffer, title).len);
+    b.catalog_key = source_lines.key(listed.address);
+    const store = opds_catalogs.store;
+    const folder = store.folder_of(a.state_dir, b.catalog_key, title, &b.folder_buffer);
+    b.folder_len = @intCast(folder.len);
     @memcpy(b.line_search_buffer[0..listed.search.len], listed.search);
     b.line_search_len = @intCast(listed.search.len);
     b.aim(listed.address, .open);
@@ -228,13 +233,11 @@ pub const Browsing = struct {
     budget: memory.Budget,
     going: online.Going = .{},
     step: enum { connecting, fetching, shown, downloading } = .connecting,
-    /// The page being fetched, and what for, its fetch while it runs, and when it's
-    /// given up on.
+    /// The page being fetched, and what for, and its fetch while it runs.
     target_buffer: [url.address_bytes_max]u8 = undefined,
     target_len: u32 = 0,
     wanted: Wanted = .open,
-    job: ?article_download.Job = null,
-    deadline_us: u64 = 0,
+    job: ?article_download.Fetch = null,
     trail: Trail = .{},
     /// The page shown, read into `budget`: null till the first is.
     page: ?feed.Feed = null,
@@ -246,6 +249,11 @@ pub const Browsing = struct {
     /// The catalog's name, as Sources lists it.
     title_buffer: [source_lines.title_bytes_max]u8 = undefined,
     title_len: u32 = 0,
+    /// Its key (source_lines.zig `key`), and the name of its folder in the Catalogs
+    /// folder, kept for it by it (source_lines.zig `Store.folder_of`).
+    catalog_key: u64 = 0,
+    folder_buffer: [source_lines.folder_bytes_max]u8 = undefined,
+    folder_len: u32 = 0,
     /// The template its line gives its search (opds_catalogs.zig `Listed`), empty for
     /// none: its pages' own searches then.
     line_search_buffer: [url.address_bytes_max]u8 = undefined,
@@ -385,21 +393,20 @@ pub const Browsing = struct {
     /// The catalog's folder in the Catalogs folder of the documents, its books saved in,
     /// into `buffer`.
     fn saved_in(b: *const Browsing, buffer: *[file.own_path_bytes_max]u8) ![]const u8 {
-        assert(b.title_len > 0);
-        const name = b.title_buffer[0..b.title_len];
+        assert(b.folder_len > 0);
+        const name = b.folder_buffer[0..b.folder_len];
         const folder = opds_catalogs.folder_name;
         const path = try article_download.titled_folder(buffer, b.a.documents, folder, name);
         assert(path.len > b.a.documents.len);
         return path;
     }
 
-    /// Whether entry `index`'s book is saved already, named after it in the catalog's
-    /// folder (article_download.zig `kept_in`): its row says so, never Download again.
+    /// Whether entry `index`'s book is saved already, noted by its address
+    /// (opds_catalogs.zig `was_saved`): its row says so, never Download again.
     fn saved_already(b: *const Browsing, index: u32) bool {
         assert(b.page != null);
-        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const folder = b.saved_in(&folder_buffer) catch return false; // Never saved there
-        return article_download.kept_in(folder, b.entry_title(index));
+        assert(index < b.page.?.items.len);
+        return opds_catalogs.was_saved(b.a.state_dir, b.catalog_key, b.page.?.items[index].address);
     }
 
     /// What entry `index` of the page shown is called: its title, or its site.
@@ -577,10 +584,9 @@ pub const Browsing = struct {
         switch (search) {
             .description => |address| return b.ask(address, .describe),
             .template => |address| {
-                var buffer: [4 * url.address_bytes_max]u8 = undefined;
-                var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+                var buffer: [opensearch.fill_bytes_max]u8 = undefined;
                 const t: opensearch.Template = .{ .address = address };
-                const filled = opensearch.filled(fixed.allocator(), t, b.terms.slice()) catch null;
+                const filled = opensearch.fill_into(&buffer, t, b.terms.slice());
                 return b.ask(filled orelse return b.said(search_unusable), .open);
             },
         }
@@ -647,6 +653,8 @@ pub const Browsing = struct {
         switch (outcome) {
             .book => {
                 b.saved += 1;
+                const item = b.page.?.items[b.entry];
+                opds_catalogs.note_saved(b.a.state_dir, b.catalog_key, item.address);
                 var buffer: [about_bytes_max]u8 = undefined;
                 const title = b.entry_title(b.entry);
                 return b.said(line_of(&buffer, "Saved in Catalogs: {s}", .{title}));
@@ -671,9 +679,9 @@ pub const Browsing = struct {
                 var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
                 const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch
                     return b.not_opened(.other);
-                b.job = article_download.fetch(folder, getting, feed.list_bytes_max) orelse
+                const most = feed.list_bytes_max;
+                b.job = article_download.fetch(folder, getting, most, now + page_us_max) orelse
                     return b.not_opened(.other);
-                b.deadline_us = now + page_us_max;
                 return .{ .redraw = .all };
             },
             .file => {},
@@ -693,14 +701,13 @@ pub const Browsing = struct {
     fn editions_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.getting == .editions);
         assert(b.job != null);
-        if (now >= b.deadline_us) {
-            b.job.?.cancel();
-            b.job = null;
-            return b.not_opened(.too_slow);
-        }
-        const code = b.job.?.done() orelse return .stay;
+        const result = b.job.?.tick(now) orelse return .stay;
         b.job = null;
-        if (code != 0) return b.not_opened(platform.downloads.failure_of(code));
+        switch (result) {
+            .done => {},
+            .failure => |failure| return b.not_opened(failure),
+            .too_long => return b.not_opened(.too_slow),
+        }
         if (!b.first_edition()) return b.said("The catalog doesn't give this book freely.");
         b.getting = .file;
         return b.download_started(now);
@@ -776,9 +783,9 @@ pub const Browsing = struct {
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const folder = path_in(&folder_buffer, b.a.state_dir, fetch_folder) catch
             return b.not_opened(.other);
-        b.job = article_download.fetch(folder, b.target(), feed.list_bytes_max) orelse
+        const most = feed.list_bytes_max;
+        b.job = article_download.fetch(folder, b.target(), most, now + page_us_max) orelse
             return b.not_opened(.other);
-        b.deadline_us = now + page_us_max;
         b.step = .fetching;
         return .{ .redraw = .all };
     }
@@ -787,15 +794,13 @@ pub const Browsing = struct {
     fn fetch_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .fetching);
         assert(b.job != null);
-        if (now >= b.deadline_us) {
-            b.job.?.cancel();
-            b.job = null;
-            return b.not_opened(.too_slow);
-        }
-        const code = b.job.?.done() orelse return .stay;
+        const result = b.job.?.tick(now) orelse return .stay;
         b.job = null;
-        if (code != 0) return b.not_opened(platform.downloads.failure_of(code));
-        return b.arrived();
+        return switch (result) {
+            .done => b.arrived(),
+            .failure => |failure| b.not_opened(failure),
+            .too_long => b.not_opened(.too_slow),
+        };
     }
 
     /// The page fetched read in place of the one shown, and kept as the page shown; one

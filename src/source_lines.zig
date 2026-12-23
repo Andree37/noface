@@ -19,8 +19,12 @@ const path_in = @import("base/path.zig").path_in;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
 const catalog = @import("model/catalog.zig");
+const article_download = @import("article_download.zig");
 const unicode = @import("text/unicode.zig");
 const test_paths = @import("sys/test_paths.zig");
+
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.source_lines);
 
 /// The most a file is read to: thousands of addresses.
 pub const bytes_max = 256 << 10;
@@ -57,6 +61,22 @@ fn version_of(data: []const u8) u32 {
 /// a store's own fields (a catalog's search, opds_catalogs.zig), empty for none, which
 /// a store without any passes over.
 pub const Line = struct { address: []const u8, title: []const u8, rest: []const u8 };
+
+/// The hex digits a key is written in, on a line of a file of keys.
+pub const key_hex_bytes = 16;
+
+/// `key_of` written in hex, as files of keys keep it, into `buffer`.
+pub fn key_hex(buffer: *[key_hex_bytes]u8, key_of: u64) []const u8 {
+    // Ignored: the buffer holds any 64-bit number's digits
+    const hex = std.fmt.bufPrint(buffer, "{x:0>16}", .{key_of}) catch unreachable;
+    assert(hex.len == key_hex_bytes);
+    return hex;
+}
+
+/// The longest name of a line's folder: a saved book's file name's.
+pub const folder_bytes_max = article_download.name_bytes_max;
+/// The longest line of a folders' file: a key's digits, a tab, a folder's name.
+const folder_line_bytes_max = key_hex_bytes + "\t".len + folder_bytes_max;
 
 /// A line's key, by which others name it: its address's hash.
 pub fn key(address: []const u8) u64 {
@@ -168,11 +188,47 @@ pub const Mapped = struct {
 
 /// A file of lines in the data folder: its `name`, the note it starts with when noface
 /// writes it first (`header`), and the lines read as its own while there's none
-/// (`defaults`, each ended with a newline, or none).
+/// (`defaults`, each ended with a newline, or none); and its folders' file beside it
+/// (`folders`): the folder each line's books are saved in, one a line, the line's key
+/// (`key_hex`), a tab, the folder's name. A line's is written the first time its folder
+/// is wanted (`folder_of`), the folder named after its title then, and never written
+/// again: a line retitled after, by hand or by noface naming an untitled one, keeps
+/// saving its books in the folder they're in. A line taken out and added again takes its
+/// folder back.
 pub const Store = struct {
     name: []const u8,
     header: []const u8,
     defaults: []const u8,
+    folders: []const u8,
+
+    /// The name of the folder the line of key `line_key` in `data_dir` saves its books in,
+    /// into `out`: the one kept for it (`folders`), else, kept for it from now on, the one
+    /// named after `title` (article_download.zig `file_name`), where a line saved into
+    /// before folders were kept has its books. Named so again the next time when it can't
+    /// be kept.
+    pub fn folder_of(
+        s: Store,
+        data_dir: []const u8,
+        line_key: u64,
+        title: []const u8,
+        out: *[folder_bytes_max]u8,
+    ) []const u8 {
+        assert(data_dir.len > 0);
+        assert(title.len > 0);
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = path_in(&path_buffer, data_dir, s.folders) catch
+            return article_download.file_name(out, title);
+        if (kept_folder(at, line_key, out)) |kept| return kept;
+        const named = article_download.file_name(out, title);
+        var hex_buffer: [key_hex_bytes]u8 = undefined;
+        var line_buffer: [folder_line_bytes_max]u8 = undefined;
+        const parts = .{ key_hex(&hex_buffer, line_key), named };
+        // Ignored: sized for a key and the longest name
+        const line = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts) catch unreachable;
+        if (!file.append_line(at, line)) log.info("folder not kept", .{});
+        assert(named.len > 0);
+        return named;
+    }
 
     /// Its path in `data_dir`, into `buffer`.
     fn path(
@@ -327,11 +383,36 @@ pub const Store = struct {
     }
 };
 
+/// The folder kept for the line of key `line_key` in the folders' file at `path`, copied
+/// into `out`: null for none, or a line damaged, its name one `file_name` wouldn't give.
+fn kept_folder(path: [:0]const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[]const u8 {
+    assert(path.len > 0);
+    if (file.size_of(path) > bytes_max) return null;
+    const data = file.map(path) catch return null;
+    defer file.unmap(data);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const hex = key_hex(&hex_buffer, line_key);
+    var lines = std.mem.splitScalar(u8, data[0..@min(data.len, bytes_max)], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, hex)) continue;
+        const named = line[hex.len..];
+        if (!std.mem.startsWith(u8, named, "\t")) continue;
+        const name = named["\t".len..];
+        if (name.len == 0 or name.len > out.len) continue;
+        // Named as a title is, else not a folder of its own (a "..", a path)
+        if (!std.mem.eql(u8, article_download.file_name(out, name), name)) continue;
+        assert(std.mem.indexOfScalar(u8, out[0..name.len], '/') == null);
+        return out[0..name.len];
+    }
+    return null;
+}
+
 /// A store for the tests: a note, and one line by default.
 const test_store: Store = .{
     .name = "lines.txt",
     .header = "# Lines\n",
     .defaults = "https://d.org/feed\tDefault\n",
+    .folders = "lines-folders",
 };
 
 test "a line's key is the one the waiting file has kept lists by" {
@@ -426,4 +507,31 @@ test "a file of a newer version reads as nothing and is never written; one witho
         try std.testing.expectEqual(@as(usize, 1), (try test_store.read(alloc, dir)).len);
     }
     try std.testing.expectEqual(@as(u32, 1), version_of("# Lines\n"));
+}
+
+test "a line's folder is kept once, and a damaged line of the folders' file passed over" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-folders");
+    defer test_paths.remove_folder(dir);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const line_key = key("https://a.org/feed");
+    var damaged_buffer: [folder_line_bytes_max]u8 = undefined;
+    // A path, then nothing after the tab: neither is a folder of its own
+    const damaged = try std.fmt.bufPrint(&damaged_buffer, "{s}\t../x\n{s}\t\n", .{
+        key_hex(&hex_buffer, line_key),
+        key_hex(&hex_buffer, line_key),
+    });
+    try std.testing.expect(file.write_small(folders_path, damaged));
+    // Named after its title as a file is, then kept whatever it's titled
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    const first = test_store.folder_of(dir, line_key, "A/B", &name_buffer);
+    try std.testing.expectEqualStrings("A B", first);
+    const retitled = test_store.folder_of(dir, line_key, "Other", &name_buffer);
+    try std.testing.expectEqualStrings("A B", retitled);
+    // Titled by nothing a file's name keeps: the name any saved book has
+    const other = key("https://b.org/feed");
+    const untitled = test_store.folder_of(dir, other, "???", &name_buffer);
+    try std.testing.expectEqualStrings("Article", untitled);
 }

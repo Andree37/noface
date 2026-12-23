@@ -25,7 +25,6 @@ const article_download = @import("../article_download.zig");
 const url = @import("../web/url.zig");
 const feed = @import("../web/feed.zig");
 const fetched = @import("../model/fetched.zig");
-const platform = @import("../platform.zig");
 const unicode = @import("../text/unicode.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
@@ -127,9 +126,8 @@ pub const Following = struct {
     attempt: Attempt = .typed,
     looked_buffer: [article_download.address_bytes_max]u8 = undefined,
     looked_len: u32 = 0,
-    /// Its fetch, while it runs, and when it's given up on.
-    job: ?article_download.Job = null,
-    deadline_us: u64 = 0,
+    /// Its fetch, while it runs.
+    job: ?article_download.Fetch = null,
     /// The list found: its title, how many items it has, and its newest items' titles.
     title_buffer: [shown_bytes_max]u8 = undefined,
     title_len: u32 = 0,
@@ -227,14 +225,13 @@ pub const Following = struct {
             .looking => {},
             .found => return .stay,
         }
-        if (now >= f.deadline_us) {
-            f.job.?.cancel();
-            f.job = null;
-            return f.not_found(now, .too_slow);
-        }
-        const code = f.job.?.done() orelse return .stay;
+        const result = f.job.?.tick(now) orelse return .stay;
         f.job = null;
-        if (code != 0) return f.not_found(now, platform.downloads.failure_of(code));
+        switch (result) {
+            .done => {},
+            .failure => |failure| return f.not_found(now, failure),
+            .too_long => return f.not_found(now, .too_slow),
+        }
         defer f.budget.reset(.give_back);
         return f.read_looked(now);
     }
@@ -248,9 +245,8 @@ pub const Following = struct {
         @memcpy(f.looked_buffer[0..at.len], at); // `at` may be in the budget, reset after
         f.looked_len = @intCast(at.len);
         f.attempt = attempt;
-        f.job = reading_lists.fetch_list(f.a.state_dir, f.looked()) orelse
+        f.job = reading_lists.fetch_list(f.a.state_dir, f.looked(), now + follow_us_max) orelse
             return .{ .done = f.ended(.{ .not_fetched = .other }) };
-        f.deadline_us = now + follow_us_max;
         return .{ .redraw = .all };
     }
 

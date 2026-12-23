@@ -4,10 +4,13 @@
 //! template its search is made from, where the line gives one (`Listed`). Project
 //! Gutenberg's is listed until the reader writes the file otherwise: taken out, it
 //! stays out. Books got from a catalog are saved in the documents' Catalogs folder, in a
-//! folder named after it. "Catalog" is the screens' word; the code says `opds_`, as the
-//! device's own list of its books is its catalog (model/catalog.zig).
+//! folder named after it the first time one is browsed and kept for it by its key from
+//! then on (source_lines.zig `Store.folder_of`), however it's retitled. "Catalog" is
+//! the screens' word; the code says `opds_`, as the device's own list of its books is its
+//! catalog (model/catalog.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
 const opensearch = @import("web/opensearch.zig");
@@ -23,6 +26,7 @@ pub const store: source_lines.Store = .{
     .name = "catalogs.txt",
     .header = header,
     .defaults = gutenberg_line,
+    .folders = "catalogs-folders",
 };
 
 /// What the file says to a reader who opens it, ahead of the catalogs: the line saying
@@ -44,8 +48,73 @@ const gutenberg_line = "https://www.gutenberg.org/ebooks.opds/\tProject Gutenber
     "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}\n";
 
 /// The folder in the documents the books got from catalogs are saved in, a folder of
-/// each catalog's in it (article_download.zig `titled_folder`).
+/// each catalog's in it (`store`'s `folder_of`, article_download.zig `titled_folder`).
 pub const folder_name = "Catalogs";
+
+/// The books saved from catalogs, in the data folder, one a line: the catalog's key, a
+/// tab, and the key of the address of the entry the book was saved from
+/// (source_lines.zig `key`), each in hex (`key_hex`). An entry's row says Saved by it
+/// (`was_saved`), never by the title its book is named after, which another entry may
+/// share. A book saved before these were kept has no line: its entry offers Download
+/// again, which saves another beside it, numbered.
+const saved_name = "catalogs-saved";
+/// A line of the saved file: two keys, a tab between.
+const saved_line_bytes = 2 * source_lines.key_hex_bytes + "\t".len;
+
+/// The saved file's line for the entry at `entry_address` saved from catalog
+/// `catalog_key`, into `buffer`.
+fn saved_line(
+    buffer: *[saved_line_bytes]u8,
+    catalog_key: u64,
+    entry_address: []const u8,
+) []const u8 {
+    assert(entry_address.len > 0);
+    assert(entry_address.len <= url.address_bytes_max);
+    var catalog_hex: [source_lines.key_hex_bytes]u8 = undefined;
+    var entry_hex: [source_lines.key_hex_bytes]u8 = undefined;
+    const parts = .{
+        source_lines.key_hex(&catalog_hex, catalog_key),
+        source_lines.key_hex(&entry_hex, source_lines.key(entry_address)),
+    };
+    // Ignored: sized for two keys and a tab
+    const line = std.fmt.bufPrint(buffer, "{s}\t{s}", parts) catch unreachable;
+    assert(line.len == saved_line_bytes);
+    return line;
+}
+
+/// The entry at `entry_address` noted as saved from catalog `catalog_key` in `data_dir`,
+/// once its book is: not noted when it can't be written, or its address is past any
+/// fetched, and then its row offers Download again.
+pub fn note_saved(data_dir: []const u8, catalog_key: u64, entry_address: []const u8) void {
+    assert(data_dir.len > 0);
+    assert(entry_address.len > 0);
+    if (entry_address.len > url.address_bytes_max) return; // Past any fetched
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = path_in(&path_buffer, data_dir, saved_name) catch return;
+    var line_buffer: [saved_line_bytes]u8 = undefined;
+    const line = saved_line(&line_buffer, catalog_key, entry_address);
+    if (!file.append_line(path, line)) log.info("saved book not noted", .{});
+}
+
+/// Whether the entry at `entry_address` was saved from catalog `catalog_key` in
+/// `data_dir` (`note_saved`): the saved file read through, a line at a time, so it takes
+/// no memory however many books were saved.
+pub fn was_saved(data_dir: []const u8, catalog_key: u64, entry_address: []const u8) bool {
+    assert(data_dir.len > 0);
+    assert(entry_address.len > 0);
+    if (entry_address.len > url.address_bytes_max) return false; // Never noted
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = path_in(&path_buffer, data_dir, saved_name) catch return false;
+    const data = file.map(path) catch return false; // None saved yet
+    defer file.unmap(data);
+    var line_buffer: [saved_line_bytes]u8 = undefined;
+    const wanted = saved_line(&line_buffer, catalog_key, entry_address);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.eql(u8, line, wanted)) return true;
+    }
+    return false;
+}
 
 /// A catalog as Sources lists it: its key and its name.
 pub const Catalog = source_lines.Named;
@@ -61,7 +130,8 @@ pub fn remove(data_dir: []const u8, key: u64) bool {
 
 /// A catalog's line as browsing it takes it: its first page's address, and the template
 /// of its search's results' address (OpenSearch 1.1, "OpenSearch URL template syntax"),
-/// empty where the line gives none, or one past what's fetched.
+/// empty where the line gives none, or one noface doesn't search by
+/// (`opensearch.searchable`), as a line written by hand may.
 pub const Listed = struct { address: []const u8, search: []const u8 };
 
 /// The catalog of key `key` in `data_dir`, its address and search copied into
@@ -85,7 +155,8 @@ pub fn listed(
         // Its first field after the title, to the next tab
         const given = line.rest[0 .. std.mem.indexOfScalar(u8, line.rest, '\t') orelse
             line.rest.len];
-        const kept = if (given.len <= search_buffer.len) given else "";
+        const kept = if (opensearch.searchable(given)) given else "";
+        assert(kept.len <= search_buffer.len); // Never past any fetched
         @memcpy(search_buffer[0..kept.len], kept);
         const found: Listed = .{
             .address = address_buffer[0..line.address.len],
@@ -101,8 +172,7 @@ pub fn listed(
 /// written again with it after its name (`opensearch.typed_template` says what one is).
 /// Whether it was: never for a catalog listed no more.
 pub fn set_search(data_dir: []const u8, key: u64, template: []const u8) bool {
-    assert(template.len <= url.address_bytes_max);
-    assert(std.mem.indexOf(u8, template, opensearch.terms_parameter) != null);
+    assert(opensearch.searchable(template)); // As `listed` reads it back
     assert(std.mem.indexOfAny(u8, template, "\t\n") == null); // One field
     var line_buffer: [line_bytes_max]u8 = undefined;
     const searched = found: {
@@ -204,4 +274,65 @@ test "a catalog's search set keeps its name, and is set again over the last" {
     try std.testing.expectEqualStrings("Books", out[1].name());
     const gone = source_lines.key("https://gone.example/");
     try std.testing.expect(!set_search(dir, gone, "https://gone.example/?q={searchTerms}"));
+}
+
+test "a search written by hand that noface doesn't search by is read as none" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-search-damaged");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ dir, store.name }, 0);
+    const lines = "https://a.example/opds\tA\tsearch here\n" ++
+        "https://b.example/opds\tB\tftp://b.example/s?q={searchTerms}\n" ++
+        "https://c.example/opds\tC\thttps://c.example/s\n" ++
+        "https://d.example/opds\tD\thttps://d.example/s?q={searchTerms}\n";
+    try std.testing.expect(file.write_small(path, lines));
+    var address_buffer: [url.address_bytes_max]u8 = undefined;
+    var search_buffer: [url.address_bytes_max]u8 = undefined;
+    for ([_][]const u8{ "https://a.example/opds", "https://b.example/opds" }) |address| {
+        const line = listed(dir, source_lines.key(address), &address_buffer, &search_buffer).?;
+        try std.testing.expectEqualStrings("", line.search);
+    }
+    const c = source_lines.key("https://c.example/opds");
+    const wordless = listed(dir, c, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("", wordless.search);
+    const d = source_lines.key("https://d.example/opds");
+    const searched = listed(dir, d, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("https://d.example/s?q={searchTerms}", searched.search);
+}
+
+test "a catalog's folder is named after it once, and kept for it however it's retitled" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-folder");
+    defer test_paths.remove_folder(dir);
+    const address = "https://books.example/opds";
+    try std.testing.expect(try store.add(alloc, dir, address, "Books"));
+    const key = source_lines.key(address);
+    var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
+    // None kept yet: the folder its title names, as before folders were kept
+    try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Books", &name_buffer));
+    try std.testing.expect(store.rewrite(dir, key, address ++ "\tRenamed"));
+    try std.testing.expectEqualStrings("Books", store.folder_of(dir, key, "Renamed", &name_buffer));
+}
+
+test "a book saved is known by its entry's address, never by a title another shares" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-saved");
+    defer test_paths.remove_folder(dir);
+    const catalog = source_lines.key("https://books.example/opds");
+    const other_catalog = source_lines.key("https://other.example/opds");
+    // Two entries, both "Poems" to a reader, at addresses of their own
+    const first = "https://books.example/poems/1";
+    const second = "https://books.example/poems/2";
+    try std.testing.expect(!was_saved(dir, catalog, first)); // No file yet
+    note_saved(dir, catalog, first);
+    try std.testing.expect(was_saved(dir, catalog, first));
+    try std.testing.expect(!was_saved(dir, catalog, second));
+    try std.testing.expect(!was_saved(dir, other_catalog, first)); // Saved from another
+    note_saved(dir, catalog, second);
+    try std.testing.expect(was_saved(dir, catalog, first));
+    try std.testing.expect(was_saved(dir, catalog, second));
 }

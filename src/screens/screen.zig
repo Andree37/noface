@@ -276,7 +276,9 @@ fn Kinds(comptime S: type) type {
                 .push => |f| {
                     // Only a screen that hears how the one it opens ends may open one
                     assert(@hasDecl(S, "on_resume"));
-                    assert(f.screen != screen); // Another, over it
+                    // Another, over it: one it holds may sit at its start, its address
+                    // its own, and is another by its kind
+                    if (f.screen == screen) assert(f.kind != &kind);
                     return .{ .push = f };
                 },
                 .done => |result| return ended_as(R, e, .{ .done = result }, kind.name, c),
@@ -367,7 +369,9 @@ fn HostKinds(comptime S: type) type {
             switch (step) {
                 .stay, .redraw => unreachable, // It would be left in front
                 .push => |f| {
-                    assert(f.screen != screen); // Another, over it
+                    // Another, over it: one it holds may sit at its start, its address
+                    // its own, and is another by its kind
+                    if (f.screen == screen) assert(f.kind != &kind);
                     return .{ .push = f };
                 },
                 .done => |result| return ended_as(R, e, .{ .done = result }, kind.name, c),

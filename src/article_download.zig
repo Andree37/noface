@@ -56,8 +56,8 @@ pub const fetch_s_max = platform.downloads.fetch_s_max;
 /// most. Past it, a page's article is saved with the pictures fetched by then.
 pub const save_us_max = 2 * @as(u64, fetch_s_max) * std.time.us_per_s;
 
-/// A fetch running in the background: how it ended, read once, and kept.
-pub const Job = struct {
+/// A fetch's process running in the background: how it ended, read once, and kept.
+const Job = struct {
     pid: i32,
     code: ?u32 = null,
 
@@ -74,6 +74,48 @@ pub const Job = struct {
         assert(j.pid > 0);
         if (j.code == null) process.stop(j.pid);
         j.code = process.lost_code;
+    }
+};
+
+/// A fetch running in the background, given up on at a time (`deadline_us`): started by
+/// `fetch`, then a tick at a time (`tick`) until it ends, or stopped (`cancel`). What
+/// every fetch noface makes is run by, a link's, a book's, a list's, a catalog's page's
+/// and a cover's.
+pub const Fetch = struct {
+    job: Job,
+    deadline_us: u64,
+
+    /// How a fetch ended: what it fetched there to read; failed, and why (the family's
+    /// `failure_of`); or past its time, stopped.
+    pub const Result = union(enum) { done, failure: fetched_model.Failure, too_long };
+
+    /// Whether it still runs at `now_us`, within its time: nothing for a tick to read yet.
+    pub fn waiting(f: *Fetch, now_us: u64) bool {
+        assert(f.job.pid > 0);
+        assert(f.deadline_us > 0);
+        if (now_us >= f.deadline_us) return false;
+        return f.job.done() == null;
+    }
+
+    /// Null while it runs at `now_us`, within its time; else how it ended, stopped when
+    /// it's past its time.
+    pub fn tick(f: *Fetch, now_us: u64) ?Result {
+        assert(f.job.pid > 0);
+        assert(f.deadline_us > 0);
+        if (now_us >= f.deadline_us) {
+            f.job.cancel();
+            return .too_long;
+        }
+        const code = f.job.done() orelse return null;
+        if (code != 0) return .{ .failure = platform.downloads.failure_of(code) };
+        return .done;
+    }
+
+    /// Stopped, if it still runs.
+    pub fn cancel(f: *Fetch) void {
+        assert(f.job.pid > 0);
+        f.job.cancel();
+        assert(f.job.code != null);
     }
 };
 
@@ -112,10 +154,17 @@ fn working(buffer: []u8, data_dir: []const u8) ![:0]const u8 {
 }
 
 /// Starts fetching `address` into `folder`, emptied first, as its `fetched_name`, cut at
-/// `bytes_max`: a link (`Link`), or a reading list. Null when it couldn't start.
-pub fn fetch(folder: [:0]const u8, address: []const u8, bytes_max: u64) ?Job {
+/// `bytes_max`, given up on at `deadline_us`: a link (`Link`), or a reading list. Null
+/// when it couldn't start.
+pub fn fetch(
+    folder: [:0]const u8,
+    address: []const u8,
+    bytes_max: u64,
+    deadline_us: u64,
+) ?Fetch {
     assert(url.fetchable(address));
     assert(folder.len > 0);
+    assert(deadline_us > 0);
     var address_buffer: [address_bytes_max + 1]u8 = undefined;
     const address_z = std.fmt.bufPrintSentinel(&address_buffer, "{s}", .{address}, 0) catch
         return null; // Past any fetched
@@ -125,7 +174,8 @@ pub fn fetch(folder: [:0]const u8, address: []const u8, bytes_max: u64) ?Job {
     const script = fetch_script;
     const name = "fetch"; // The script's $0
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, name, folder, address_z, most };
-    return started(&argv);
+    const job = started(&argv) orelse return null;
+    return .{ .job = job, .deadline_us = deadline_us };
 }
 
 /// The longest count of bytes written out, with its zero.
@@ -141,9 +191,10 @@ fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
 }
 
 /// Starts fetching the pictures listed (`list_pictures`), in the working folder of
-/// `data_dir`. Null when it couldn't start.
-fn fetch_pictures(data_dir: []const u8) ?Job {
+/// `data_dir`, given up on at `deadline_us`. Null when it couldn't start.
+fn fetch_pictures(data_dir: []const u8, deadline_us: u64) ?Fetch {
     assert(data_dir.len > 0);
+    assert(deadline_us > 0);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = working(&folder_buffer, data_dir) catch return null;
     var most_buffer: [number_bytes]u8 = undefined;
@@ -152,7 +203,7 @@ fn fetch_pictures(data_dir: []const u8) ?Job {
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "pictures", folder, most };
     const job = started(&argv) orelse return null;
     assert(job.pid > 0);
-    return job;
+    return .{ .job = job, .deadline_us = deadline_us };
 }
 
 /// A fetch's shell started with `argv`, its output closed unread: null when it couldn't
@@ -232,24 +283,15 @@ const Target = struct {
     }
 };
 
-/// Whether `job` still runs at `now_us`, before `deadline_us`: nothing for a step to read
-/// yet.
-fn fetch_waiting(job: *Job, deadline_us: u64, now_us: u64) bool {
-    assert(job.pid > 0);
-    assert(deadline_us > 0);
-    if (now_us >= deadline_us) return false;
-    return job.done() == null;
-}
-
 /// A link being saved, a step at a time (`tick`), from its fetch to its book: one at a
 /// time, as they share the working folder.
 pub const Link = struct {
     /// Its address, and where its book is saved: the Articles folder, or a reading
     /// list's in it, named after its list's title for it, or its site.
     to: Target = .{},
+    /// Its fetch, then its pictures', each by the time its saving is given up at.
     step: enum { fetching, pictures } = .fetching,
-    job: ?Job = null,
-    deadline_us: u64 = 0,
+    job: ?Fetch = null,
 
     /// Starts saving the link at `address` into folder `saved_in` (`articles_path`,
     /// `titled_folder`), a book it is named after `title`, or its site for none: false
@@ -266,9 +308,9 @@ pub const Link = struct {
         l.to.set(data_dir, saved_in, target, named_by);
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const working_dir = working(&folder_buffer, data_dir) catch return false;
-        l.job = fetch(working_dir, target, link_bytes_max) orelse return false;
+        l.job = fetch(working_dir, target, link_bytes_max, now_us + save_us_max) orelse
+            return false;
         l.step = .fetching;
-        l.deadline_us = now_us + save_us_max;
         assert(l.to.address_len == target.len);
         return true;
     }
@@ -277,7 +319,7 @@ pub const Link = struct {
     /// read yet.
     pub fn waiting(l: *Link, now_us: u64) bool {
         assert(l.job != null);
-        return fetch_waiting(&l.job.?, l.deadline_us, now_us);
+        return l.job.?.waiting(now_us);
     }
 
     /// The next step at `now_us`, once its fetch is over or out of time, read in
@@ -286,22 +328,17 @@ pub const Link = struct {
     pub fn tick(l: *Link, alloc: std.mem.Allocator, now_us: u64, now_s: u64) ?Outcome {
         assert(l.job != null);
         assert(l.to.address_len > 0);
-        if (now_us >= l.deadline_us) {
-            l.job.?.cancel();
-            l.job = null;
-            if (l.step == .fetching) return l.ended(.too_long);
-            // Out of time for the pictures: the article saved with those fetched
-            return l.ended(l.saved(alloc, now_s));
-        }
-        const code = l.job.?.done() orelse return null;
+        const deadline_us = l.job.?.deadline_us;
+        const result = l.job.?.tick(now_us) orelse return null;
         l.job = null;
         switch (l.step) {
-            .fetching => {
-                if (code != 0) {
-                    return l.ended(.{ .not_fetched = platform.downloads.failure_of(code) });
-                }
-                return l.fetched(alloc);
+            .fetching => switch (result) {
+                .done => return l.fetched(alloc, deadline_us),
+                .failure => |failure| return l.ended(.{ .not_fetched = failure }),
+                .too_long => return l.ended(.too_long),
             },
+            // However they ended, out of time among them: the article saved with those
+            // fetched
             .pictures => return l.ended(l.saved(alloc, now_s)),
         }
     }
@@ -313,8 +350,9 @@ pub const Link = struct {
     }
 
     /// The link fetched: kept as it is when it's a book noface opens, else its page's
-    /// article read and its pictures' fetch started.
-    fn fetched(l: *Link, alloc: std.mem.Allocator) ?Outcome {
+    /// article read and its pictures' fetch started, given up on at `deadline_us`, as its
+    /// saving is.
+    fn fetched(l: *Link, alloc: std.mem.Allocator, deadline_us: u64) ?Outcome {
         assert(l.step == .fetching);
         assert(l.job == null);
         const kept = keep_fetched(l.to.data_dir, l.to.folder(), l.to.title()) catch
@@ -324,7 +362,7 @@ pub const Link = struct {
             return l.ended(.not_saved);
         list_pictures(alloc, l.to.data_dir, article orelse return l.ended(.no_article)) catch
             return l.ended(.not_saved);
-        l.job = fetch_pictures(l.to.data_dir) orelse return l.ended(.not_saved);
+        l.job = fetch_pictures(l.to.data_dir, deadline_us) orelse return l.ended(.not_saved);
         l.step = .pictures;
         return null;
     }
@@ -410,8 +448,7 @@ pub const BookOutcome = union(enum) {
 /// link first.
 pub const Book = struct {
     to: Target = .{},
-    job: ?Job = null,
-    deadline_us: u64 = 0,
+    job: ?Fetch = null,
 
     /// Starts getting the book at `target` into folder `saved_in` (`titled_folder`),
     /// named after `title`, or its site for none: false when its fetch couldn't start.
@@ -427,16 +464,16 @@ pub const Book = struct {
         b.to.set(data_dir, saved_in, target, title);
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const working_dir = working(&folder_buffer, data_dir) catch return false;
-        b.job = fetch(working_dir, target, link_bytes_max) orelse return false;
-        b.deadline_us = now_us + book_us_max;
-        assert(b.deadline_us > now_us);
+        b.job = fetch(working_dir, target, link_bytes_max, now_us + book_us_max) orelse
+            return false;
+        assert(b.job.?.deadline_us > now_us);
         return true;
     }
 
     /// Whether its fetch still runs at `now_us`, within its time.
     pub fn waiting(b: *Book, now_us: u64) bool {
         assert(b.job != null);
-        return fetch_waiting(&b.job.?, b.deadline_us, now_us);
+        return b.job.?.waiting(now_us);
     }
 
     /// Its fetch over or out of time at `now_us`: null while it runs, else how it ended,
@@ -444,11 +481,13 @@ pub const Book = struct {
     pub fn tick(b: *Book, now_us: u64) ?BookOutcome {
         assert(b.job != null);
         assert(b.to.address_len > 0);
-        if (now_us >= b.deadline_us) return b.ended(.too_long);
-        const code = b.job.?.done() orelse return null;
+        const result = b.job.?.tick(now_us) orelse return null;
         b.job = null;
-        if (code != 0) return b.ended(.{ .not_fetched = platform.downloads.failure_of(code) });
-        return b.ended(b.kept());
+        return switch (result) {
+            .done => b.ended(b.kept()),
+            .failure => |failure| b.ended(.{ .not_fetched = failure }),
+            .too_long => b.ended(.too_long),
+        };
     }
 
     /// What was fetched kept, when it's a book.
@@ -550,9 +589,11 @@ pub fn articles_path(buffer: *[file.own_path_bytes_max]u8, documents: []const u8
     return path;
 }
 
-/// The folder in `documents` the books of a source titled `title` are kept in, into
-/// `buffer`: named as a file is (`file_name`), in folder `folder_name` of the documents
-/// (a reading list's in the Articles folder, a catalog's in the Catalogs folder).
+/// The folder in `documents` the books of a source are kept in, into `buffer`: `title`,
+/// its folder's name as its store keeps it (source_lines.zig `Store.folder_of`), named as
+/// a file is (`file_name`, the same name again for one), in folder `folder_name` of the
+/// documents (a reading list's in the Articles folder, a catalog's in the Catalogs
+/// folder).
 pub fn titled_folder(
     buffer: *[file.own_path_bytes_max]u8,
     documents: []const u8,
@@ -639,24 +680,6 @@ fn clear(data_dir: []const u8) void {
     // Ignored: what's left is emptied by the next fetch
     _ = process.run(&argv, &printed);
     assert(folder.len > data_dir.len);
-}
-
-/// Whether a book named after `title` is in `folder` already, as `free_name` names the
-/// first of a title, of any kind noface keeps: false where its path can't be made.
-pub fn kept_in(folder: []const u8, title: []const u8) bool {
-    assert(folder.len > 0);
-    var name_buffer: [name_bytes_max]u8 = undefined;
-    const name = file_name(&name_buffer, title);
-    assert(name.len > 0);
-    for (book_extensions) |extension| {
-        var full_buffer: [name_bytes_max + 16]u8 = undefined;
-        const full = std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension }) catch
-            return false;
-        var out: [file.own_path_bytes_max]u8 = undefined;
-        const path = path_in(&out, folder, full) catch return false;
-        if (file.exists(path)) return true;
-    }
-    return false;
 }
 
 /// A book's path in `folder` named after `title`, not yet taken: the title made a file's

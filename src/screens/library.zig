@@ -1286,7 +1286,8 @@ const Browser = struct {
         assert(row < s.lists_filled); // A row tapped has a list on it
         const list = &s.lists[row];
         var folder_buffer: [article_download.name_bytes_max]u8 = undefined;
-        const folder = reading_lists.folder_of(data_dir, list.key, list.name(), &folder_buffer);
+        const lists = reading_lists.lists;
+        const folder = lists.folder_of(data_dir, list.key, list.name(), &folder_buffer);
         return catalog.OneList.of(list.key, list.name(), folder);
     }
 

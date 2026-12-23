@@ -912,7 +912,7 @@ pub const saved_name_bytes_max = 96;
 /// One reading list whose articles a view shows alone: its key, which its line and its
 /// items are known by (source_lines.zig `key`), its name, as its heading says it, and
 /// the folder in the Articles folder its articles are saved in, as noface keeps it for
-/// the list (reading_lists.zig `folder_of`), whatever its title is now.
+/// the list (source_lines.zig `Store.folder_of`), whatever its title is now.
 pub const OneList = struct {
     key: u64,
     name_buffer: [source_title_bytes_max]u8 = undefined,

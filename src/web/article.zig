@@ -12,9 +12,12 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
+const encoding = @import("../text/encoding.zig");
+const html_mod = @import("html.zig");
 const url = @import("url.zig");
 
-/// The largest page read: past any article's HTML, scripts and all.
+/// The largest page read, as fetched and as read into UTF-8: past any article's HTML,
+/// scripts and all.
 pub const page_bytes_max = 8 << 20;
 /// The deepest elements are nested, as a browser nests them at most (Blink's own limit):
 /// past it, an element's content counts toward the element at this depth.
@@ -32,7 +35,8 @@ const sibling_share = 0.2;
 
 /// What reading a page gives: its title, its author when it says, its site, its
 /// language when it says, the article as XHTML (the content of a `body`), and the
-/// pictures that XHTML shows, each by its address, kept under `picture_name`.
+/// pictures that XHTML shows, each by its address, kept under `picture_name`. All but
+/// its site, the page's address's, are in the memory it was read into.
 pub const Article = struct {
     title: []const u8,
     author: []const u8,
@@ -53,11 +57,15 @@ pub fn picture_name(buffer: *[picture_name_bytes_max]u8, index: u32) []const u8 
     return std.fmt.bufPrint(buffer, "pictures/{d}", .{index}) catch unreachable;
 }
 
-/// The article in `html`, the page at `page_url`, read into `alloc`: null for a page
-/// whose content has no text at all.
-pub fn read(alloc: std.mem.Allocator, html: []const u8, page_url: []const u8) !?Article {
+/// The article in `page`, the page at `page_url`, read into `alloc` in the encoding its
+/// `meta` declares (`html.declared_encoding`), UTF-8 where it declares none read here:
+/// null for a page whose content has no text at all.
+pub fn read(alloc: std.mem.Allocator, page: []const u8, page_url: []const u8) !?Article {
     assert(url.fetchable(page_url));
-    if (html.len > page_bytes_max) return error.TooLarge;
+    if (page.len > page_bytes_max) return error.TooLarge;
+    const declared = encoding.of(page, html_mod.declared_encoding(page));
+    const html = try encoding.utf8(alloc, page, declared);
+    if (html.len > page_bytes_max) return error.TooLarge; // Grown so by its decoding
     const scores = try score(alloc, html);
     const best = chosen(scores) orelse return null;
     var out: Out = .{ .alloc = alloc, .page_url = page_url };
@@ -89,20 +97,17 @@ const Kind = enum {
 };
 
 const skipped_tags = [_][]const u8{
-    "script",   "style",  "noscript", "template", "iframe", "object", "embed",
-    "nav",      "header", "footer",   "aside",    "form",   "button", "select",
-    "textarea", "input",  "label",    "menu",     "dialog", "canvas", "video",
-    "audio",    "svg",    "math",     "head",     "title",
+    "script",   "style",  "noscript", "template", "iframe", "object",  "embed",
+    "nav",      "header", "footer",   "aside",    "form",   "button",  "select",
+    "textarea", "input",  "label",    "menu",     "dialog", "canvas",  "video",
+    "audio",    "svg",    "math",     "head",     "title",  "noembed", "noframes",
 };
 const empty_tags = [_][]const u8{
     "area", "base", "br", "col", "hr", "img", "link", "meta", "param", "source", "track", "wbr",
 };
 const paragraph_tags = [_][]const u8{ "p", "pre", "td", "blockquote" };
 
-fn one_of(name: []const u8, comptime list: []const []const u8) bool {
-    inline for (list) |item| if (std.ascii.eqlIgnoreCase(name, item)) return true;
-    return false;
-}
+const one_of = html_mod.one_of;
 
 fn kind_of(name: []const u8) Kind {
     if (one_of(name, &skipped_tags)) return .skipped;
@@ -132,7 +137,7 @@ fn weight_of(attributes: []const u8) i32 {
     assert(attributes.len <= page_bytes_max);
     var weight: i32 = 0;
     for ([_][]const u8{ "class", "id" }) |name| {
-        const value = xml.attribute(attributes, name) orelse continue;
+        const value = html_mod.attribute(attributes, name) orelse continue;
         var words = std.mem.tokenizeAny(u8, value, " \t\r\n-_");
         while (words.next()) |word| {
             if (one_of(word, &unlikely_words)) weight -= class_weight;
@@ -181,9 +186,17 @@ const Element = struct {
     }
 };
 
-/// What the walk tells its reader, in the page's order.
+/// What the walk tells its reader, in the page's order. An element opened is `held`
+/// open for its content, but for an empty one and one nested past the deepest: both
+/// close at once, the latter's content its parent's.
 const Event = union(enum) {
-    open: struct { index: u32, name: []const u8, attributes: []const u8, kind: Kind },
+    open: struct {
+        index: u32,
+        name: []const u8,
+        attributes: []const u8,
+        kind: Kind,
+        held: bool,
+    },
     close: u32,
     text: []const u8,
 };
@@ -194,10 +207,12 @@ const unnumbered = std.math.maxInt(u32);
 /// A walk of a page's elements, nested as a browser nests them (HTML 13.2.6): a tag that
 /// a browser takes to end an element open (a block ending a paragraph, an item the item
 /// before) ends it; a closing tag ends the elements open down to its own, and one with
-/// none of its name open is passed over; a `<` starting no tag is text. Each element is
-/// numbered in the order it opens, the same on every walk of the same page.
+/// none of its name open is passed over; its tokens are HTML's (web/html.zig). Each
+/// element is numbered in the order it opens, the same on every walk of the same page.
 const Walk = struct {
-    tokens: xml.Tokenizer,
+    tokens: html_mod.Tokens,
+    /// The page's length, which bounds the walk.
+    bytes: u32,
     stack: [depth_max]struct { index: u32, name: []const u8 } = undefined,
     depth: u32 = 0,
     count: u32 = 0,
@@ -213,7 +228,7 @@ const Walk = struct {
 
     fn init(html: []const u8) Walk {
         assert(html.len <= page_bytes_max);
-        return .{ .tokens = .{ .data = html } };
+        return .{ .tokens = .init(html), .bytes = @intCast(html.len) };
     }
 
     /// The next event, or null at the page's end, every element closed.
@@ -221,7 +236,7 @@ const Walk = struct {
         assert(w.depth <= depth_max);
         assert(w.closing <= w.depth);
         // A token read each turn, or an element closed or opened
-        for (0..2 * (w.tokens.data.len + depth_max + 1)) |_| {
+        for (0..2 * (w.bytes + depth_max + 1)) |_| {
             if (w.closes_now) |index| {
                 w.closes_now = null;
                 return .{ .close = index };
@@ -241,11 +256,6 @@ const Walk = struct {
             };
             switch (token) {
                 .open => |tag| {
-                    // No tag's name: what was read is text, as a browser reads it
-                    if (tag.name.len == 0 or !std.ascii.isAlphabetic(tag.name[0])) {
-                        if (w.skipping != null) continue;
-                        return .{ .text = w.tokens.data[w.tokens.token_start..w.tokens.position] };
-                    }
                     const ends = if (w.skipping == null) w.implied(tag.name) else 0;
                     if (ends == 0) {
                         if (w.opened(tag)) |event| return event;
@@ -277,7 +287,8 @@ const Walk = struct {
         assert(w.closing == 0); // Every element due to close closed first
         assert(w.closes_now == null);
         const kind = kind_of(tag.name);
-        const closes_at_once = kind == .empty or tag.self_closing or w.depth == depth_max;
+        // A tag's self-closing flag is taken on an empty element alone (HTML 13.2.6.4.7)
+        const closes_at_once = kind == .empty or w.depth == depth_max;
         if (w.skipping != null) {
             if (!closes_at_once) w.push(unnumbered, tag.name);
             return null;
@@ -295,6 +306,7 @@ const Walk = struct {
             .name = tag.name,
             .attributes = tag.attributes,
             .kind = kind,
+            .held = !closes_at_once,
         } };
     }
 
@@ -523,7 +535,8 @@ const Out = struct {
     /// Where in `open` a paragraph opened round loose text sits, while it's open.
     loose: ?u32 = null,
 
-    /// The tags open, as many as the page's elements nest at most and one.
+    /// The tags open: one at most for each element the walk holds open, and a
+    /// paragraph round loose text.
     fn depth(out: *const Out) u32 {
         const count: u32 = @intCast(out.open.items.len);
         assert(count <= depth_max + 1);
@@ -536,11 +549,6 @@ const Out = struct {
         for (out.open.items) |name| {
             if (one_of(name, &text_blocks) or one_of(name, &inlines)) return true;
         }
-        return false;
-    }
-
-    fn in_pre(out: *const Out) bool {
-        for (out.open.items) |name| if (std.mem.eql(u8, name, "pre")) return true;
         return false;
     }
 
@@ -584,9 +592,7 @@ const Out = struct {
         const chars = visible_chars(raw);
         if (chars == 0 and !out.in_text()) return; // White space between blocks
         try out.text_here();
-        var decoded: std.ArrayList(u8) = .empty;
-        try xml.decode(&decoded, out.alloc, raw);
-        try escaped(&out.xhtml, out.alloc, decoded.items);
+        try escaped(&out.xhtml, out.alloc, try html_mod.decoded(out.alloc, raw, .text));
         out.text_chars += chars;
         assert(out.in_text());
     }
@@ -596,7 +602,8 @@ const Out = struct {
     /// the most kept, left out.
     fn picture(out: *Out, attributes: []const u8) !void {
         assert(out.pictures.items.len <= pictures_max);
-        const source = try xml.decoded(out.alloc, picture_source(attributes) orelse return);
+        const given = picture_source(attributes) orelse return;
+        const source = try html_mod.decoded(out.alloc, given, .attribute);
         const address = try url.resolve(out.alloc, out.page_url, source) orelse return;
         const index = for (out.pictures.items, 0..) |kept, at| {
             if (std.mem.eql(u8, kept, address)) break at;
@@ -608,9 +615,8 @@ const Out = struct {
         var name_buffer: [picture_name_bytes_max]u8 = undefined;
         const name = picture_name(&name_buffer, @intCast(index));
         try out.xhtml.print(out.alloc, "<img src=\"{s}\" alt=\"", .{name});
-        var alt: std.ArrayList(u8) = .empty;
-        try xml.decode(&alt, out.alloc, xml.attribute(attributes, "alt") orelse "");
-        try escaped(&out.xhtml, out.alloc, alt.items);
+        const alt = html_mod.attribute(attributes, "alt") orelse "";
+        try escaped(&out.xhtml, out.alloc, try html_mod.decoded(out.alloc, alt, .attribute));
         try out.xhtml.appendSlice(out.alloc, "\"/>");
         assert(index < out.pictures.items.len);
     }
@@ -620,14 +626,14 @@ const Out = struct {
 /// script swaps for `data-src` (lazy loading), or the first of its `srcset`.
 // Assertions: it reads a page's own attributes, any value of which is valid.
 fn picture_source(attributes: []const u8) ?[]const u8 {
-    const src = xml.attribute(attributes, "src");
-    const lazy = xml.attribute(attributes, "data-src") orelse
-        xml.attribute(attributes, "data-original");
+    const src = html_mod.attribute(attributes, "src");
+    const lazy = html_mod.attribute(attributes, "data-src") orelse
+        html_mod.attribute(attributes, "data-original");
     if (src) |given| {
         if (!std.mem.startsWith(u8, given, "data:")) return given;
     }
     if (lazy) |given| return given;
-    const set = xml.attribute(attributes, "srcset") orelse return src;
+    const set = html_mod.attribute(attributes, "srcset") orelse return src;
     var candidates = std.mem.tokenizeAny(u8, set, " \t\r\n,");
     return candidates.next() orelse src;
 }
@@ -689,21 +695,22 @@ fn written_tag(name: []const u8) ?[]const u8 {
 
 fn write(out: *Out, html: []const u8, scores: Scores, best: u32) !void {
     const taken = try taken_of(out.alloc, scores, best);
-    // For each element the walk has open: how many tags were written when it opened
+    // For each element the walk has open: how many tags were written below its own
     var depths: std.ArrayList(u32) = .empty;
     var inside: ?u32 = null; // The taken element the walk is in
     var dropping: ?u32 = null; // A dropped element inside it the walk is in
     var walk: Walk = .init(html);
     while (walk.next()) |event| switch (event) {
         .open => |o| {
-            try depths.append(out.alloc, out.depth());
             if (inside == null and taken[o.index]) inside = o.index;
-            if (inside == null or dropping != null) continue;
-            if (scores[o.index].dropped) {
-                dropping = o.index;
-                continue;
-            }
-            try written(out, o.name, o.attributes);
+            const in_article = inside != null and dropping == null;
+            if (in_article and scores[o.index].dropped) dropping = o.index;
+            const writing = in_article and dropping == null;
+            if (writing and o.kind == .empty) try written_empty(out, o.name, o.attributes);
+            // One nested past the deepest closes at once, holding nothing: no tag of its
+            // own is written
+            const own = if (writing and o.held) try written(out, o.name) else out.depth();
+            try depths.append(out.alloc, own);
         },
         .close => |index| {
             if (index == unnumbered) continue;
@@ -719,12 +726,12 @@ fn write(out: *Out, html: []const u8, scores: Scores, best: u32) !void {
     assert(out.open.items.len == 0);
 }
 
-/// What an element of the article is written as as it opens: its tag, a picture, a
-/// line break or rule, or nothing (its content alone).
-fn written(out: *Out, name: []const u8, attributes: []const u8) !void {
-    assert(name.len > 0);
+/// What an empty element of the article is written as: a picture, a line break or a
+/// rule, or nothing. It has no content, and leaves no tag open.
+fn written_empty(out: *Out, name: []const u8, attributes: []const u8) !void {
+    assert(kind_of(name) == .empty);
     const depth_before = out.depth();
-    defer assert(out.depth() <= depth_before + 2); // A paragraph round it and its tag
+    defer assert(out.depth() <= depth_before);
     if (std.ascii.eqlIgnoreCase(name, "img")) {
         return out.picture(attributes);
     }
@@ -733,49 +740,66 @@ fn written(out: *Out, name: []const u8, attributes: []const u8) !void {
         return;
     }
     if (std.ascii.eqlIgnoreCase(name, "hr")) {
-        if (out.in_text()) return;
         try out.block_here();
+        // A rule inside text, as markup a browser forgives, is left out
+        if (out.in_text()) return;
         return out.xhtml.appendSlice(out.alloc, "<hr/>");
     }
-    const tag = written_tag(name) orelse return;
+}
+
+/// What an element of the article held open for its content is written as as it
+/// opens: its tag, or nothing (its content alone). Gives how many tags are open below
+/// its own, which close with it: a paragraph opened round an inline tag stays open
+/// after it, and a block's closes loose text's before it.
+fn written(out: *Out, name: []const u8) !u32 {
+    assert(kind_of(name) != .empty);
+    const depth_before = out.depth();
+    defer assert(out.depth() <= depth_before + 2); // A paragraph round it and its tag
+    const tag = written_tag(name) orelse return out.depth();
     if (one_of(tag, &inlines)) {
         try out.text_here();
-        return out.open_tag(tag);
+    } else {
+        try out.block_here();
+        // Inside a text block, as markup a browser forgives, its content goes on the text
+        if (out.in_text()) return out.depth();
     }
-    // A block inside text, as markup a browser forgives: its content goes on the text
-    if (out.in_text()) return;
-    try out.block_here();
+    const below = out.depth();
     try out.open_tag(tag);
+    assert(out.depth() == below + 1);
+    return below;
 }
 
 /// What a page's head says of it.
 const Head = struct { title: []const u8, author: []const u8, language: []const u8 };
 
 /// The page's title (its Open Graph title, else its `title`), its author and its
-/// language, as its head and its `html` say: each empty where none is said.
+/// language, as its head and its `html` say, read into `alloc`: each empty where none
+/// is said.
 fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
     assert(html.len <= page_bytes_max);
-    var head: Head = .{ .title = "", .author = "", .language = "" };
+    var language: []const u8 = "";
+    var author: []const u8 = "";
     var graph_title: []const u8 = "";
     var title: std.ArrayList(u8) = .empty;
     var in_title = false;
-    var tokens: xml.Tokenizer = .{ .data = html };
+    var tokens: html_mod.Tokens = .init(html);
     // Read up to the body: a token a turn
     while (tokens.next()) |token| switch (token) {
         .open => |tag| {
             if (std.ascii.eqlIgnoreCase(tag.name, "body")) break;
             if (std.ascii.eqlIgnoreCase(tag.name, "html")) {
-                head.language = xml.attribute(tag.attributes, "lang") orelse head.language;
+                language = html_mod.attribute(tag.attributes, "lang") orelse language;
             }
-            if (std.ascii.eqlIgnoreCase(tag.name, "title")) in_title = !tag.self_closing;
+            // Its content is text to its end tag, however it's written (HTML 13.2.5.2)
+            if (std.ascii.eqlIgnoreCase(tag.name, "title")) in_title = true;
             if (std.ascii.eqlIgnoreCase(tag.name, "meta")) {
-                const name = xml.attribute(tag.attributes, "property") orelse
-                    xml.attribute(tag.attributes, "name") orelse continue;
-                const content = xml.attribute(tag.attributes, "content") orelse continue;
+                const name = html_mod.attribute(tag.attributes, "property") orelse
+                    html_mod.attribute(tag.attributes, "name") orelse continue;
+                const content = html_mod.attribute(tag.attributes, "content") orelse continue;
                 if (std.ascii.eqlIgnoreCase(name, "og:title")) graph_title = content;
                 const is_author = std.ascii.eqlIgnoreCase(name, "author") or
                     std.ascii.eqlIgnoreCase(name, "article:author");
-                if (is_author and !url.fetchable(content)) head.author = content;
+                if (is_author and !url.fetchable(content)) author = content;
             }
         },
         .close => |name| if (std.ascii.eqlIgnoreCase(name, "title")) {
@@ -783,25 +807,31 @@ fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
         },
         .text => |text| if (in_title) try title.appendSlice(alloc, text),
     };
-    const given = if (graph_title.len > 0) graph_title else title.items;
-    head.title = try decoded_line(alloc, given);
-    head.author = try decoded_line(alloc, head.author);
-    assert(head.title.len <= html.len * 4); // An entity decodes to 4 bytes at most
+    const head: Head = .{
+        .title = if (graph_title.len > 0)
+            try decoded_line(alloc, graph_title, .attribute)
+        else
+            try decoded_line(alloc, title.items, .text),
+        .author = try decoded_line(alloc, author, .attribute),
+        .language = try decoded_line(alloc, language, .attribute),
+    };
+    // No reference decodes to twice its bytes or more: `&nGt;`'s 6 the most for 5
+    assert(head.title.len < html.len * 2 or html.len == 0);
     return head;
 }
 
-/// `text` with its entities decoded and its white space each run one space, trimmed.
-fn decoded_line(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
-    assert(text.len <= page_bytes_max);
-    var decoded: std.ArrayList(u8) = .empty;
-    try xml.decode(&decoded, alloc, text);
+/// `raw`, read at `place`, with its character references decoded and its white space
+/// each run one space, trimmed, into `alloc`.
+fn decoded_line(alloc: std.mem.Allocator, raw: []const u8, place: html_mod.Place) ![]const u8 {
+    assert(raw.len <= page_bytes_max);
+    const decoded = try html_mod.decoded(alloc, raw, place);
     var line: std.ArrayList(u8) = .empty;
-    var words = std.mem.tokenizeAny(u8, decoded.items, xml.whitespace);
+    var words = std.mem.tokenizeAny(u8, decoded, xml.whitespace);
     while (words.next()) |word| {
         if (line.items.len > 0) try line.append(alloc, ' ');
         try line.appendSlice(alloc, word);
     }
-    assert(line.items.len <= decoded.items.len);
+    assert(line.items.len <= decoded.len);
     return line.items;
 }
 
@@ -905,4 +935,100 @@ test "text written into the book is XML's: controls left out, bytes not UTF-8 re
     var out: std.ArrayList(u8) = .empty;
     try escaped(&out, arena.allocator(), "a\x01b\xffc<\u{e9}>\t");
     try std.testing.expectEqualStrings("ab\u{fffd}c&lt;\u{e9}&gt;\t", out.items);
+}
+
+test "loose text before a heading and paragraphs leaves them blocks of their own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<article>Intro words, loose in the article.<h2>A heading</h2>" ++
+        "<p>A paragraph long enough to count, with commas, here and there.</p>" ++
+        "<ul><li>An item</li></ul></article>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "<h3>A heading</h3>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "<li>An item</li>") != null);
+    const intro = "<p>Intro words, loose in the article.</p><h3>";
+    try std.testing.expect(std.mem.indexOf(u8, article.body, intro) != null);
+    // Loose text's paragraph goes on past a bold word that opened it
+    const bold = "<article><b>Bold</b> and plain, loose.<p>A paragraph long enough to count, " ++
+        "with commas, here and there.</p></article>";
+    const read_bold = (try read(alloc, bold, "https://s.org/")).?;
+    const together = "<p><strong>Bold</strong> and plain, loose.</p><p>A paragraph";
+    try std.testing.expect(std.mem.indexOf(u8, read_bold.body, together) != null);
+}
+
+test "a < before a closing tag is text, the tag still closing (HTML 13.2.5.6)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<body><p>When a < b holds, the sum is long enough, with commas.</p>" ++
+        "<p>A second paragraph, long enough to count, with commas.</p></body>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "&lt;/p&gt;") == null);
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "a &lt; b holds") != null);
+}
+
+test "a script's text is its own, its markup in strings no page's (HTML 13.2.5.4)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const article_text = "<p>The first paragraph, long enough to count, with commas.</p>" ++
+        "<p>The second paragraph, long enough to count, with commas.</p>";
+    // A script writing markup in a string, mid-article
+    const closing = "<body><div id=\"main\">" ++ article_text ++
+        "<script>document.write(\"</div>\");</script>" ++
+        "<p>Third, short, still the article's.</p></div></body>";
+    const one = (try read(alloc, closing, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, one.body, "Third, short") != null);
+}
+
+test "a script holding a comment's opening in a string hides nothing after it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const article_text = "<p>The first paragraph, long enough to count, with commas.</p>" ++
+        "<p>The second paragraph, long enough to count, with commas.</p>";
+    const commented = "<body><div id=\"main\">" ++ article_text ++
+        "<script>var start = \"<!--\";</script>" ++
+        "<p>Third, short, still the article's.</p></div></body>";
+    const two = (try read(alloc, commented, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, two.body, "Third, short") != null);
+}
+
+test "HTML's named characters are read as their characters (HTML 13.5)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<body><p>Le caf&eacute; est &laquo;ouvert&raquo;, &copy; 2026, " ++
+        "long enough, with commas.</p></body>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "caf\u{e9}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "&amp;laquo;") == null);
+}
+
+test "a page in ISO-8859-1, as its meta says, keeps its accented letters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // "Le café de la gare, à Paris" in Latin-1: é is E9, à is E0 (WHATWG Encoding)
+    const page = "<html><head><meta charset=\"iso-8859-1\"><title>Caf\xe9</title></head>" ++
+        "<body><p>Le caf\xe9 de la gare, \xe0 Paris, est ouvert le matin, et le soir.</p>" ++
+        "</body></html>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "caf\u{e9}") != null);
+    try std.testing.expectEqualStrings("Caf\u{e9}", article.title);
+}
+
+test "bold nested past the deepest in a blockquote, round loose text, is read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A blockquote, written as a tag, made the best by its paragraph; then bold nested
+    // past the deepest outside any text block, so a paragraph is opened round it too
+    var page: std.ArrayList(u8) = .empty;
+    try page.appendSlice(alloc, "<blockquote><p>A paragraph long enough, with commas, here.</p>");
+    for (0..depth_max + 4) |_| try page.appendSlice(alloc, "<b>");
+    try page.appendSlice(alloc, "deep words</blockquote>");
+    const article = (try read(alloc, page.items, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "deep words") != null);
 }

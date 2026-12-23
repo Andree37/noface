@@ -45,7 +45,6 @@ const search_model = @import("../model/search.zig");
 const feed = @import("../web/feed.zig");
 const url = @import("../web/url.zig");
 const fetched = @import("../model/fetched.zig");
-const platform = @import("../platform.zig");
 const unicode = @import("../text/unicode.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
@@ -234,13 +233,11 @@ pub const Browsing = struct {
     budget: memory.Budget,
     going: online.Going = .{},
     step: enum { connecting, fetching, shown, downloading } = .connecting,
-    /// The page being fetched, and what for, its fetch while it runs, and when it's
-    /// given up on.
+    /// The page being fetched, and what for, and its fetch while it runs.
     target_buffer: [url.address_bytes_max]u8 = undefined,
     target_len: u32 = 0,
     wanted: Wanted = .open,
-    job: ?article_download.Job = null,
-    deadline_us: u64 = 0,
+    job: ?article_download.Fetch = null,
     trail: Trail = .{},
     /// The page shown, read into `budget`: null till the first is.
     page: ?feed.Feed = null,
@@ -682,9 +679,9 @@ pub const Browsing = struct {
                 var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
                 const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch
                     return b.not_opened(.other);
-                b.job = article_download.fetch(folder, getting, feed.list_bytes_max) orelse
+                const most = feed.list_bytes_max;
+                b.job = article_download.fetch(folder, getting, most, now + page_us_max) orelse
                     return b.not_opened(.other);
-                b.deadline_us = now + page_us_max;
                 return .{ .redraw = .all };
             },
             .file => {},
@@ -704,14 +701,13 @@ pub const Browsing = struct {
     fn editions_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.getting == .editions);
         assert(b.job != null);
-        if (now >= b.deadline_us) {
-            b.job.?.cancel();
-            b.job = null;
-            return b.not_opened(.too_slow);
-        }
-        const code = b.job.?.done() orelse return .stay;
+        const result = b.job.?.tick(now) orelse return .stay;
         b.job = null;
-        if (code != 0) return b.not_opened(platform.downloads.failure_of(code));
+        switch (result) {
+            .done => {},
+            .failure => |failure| return b.not_opened(failure),
+            .too_long => return b.not_opened(.too_slow),
+        }
         if (!b.first_edition()) return b.said("The catalog doesn't give this book freely.");
         b.getting = .file;
         return b.download_started(now);
@@ -787,9 +783,9 @@ pub const Browsing = struct {
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const folder = path_in(&folder_buffer, b.a.state_dir, fetch_folder) catch
             return b.not_opened(.other);
-        b.job = article_download.fetch(folder, b.target(), feed.list_bytes_max) orelse
+        const most = feed.list_bytes_max;
+        b.job = article_download.fetch(folder, b.target(), most, now + page_us_max) orelse
             return b.not_opened(.other);
-        b.deadline_us = now + page_us_max;
         b.step = .fetching;
         return .{ .redraw = .all };
     }
@@ -798,15 +794,13 @@ pub const Browsing = struct {
     fn fetch_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .fetching);
         assert(b.job != null);
-        if (now >= b.deadline_us) {
-            b.job.?.cancel();
-            b.job = null;
-            return b.not_opened(.too_slow);
-        }
-        const code = b.job.?.done() orelse return .stay;
+        const result = b.job.?.tick(now) orelse return .stay;
         b.job = null;
-        if (code != 0) return b.not_opened(platform.downloads.failure_of(code));
-        return b.arrived();
+        return switch (result) {
+            .done => b.arrived(),
+            .failure => |failure| b.not_opened(failure),
+            .too_long => b.not_opened(.too_slow),
+        };
     }
 
     /// The page fetched read in place of the one shown, and kept as the page shown; one

@@ -392,9 +392,8 @@ pub const Check = struct {
     budget: memory.Budget,
     step: enum { idle, list } = .idle,
     list: u32 = 0,
-    /// The list's fetch, while it runs, and when it's given up on.
-    job: ?article_download.Job = null,
-    deadline_us: u64 = 0,
+    /// The list's fetch, while it runs.
+    job: ?article_download.Fetch = null,
     /// How many items it found new, in every list, and how many lists couldn't be read.
     found: u32 = 0,
     unread: u32 = 0,
@@ -414,7 +413,7 @@ pub const Check = struct {
     pub fn waiting(c: *Check, now_us: u64) bool {
         assert(c.running());
         assert(c.job != null);
-        return now_us < c.deadline_us and c.job.?.done() == null;
+        return c.job.?.waiting(now_us);
     }
 
     /// Starts checking the lists followed in `places`, from the first: false when none
@@ -444,8 +443,8 @@ pub const Check = struct {
             // Cut, if written by hand
             const title = followed[c.list].title;
             c.title_len = @intCast(unicode.copy_cut(&c.title_buffer, title).len);
-            c.job = fetch_list(places.data_dir, list_address) orelse continue;
-            c.deadline_us = places.now_us + list_us_max;
+            const deadline_us = places.now_us + list_us_max;
+            c.job = fetch_list(places.data_dir, list_address, deadline_us) orelse continue;
             c.step = .list;
             return;
         }
@@ -468,13 +467,14 @@ pub const Check = struct {
         assert(c.running());
         assert(c.job != null);
         defer c.budget.reset(.give_back);
-        if (places.now_us >= c.deadline_us) {
-            c.job.?.cancel();
-            log.info("list not read: too long", .{});
-            c.unread += 1;
-        } else {
-            const code = c.job.?.done() orelse return null; // Still fetching
-            if (code == 0) c.note_new(places) else c.unread += 1;
+        const result = c.job.?.tick(places.now_us) orelse return null; // Still fetching
+        switch (result) {
+            .done => c.note_new(places),
+            .failure => c.unread += 1,
+            .too_long => {
+                log.info("list not read: too long", .{});
+                c.unread += 1;
+            },
         }
         c.job = null;
         c.list += 1;
@@ -743,16 +743,22 @@ pub fn title_of(feed: feed_mod.Feed, address: []const u8) []const u8 {
     return title;
 }
 
-/// Starts fetching the list at `address` into the working folder of `data_dir`: by a
-/// check, or to see that an address is a list before it's followed (`fetched_list`).
-pub fn fetch_list(data_dir: []const u8, address: []const u8) ?article_download.Job {
+/// Starts fetching the list at `address` into the working folder of `data_dir`, given up
+/// on at `deadline_us`: by a check, or to see that an address is a list before it's
+/// followed (`fetched_list`).
+pub fn fetch_list(
+    data_dir: []const u8,
+    address: []const u8,
+    deadline_us: u64,
+) ?article_download.Fetch {
     assert(url.fetchable(address));
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = data_path(&folder_buffer, data_dir, working_folder) catch return null;
-    const job = article_download.fetch(folder, address, feed_mod.list_bytes_max) orelse
+    const most = feed_mod.list_bytes_max;
+    const started = article_download.fetch(folder, address, most, deadline_us) orelse
         return null;
-    assert(job.pid > 0);
-    return job;
+    assert(started.deadline_us == deadline_us);
+    return started;
 }
 
 test "lists are followed in their file, once each, a reader's notes kept" {

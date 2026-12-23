@@ -179,3 +179,31 @@ test "a PDF's title and author, a locked one's none" {
     try std.testing.expect(locked.locked);
     try std.testing.expect(try about(alloc, "not a pdf", max) == null);
 }
+
+test "a damaged file whose trailer is its table stream's dictionary keeps its title and lock" {
+    // 7.5.8.2: a file with a cross-reference stream has no `trailer` keyword, its
+    // stream's dictionary its trailer. Its `startxref` damaged, the scan for objects
+    // (xref.zig `recover`) finds a trailer only after `trailer`, and else makes one of
+    // the catalog alone: `/Info`, `/ID` and `/Encrypt` lost.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const max = test_bytes_max;
+    const plain = try test_stream_trailer(alloc, @embedFile("testdata/plain.pdf"));
+    try std.testing.expectEqualStrings("Secret Title", (try about(alloc, plain, max)).?.title);
+    const locked = try test_stream_trailer(alloc, @embedFile("testdata/aes_256_user.pdf"));
+    try std.testing.expect((try about(alloc, locked, max)).?.locked);
+}
+
+/// `file`, a classic table's, with its table and trailer given instead as an empty
+/// table stream holding the trailer's entries, and `startxref` pointing at nothing.
+fn test_stream_trailer(alloc: std.mem.Allocator, file: []const u8) ![]const u8 {
+    const table_at = std.mem.lastIndexOf(u8, file, "\nxref\n").? + 1;
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const open = std.mem.indexOfPos(u8, file, trailer_at, "<<").? + "<<".len;
+    const close = std.mem.lastIndexOf(u8, file, ">>").?;
+    return std.fmt.allocPrint(alloc, "{s}50 0 obj\n<< /Type /XRef {s} /W [1 4 1] " ++
+        "/Length 0 >>\nstream\n\nendstream\nendobj\nstartxref\n1\n%%EOF\n", .{
+        file[0..table_at], file[open..close],
+    });
+}

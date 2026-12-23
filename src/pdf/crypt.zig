@@ -775,3 +775,26 @@ test "RC4 is its own inverse and matches a known vector" {
     rc4("Key", &data);
     try std.testing.expectEqualStrings("Plaintext", &data);
 }
+
+test "a revision 3 password typed with an accent opens what it locked" {
+    // 7.6.4.3.2 algorithm 2 step a, and 7.6.4.3.1: a revision 2 to 4 password is the
+    // typed text in PDFDocEncoding, `é` the byte E9. The keyboard types UTF-8 (C3 A9).
+    // /O and /U made for the user password "caf\xE9" and owner "owner" by algorithms 3
+    // and 5, outside noface; "user"'s alongside, proving the entries are made right.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
+    const ascii = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "d798239dd347dc3afe3dd10515bb584300000000000000000000000000000000",
+    }));
+    _ = try Handler.of(ascii, id, "user");
+    const accented = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "1db180c488f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "fcb7d2dcae54647e7c36ad830239f72c00000000000000000000000000000000",
+    }));
+    _ = try Handler.of(accented, id, "caf\xe9"); // PDFDocEncoding: opens
+    _ = try Handler.of(accented, id, "caf\u{e9}"); // As typed, UTF-8: must open too
+}

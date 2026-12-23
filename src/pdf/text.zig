@@ -535,3 +535,15 @@ test "a ToUnicode map of every code over and over is read to its most, not for e
     const read = try text_font.Font.of(&doc, alloc, dict);
     try std.testing.expect(read.to_unicode.count() <= 1 << 16);
 }
+
+test "a ligature's glyph is read as its letters, so search and the dictionary find its words" {
+    // A font without `ToUnicode` naming a glyph `fi` (StandardEncoding's 0xAE, or by
+    // `/Differences`), as TeX's Type 1 fonts do: read as U+FB01, one character, which
+    // search folds (unicode.fold) to no letter, so "find" never matches "\u{FB01}nd"
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " ++
+        "<< /Differences [97 /fi] >> >>";
+    try std.testing.expectEqualStrings("fibc", try text_in_font(alloc, font, "null"));
+}

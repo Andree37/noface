@@ -1839,3 +1839,53 @@ test "a page tree's shared kids are read once: a page listed once, a shared arra
     const doc = try Document.open(alloc, try test_files.pdf(alloc, bodies.items), "");
     try std.testing.expectEqual(pages, doc.pages.len);
 }
+
+test "an encrypted file's object holding many arrays or strings side by side is read" {
+    // A composite font's /W (9.7.4.3) is an array of dozens of arrays; an /Info of
+    // many string entries. `decrypt_strings` puts each such value on a stack the size
+    // of how deep objects nest, not of how many sit side by side.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/rc4_40_owner.pdf"); // Opens with no password
+    var widths: std.ArrayList(u8) = .empty;
+    try widths.append(alloc, '[');
+    for (0..40) |i| try widths.print(alloc, "{d} [500] ", .{i});
+    try widths.append(alloc, ']');
+    var doc = try Document.open(alloc, try test_update(alloc, file, 8, widths.items), "");
+    const read = try doc.value(.{ .num = 8, .gen = 0 });
+    try std.testing.expect(read == .array);
+    try std.testing.expectEqual(80, read.array.len);
+}
+
+test "an AES file's string that isn't whole blocks loses that string, not its object" {
+    // A writer that leaves one string unencrypted (a `/Lang` of 22 bytes) in an AES file:
+    // `aes_cbc` refuses it, `decrypt_strings` fails, and the whole catalog with it, so
+    // the document can't be opened at all
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/aes_128_owner.pdf"); // Opens with no password
+    const catalog = "<< /Type /Catalog /Pages 2 0 R /Lang (en-US-x-written-plain) >>";
+    const updated = try test_update(alloc, file, 3, catalog);
+    const doc = try Document.open(alloc, updated, "");
+    try std.testing.expectEqual(1, doc.pages.len);
+}
+
+/// `file`, a test file of objects 1 to 7, the catalog 3, with an update after it
+/// giving object `num` the body `body`.
+fn test_update(alloc: std.mem.Allocator, file: []const u8, num: u32, body: []const u8) ![]u8 {
+    const previous = std.mem.lastIndexOf(u8, file, "\nxref\n").? + 1;
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const open = std.mem.indexOfPos(u8, file, trailer_at, "<<").? + "<<".len;
+    const close = std.mem.lastIndexOf(u8, file, ">>").?;
+    const entries = try std.mem.replaceOwned(u8, alloc, file[open..close], "/Size 8", "");
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, file);
+    const object_at = out.items.len;
+    try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ num, body });
+    const update_at = out.items.len;
+    try out.print(alloc, "xref\n{d} 1\n{d:0>10} 00000 n \ntrailer\n<< /Size 9 {s} /Prev {d} >>\n" ++
+        "startxref\n{d}\n%%EOF\n", .{ num, object_at, entries, previous, update_at });
+    return out.items;
+}

@@ -74,6 +74,8 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
     assert(url.fetchable(listed.address));
     assert(listed.address.len <= url.address_bytes_max);
     assert(listed.search.len <= url.address_bytes_max);
+    // A line's search is one noface searches by, else none (`opds_catalogs.listed`)
+    if (listed.search.len > 0) assert(opensearch.searchable(listed.search));
     assert(a.regions.book.empty()); // No book open beside the library
     var b: Browsing = .{
         .a = a,

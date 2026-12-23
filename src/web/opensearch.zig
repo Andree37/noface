@@ -24,17 +24,29 @@ pub const Template = struct {
 pub const terms_parameter = "{searchTerms}";
 
 /// What's `typed` as a catalog's search template, into `buffer`: a web address as the
-/// library's search takes one (url.zig `typed_address`), holding the words' parameter,
-/// that, filled, is an address noface fetches (`filled`). Null for anything else.
+/// library's search takes one (url.zig `typed_address`) that's a template noface
+/// searches by (`searchable`). Null for anything else.
 pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]const u8 {
     assert(typed.len <= url.typed_most);
     const address = url.typed_address(buffer, typed) orelse return null;
-    if (std.mem.indexOf(u8, address, terms_parameter) == null) return null;
-    var room: [fill_bytes_max]u8 = undefined;
-    const words = "words"; // Any word filled in, to see it makes an address
-    if (fill_into(&room, .{ .address = address }, words) == null) return null;
+    if (!searchable(address)) return null;
     assert(url.fetchable(address));
     return address;
+}
+
+/// Whether `address`, outside data (typed, or a catalog's line), is a template noface
+/// searches by: an address it fetches, holding the words' parameter, that, filled, is
+/// an address it fetches too (`fill_into`).
+pub fn searchable(address: []const u8) bool {
+    assert(terms_parameter.len > 0);
+    if (address.len > url.address_bytes_max) return false;
+    if (!url.fetchable(address)) return false;
+    if (std.mem.indexOf(u8, address, terms_parameter) == null) return false;
+    var room: [fill_bytes_max]u8 = undefined;
+    const words = "words"; // Any word filled in, to see it makes an address
+    const made = fill_into(&room, .{ .address = address }, words);
+    if (made) |filled_in| assert(url.fetchable(filled_in));
+    return made != null;
 }
 
 /// The template of the description in `data`, fetched from `base`, read into `alloc`:
@@ -238,4 +250,18 @@ test "a template typed is an address with the words' parameter, its scheme added
     try std.testing.expectEqual(null, typed_template(&buffer, "https://lib.example/opds"));
     try std.testing.expectEqual(null, typed_template(&buffer, "{searchTerms}"));
     try std.testing.expectEqual(null, typed_template(&buffer, "ftp://lib.example/{searchTerms}"));
+}
+
+test "only an address with the words' parameter, fetched and fetchable filled, searches" {
+    try std.testing.expect(searchable("https://lib.example/s?q={searchTerms}"));
+    const xs: [url.address_bytes_max]u8 = @splat('x');
+    const refused = [_][]const u8{
+        "search here",
+        "ftp://lib.example/{searchTerms}",
+        "https://lib.example/opds",
+        "{searchTerms}",
+        "",
+        "https://lib.example/" ++ xs ++ "?q={searchTerms}",
+    };
+    for (refused) |address| try std.testing.expect(!searchable(address));
 }

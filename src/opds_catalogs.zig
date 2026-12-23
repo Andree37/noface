@@ -61,7 +61,8 @@ pub fn remove(data_dir: []const u8, key: u64) bool {
 
 /// A catalog's line as browsing it takes it: its first page's address, and the template
 /// of its search's results' address (OpenSearch 1.1, "OpenSearch URL template syntax"),
-/// empty where the line gives none, or one past what's fetched.
+/// empty where the line gives none, or one noface doesn't search by
+/// (`opensearch.searchable`), as a line written by hand may.
 pub const Listed = struct { address: []const u8, search: []const u8 };
 
 /// The catalog of key `key` in `data_dir`, its address and search copied into
@@ -85,7 +86,8 @@ pub fn listed(
         // Its first field after the title, to the next tab
         const given = line.rest[0 .. std.mem.indexOfScalar(u8, line.rest, '\t') orelse
             line.rest.len];
-        const kept = if (given.len <= search_buffer.len) given else "";
+        const kept = if (opensearch.searchable(given)) given else "";
+        assert(kept.len <= search_buffer.len); // Never past any fetched
         @memcpy(search_buffer[0..kept.len], kept);
         const found: Listed = .{
             .address = address_buffer[0..line.address.len],
@@ -101,8 +103,7 @@ pub fn listed(
 /// written again with it after its name (`opensearch.typed_template` says what one is).
 /// Whether it was: never for a catalog listed no more.
 pub fn set_search(data_dir: []const u8, key: u64, template: []const u8) bool {
-    assert(template.len <= url.address_bytes_max);
-    assert(std.mem.indexOf(u8, template, opensearch.terms_parameter) != null);
+    assert(opensearch.searchable(template)); // As `listed` reads it back
     assert(std.mem.indexOfAny(u8, template, "\t\n") == null); // One field
     var line_buffer: [line_bytes_max]u8 = undefined;
     const searched = found: {
@@ -204,4 +205,29 @@ test "a catalog's search set keeps its name, and is set again over the last" {
     try std.testing.expectEqualStrings("Books", out[1].name());
     const gone = source_lines.key("https://gone.example/");
     try std.testing.expect(!set_search(dir, gone, "https://gone.example/?q={searchTerms}"));
+}
+
+test "a search written by hand that noface doesn't search by is read as none" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-search-damaged");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ dir, store.name }, 0);
+    const lines = "https://a.example/opds\tA\tsearch here\n" ++
+        "https://b.example/opds\tB\tftp://b.example/s?q={searchTerms}\n" ++
+        "https://c.example/opds\tC\thttps://c.example/s\n" ++
+        "https://d.example/opds\tD\thttps://d.example/s?q={searchTerms}\n";
+    try std.testing.expect(file.write_small(path, lines));
+    var address_buffer: [url.address_bytes_max]u8 = undefined;
+    var search_buffer: [url.address_bytes_max]u8 = undefined;
+    for ([_][]const u8{ "https://a.example/opds", "https://b.example/opds" }) |address| {
+        const line = listed(dir, source_lines.key(address), &address_buffer, &search_buffer).?;
+        try std.testing.expectEqualStrings("", line.search);
+    }
+    const c = source_lines.key("https://c.example/opds");
+    const wordless = listed(dir, c, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("", wordless.search);
+    const d = source_lines.key("https://d.example/opds");
+    const searched = listed(dir, d, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("https://d.example/s?q={searchTerms}", searched.search);
 }

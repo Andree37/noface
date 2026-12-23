@@ -115,6 +115,8 @@ const Utf8 = struct {
     /// character that says nothing (0, half a surrogate pair, a language escape and what
     /// it holds) is passed over.
     fn append(utf8: *Utf8, code_point: u21) bool {
+        assert(code_point <= unicode.code_point_max);
+        assert(utf8.list.items.len <= utf8.bytes_max);
         if (code_point == language_escape) utf8.in_escape = !utf8.in_escape;
         if (code_point == language_escape or utf8.in_escape) return true;
         if (code_point == 0 or utf16.is_surrogate(code_point)) return true;
@@ -221,6 +223,8 @@ fn test_stream_trailer(alloc: std.mem.Allocator, file: []const u8) ![]const u8 {
     const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
     const open = std.mem.indexOfPos(u8, file, trailer_at, "<<").? + "<<".len;
     const close = std.mem.lastIndexOf(u8, file, ">>").?;
+    assert(table_at < trailer_at);
+    assert(open <= close);
     return std.fmt.allocPrint(alloc, "{s}50 0 obj\n<< /Type /XRef {s} /W [1 4 1] " ++
         "/Length 0 >>\nstream\n\nendstream\nendobj\nstartxref\n1\n%%EOF\n", .{
         file[0..table_at], file[open..close],

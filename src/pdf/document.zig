@@ -1147,10 +1147,11 @@ fn decrypt_strings(
 const Container = struct {
     value: *Object,
     /// Of its values (a dictionary's entries' values), the index of the next one
-    index: usize = 0,
+    index: u32 = 0,
 
     /// Its next value, null when every one has been gone to.
     fn next(container: *Container) ?*Object {
+        assert(container.value.* == .array or container.value.* == .dict);
         const at = container.index;
         const item: *Object = switch (container.value.*) {
             .array => |array| if (at < array.len) &@constCast(array)[at] else return null,
@@ -1161,6 +1162,7 @@ const Container = struct {
             .null, .boolean, .integer, .real, .name, .ref, .string => unreachable,
         };
         container.index += 1;
+        assert(container.index > at);
         return item;
     }
 };

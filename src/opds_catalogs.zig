@@ -30,7 +30,7 @@ pub const store: source_lines.Store = .{
     .header = header,
     .defaults = gutenberg_line,
     // Version 1, the first: a catalog's key, a tab, its folder's name
-    .folders = .{ .name = "catalogs-folders", .version = 1 },
+    .folders = .{ .name = "catalogs-folders", .version = 1, .older = .read },
 };
 
 /// What the file says to a reader who opens it, ahead of the catalogs: the line saying
@@ -68,6 +68,7 @@ const saved: source_lines.Keyed = .{
     // 2: the book's file's name after the keys. 1, which said no version, had none, so a
     // book taken off the device still said Saved: read as none saved
     .version = 2,
+    .older = .none, // Lost, a book saved before offers Download again: nothing worse
 };
 /// How a line of the saved file starts: two keys, a tab after each.
 const saved_keys_bytes = 2 * (source_lines.key_hex_bytes + "\t".len);

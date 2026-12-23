@@ -208,7 +208,9 @@ What noface saves on the device carries a version in each store's head. When a c
 alters what a store holds or how it works it out, raise that store's version with a
 note saying why, and record its print again where it has one (its test prints the new
 one and fails until it's recorded). Each store gets one raise per release. A reader's
-files of an older version are made again once.
+files of an older version are made again once, unless the store says its older lines
+still read as they are (`source_lines.zig` `Keyed.older`), as the folders' files do,
+whose loss would move a source's books out of its folder.
 
 | Store | Version |
 |---|---|

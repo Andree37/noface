@@ -14,7 +14,8 @@
 //! written under its header as noface makes it (`version_line`); a file without one,
 //! written before versions were, is of the first. One of a version newer than this
 //! noface's, written by a later noface, reads as holding nothing, and is never written
-//! over, so going back to an older noface loses none of it.
+//! over, so going back to an older noface loses none of it; and so does one whose
+//! version line says no version noface has had (`version_of`), as a hand may leave it.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
@@ -52,14 +53,17 @@ const version_line_bytes_max = std.fmt.count(version_format, .{
 });
 
 /// The version `data`, a file's bytes, says it holds: the first note line saying one,
-/// else the first version, as files written before versions were hold.
+/// else the first version, as files written before versions were hold. Null when that
+/// line says no version noface has had: no number, or one below the first, as a hand
+/// may leave it, which noface can't tell how to read.
 // Assertions: it only reads outside data, a file's bytes, of any length
-fn version_of(data: []const u8) u32 {
+fn version_of(data: []const u8) ?u32 {
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |text| {
         if (!std.mem.startsWith(u8, text, version_mark)) continue;
         const number = std.mem.trim(u8, text[version_mark.len..], " \r");
-        return std.fmt.parseInt(u32, number, 10) catch continue; // A note that isn't one
+        const said = std.fmt.parseInt(u32, number, 10) catch return null;
+        return if (said >= 1) said else null;
     }
     return 1;
 }
@@ -85,12 +89,17 @@ pub fn key_hex(buffer: *[key_hex_bytes]u8, key_of: u64) []const u8 {
 /// key (`key_hex`), a tab, and what the file keeps for it, its version said on its first
 /// line as a store's file says its own (`version_of`), a file without one of the first.
 /// Read through whole, mapped, a line at a time (`pass`), so it takes no memory however
-/// long it grows. One of an older version than its own reads as holding nothing and is
-/// made again as a line is next added; one of a newer, a later noface's, reads as
-/// nothing too, and is never written.
+/// long it grows. One of an older version than its own is read as the store says
+/// (`older`); one of a newer, a later noface's, or whose version line says no version
+/// (`version_of`), reads as nothing, and is never written.
 pub const Keyed = struct {
     name: []const u8,
     version: u32,
+    /// What a file of an older version becomes: its lines read as its own version's,
+    /// and kept, lines added after them (`read`), where every older version's lines
+    /// read the same; or read as holding nothing, and made again as a line is next
+    /// added (`none`), where losing them loses nothing a reader keeps.
+    older: enum { read, none },
 
     /// What a pass read its file as: of its own version; none there, or empty; of an
     /// older or a newer version; or there and not read this time.
@@ -134,8 +143,17 @@ pub const Keyed = struct {
             error.NotFound, error.EmptyFile => .none,
             error.OpenFailed, error.SeekFailed, error.MmapFailed => .unread,
         } };
-        const said = version_of(data);
+        const said = version_of(data) orelse {
+            file.unmap(data);
+            return .{ .data = "", .from = .unread }; // Its version unknown: never written
+        };
         if (said == k.version) return .{ .data = data, .from = .file };
+        if (said < k.version) {
+            switch (k.older) {
+                .read => return .{ .data = data, .from = .file },
+                .none => {},
+            }
+        }
         file.unmap(data);
         return .{ .data = "", .from = if (said < k.version) .older else .newer };
     }
@@ -354,9 +372,11 @@ pub const Store = struct {
             file.unmap(data);
             return null;
         }
-        if (version_of(data) > version) {
+        // A later noface's, or one whose version line says none: read as nothing
+        const readable = if (version_of(data)) |said| said <= version else false;
+        if (!readable) {
             file.unmap(data);
-            return .{ .data = "", .from = .newer }; // A later noface's, read as nothing
+            return .{ .data = "", .from = .newer };
         }
         return .{ .data = data, .from = .file };
     }
@@ -506,7 +526,7 @@ const test_store: Store = .{
     .name = "lines.txt",
     .header = "# Lines\n",
     .defaults = "https://d.org/feed\tDefault\n",
-    .folders = .{ .name = "lines-folders", .version = 1 },
+    .folders = .{ .name = "lines-folders", .version = 1, .older = .read },
 };
 
 test "a line's key is the one the waiting file has kept lists by" {
@@ -594,13 +614,21 @@ test "a file of a newer version reads as nothing and is never written; one witho
     try std.testing.expect(!try test_store.add(alloc, dir, "https://b.org/f", "B"));
     try std.testing.expect(!test_store.rewrite(dir, key("https://a.org/f"), null));
     try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, at));
-    // Its own version, or none, and a note that only looks like one: read as ever
-    for ([_][]const u8{ "# version 1\n", "", "# version one\n" }) |said| {
+    // Its own version, or none: read as ever
+    for ([_][]const u8{ "# version 1\n", "" }) |said| {
         const text = try std.mem.concat(alloc, u8, &.{ said, "https://a.org/f\tA\n" });
         try std.testing.expect(file.write_small(at, text));
         try std.testing.expectEqual(@as(usize, 1), (try test_store.read(alloc, dir)).len);
     }
-    try std.testing.expectEqual(@as(u32, 1), version_of("# Lines\n"));
+    try std.testing.expectEqual(@as(?u32, 1), version_of("# Lines\n"));
+    // A version line saying none noface has had, as a hand may leave it: as a newer one's
+    for ([_][]const u8{ "# version 0\n", "# version one\n" }) |said| {
+        const text = try std.mem.concat(alloc, u8, &.{ said, "https://a.org/f\tA\n" });
+        try std.testing.expect(file.write_small(at, text));
+        try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+        try std.testing.expect(!test_store.rewrite(dir, key("https://a.org/f"), null));
+        try std.testing.expectEqualStrings(text, try file.read_whole(alloc, at));
+    }
 }
 
 test "a line's folder is kept once, and a damaged line of the folders' file passed over" {
@@ -687,4 +715,56 @@ test "a folders' file is made with its version first; a later noface's is never 
     const named = test_store.folder_of(dir, line_key, "Titled", &name_buffer);
     try std.testing.expectEqualStrings("Titled", named);
     try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, folders_path));
+}
+
+test "a folders' file whose version a hand made 0 keeps every folder, never written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-folders-zero");
+    defer test_paths.remove_folder(dir);
+    var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folders_path = try path_in(&folders_buffer, dir, test_store.folders.name);
+    var hex_buffer: [key_hex_bytes]u8 = undefined;
+    const line_key = key("https://a.org/feed");
+    const hex = key_hex(&hex_buffer, line_key);
+    const zero = try std.mem.concat(alloc, u8, &.{ "# version 0\n", hex, "\tKept\n" });
+    try std.testing.expect(file.write_small(folders_path, zero));
+    var name_buffer: [folder_bytes_max]u8 = undefined;
+    const other = key("https://b.org/feed");
+    try std.testing.expectEqualStrings("B", test_store.folder_of(dir, other, "B", &name_buffer));
+    try std.testing.expectEqualStrings(zero, try file.read_whole(alloc, folders_path));
+    // Its version put right by hand: the folder it kept is there still
+    const fixed = try std.mem.concat(alloc, u8, &.{ "# version 1\n", hex, "\tKept\n" });
+    try std.testing.expect(file.write_small(folders_path, fixed));
+    const kept = test_store.folder_of(dir, line_key, "Titled", &name_buffer);
+    try std.testing.expectEqualStrings("Kept", kept);
+}
+
+test "a keyed file of an older version is read as its store says: its lines kept, or none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-keyed-older");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = try path_in(&path_buffer, dir, "keyed");
+    const first = "0000000000000001\tA\n"; // The first version's, which says none
+    try std.testing.expect(file.write_small(path, first));
+    const kept: Keyed = .{ .name = "keyed", .version = 2, .older = .read };
+    const read = kept.pass(dir);
+    try std.testing.expectEqualStrings(first, read.data);
+    read.done();
+    try std.testing.expect(kept.add(dir, read.from, "0000000000000002\tB"));
+    const both = first ++ "0000000000000002\tB\n";
+    try std.testing.expectEqualStrings(both, try file.read_whole(alloc, path));
+    const lost: Keyed = .{ .name = "keyed", .version = 2, .older = .none };
+    const none = lost.pass(dir);
+    try std.testing.expectEqualStrings("", none.data);
+    none.done();
+    try std.testing.expect(lost.add(dir, none.from, "0000000000000003\tC"));
+    const made = "# version 2\n0000000000000003\tC\n";
+    try std.testing.expectEqualStrings(made, try file.read_whole(alloc, path));
 }

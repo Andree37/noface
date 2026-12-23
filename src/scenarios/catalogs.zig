@@ -1,8 +1,8 @@
 //! The catalogs on the Sources page: listed below the reading lists, one removed, and
 //! one browsed, its sections, its pages of books, a book saved from its card or its
-//! row, the page of its editions fetched for it where it leads to one, and its search;
-//! and one
-//! found from its address typed in the library's search. The web they reach is the
+//! row, or from the page of its editions it leads to, and its search; and one found
+//! from its address typed in the library's search, a book of it got from its complete
+//! entry, and a section of it offering no Download. The web they reach is the
 //! scenario's own, written here: a catalog served at Project Gutenberg's address, which
 //! Sources lists until it's removed, with books and words of its own,
 //! never Gutenberg's.
@@ -48,7 +48,7 @@ fn browsed(index: u32) [4]Step {
 }
 
 /// Entry row `index` of the catalog's page shown, its Download tapped, and its book
-/// waited for: a page of its editions first, where that's what it leads to.
+/// waited for: its complete entry first, where that's what it gives.
 fn downloaded(index: u32) [4]Step {
     return .{ tap_on(goto_ui.row_button.place(index)), settle, wait(2 * page_ms), settle };
 }
@@ -77,10 +77,12 @@ const search_row = tap_on(goto_ui.two_lines.place(.{ .row = 0 }));
 const popular = root ++ opened(1);
 /// The rows of Popular's first page, under the Search row its line's search gives every
 /// page: a book, one only sold, one leading to the page of its editions, as Project
-/// Gutenberg lists its books, then Next page; and of its next page, under Search and
-/// Previous page, a book offered only as a PDF, and one whose editions give none freely.
+/// Gutenberg lists its books, then Next page; of its next page, under Search and
+/// Previous page, a book offered only as a PDF; and of the page of its editions, under
+/// Search, the one given freely, the one only sold having nowhere to go.
 const popular_rows = .{ .novel = 1, .sold = 2, .editions = 3, .next = 4 };
-const next_rows = .{ .pdf = 2, .unfree = 3 };
+const next_rows = .{ .pdf = 2 };
+const edition_rows = .{ .free = 1 };
 
 /// The world the catalog is reached in.
 const online: World = .{
@@ -250,9 +252,9 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "Download on a book's row saves it without its card, then says Saved; on " ++
-            "one leading to its editions, the first given freely; and one whose editions " ++
-            "give none says so",
+        .name = "Download on a book's row saves it without its card, then says Saved; one " ++
+            "leading to its editions offers none, its row's end opening its editions, whose " ++
+            "edition given freely its own row's Download saves",
         .run = struct {
             fn run() !void {
                 const leave = back ++ leave_sources;
@@ -267,51 +269,97 @@ pub const all = [_]Scenario{
                 const again = try play_on(online, &(once ++ downloaded(popular_rows.novel)));
                 const carded_again = try play_on(online, &(once ++ card_of(popular_rows.novel)));
                 try expect(again.screen_hash == carded_again.screen_hash, "it was got again");
-                const editions = popular ++ downloaded(popular_rows.editions);
+                // Its editions' row's end opens them, as its row does
+                const editions_page = popular ++ opened(popular_rows.editions);
+                const editions_shown = try play_on(online, &editions_page);
+                const at_end = try play_on(online, &(popular ++ downloaded(popular_rows.editions)));
+                try expect(at_end.screen_hash == editions_shown.screen_hash, "it offered Download");
+                const editions = editions_page ++ downloaded(edition_rows.free);
                 var editions_world = online;
                 editions_world.snapshot = .@"catalog-row-saved";
                 const said = try play_on(editions_world, &editions);
                 try expect(said.looks_right, "a row's book saved looks different");
                 try expect(!said.opened[0], "a book opened for the catalog");
                 const none = try play_on(online, &(popular ++ leave));
-                const edition_saved = try play_on(online, &(editions ++ leave));
+                const edition_saved = try play_on(online, &(editions ++ back ++ leave));
                 try expect(edition_saved.screen_hash != none.screen_hash, "no edition was saved");
                 try expect(edition_saved.screen_hash != by_card.screen_hash, "it saved the novel");
-                const next_page = popular ++ opened(popular_rows.next);
-                const unfree = try play_on(online, &(next_page ++ downloaded(next_rows.unfree)));
-                const page = try play_on(online, &next_page);
-                try expect(unfree.screen_hash != page.screen_hash, "it said nothing");
-                const left = next_page ++ downloaded(next_rows.unfree) ++ leave;
-                const nothing = try play_on(online, &left);
-                try expect(nothing.screen_hash == none.screen_hash, "a book was saved");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book whose file is only in its complete entry opens its card, never a " ++
+            "page, and Download on its row or its card saves the file that entry gives",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ leave_sources;
+                // Its New section, under the root's Search row; the book its one row, the
+                // section naming no search
+                const new = other_root ++ opened(1);
+                const page = try play_on(online, &new);
+                // Its row tapped: its card, never a page fetched
+                const carded = try play_on(online, &(new ++ card_of(0)));
+                try expect(carded.screen_hash != page.screen_hash, "no card opened");
+                const none = try play_on(online, &(new ++ leave));
+                const by_row = try play_on(online, &(new ++ downloaded(0) ++ leave));
+                try expect(by_row.screen_hash != none.screen_hash, "no book was saved");
+                const by_card = new ++ card_of(0) ++
+                    .{ download, settle, wait(2 * page_ms), settle } ++ leave;
+                const card_saved = try play_on(online, &by_card);
+                try expect(card_saved.screen_hash == by_row.screen_hash, "the card saved another");
+            }
+        }.run,
+    },
+    .{
+        .name = "a section below a catalog's root, its link naming no kind, offers no " ++
+            "Download: its row's end opens its page, as its row does, nothing got",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ leave_sources;
+                const new = other_root ++ opened(1);
+                const section = 1; // Under the book in its complete entry
+                const page = try play_on(online, &new);
+                const opened_page = try play_on(online, &(new ++ opened(section)));
+                try expect(opened_page.screen_hash != page.screen_hash, "its page didn't open");
+                const at_end = try play_on(online, &(new ++ downloaded(section)));
+                try expect(at_end.screen_hash == opened_page.screen_hash, "it offered Download");
+                // Nothing saved: the library as after its page opened by its row, as long
+                const by_row = new ++ opened(section) ++ .{wait(page_ms)} ++ back ++ leave;
+                const none = try play_on(online, &by_row);
+                const after = new ++ downloaded(section) ++ back ++ leave;
+                const left = try play_on(online, &after);
+                try expect(left.screen_hash == none.screen_hash, "a book was saved");
             }
         }.run,
     },
     .{
         .name = "A book saved is noted by its entry's address and its file: the catalog " ++
-            "browsed again says Saved on its row, got from its card, its row, or the page " ++
-            "of its editions",
+            "browsed again says Saved on its row, got from its card, its row, or its row on " ++
+            "the page of its editions",
         .run = struct {
             fn run() !void {
                 const leave = back ++ leave_sources;
-                const fresh = try play_on(online, &popular);
                 const by_card = popular ++ card_of(popular_rows.novel) ++
                     .{ download, settle, wait(page_ms), settle } ++ leave;
                 const by_row = popular ++ downloaded(popular_rows.novel) ++ leave;
-                const by_editions = popular ++ downloaded(popular_rows.editions) ++ leave;
+                const editions = popular ++ opened(popular_rows.editions);
+                const by_editions = editions ++ downloaded(edition_rows.free) ++ back ++ leave;
+                // How it's got, the page it's then shown on, and its row there
                 const ways = .{
-                    .{ by_card, popular_rows.novel },
-                    .{ by_row, popular_rows.novel },
-                    .{ by_editions, popular_rows.editions },
+                    .{ by_card, popular, popular_rows.novel },
+                    .{ by_row, popular, popular_rows.novel },
+                    .{ by_editions, editions, edition_rows.free },
                 };
                 inline for (ways) |way| {
+                    const page = way[1];
+                    const fresh = try play_on(online, &page);
                     // Browsed again, by a new browsing that reads what was noted
-                    const again = way[0] ++ popular;
+                    const again = way[0] ++ way[1];
                     const shown = try play_on(online, &again);
                     try expect(shown.screen_hash != fresh.screen_hash, "its row offers Download");
                     // Its button's place opens its card: nothing got again
-                    const tapped = try play_on(online, &(again ++ downloaded(way[1])));
-                    const carded = try play_on(online, &(again ++ card_of(way[1])));
+                    const tapped = try play_on(online, &(again ++ downloaded(way[2])));
+                    const carded = try play_on(online, &(again ++ card_of(way[2])));
                     try expect(tapped.screen_hash == carded.screen_hash, "it was got again");
                 }
             }
@@ -539,6 +587,34 @@ const catalog_web = [_]World.Web.Page{
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
     \\ href="/files/novel.epub"/></entry></feed>
     },
+    // Its New section: a book whose acquisitions are only in its complete entry (OPDS
+    // 1.2, 5.1), an entry document of its own, then a section of its author's books
+    .{ .address = "https://books.example/opds/new", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>New</title>
+    \\<entry><title>A Complete Novel</title><author><name>Ex Ample</name></author>
+    \\<link rel="alternate" type="application/atom+xml;type=entry;profile=opds-catalog"
+    \\ href="/opds/entry/1"/></entry>
+    \\<entry><title>Ann Writer</title><content type="text">1 book</content>
+    \\<link type="application/atom+xml;type=feed;profile=opds-catalog"
+    \\ href="/opds/authors/1"/></entry></feed>
+    },
+    // An author's section, as Calibre's are, its link naming no kind
+    .{ .address = "https://books.example/opds/authors/1", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Ann Writer</title>
+    \\<entry><title>An Author's Novel</title><author><name>Ann Writer</name></author>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/novel.epub"/></entry></feed>
+    },
+    .{ .address = "https://books.example/opds/entry/1", .body =
+    \\<?xml version="1.0" encoding="utf-8"?>
+    \\<entry xmlns="http://www.w3.org/2005/Atom"><title>A Complete Novel</title>
+    \\<author><name>Ex Ample</name></author>
+    \\<link rel="self" type="application/atom+xml;type=entry;profile=opds-catalog"
+    \\ href="/opds/entry/1"/>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/complete.epub"/></entry>
+    },
+    .{ .address = "https://books.example/files/complete.epub", .body = test_books.novel },
     // Last, as a scenario puts a broken one in its place
     .{ .address = other_description, .body =
     \\<?xml version="1.0" encoding="UTF-8"?>

@@ -284,14 +284,17 @@ test "only an address with the words' parameter, fetched and fetchable filled, s
     for (refused) |address| try std.testing.expect(!searchable(address));
 }
 
-test "BUG: a template whose words' parameter is marked optional is still a search" {
+test "a template whose words' parameter is marked optional is still a search" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // OpenSearch 1.1, "Optional template parameter": any parameter, searchTerms among
-    // them, may be written "{name?}". `fill` fills it, but `template`, `searchable` and
-    // feed.zig's search link look only for "{searchTerms}", so the catalog has no search
+    // OpenSearch 1.1, "OpenSearch URL template syntax": any parameter, searchTerms among
+    // them, may be written "{name?}"
+    const optional = "https://lib.example/s?q={searchTerms?}";
     const description = "<OpenSearchDescription><Url type=\"application/atom+xml\" " ++
-        "template=\"https://lib.example/s?q={searchTerms?}\"/></OpenSearchDescription>";
+        "template=\"" ++ optional ++ "\"/></OpenSearchDescription>";
     try std.testing.expect(try template(alloc, description, "https://lib.example/") != null);
+    try std.testing.expect(searchable(optional));
+    const filled_in = (try filled(alloc, .{ .address = optional }, "tea")).?;
+    try std.testing.expectEqualStrings("https://lib.example/s?q=tea", filled_in);
 }

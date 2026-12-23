@@ -14,6 +14,7 @@ const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const encoding = @import("../text/encoding.zig");
 const url = @import("url.zig");
+const opensearch = @import("opensearch.zig");
 
 /// The largest list read, as fetched and as read into UTF-8: past any service's feed
 /// of saved links.
@@ -31,10 +32,10 @@ const Form = enum { rss, atom, plain };
 /// One of a list's items: where it is, what it's called (empty when it doesn't say),
 /// the file it carries, if it carries one, and what its link names that file (empty when
 /// it doesn't say, RFC 4287, 4.2.7.6), who wrote it and what it's about (empty when it
-/// doesn't say), the catalog's page it leads to, if it leads to one, and whether that
-/// page is said to be of sections (`navigation_type`); and from a catalog, its cover's
-/// picture, its thumbnail else its whole image (`Building.pictured`), and its ISBN, its
-/// digits alone, when it gives one (`isbn_of`).
+/// doesn't say), the catalog's page it leads to, if it leads to one, its complete entry,
+/// where it's a catalog's partial entry linking one (OPDS 1.2, 5.1); and from a catalog,
+/// its cover's picture, its thumbnail else its whole image (`Building.pictured`), and its
+/// ISBN, its digits alone, when it gives one (`isbn_of`).
 pub const Item = struct {
     address: []const u8,
     title: []const u8,
@@ -44,13 +45,13 @@ pub const Item = struct {
     summary: []const u8 = "",
     isbn: ?[]const u8 = null,
     catalog: ?[]const u8 = null,
-    leads_to_sections: bool = false,
+    complete: ?[]const u8 = null,
     cover: ?[]const u8 = null,
 };
 
 /// What an entry of a catalog's page gives to download (`Feed.offered`): nothing, the
-/// file it carries, or the first file a page it leads to carries, a book's editions.
-pub const Offer = union(enum) { none, file: []const u8, page: []const u8 };
+/// file it carries, or the first file its complete entry carries, fetched first.
+pub const Offer = union(enum) { none, file: []const u8, entry: []const u8 };
 
 /// How a catalog is searched (OPDS 1.2, 3): by the OpenSearch description at an address
 /// (web/opensearch.zig), or by a template of the results' address itself, its words'
@@ -65,24 +66,20 @@ pub const Feed = struct {
     next: ?[]const u8 = null,
     previous: ?[]const u8 = null,
     search: ?Search = null,
-    /// Whether it says its entries are a catalog's sections (`Reading.of_sections`).
-    sections: bool = false,
 
-    /// What entry `index` gives to download. Its file, given freely (OPDS 1.2, 5.2.1).
-    /// Else the page it leads to, as a catalog such as Project Gutenberg lists a book as
-    /// an entry leading to the page of its editions: unless that page is said to be of
-    /// sections (OPDS 1.2, 2.2: a link to a navigation feed says `kind=navigation`), or
-    /// this page is (`sections`), whose entries lead to more of the catalog, never a
-    /// book. A page may say neither, as Gutenberg's don't: its entries are offered, and
-    /// one leading to no file says so when it's got.
+    /// What entry `index` gives to download: its file, given freely by its acquisition
+    /// link (OPDS 1.2, 5.2.1); else its complete entry, where a partial entry leaves its
+    /// acquisitions to it (5.1), one that says so when it's got and gives none. Never a
+    /// page of the catalog an entry leads to: an entry with no acquisition link is a
+    /// navigation feed's (2.1), a section of the catalog whose page lists more of it, as
+    /// a book's page of its editions is too, each edition its own entry offering its file.
     pub fn offered(f: Feed, index: u32) Offer {
         assert(index < f.items.len);
         const item = f.items[index];
         if (item.file) |file| return .{ .file = file };
-        const leads = item.catalog orelse return .none;
-        if (item.leads_to_sections or f.sections) return .none;
-        assert(url.fetchable(leads));
-        return .{ .page = leads };
+        const complete = item.complete orelse return .none;
+        assert(url.fetchable(complete));
+        return .{ .entry = complete };
     }
 };
 
@@ -123,6 +120,9 @@ fn form_of(data: []const u8) ?Form {
                 if (std.ascii.eqlIgnoreCase(tag.name, "rss")) return .rss;
                 if (std.ascii.eqlIgnoreCase(tag.name, "RDF")) return .rss; // RSS 1.0
                 if (std.ascii.eqlIgnoreCase(tag.name, "feed")) return .atom;
+                // An entry document (RFC 4287, 2), as a catalog's complete entry is (OPDS
+                // 1.2, 5.1): read as a feed of its one entry, its own element read as one
+                if (std.ascii.eqlIgnoreCase(tag.name, "entry")) return .atom;
                 return null; // Markup, but no list's: a page
             },
             .close => return null,
@@ -230,12 +230,11 @@ fn read_markup(
     };
     return .{
         .kind = kind,
-        .title = try one_line(alloc, reading.title.items),
+        .title = try words_of(alloc, reading.title.items, reading.title_escaped),
         .items = items,
         .next = reading.next,
         .previous = reading.previous,
         .search = reading.search,
-        .sections = reading.of_sections(),
     };
 }
 
@@ -247,6 +246,8 @@ const Reading = struct {
     base: []const u8,
     items: std.ArrayList(Item) = .empty,
     title: std.ArrayList(u8) = .empty,
+    /// Whether its title is escaped markup (`escaped_markup`).
+    title_escaped: bool = false,
     /// The item whose elements are being read, inside it, and whether inside its author.
     item: ?Building = null,
     in_author: bool = false,
@@ -256,23 +257,6 @@ const Reading = struct {
     next: ?[]const u8 = null,
     previous: ?[]const u8 = null,
     search: ?Search = null,
-    /// The feed's own address, its catalog's root's, and whether its own link says
-    /// it's a navigation feed.
-    self: ?[]const u8 = null,
-    start: ?[]const u8 = null,
-    self_navigation: bool = false,
-
-    /// Whether the feed says its entries are a catalog's sections: its own link of a
-    /// navigation feed's type (OPDS 1.2, 2.2), or its being the catalog's root, which
-    /// starts its navigation feeds, its start link its own (OPDS 1.2, 2.1).
-    fn of_sections(r: *const Reading) bool {
-        assert(r.form == .rss or r.form == .atom);
-        if (r.self_navigation) return true;
-        const own = r.self orelse return false;
-        const root = r.start orelse return false;
-        assert(url.fetchable(own));
-        return std.mem.eql(u8, own, root);
-    }
 
     fn item_tag(r: *const Reading) []const u8 {
         assert(r.form == .rss or r.form == .atom);
@@ -290,6 +274,9 @@ const Reading = struct {
         } else if (std.ascii.eqlIgnoreCase(name, "title") and !tag.self_closing) {
             const list_title: Field = if (r.title.items.len == 0) .list_title else .none;
             r.field = if (r.item != null) .item_title else list_title;
+            const html = r.form == .atom and escaped_markup(tag);
+            if (r.field == .list_title) r.title_escaped = html;
+            if (r.field == .item_title) r.item.?.title_escaped = html;
         } else if (std.ascii.eqlIgnoreCase(name, "link")) {
             if (r.form == .atom) try r.link(tag);
             if (r.form == .rss and r.item != null and !tag.self_closing) r.field = .item_link;
@@ -298,8 +285,16 @@ const Reading = struct {
                 try building.carried(r.alloc, tag.attributes, "url", r.base);
             }
         } else if (r.item != null and r.form == .atom and !tag.self_closing) {
-            r.field = atom_field(tag, r.in_author) orelse r.field;
+            const building = &r.item.?;
+            const opened = atom_field(tag, r.in_author);
+            r.field = opened orelse r.field;
             if (std.mem.eql(u8, name, "author")) r.in_author = true;
+            // Another author's name (RFC 4287, 4.1.2: any number of them), apart
+            if (opened == .item_author and building.author.items.len > 0) {
+                try building.author.appendSlice(r.alloc, authors_apart);
+            }
+            if (opened == .item_summary) building.summary_escaped = escaped_markup(tag);
+            if (opened == .item_content) building.content_escaped = escaped_markup(tag);
         } else if (r.field != .none) {
             try r.text(" "); // An XHTML text's element, its words apart from those before
         }
@@ -329,16 +324,11 @@ const Reading = struct {
 
     /// A link of the feed's own, to `address`: its next page and its previous (RFC
     /// 5005, 3, "prev" taken as "previous" as servers write both), its search (OPDS 1.2,
-    /// 3), and its own and its catalog's root's (OPDS 1.2, 2.1), each the first given.
+    /// 3), each the first given.
     fn feed_link(r: *Reading, rel: []const u8, given_type: ?[]const u8, address: []const u8) void {
         assert(url.fetchable(address));
         assert(r.item == null);
-        if (std.mem.eql(u8, rel, "self")) {
-            if (r.self == null) r.self_navigation = navigation_type(given_type);
-            if (r.self == null) r.self = address;
-        } else if (std.mem.eql(u8, rel, "start")) {
-            if (r.start == null) r.start = address;
-        } else if (std.mem.eql(u8, rel, "next")) {
+        if (std.mem.eql(u8, rel, "next")) {
             if (r.next == null) r.next = address;
         } else if (std.mem.eql(u8, rel, "previous") or std.mem.eql(u8, rel, "prev")) {
             if (r.previous == null) r.previous = address;
@@ -347,7 +337,7 @@ const Reading = struct {
             if (media_type_is(t, "application/opensearchdescription+xml")) {
                 r.search = .{ .description = address };
             } else if (media_type_is(t, atom_type)) {
-                if (std.mem.indexOf(u8, address, "{searchTerms}") != null) {
+                if (opensearch.holds_terms(address)) {
                     r.search = .{ .template = address };
                 }
             }
@@ -397,27 +387,69 @@ const Reading = struct {
 };
 
 /// The text an Atom entry's element `tag` holds that's kept, inside its author or not:
-/// the author's `name`, and a `summary` or `content` written as text, its type absent
-/// or "text" (RFC 4287, 4.1.3.1, 3.1.1.1), or as XHTML, whose text is its div's words
-/// (3.1.1.3); never "html", escaped markup, shown as its letters; and an identifier of
-/// it, Dublin Core's `identifier`, whatever its namespace's prefix, as OPDS 1.2, 5.1
-/// gives a book's (`Building.identified`). Null for any other.
+/// the author's `name`, and a `summary` or `content` that's words (`worded`); and an
+/// identifier of it, Dublin Core's `identifier`, whatever its namespace's prefix, as
+/// OPDS 1.2, 5.1 gives a book's (`Building.identified`). Null for any other.
 fn atom_field(tag: xml.Tag, in_author: bool) ?Field {
     assert(!tag.self_closing); // Text is kept inside an element
     assert(tag.name.len > 0);
     if (in_author) return if (std.mem.eql(u8, tag.name, "name")) .item_author else null;
     if (std.mem.eql(u8, local_name(tag.name), "identifier")) return .item_identifier;
-    const given_type = xml.attribute(tag.attributes, "type") orelse "text";
-    const words = std.mem.eql(u8, given_type, "text") or std.mem.eql(u8, given_type, "xhtml");
-    if (!words) return null;
+    if (!worded(tag)) return null;
     if (std.mem.eql(u8, tag.name, "summary")) return .item_summary;
     if (std.mem.eql(u8, tag.name, "content")) return .item_content;
     return null;
 }
 
+/// Whether Atom element `tag`'s text is words noface shows, by its type: absent or
+/// "text" (RFC 4287, 3.1.1.1); "html", escaped markup, its words read out of it
+/// (3.1.1.2, `escaped_markup`); "xhtml", its div's words (3.1.1.3); or a content's media
+/// type of text (4.1.3.3: one starting "text/" is shown as text), read alike in a
+/// summary, as servers write it there too. Never another media type's, or Base64.
+fn worded(tag: xml.Tag) bool {
+    const given_type = xml.attribute(tag.attributes, "type") orelse "text";
+    const named = std.mem.eql(u8, given_type, "text") or
+        std.mem.eql(u8, given_type, "html") or std.mem.eql(u8, given_type, "xhtml");
+    return named or std.ascii.startsWithIgnoreCase(given_type, "text/");
+}
+
+/// Whether Atom element `tag`'s text is escaped markup: its type "html" (RFC 4287,
+/// 3.1.1.2), or HTML's media type (4.1.3.3), whose words are read out of it
+/// (`words_of`).
+fn escaped_markup(tag: xml.Tag) bool {
+    const given_type = xml.attribute(tag.attributes, "type") orelse return false;
+    return std.mem.eql(u8, given_type, "html") or media_type_is(given_type, "text/html");
+}
+
+/// The words of an Atom text read, `escaped` markup or not (`escaped_markup`), one line:
+/// its entities decoded (`one_line`), and, of markup, its elements taken out between
+/// words and the entities they were written with decoded in turn (RFC 4287, 3.1.1.2).
+fn words_of(alloc: std.mem.Allocator, text: []const u8, escaped: bool) ![]const u8 {
+    assert(text.len <= list_bytes_max);
+    const line = try one_line(alloc, text);
+    if (!escaped) return line;
+    var words: std.ArrayList(u8) = .empty;
+    var tokens: xml.Tokenizer = .{ .data = line };
+    // Bounded: each token moves on through the line
+    while (tokens.next()) |token| switch (token) {
+        .text => |given| try words.appendSlice(alloc, given),
+        .open, .close => try words.append(alloc, ' '), // An element's words apart
+    };
+    const plain = try one_line(alloc, words.items);
+    assert(plain.len <= words.items.len);
+    return plain;
+}
+
+/// What an entry's authors' names are written apart by, as a list of names is.
+const authors_apart = ", ";
+
 /// An item as its elements are read.
 const Building = struct {
     title: std.ArrayList(u8) = .empty,
+    /// Whether its title, summary and content are escaped markup (`escaped_markup`).
+    title_escaped: bool = false,
+    summary_escaped: bool = false,
+    content_escaped: bool = false,
     /// RSS's `link`'s text, its address.
     link_text: std.ArrayList(u8) = .empty,
     author: std.ArrayList(u8) = .empty,
@@ -429,7 +461,8 @@ const Building = struct {
     /// Atom's `link` to the item's page, and to the catalog's page it leads to.
     alternate: ?[]const u8 = null,
     catalog: ?[]const u8 = null,
-    leads_to_sections: bool = false,
+    /// Its complete entry (OPDS 1.2, 5.1), where it links one.
+    complete: ?[]const u8 = null,
     /// The first book of each kind it carries.
     epub: ?Carried = null,
     pdf: ?Carried = null,
@@ -458,7 +491,9 @@ const Building = struct {
 
     /// An Atom `link` of relation `rel` and media type `given_type` to `address`: the
     /// item's page (`alternate`, the default); the catalog's page it leads to, the first
-    /// of a catalog's type that isn't the entry's own or merely related (OPDS 1.2, 2.2);
+    /// of a catalog's feed's type (`page_type`) that isn't the entry's own or merely
+    /// related (OPDS 1.2, 2.2); its complete entry, an alternate of a catalog's entry's
+    /// type (`entry_type`; OPDS 1.2, 5.1), never a page of the catalog;
     /// or a book it carries, as an enclosure, or for free from a catalog (OPDS 1.2,
     /// 5.2.1: its acquisition, or open access, never bought, borrowed, sampled or
     /// subscribed to; an indirect acquisition's own type is a page's or a lock's, never
@@ -469,13 +504,12 @@ const Building = struct {
         const given_type = l.given_type;
         const address = l.address;
         assert(url.fetchable(address));
-        const catalog_typed = if (given_type) |t| catalog_type(t) else false;
+        const t = given_type orelse "";
         const own = std.mem.eql(u8, rel, "self") or std.mem.eql(u8, rel, "related");
-        if (catalog_typed and !own and b.catalog == null) {
-            b.catalog = address;
-            b.leads_to_sections = navigation_type(given_type);
-        }
-        if (std.mem.eql(u8, rel, "alternate") and b.alternate == null) b.alternate = address;
+        if (page_type(t) and !own and b.catalog == null) b.catalog = address;
+        const alternate = std.mem.eql(u8, rel, "alternate");
+        if (alternate and entry_type(t) and b.complete == null) b.complete = address;
+        if (alternate and b.alternate == null) b.alternate = address;
         const free = std.mem.eql(u8, rel, "enclosure") or
             std.mem.eql(u8, rel, acquisition_rel) or
             std.mem.eql(u8, rel, acquisition_rel ++ "/open-access");
@@ -534,19 +568,21 @@ const Building = struct {
         const file = if (carried_file) |f| f.address else null;
         const where = address orelse file orelse b.catalog orelse return null;
         assert(url.fetchable(where));
-        const title = try one_line(alloc, b.title.items);
+        const title = try words_of(alloc, b.title.items, b.title_escaped);
         assert(title.len <= b.title.items.len);
-        const about = if (b.summary.items.len > 0) b.summary.items else b.content.items;
+        const summarized = b.summary.items.len > 0;
+        const about = if (summarized) b.summary.items else b.content.items;
+        const about_escaped = if (summarized) b.summary_escaped else b.content_escaped;
         return .{
             .address = where,
             .title = title,
             .file = file,
             .file_name = if (carried_file) |f| f.name else "",
             .author = try one_line(alloc, b.author.items),
-            .summary = try one_line(alloc, about),
+            .summary = try words_of(alloc, about, about_escaped),
             .isbn = b.isbn,
             .catalog = b.catalog,
-            .leads_to_sections = b.leads_to_sections,
+            .complete = b.complete,
             .cover = b.thumbnail orelse b.picture,
         };
     }
@@ -584,14 +620,21 @@ fn catalog_type(given: []const u8) bool {
     return std.mem.eql(u8, profile, "opds-catalog");
 }
 
-/// Whether media type `given` is a navigation feed's: a catalog's (`catalog_type`), its
-/// `kind` parameter "navigation" (OPDS 1.2, 2.2, 7.1.3); not for none given.
-fn navigation_type(given: ?[]const u8) bool {
-    const t = given orelse return false;
-    if (!catalog_type(t)) return false;
-    const kind = parameter(t, "kind") orelse return false;
-    assert(kind.len <= t.len);
-    return std.mem.eql(u8, kind, "navigation");
+/// Whether media type `given` is a catalog's page's: a catalog's (`catalog_type`) that
+/// is a feed, its `type` parameter "feed" or none (RFC 5023, 12), never an entry's
+/// (`entry_type`).
+fn page_type(given: []const u8) bool {
+    return catalog_type(given) and !entry_type(given);
+}
+
+/// Whether media type `given` is a catalog's entry document's, a complete entry (OPDS
+/// 1.2, 5.1, 7.1.2): a catalog's (`catalog_type`), its `type` parameter "entry" (RFC
+/// 5023, 12).
+fn entry_type(given: []const u8) bool {
+    if (!catalog_type(given)) return false;
+    const document = parameter(given, "type") orelse return false;
+    assert(document.len < given.len);
+    return std.ascii.eqlIgnoreCase(document, "entry");
 }
 
 /// The value media type `given` gives its parameter `name`, in any case, its quotes
@@ -1010,23 +1053,17 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
     try std.testing.expectEqual(null, sold.file);
     try std.testing.expectEqualStrings("", sold.file_name);
     try std.testing.expectEqual(null, sold.catalog);
-    try std.testing.expectEqualStrings("", sold.summary); // Escaped markup, never shown
+    try std.testing.expectEqualStrings("Markup", sold.summary); // Its words out of its markup
     try std.testing.expectEqualStrings("https://lib.example/sold", sold.address);
 }
 
-test "an entry offers its file, or the page it leads to, unless that's sections, or it is" {
+test "an entry offers its file, never a page it leads to, a book's editions or sections" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Shaped as Project Gutenberg's are: its root and a list, their links naming no kind
+    // Shaped as Project Gutenberg's list is: a book an entry leading to its editions' page
     const section = "<link type=\"application/atom+xml;profile=opds-catalog\" " ++
         "rel=\"subsection\" href=\"/s\"/>";
-    const root = "<feed><title>Root</title><link rel=\"self\" href=\"/opds/\"/>" ++
-        "<link rel=\"start\" href=\"/opds/\"/><entry><title>Popular</title>" ++ section ++
-        "</entry></feed>";
-    const sections = (try read(alloc, root, "https://lib.example/opds/")).?;
-    try std.testing.expect(sections.sections);
-    try std.testing.expectEqual(Offer.none, sections.offered(0));
     const list = "<feed><title>Popular</title><link rel=\"self\" href=\"/p\"/>" ++
         "<link rel=\"start\" href=\"/opds/\"/><entry><title>A Book</title>" ++
         "<content type=\"text\">An Author</content>" ++ section ++ "</entry>" ++
@@ -1038,19 +1075,13 @@ test "an entry offers its file, or the page it leads to, unless that's sections,
         "<link rel=\"http://opds-spec.org/image/thumbnail\" href=\"/g-small.png\"/>" ++
         "</entry></feed>";
     const books = (try read(alloc, list, "https://lib.example/p")).?;
-    try std.testing.expect(!books.sections);
-    try std.testing.expectEqualStrings("https://lib.example/s", books.offered(0).page);
+    try std.testing.expectEqual(Offer.none, books.offered(0)); // Its page opened instead
+    try std.testing.expectEqualStrings("https://lib.example/s", books.items[0].catalog.?);
     try std.testing.expectEqualStrings("An Author", books.items[0].summary);
-    try std.testing.expectEqual(Offer.none, books.offered(1)); // Sections, by its link
+    try std.testing.expectEqual(Offer.none, books.offered(1));
     try std.testing.expectEqualStrings("https://lib.example/g.epub", books.offered(2).file);
     // Its thumbnail its cover before its whole picture, its type unsaid
     try std.testing.expectEqualStrings("https://lib.example/g-small.png", books.items[2].cover.?);
-    // A page saying itself it's a navigation feed: its entries offer nothing
-    const navigation = "<feed><title>N</title><link rel=\"self\" href=\"/n\" " ++
-        "type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>" ++
-        "<entry><title>A Book</title>" ++ section ++ "</entry></feed>";
-    const said = (try read(alloc, navigation, "https://lib.example/n")).?;
-    try std.testing.expectEqual(Offer.none, said.offered(0));
 }
 
 test "an entry's XHTML content is read as its words, its paragraphs apart" {
@@ -1121,4 +1152,97 @@ test "a catalog's book's ISBN is read from its Dublin Core identifier, its check
     try std.testing.expectEqualStrings("9780306406157", feed.items[1].isbn.?);
     try std.testing.expectEqual(null, feed.items[2].isbn); // A wrong check digit, too short
     try std.testing.expectEqualStrings("Thirteen", feed.items[1].title);
+}
+
+test "a book of two authors, each its own Atom author, names both apart" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // As Calibre's content server and others write a book of two authors (RFC 4287,
+    // 4.1.2: an entry has any number of atom:author elements)
+    const books =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title>New</title>
+        \\<entry><title>Good Omens</title>
+        \\<author><name>Terry Pratchett</name></author>
+        \\<author><name>Neil Gaiman</name></author>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/g.epub"/></entry></feed>
+    ;
+    const feed = (try read(arena.allocator(), books, "https://lib.example/opds/new")).?;
+    const both = "Terry Pratchett" ++ authors_apart ++ "Neil Gaiman";
+    try std.testing.expectEqualStrings(both, feed.items[0].author);
+}
+
+test "a navigation feed's sections, below the root, offer no Download" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Shaped as Calibre's "By Author" page is: below the root, its links' type a feed's
+    // (RFC 5023, 12: type=feed) without OPDS's kind. An entry of no acquisition link
+    // is a section (OPDS 1.2, 2.1): its page opened, never its first book got
+    const authors =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title>By Author</title>
+        \\<link rel="self" type="application/atom+xml;type=feed;profile=opds-catalog"
+        \\ href="/opds/navcatalog/4e617574686f7273"/>
+        \\<link rel="start" type="application/atom+xml;type=feed;profile=opds-catalog"
+        \\ href="/opds"/>
+        \\<entry><title>Ann Writer</title><content type="text">12 books</content>
+        \\<link type="application/atom+xml;type=feed;profile=opds-catalog"
+        \\ href="/opds/category/authors/1"/></entry></feed>
+    ;
+    const base = "https://lib.example/opds/navcatalog/4e617574686f7273";
+    const feed = (try read(arena.allocator(), authors, base)).?;
+    try std.testing.expectEqual(Offer.none, feed.offered(0));
+    try std.testing.expectEqualStrings("https://lib.example/opds/category/authors/1", feed.items[0].catalog.?);
+}
+
+test "an Atom text of escaped markup is read as its words; a content of text's media type, as text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // RFC 4287, 3.1.1.2 (html), 4.1.3.3 (a media type starting "text/")
+    const books =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title type="html">New &amp;amp; Noted</title>
+        \\<entry><title type="html">&lt;i&gt;Marked&lt;/i&gt; Up</title>
+        \\<content type="text/plain">Plain words.</content>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/m.epub"/></entry>
+        \\<entry><title>Kept &lt;as&gt; written</title>
+        \\<summary type="text/html">&lt;p&gt;One&lt;/p&gt;&lt;p&gt;Two&lt;/p&gt;</summary>
+        \\<content type="application/octet-stream">AAAA</content>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/k.epub"/></entry></feed>
+    ;
+    const feed = (try read(arena.allocator(), books, "https://lib.example/opds/new")).?;
+    try std.testing.expectEqualStrings("New & Noted", feed.title);
+    try std.testing.expectEqualStrings("Marked Up", feed.items[0].title);
+    try std.testing.expectEqualStrings("Plain words.", feed.items[0].summary);
+    try std.testing.expectEqualStrings("Kept <as> written", feed.items[1].title);
+    try std.testing.expectEqualStrings("One Two", feed.items[1].summary);
+}
+
+test "a partial entry whose book is in its complete entry offers that entry to get" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // OPDS 1.2, 5.1: its acquisitions left to its complete entry, linked as an alternate
+    // of an entry's type: an entry document (RFC 4287, 2), never a page of the catalog
+    const list =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Books</title>
+        \\<entry><title>A Book</title>
+        \\<link rel="alternate" type="application/atom+xml;type=entry;profile=opds-catalog"
+        \\ href="/opds/entry/1"/></entry></feed>
+    ;
+    const feed = (try read(alloc, list, "https://lib.example/opds/books")).?;
+    try std.testing.expectEqual(null, feed.items[0].catalog);
+    try std.testing.expectEqualStrings("https://lib.example/opds/entry/1", feed.offered(0).entry);
+    const complete =
+        \\<?xml version="1.0"?><entry xmlns="http://www.w3.org/2005/Atom"><title>A Book</title>
+        \\<link rel="self" type="application/atom+xml;type=entry;profile=opds-catalog"
+        \\ href="/opds/entry/1"/>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/files/1.epub"/></entry>
+    ;
+    const entry = (try read(alloc, complete, "https://lib.example/opds/entry/1")).?;
+    try std.testing.expectEqual(Kind.opds, entry.kind);
+    try std.testing.expectEqual(@as(usize, 1), entry.items.len);
+    try std.testing.expectEqualStrings("https://lib.example/files/1.epub", entry.offered(0).file);
+    try std.testing.expectEqual(null, entry.items[0].complete); // Its own, never offered
 }

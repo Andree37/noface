@@ -786,7 +786,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-## Download on a book's row saves it without its card, then says Saved; on one leading to its editions, the first given freely; and one whose editions give none says so
+## Download on a book's row saves it without its card, then says Saved; one leading to its editions offers none, its row's end opening its editions, whose edition given freely its own row's Download saves
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -854,6 +854,30 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
 /bin/rm -rf $RUN/article-new
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -878,55 +902,173 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
 /bin/rm -rf $RUN/article-new
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
--- run
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular?page=2 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/unfree.opds 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## a book whose file is only in its complete entry opens its card, never a page, and Download on its row or its card saves the file that entry gives
 -- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular?page=2 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular?page=2 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/unfree.opds 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-## A book saved is noted by its entry's address and its file: the catalog browsed again says Saved on its row, got from its card, its row, or the page of its editions
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/entry/1 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://books.example/files/complete.epub 134217728
+/bin/rm -rf $RUN/article-new
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/entry/1 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://books.example/files/complete.epub 134217728
+/bin/rm -rf $RUN/article-new
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## a section below a catalog's root, its link naming no kind, offers no Download: its row's end opens its page, as its row does, nothing got
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/authors/1 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/authors/1 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/authors/1 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/authors/1 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds/new 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## A book saved is noted by its entry's address and its file: the catalog browsed again says Saved on its row, got from its card, its row, or its row on the page of its editions
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -1006,6 +1148,14 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-cover https://www.gutenberg.org/covers/novel.png 4194304
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -1084,18 +1234,6 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
-/bin/rm -rf $RUN/article-new
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
-spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
@@ -1107,8 +1245,13 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
 /bin/rm -rf $RUN/article-new
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
@@ -1133,8 +1276,44 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
 /bin/rm -rf $RUN/article-new
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/notes.opds 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://www.gutenberg.org/files/notes.epub 134217728
+/bin/rm -rf $RUN/article-new
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/popular 2097152
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152

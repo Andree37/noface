@@ -2,10 +2,10 @@
 //! catalog's pages at a time, fetched (article_download.zig `fetch`) and read
 //! (web/feed.zig), its entries a list of rows of two lines (ui/goto.zig `two_lines`),
 //! each its title and who wrote it, with Download at its end where it gives something
-//! to download (feed.zig `Feed.offered`): its file got at once, or the page of its
-//! editions it leads to fetched beside the page shown and its first given freely got,
-//! as Project Gutenberg lists its books. An entry
-//! leading to another page of the catalog opens it; the pages the server splits a list
+//! to download (feed.zig `Feed.offered`): its file got at once, or its complete entry
+//! fetched beside the page shown and the first file it gives freely got. An entry
+//! leading to another page of the catalog opens it, a section, or a book's page of its
+//! editions, as Project Gutenberg lists its books; the pages the server splits a list
 //! into are rows of their own, Previous page and Next page; the back link goes back up
 //! the pages opened, each fetched again, so only the page shown is ever in memory, in
 //! the book's region, free while the library is in front (`budget`). A fetch that fails
@@ -264,9 +264,9 @@ pub const Browsing = struct {
     /// page shown, and its getting.
     entry: u32 = 0,
     book: article_download.Book = .{},
-    /// What a Download gets, at the address kept: a file, or the page of a book's
-    /// editions first, its first file then (`feed.Feed.offered`).
-    getting: enum { file, editions } = .file,
+    /// What a Download gets, at the address kept: a file, or the book's
+    /// complete entry first, its first file then (`feed.Feed.offered`).
+    getting: enum { file, complete } = .file,
     getting_buffer: [url.address_bytes_max]u8 = undefined,
     getting_len: u32 = 0,
     /// The page as it was drawn under the card, and the card, its rows' text the page's.
@@ -458,7 +458,7 @@ pub const Browsing = struct {
             // Its card's Cancel; anything else on it, or above it, does nothing
             if (card.hit_with(t.y, cancel_rows.len, .{}) != 0) return .stay;
             if (b.book.job != null) b.book.cancel();
-            if (b.job) |*job| job.cancel(); // The page of its editions
+            if (b.job) |*job| job.cancel(); // Its complete entry's
             b.job = null;
             return b.said("Not saved.");
         }
@@ -548,11 +548,13 @@ pub const Browsing = struct {
         const a = b.a;
         const item = b.page.?.items[index];
         b.entry = index;
-        b.card_rows[0] = if (item.file != null)
+        // Its file, or its complete entry's: one leading to a page opens it (`chose`)
+        const offered = b.page.?.offered(index) != .none;
+        b.card_rows[0] = if (offered)
             .{ .label = "Download" }
         else
             .{ .label = "Not offered to download freely", .quiet = true };
-        b.card_options[0] = if (item.file != null) .download else .none;
+        b.card_options[0] = if (offered) .download else .none;
         b.card_rows[1] = .{ .label = "Cancel" };
         b.card_options[1] = .none;
         const subtitle = if (item.author.len > 0) item.author else url.host(item.address);
@@ -622,8 +624,8 @@ pub const Browsing = struct {
                 b.getting = .file;
                 break :set address;
             },
-            .page => |address| set: {
-                b.getting = .editions;
+            .entry => |address| set: {
+                b.getting = .complete;
                 break :set address;
             },
         };
@@ -637,8 +639,8 @@ pub const Browsing = struct {
         return b.download_ticked(os.now_us());
     }
 
-    /// The book being got a step on: Wi-Fi asked for, then the page of its editions
-    /// fetched, where that's what's got, then its fetch started, then, once it's over,
+    /// The book being got a step on: Wi-Fi asked for, then its complete entry fetched,
+    /// where that's what's got, then its fetch started, then, once it's over,
     /// what came of it said.
     fn download_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
@@ -651,7 +653,7 @@ pub const Browsing = struct {
                 .connected => return b.download_started(now),
             }
         }
-        if (b.job != null) return b.editions_ticked(now);
+        if (b.job != null) return b.complete_ticked(now);
         if (b.book.waiting(now)) return .stay;
         const outcome = b.book.tick(now) orelse return .stay;
         log.info("catalog book: {s}", .{@tagName(outcome)});
@@ -679,16 +681,16 @@ pub const Browsing = struct {
         }
     }
 
-    /// Wi-Fi on: the page of the entry's editions fetched, as a page's fetch is; or the
-    /// book got fetched into the catalog's folder of the Catalogs folder, named after
-    /// the entry.
+    /// Wi-Fi on: the entry's complete entry fetched, as a page's fetch is; or the book
+    /// got fetched into the catalog's folder of the Catalogs folder, named after the
+    /// entry.
     fn download_started(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
         assert(b.book.job == null);
         const a = b.a;
         const getting = b.getting_buffer[0..b.getting_len];
         switch (b.getting) {
-            .editions => {
+            .complete => {
                 var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
                 const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch
                     return b.not_opened(.other);
@@ -709,10 +711,10 @@ pub const Browsing = struct {
         return .{ .redraw = .all };
     }
 
-    /// The page of the entry's editions a tick on: once it's fetched, its first edition
-    /// given freely got, as its own Download would (`feed.Feed.offered`), or why none is.
-    fn editions_ticked(b: *Browsing, now: u64) screen.Step(u32) {
-        assert(b.getting == .editions);
+    /// The entry's complete entry a tick on: once it's fetched, the file it gives freely
+    /// got, as its own Download would (`feed.Feed.offered`), or why none is.
+    fn complete_ticked(b: *Browsing, now: u64) screen.Step(u32) {
+        assert(b.getting == .complete);
         assert(b.job != null);
         const result = b.job.?.tick(now) orelse return .stay;
         b.job = null;
@@ -721,32 +723,31 @@ pub const Browsing = struct {
             .failure => |failure| return b.not_opened(failure),
             .too_long => return b.not_opened(.too_slow),
         }
-        if (!b.first_edition()) return b.said("The catalog doesn't give this book freely.");
+        if (!b.complete_file()) return b.said("The catalog doesn't give this book freely.");
         b.getting = .file;
         return b.download_started(now);
     }
 
-    /// The first file an entry of the page of editions fetched carries made what's got:
-    /// read over the page shown and let go of after, so only it stays. Whether there's
-    /// one.
-    fn first_edition(b: *Browsing) bool {
-        assert(b.getting == .editions);
+    /// The file the complete entry fetched carries made what's got: the entry read as a
+    /// feed of its one entry (feed.zig `read`), over the page shown, and let go of
+    /// after, so only it stays. Whether there's one: never another entry's, as what
+    /// came may be a feed of other books.
+    fn complete_file(b: *Browsing) bool {
+        assert(b.getting == .complete);
         assert(b.job == null);
         var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
         var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
         const paths = b.page_paths(&fetched_buffer, &shown_buffer) catch return false;
         const mark = b.budget.mark();
         defer b.budget.rewind(mark);
-        const editions = b.read_page(paths.fetched, b.getting_buffer[0..b.getting_len]) orelse
+        const complete = b.read_page(paths.fetched, b.getting_buffer[0..b.getting_len]) orelse
             return false;
-        for (editions.items) |item| {
-            const given = item.file orelse continue;
-            if (given.len > b.getting_buffer.len) continue; // Past any fetched
-            @memcpy(b.getting_buffer[0..given.len], given);
-            b.getting_len = @intCast(given.len);
-            return true;
-        }
-        return false;
+        if (complete.items.len != 1) return false; // No one entry
+        const given = complete.items[0].file orelse return false;
+        if (given.len > b.getting_buffer.len) return false; // Past any fetched
+        @memcpy(b.getting_buffer[0..given.len], given);
+        b.getting_len = @intCast(given.len);
+        return true;
     }
 
     /// The page at `address` fetched, for `wanted`, as soon as Wi-Fi is on.
@@ -772,7 +773,7 @@ pub const Browsing = struct {
     /// Every second: Wi-Fi waited for, then the page's fetch.
     pub fn on_tick(b: *Browsing) !screen.Step(u32) {
         assert(b.title_len > 0);
-        // A page's fetch runs while one's fetched, or a book's editions' while it's got
+        // A page's fetch runs while one's fetched, or a complete entry's while a book's got
         if (b.step == .shown or b.step == .connecting) assert(b.job == null);
         const now = os.now_us();
         return switch (b.step) {

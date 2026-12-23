@@ -44,6 +44,7 @@ const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const matrix = @import("matrix.zig");
 const optional = @import("optional.zig");
+const unicode = @import("../text/unicode.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -1405,10 +1406,21 @@ fn place(
         .horizontal => .{ trm.e, end.e, trm.f },
         .vertical => .{ set[1], end.f, set[0] },
     };
-    const count = glyph.chars.len;
-    assert(count <= text_font.chars_max);
+    // Its characters as letters, a ligature's each its own (unicode.letters_of), so search
+    // and the dictionary find a word set with one
+    var letters: [text_font.chars_max * unicode.ligature_letters_max]u21 = undefined;
+    var count: u32 = 0;
+    for (glyph.chars.slice()) |code_point| {
+        var single: [1]u21 = undefined;
+        for (unicode.letters_of(code_point, &single)) |letter| {
+            letters[count] = letter;
+            count += 1;
+        }
+    }
+    assert(count <= letters.len);
+    assert(count >= glyph.chars.len);
     assert(height > 0); // As checked above, NaN included
-    for (glyph.chars.slice(), 0..) |code_point, i| {
+    for (letters[0..count], 0..) |code_point, i| {
         // A ligature's letters share its box, each a slice of it
         const share = (to - from) / @as(f32, @floatFromInt(count));
         const start = from + share * @as(f32, @floatFromInt(i));

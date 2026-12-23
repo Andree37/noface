@@ -177,6 +177,27 @@ fn base(cp: u21) u21 {
     unreachable; // See `decompositions_max`
 }
 
+/// The Latin ligatures Unicode has for compatibility, U+FB00 to U+FB06 in its Alphabetic
+/// Presentation Forms (ﬀ ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ): each one character for two or three letters.
+const latin_ligature_first = 0xfb00;
+const latin_ligature_last = 0xfb06;
+/// The most letters a Latin ligature stands for (ﬃ, ﬄ).
+pub const ligature_letters_max = 3;
+
+/// The letters `cp` is: a Latin ligature's by its compatibility decomposition (ﬁ is f
+/// then i), else `cp` itself, put in `single`. So text read from glyphs is the letters
+/// a reader types and a dictionary keeps.
+pub fn letters_of(cp: u21, single: *[1]u21) []const u21 {
+    assert(cp <= code_point_max);
+    single[0] = cp;
+    if (cp < latin_ligature_first or cp > latin_ligature_last) return single;
+    assert(uucode.get(.decomposition_type, cp) == .compat);
+    const parts = uucode.get(.decomposition_mapping, cp).with(single, cp);
+    assert(parts.len > 1);
+    assert(parts.len <= ligature_letters_max);
+    return parts;
+}
+
 /// `cp` with its case folded, as text is compared ignoring case: unlike `fold`, its
 /// accents kept ("Âmes" is "âmes", not "ames").
 pub fn fold_case(cp: u21) u21 {
@@ -447,6 +468,19 @@ test "words match however their letters are accented or cased" {
         .{ '1', '1' }, .{ ' ', ' ' }, .{ 0x2019, '\'' }, .{ 0x201c, '"' }, // Quotes plain
     };
     for (pairs) |pair| try std.testing.expectEqual(pair[1], fold(pair[0]));
+}
+
+test "a Latin ligature is its letters, any other character itself" {
+    var single: [1]u21 = undefined;
+    try std.testing.expectEqualSlices(u21, &.{ 'f', 'i' }, letters_of(0xfb01, &single));
+    try std.testing.expectEqualSlices(u21, &.{ 'f', 'f', 'l' }, letters_of(0xfb04, &single));
+    try std.testing.expectEqualSlices(u21, &.{ 's', 't' }, letters_of(0xfb06, &single));
+    try std.testing.expectEqualSlices(u21, &.{0xe6}, letters_of(0xe6, &single)); // æ
+    try std.testing.expectEqualSlices(u21, &.{0xfb07}, letters_of(0xfb07, &single));
+    for (latin_ligature_first..latin_ligature_last + 1) |cp| {
+        const parts = letters_of(@intCast(cp), &single);
+        for (parts) |letter| try std.testing.expect(is_letter(letter));
+    }
 }
 
 test "letters are told from digits, marks, spaces and punctuation in any script" {

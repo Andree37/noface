@@ -92,10 +92,12 @@ pub const Feed = struct {
 /// to be one.
 pub fn read(alloc: std.mem.Allocator, data: []const u8, address: []const u8) !?Feed {
     assert(url.fetchable(address));
-    if (data.len > list_bytes_max) return null;
     const declared = encoding.of(data, xml.declared_encoding(data));
-    const text = try encoding.utf8(alloc, xml.without_mark(data), declared);
-    if (text.len > list_bytes_max) return null; // Grown so by its decoding
+    const text = encoding.utf8(alloc, xml.without_mark(data), declared, list_bytes_max) catch |err|
+        switch (err) {
+            error.TooLarge => return null,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
     const form = form_of(text) orelse return null;
     const feed = switch (form) {
         .rss, .atom => try read_markup(alloc, text, form, address),

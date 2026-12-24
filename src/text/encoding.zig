@@ -80,24 +80,39 @@ pub fn windows_1252_character(byte: u8) u21 {
     return code_point;
 }
 
-/// `bytes`, in `encoding`, as UTF-8: the bytes themselves when they're UTF-8 already,
-/// else decoded into `alloc`. Either way, read for no longer than both `bytes` and
-/// `alloc`'s memory live.
-pub fn utf8(alloc: std.mem.Allocator, bytes: []const u8, encoding: Encoding) ![]const u8 {
-    assert(bytes.len <= std.math.maxInt(u32));
-    return switch (encoding) {
+/// `bytes`, in `encoding`, as UTF-8 of `bytes_max` bytes at most: the bytes themselves
+/// when they're UTF-8 already, else decoded into `alloc`; either way, read for no longer
+/// than both `bytes` and `alloc`'s memory live. Text longer than that is refused before
+/// any memory is taken for it.
+pub fn utf8(
+    alloc: std.mem.Allocator,
+    bytes: []const u8,
+    encoding: Encoding,
+    bytes_max: u32,
+) error{ OutOfMemory, TooLarge }![]const u8 {
+    if (bytes.len > bytes_max) return error.TooLarge;
+    const text = switch (encoding) {
         .utf_8 => bytes,
-        .windows_1252 => try utf8_of_windows_1252(alloc, bytes),
+        .windows_1252 => try utf8_of_windows_1252(alloc, bytes, bytes_max),
     };
+    assert(text.len <= bytes_max);
+    assert(text.len >= bytes.len);
+    return text;
 }
 
-/// `bytes`, in windows-1252, into `alloc` as UTF-8: measured first, so the memory taken
-/// is what the text takes.
-fn utf8_of_windows_1252(alloc: std.mem.Allocator, bytes: []const u8) ![]u8 {
+/// `bytes`, in windows-1252, into `alloc` as UTF-8 of `bytes_max` bytes at most:
+/// measured first, so the memory taken is what the text takes, and none past the most.
+fn utf8_of_windows_1252(
+    alloc: std.mem.Allocator,
+    bytes: []const u8,
+    bytes_max: u32,
+) error{ OutOfMemory, TooLarge }![]u8 {
+    assert(bytes.len <= bytes_max);
     var buffer: [unicode.character_bytes_max]u8 = undefined;
-    var length: u32 = 0;
-    for (bytes) |byte| length += @intCast(utf8_of_byte(byte, &buffer).len);
-    const out = try alloc.alloc(u8, length);
+    var length: u64 = 0;
+    for (bytes) |byte| length += utf8_of_byte(byte, &buffer).len;
+    if (length > bytes_max) return error.TooLarge;
+    const out = try alloc.alloc(u8, @intCast(length));
     var at: u32 = 0;
     for (bytes) |byte| {
         const character = utf8_of_byte(byte, &buffer);
@@ -138,9 +153,13 @@ test "windows-1252 reads into UTF-8, its 0x80 to 0x9F by the index" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const read = try utf8(alloc, "caf\xe9 \x80 \x93q\x94 \x81 \xff", .windows_1252);
+    const read = try utf8(alloc, "caf\xe9 \x80 \x93q\x94 \x81 \xff", .windows_1252, 64);
     try std.testing.expectEqualStrings("caf\u{e9} \u{20ac} \u{201c}q\u{201d} \u{81} \u{ff}", read);
     // UTF-8 is its own bytes, read where they are
     const own = "caf\u{e9}";
-    try std.testing.expectEqual(own.ptr, (try utf8(alloc, own, .utf_8)).ptr);
+    try std.testing.expectEqual(own.ptr, (try utf8(alloc, own, .utf_8, own.len)).ptr);
+    // Past the most, as fetched or as read into UTF-8, is refused
+    try std.testing.expectError(error.TooLarge, utf8(alloc, own, .utf_8, own.len - 1));
+    try std.testing.expectError(error.TooLarge, utf8(alloc, "\x80\x80", .windows_1252, 5));
+    try std.testing.expectEqual(6, (try utf8(alloc, "\x80\x80", .windows_1252, 6)).len);
 }

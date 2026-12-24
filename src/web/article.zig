@@ -74,10 +74,8 @@ pub fn picture_index(name: []const u8) ?u32 {
 /// null for a page whose content has no text at all.
 pub fn read(alloc: std.mem.Allocator, page: []const u8, page_url: []const u8) !?Article {
     assert(url.fetchable(page_url));
-    if (page.len > page_bytes_max) return error.TooLarge;
     const declared = encoding.of(page, html_mod.declared_encoding(page));
-    const html = try encoding.utf8(alloc, page, declared);
-    if (html.len > page_bytes_max) return error.TooLarge; // Grown so by its decoding
+    const html = try encoding.utf8(alloc, page, declared, page_bytes_max);
     const scores = try score(alloc, html);
     const best = chosen(scores) orelse return null;
     var out: Out = .{ .alloc = alloc, .page_url = page_url };

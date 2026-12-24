@@ -137,11 +137,16 @@ test "a short run of damaged EPUBs: none crashes, hangs or leaks" {
     try std.testing.expect(tally.counts.get(.refused) > 0);
 }
 
+/// The longest one input may take, in processor time: a page's time on the device,
+/// as a hang detector's limit (common.zig `page_ms`).
+pub const input_ms_max = common.page_ms;
+
 const test_run: common.Run = .{
     .io = std.testing.io,
     .format = "epub",
     .iterations = 300,
     .seed = 0x65707562,
     .corpus = &.{},
+    .input_ms_max = input_ms_max,
     .verbose = false,
 };

@@ -36,8 +36,11 @@ const Document = pdf.document.Document;
 /// The pages of an input drawn: each takes a screen's fill, and its first few reach
 /// what the rest would.
 const pages_drawn_max = 3;
-/// The longest an input may take: a page's time on the device for each page drawn,
-/// each read for its text as it's shown, as the reader does.
+/// The longest one input may take, in processor time, as a hang detector's limit: a
+/// fixed allowance for the whole input, its library reading, its objects, its opening
+/// with every page's text read, and up to `pages_drawn_max` pages read and drawn, of
+/// `pages_drawn_max` times the device's page time (common.zig `page_ms`), whatever
+/// it draws. It isn't the device's time for each page shown.
 pub const input_ms_max = pages_drawn_max * common.page_ms;
 /// The longest title and author the library keeps (library/index.zig).
 const title_bytes_max = 256;

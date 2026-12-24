@@ -39,26 +39,71 @@ const Format = struct {
     name: []const u8,
     fuzz: *const fn (run: *const common.Run) common.Error!void,
     replay: *const fn (input: []const u8) common.Error!void,
-    input_ms_max: u64 = common.page_ms,
+    input_ms_max: u64,
 };
 
 /// Every format fuzzed: one more is a module in fuzz/ and its row here.
 const formats = [_]Format{
-    .{ .name = "ccitt", .fuzz = ccitt.fuzz, .replay = ccitt.replay },
-    .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
-    .{ .name = "jpeg", .fuzz = jpeg.Picture.fuzz, .replay = jpeg.Picture.replay },
-    .{ .name = "jbig2", .fuzz = jbig2.fuzz, .replay = jbig2.replay },
-    .{ .name = "jpx", .fuzz = jpx.Picture.fuzz, .replay = jpx.Picture.replay },
+    .{
+        .name = "ccitt",
+        .fuzz = ccitt.fuzz,
+        .replay = ccitt.replay,
+        .input_ms_max = ccitt.input_ms_max,
+    },
+    .{
+        .name = "epub",
+        .fuzz = epub.fuzz,
+        .replay = epub.replay,
+        .input_ms_max = epub.input_ms_max,
+    },
+    .{
+        .name = "jpeg",
+        .fuzz = jpeg.Picture.fuzz,
+        .replay = jpeg.Picture.replay,
+        .input_ms_max = jpeg.input_ms_max,
+    },
+    .{
+        .name = "jbig2",
+        .fuzz = jbig2.fuzz,
+        .replay = jbig2.replay,
+        .input_ms_max = jbig2.input_ms_max,
+    },
+    .{
+        .name = "jpx",
+        .fuzz = jpx.Picture.fuzz,
+        .replay = jpx.Picture.replay,
+        .input_ms_max = jpx.input_ms_max,
+    },
     .{
         .name = "pdf",
         .fuzz = pdf.fuzz,
         .replay = pdf.replay,
         .input_ms_max = pdf.input_ms_max,
     },
-    .{ .name = "png", .fuzz = png.Picture.fuzz, .replay = png.Picture.replay },
-    .{ .name = "svg", .fuzz = svg.fuzz, .replay = svg.replay },
-    .{ .name = "webp", .fuzz = webp.Picture.fuzz, .replay = webp.Picture.replay },
-    .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
+    .{
+        .name = "png",
+        .fuzz = png.Picture.fuzz,
+        .replay = png.Picture.replay,
+        .input_ms_max = png.input_ms_max,
+    },
+    .{
+        .name = "svg",
+        .fuzz = svg.fuzz,
+        .replay = svg.replay,
+        .input_ms_max = svg.input_ms_max,
+    },
+    .{
+        .name = "webp",
+        .fuzz = webp.Picture.fuzz,
+        .replay = webp.Picture.replay,
+        .input_ms_max = webp.input_ms_max,
+    },
+    .{
+        .name = "zip",
+        .fuzz = zip.fuzz,
+        .replay = zip.replay,
+        .input_ms_max = zip.input_ms_max,
+    },
 };
 
 comptime {

@@ -12,7 +12,7 @@
 //! computer busy with other work (the gates build and test many things at once) waits
 //! without it counting. Sharing a processor's core still slows the run's own work, as a
 //! slower computer does, so what an input may take is no time of this computer's but
-//! the device's for what it shows (`page_ms`), whose processor is slower than any.
+//! one the device states (`page_ms`), whose processor is slower than any.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -28,17 +28,19 @@ pub const Run = struct {
     seed: u64,
     /// Files whose bytes inputs are made from, besides the format's own.
     corpus: []const []const u8,
-    /// The longest an input may take, all of noface's entry points it's run through: a
-    /// page's time on the device, unless the format's inputs show more (fuzz/pdf.zig).
-    input_ms_max: u64 = page_ms,
+    /// The longest an input may take, all of noface's entry points it's run through, in
+    /// processor time: its format's `input_ms_max`, unless asked.
+    input_ms_max: u64,
     /// Whether to say how it goes as it runs: not in the unit tests.
     verbose: bool,
 };
 
-/// The longest an input may take for each page it shows: the longest the device may
-/// take to draw a page (model/device.zig `page_draw_ms_max`). Every computer the fuzzer
-/// runs on is faster than the device's processor, so an input past it here is past it
-/// on the device too, and one that hangs is past it on any.
+/// The longest the device may take to draw a page (model/device.zig `page_draw_ms_max`):
+/// what a format's inputs are allowed, as a hang detector's limit. Every computer the
+/// fuzzer runs on is faster than the device's processor, so an input past it here is
+/// past it on the device too, but only one way: an input is caught once it takes some
+/// times the device's page time on the device, as fast as this computer is to it. It
+/// catches hangs and gross slowness, never an input slow only on the device.
 pub const page_ms: u64 = core.device.page_draw_ms_max(core.device.target);
 
 comptime {
@@ -126,7 +128,8 @@ const Watchdog = struct {
 /// inputs of `format` and runs each, each made from the run's seed and its own number
 /// alone, so any is made again without the ones before it. `TooSlow` for one that
 /// finishes but past the time allowed, which a watchdog ends the run for when it
-/// doesn't finish at all.
+/// doesn't finish at all. A run that says how it goes says its slowest input too, and
+/// its time against the time allowed.
 pub fn drive(
     run: *const Run,
     comptime Format: type,
@@ -152,8 +155,12 @@ pub fn drive(
     };
     current = .{ .folder = folder_buffer[0..folder_len], .format = run.format, .seed = run.seed };
     assert(current.folder[0] == '/');
+    var slowest: Slowest = .{};
     // Numbered past any input a run makes, so a regression's number says it's one
-    for (kept, 0..) |input, index| try check_one(run, Format, format, input, kept_first + index);
+    for (kept, 0..) |input, index| {
+        const numbered = kept_first + index;
+        slowest.note(numbered, try check_one(run, Format, format, input, numbered));
+    }
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     for (0..run.iterations) |index| {
@@ -164,21 +171,40 @@ pub fn drive(
         current.index = index;
         current.input = "";
         const input = try format.make(arena.allocator(), &random, run.corpus);
-        try check_one(run, Format, format, input, index);
+        slowest.note(index, try check_one(run, Format, format, input, index));
         if (run.verbose and (index + 1) % progress_every == 0) {
             std.debug.print("fuzz {s}: {d} inputs\n", .{ run.format, index + 1 });
         }
     }
+    assert(slowest.us <= run.input_ms_max * std.time.us_per_ms);
+    if (run.verbose) {
+        std.debug.print("fuzz {s}: slowest input {d}, {d} ms of the {d} ms allowed\n", .{
+            run.format, slowest.index, slowest.us / std.time.us_per_ms, run.input_ms_max,
+        });
+    }
 }
 
-/// Runs `input`, numbered `index`, timed: `TooSlow`, saved, when it took too long.
-pub fn check_one(
+/// The input of a run that took longest, by its number, and its processor time.
+const Slowest = struct {
+    index: u64 = 0,
+    us: u64 = 0,
+
+    fn note(slowest: *Slowest, index: u64, us: u64) void {
+        if (us < slowest.us) return;
+        slowest.* = .{ .index = index, .us = us };
+        assert(slowest.us == us);
+    }
+};
+
+/// Runs `input`, numbered `index`, timed: its processor time in microseconds, or
+/// `TooSlow`, saved, when it took too long.
+fn check_one(
     run: *const Run,
     comptime Format: type,
     format: *Format,
     input: []const u8,
     index: u64,
-) Error!void {
+) Error!u64 {
     assert(current.started_us.load(.acquire) == 0); // One input at a time
     assert(run.input_ms_max > 0);
     current.index = index;
@@ -192,6 +218,7 @@ pub fn check_one(
         save_current("slow");
         return error.TooSlow;
     }
+    return took_us;
 }
 
 /// The files a format's inputs start from: the run's corpus folder's when it named one,

@@ -34,7 +34,8 @@
 //!     strip along the top (style.status_height) of the screen under it, so that
 //!     one's strip shows still (the library's search, its stats). Over a screen with
 //!     no strip (a hidden book's page under its PIN), the band is cleared to white as
-//!     it opens, so nothing of what was there before stays.
+//!     it opens, and shown by the same refresh as the front's own drawing (the page's
+//!     kind, joined into its area), so nothing of what was there before stays.
 //!   - `pub fn strip_setting(s) u64`, `fn on_strip_tick(s) !bool` and
 //!     `fn on_strip_charger(s) void`, for a screen with a strip a screen over it may
 //!     leave showing (the library): how soon its strip next wants a tick, a tick for
@@ -685,9 +686,11 @@ const Stack = struct {
     }
 
     /// The band along the top that the screen in front leaves showing (`leaves_strip`),
-    /// over a screen that shows no strip there: cleared to white and shown with what
-    /// the front shows as it opens, so nothing stale (a lock's cover, a hidden book's
-    /// page) is left in it.
+    /// over a screen that shows no strip there: cleared to white, so nothing stale (a
+    /// lock's cover, a hidden book's page) is left in it, and kept to show soon without
+    /// being sent (`keep_soon`): the front's drawing, shown soon by the page's refresh
+    /// as it opens, is joined with it into one area and one refresh. A front that shows
+    /// none of that kind has it sent alone by the loop's next catch up.
     fn clear_band(stack: *Stack) !void {
         assert(stack.top().kind.leaves_strip);
         assert(stack.strip_shown() == null);
@@ -696,8 +699,7 @@ const Stack = struct {
         assert(band <= eink.height);
         assert(band * eink.stride <= eink.pixels.len);
         @memset(eink.pixels[0 .. band * eink.stride], style.white);
-        // Kept to show soon with the front's own: one refresh, never two at once
-        try eink.show_soon(0, 0, eink.width, band, .page);
+        try eink.keep_soon(0, 0, eink.width, band, .page);
     }
 
     /// Takes the screen in front off, its ending written already.
@@ -1297,41 +1299,75 @@ test "the charger come or gone is the covering front's alone, the strip under it
     try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // The front's, in front
 }
 
-/// A root with no status strip, opening a screen that leaves the strip showing over
-/// itself at once, as a hidden book opens its PIN.
-const BareRoot = struct {
+/// A screen that leaves the strip showing, as the PIN pad does: shows the screen
+/// under the band by the page's refresh as it opens (drawing nothing of its own), and
+/// is ended by a tap.
+const ShowsBelowStrip = struct {
     pub const Result = void;
-    pub const takes = Takes{ .lock = true, .leave = true };
-    child: LeavesStrip = .{},
-    child_ending: ?Ending(void) = null,
+    pub const touches = input_modes.Modes.sheet;
+    pub const leaves_strip = true;
+    eink: ?*platform.Screen = null, // Set before the run
 
-    pub fn draw(_: *BareRoot, _: Part) !void {}
-
-    pub fn on_open(r: *BareRoot) !Step(void) {
-        return .{ .push = open(&r.child, &r.child_ending) };
+    pub fn draw(s: *ShowsBelowStrip, part: Part) !void {
+        assert(part == .all);
+        const eink = s.eink.?;
+        const top = style.status_height;
+        try eink.show_soon(0, top, eink.width, eink.height - top, .page);
     }
 
-    pub fn on_resume(r: *BareRoot) !Step(void) {
-        assert(r.child_ending != null);
-        return .{ .done = {} };
-    }
-
-    pub fn on_tap(_: *BareRoot, _: Tap) !Step(void) {
-        unreachable; // The screen over it is in front till it ends, and so does this
-    }
-
-    pub fn on_action(_: *BareRoot, action: Action) !Step(void) {
-        assert(action == .stop); // A script that runs out stops noface
+    pub fn on_tap(s: *ShowsBelowStrip, _: Tap) !Step(void) {
+        assert(s.eink != null); // Drawn, so shown
+        assert(s.eink.?.in_flight == null); // Every refresh waited for before a tap
         return .{ .done = {} };
     }
 };
 
-/// What the band along the top holds after a run: black still, or cleared to white.
-const Band = enum { black, white };
+/// A root with no status strip, opening `Over`, a screen that leaves the strip showing,
+/// over itself at once, as a hidden book opens its PIN.
+fn BareRoot(comptime Over: type) type {
+    comptime assert(@hasDecl(Over, "leaves_strip"));
+    comptime assert(!@hasDecl(Over, "on_strip_tick")); // No strip of its own either
+    return struct {
+        pub const Result = void;
+        pub const takes = Takes{ .lock = true, .leave = true };
+        child: Over = .{},
+        child_ending: ?Ending(void) = null,
+
+        pub fn draw(r: *@This(), part: Part) !void {
+            assert(part == .all); // Drawn once, as it opens, before what it opens
+            assert(r.child_ending == null);
+        }
+
+        pub fn on_open(r: *@This()) !Step(void) {
+            assert(r.child_ending == null); // Opened once
+            return .{ .push = open(&r.child, &r.child_ending) };
+        }
+
+        pub fn on_resume(r: *@This()) !Step(void) {
+            assert(r.child_ending != null);
+            assert(r.child_ending.? != .closed); // Ended by its tap, or the stop
+            return .{ .done = {} };
+        }
+
+        pub fn on_tap(_: *@This(), _: Tap) !Step(void) {
+            unreachable; // The screen over it is in front till it ends, and so does this
+        }
+
+        pub fn on_action(r: *@This(), action: Action) !Step(void) {
+            assert(action == .stop); // A script that runs out stops noface
+            assert(r.child_ending != null);
+            return .{ .done = {} };
+        }
+    };
+}
+
+/// What a run left: the band along the top black still, or cleared to white, and how
+/// many updates it sent.
+const BandRun = struct { band: enum { black, white }, updates: u32 };
 
 /// Runs `root` on a screen in memory first drawn all black, as a lock's cover leaves
-/// it, one tap in its middle played: the band along the top as the run left it.
-fn band_after_run(root: anytype) !Band {
+/// it, one tap in its middle played.
+fn band_after_run(root: anytype) !BandRun {
     defer os.fake_us = null; // Scripted touches move the test clock
     const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
     var steps = [_]input_mod.Step{middle};
@@ -1351,22 +1387,32 @@ fn band_after_run(root: anytype) !Band {
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
+    if (@hasField(@TypeOf(root.child), "eink")) root.child.eink = &eink;
     @memset(eink.pixels, 0);
+    assert(eink.updates == 0); // Counted from here
     _ = try run_root(&a, root);
+    assert(eink.in_flight == null); // The last waited for as the loop ends
     const band = eink.pixels[0 .. style.status_height * eink.stride];
     // Below it, the front's own, which draws nothing here: as it was
     try std.testing.expectEqual(@as(u8, 0), eink.pixels[band.len]);
-    if (std.mem.allEqual(u8, band, style.white)) return .white;
+    const updates = eink.updates;
+    if (std.mem.allEqual(u8, band, style.white)) return .{ .band = .white, .updates = updates };
     try std.testing.expect(std.mem.allEqual(u8, band, 0));
-    return .black;
+    return .{ .band = .black, .updates = updates };
 }
 
 test "a screen leaving the strip over one without a strip clears the band it leaves" {
-    var bare = BareRoot{};
-    try std.testing.expectEqual(Band.white, try band_after_run(&bare));
+    // Shown with the front's own refresh, joined into one
+    const cleared: BandRun = .{ .band = .white, .updates = 1 };
+    var bare = BareRoot(ShowsBelowStrip){};
+    try std.testing.expectEqual(cleared, try band_after_run(&bare));
+    // A front that shows nothing: the band shown alone
+    var silent = BareRoot(LeavesStrip){};
+    try std.testing.expectEqual(cleared, try band_after_run(&silent));
     // Over a strip, the band is the strip's, and left as it is
     var with_strip = StripRoot(LeavesStrip){};
-    try std.testing.expectEqual(Band.black, try band_after_run(&with_strip));
+    const left: BandRun = .{ .band = .black, .updates = 0 };
+    try std.testing.expectEqual(left, try band_after_run(&with_strip));
 }
 
 /// A root whose tick sends a refresh and says `said`, as the library's page drawn again
@@ -1423,6 +1469,8 @@ fn taps_after_tick(said: Step(void)) !u32 {
     eink.memory_refresh_us = after_shown_us; // A refresh takes time, as the panel's does
     var root = DrawsOnTick{ .eink = &eink, .said = said };
     _ = try run_root(&a, &root);
+    assert(eink.updates == 1); // The tick's own, and nothing else
+    assert(root.taps <= 1); // The one tap, or none
     return root.taps;
 }
 

@@ -9,7 +9,10 @@
 //! error they return is the input's, a crash or a hang is noface's.
 //!
 //! An input's time is the processor time the run takes, not the time on the clock, so a
-//! busy computer (the gates build and test many things at once) makes nothing slow.
+//! computer busy with other work (the gates build and test many things at once) waits
+//! without it counting. Sharing a processor's core still slows the run's own work, as a
+//! slower computer does, so what an input may take is no time of this computer's but
+//! the device's for what it shows (`page_ms`), whose processor is slower than any.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -25,11 +28,22 @@ pub const Run = struct {
     seed: u64,
     /// Files whose bytes inputs are made from, besides the format's own.
     corpus: []const []const u8,
-    /// The longest an input may take, all of noface's entry points it's run through.
-    input_ms_max: u64,
+    /// The longest an input may take, all of noface's entry points it's run through: a
+    /// page's time on the device, unless the format's inputs show more (fuzz/pdf.zig).
+    input_ms_max: u64 = page_ms,
     /// Whether to say how it goes as it runs: not in the unit tests.
     verbose: bool,
 };
+
+/// The longest an input may take for each page it shows: the longest the device may
+/// take to draw a page (model/device.zig `page_draw_ms_max`). Every computer the fuzzer
+/// runs on is faster than the device's processor, so an input past it here is past it
+/// on the device too, and one that hangs is past it on any.
+pub const page_ms: u64 = core.device.page_draw_ms_max(core.device.target);
+
+comptime {
+    assert(page_ms > watch_poll_ms); // The watchdog looks at an input many times
+}
 
 /// How often the watchdog looks at the input being run.
 const watch_poll_ms = 50;

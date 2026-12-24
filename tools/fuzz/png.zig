@@ -277,6 +277,5 @@ const test_run: common.Run = .{
     .iterations = 300,
     .seed = 0x706e67,
     .corpus = &.{},
-    .input_ms_max = 2000,
     .verbose = false,
 };

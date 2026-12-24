@@ -36,6 +36,9 @@ const Document = pdf.document.Document;
 /// The pages of an input drawn: each takes a screen's fill, and its first few reach
 /// what the rest would.
 const pages_drawn_max = 3;
+/// The longest an input may take: a page's time on the device for each page drawn,
+/// each read for its text as it's shown, as the reader does.
+pub const input_ms_max = pages_drawn_max * common.page_ms;
 /// The longest title and author the library keeps (library/index.zig).
 const title_bytes_max = 256;
 
@@ -404,7 +407,7 @@ test "a short run of made PDFs and every regression: none crashes or hangs" {
         .iterations = 300,
         .seed = 0x706466,
         .corpus = &.{},
-        .input_ms_max = 2000,
+        .input_ms_max = input_ms_max,
         .verbose = false,
     };
     try fuzz(&run);

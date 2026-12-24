@@ -119,8 +119,8 @@ picture shown whole, and `web.e2e` the web: a blog followed from its site's name
 posts waiting under Articles till they're got, one deleted, the lists checked again,
 the list on the Sources page, checked, shown alone and no longer followed, and an article saved
 from its address; and `catalog.e2e` a book catalog: Project Gutenberg opened from
-Sources, searched, a section, a book saved from its row's Download, another's editions,
-its card and Download, saved in Catalogs and shown in the library once the catalog is closed. Both need Wi-Fi and the sites up. `web.e2e` needs Wi-Fi and the blog it follows
+Sources, searched, a section, a book's page of its editions and an edition saved from
+its row's Download, another's editions, its card and Download, saved in Catalogs and shown in the library once the catalog is closed. Both need Wi-Fi and the sites up. `web.e2e` needs Wi-Fi and the blog it follows
 up: its `online` step waits as long as noface gives Wi-Fi to connect (a script before
 may have had it off for reading), then passes over the rest of the script, the script
 passing, when the Kindle still isn't connected, and its `log_within` steps wait longer than `log` does, as long

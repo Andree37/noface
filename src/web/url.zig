@@ -1,9 +1,25 @@
 //! Web addresses as an article needs them (RFC 3986): the site a page is on, and an
 //! address a page gives (a picture's), relative to the page or not, made whole. Only
-//! http and https are fetched; anything else is no address to fetch.
+//! http and https are fetched; anything else is no address to fetch. And whether a
+//! search's template address holds its words' parameter (OpenSearch 1.1).
 const std = @import("std");
 const assert = std.debug.assert;
 const search = @import("../model/search.zig");
+
+/// The parameter a template's words go in (OpenSearch 1.1, "The "searchTerms"
+/// parameter"): a template without it is no search noface makes (`holds_terms`).
+pub const terms_name = "searchTerms";
+
+/// Whether template `address` holds the words' parameter, as required, "{searchTerms}",
+/// or optional, "{searchTerms?}" (OpenSearch 1.1, "OpenSearch URL template syntax":
+/// any parameter may be marked optional by a question mark after its name).
+pub fn holds_terms(address: []const u8) bool {
+    assert(terms_name.len > 0);
+    const required = "{" ++ terms_name ++ "}";
+    const optional = "{" ++ terms_name ++ "?}";
+    return std.mem.indexOf(u8, address, required) != null or
+        std.mem.indexOf(u8, address, optional) != null;
+}
 
 /// Whether `address` is one noface fetches: http or https, with a host.
 pub fn fetchable(address: []const u8) bool {

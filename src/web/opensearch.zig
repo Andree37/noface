@@ -19,10 +19,6 @@ pub const Template = struct {
     page_offset: u32 = 1,
 };
 
-/// The parameter a template's words go in (OpenSearch 1.1, "The "searchTerms"
-/// parameter"): a template without it is no search noface makes.
-pub const terms_parameter = "{searchTerms}";
-
 /// What's `typed` as a catalog's search template, into `buffer`: a web address as the
 /// library's search takes one (url.zig `typed_address`) that's a template noface
 /// searches by (`searchable`). Null for anything else.
@@ -38,10 +34,9 @@ pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]co
 /// searches by: an address it fetches, holding the words' parameter, that, filled, is
 /// an address it fetches too (`fill_into`).
 pub fn searchable(address: []const u8) bool {
-    assert(terms_parameter.len > 0);
     if (address.len > url.address_bytes_max) return false;
     if (!url.fetchable(address)) return false;
-    if (std.mem.indexOf(u8, address, terms_parameter) == null) return false;
+    if (!url.holds_terms(address)) return false;
     var room: [fill_bytes_max]u8 = undefined;
     const words = "words"; // Any word filled in, to see it makes an address
     const made = fill_into(&room, .{ .address = address }, words);
@@ -84,7 +79,7 @@ fn results_template(
     const given = xml.attribute(attributes, "template") orelse return null;
     const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
         return null;
-    if (std.mem.indexOf(u8, address, terms_parameter) == null) return null;
+    if (!url.holds_terms(address)) return null;
     const found: Template = .{
         .address = address,
         .index_offset = offset_of(attributes, "indexOffset"),
@@ -115,8 +110,7 @@ pub fn filled(alloc: std.mem.Allocator, t: Template, terms: []const u8) !?[]cons
     while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
         const close = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse break;
         try out.appendSlice(alloc, rest[0..open]);
-        const name = std.mem.trimEnd(u8, rest[open + 1 .. close], "?"); // Optional or not
-        try fill(alloc, &out, t, name, terms);
+        try fill(alloc, &out, t, rest[open + 1 .. close], terms);
         rest = rest[close + 1 ..];
     }
     try out.appendSlice(alloc, rest);
@@ -141,26 +135,31 @@ pub fn fill_into(buffer: *[fill_bytes_max]u8, t: Template, terms: []const u8) ?[
     return address;
 }
 
-/// Parameter `name` of `t` filled into `out`: the words, percent-encoded; the counts'
-/// first numbers, as the template's offsets say; as many results as a page is read to;
-/// any language; UTF-8; and any other, its own or another namespace's, left empty
-/// (OpenSearch 1.1, "OpenSearch 1.1 parameters").
+/// Parameter `given` of `t`, its name and a question mark after it when it's optional,
+/// filled into `out`: the words, percent-encoded; the counts' first numbers, as the
+/// template's offsets say; the results a page holds, left to the server where it may be
+/// ("OpenSearch URL template syntax": an optional parameter given no value is filled
+/// empty), else as many as a page is read to; any language; UTF-8; and any other, its
+/// own or another namespace's, left empty (OpenSearch 1.1, "OpenSearch 1.1 parameters").
 fn fill(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
     t: Template,
-    name: []const u8,
+    given: []const u8,
     terms: []const u8,
 ) !void {
     assert(terms.len <= search.query_bytes_max);
     const before = out.items.len;
-    if (std.mem.eql(u8, name, "searchTerms")) {
+    const name = std.mem.trimEnd(u8, given, "?");
+    const optional = name.len < given.len;
+    assert(name.len <= given.len);
+    if (std.mem.eql(u8, name, url.terms_name)) {
         try percent_encoded(alloc, out, terms);
     } else if (std.mem.eql(u8, name, "startIndex")) {
         try out.print(alloc, "{d}", .{t.index_offset});
     } else if (std.mem.eql(u8, name, "startPage")) {
         try out.print(alloc, "{d}", .{t.page_offset});
-    } else if (std.mem.eql(u8, name, "count")) {
+    } else if (std.mem.eql(u8, name, "count") and !optional) {
         try out.print(alloc, "{d}", .{feed.items_max});
     } else if (std.mem.eql(u8, name, "language")) {
         try out.append(alloc, '*');
@@ -224,9 +223,14 @@ test "a template is filled: the words encoded, the counts from their offsets, th
         .index_offset = 0,
     };
     const address = (try filled(alloc, t, "caf\u{e9} & tea")).?;
-    const want = "https://lib.example/s?q=caf%C3%A9%20%26%20tea&i=0&p=1" ++
-        std.fmt.comptimePrint("&n={d}", .{feed.items_max}) ++ "&l=*&e=UTF-8&a=&x=";
+    const want = "https://lib.example/s?q=caf%C3%A9%20%26%20tea&i=0&p=1&n=&l=*&e=UTF-8&a=&x=";
     try std.testing.expectEqualStrings(want, address);
+    // A count the server requires: as many as a page is read to
+    const counted = (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" ++
+        "&n={count}" }, "tea")).?;
+    const counted_want =
+        std.fmt.comptimePrint("https://lib.example/s?q=tea&n={d}", .{feed.items_max});
+    try std.testing.expectEqualStrings(counted_want, counted);
     try std.testing.expectEqualStrings(
         "https://lib.example/s?q=a-b_c.d~e",
         (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" }, "a-b_c.d~e")).?,
@@ -264,4 +268,19 @@ test "only an address with the words' parameter, fetched and fetchable filled, s
         "https://lib.example/" ++ xs ++ "?q={searchTerms}",
     };
     for (refused) |address| try std.testing.expect(!searchable(address));
+}
+
+test "a template whose words' parameter is marked optional is still a search" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // OpenSearch 1.1, "OpenSearch URL template syntax": any parameter, searchTerms among
+    // them, may be written "{name?}"
+    const optional = "https://lib.example/s?q={searchTerms?}";
+    const description = "<OpenSearchDescription><Url type=\"application/atom+xml\" " ++
+        "template=\"" ++ optional ++ "\"/></OpenSearchDescription>";
+    try std.testing.expect(try template(alloc, description, "https://lib.example/") != null);
+    try std.testing.expect(searchable(optional));
+    const filled_in = (try filled(alloc, .{ .address = optional }, "tea")).?;
+    try std.testing.expectEqualStrings("https://lib.example/s?q=tea", filled_in);
 }

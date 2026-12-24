@@ -192,6 +192,16 @@ fn draw_row(fonts: Fonts, page: Page, y: u32, title: []const u8, under: []const 
     draw.rule(page, y + row_height - style.fine_line);
 }
 
+/// What the sheet is for, quiet, on the first line under the bar, cut to the page's
+/// width: what to type, or the book it's typed for.
+pub fn render_hint(fonts: Fonts, page: Page, hint: []const u8) !void {
+    assert(hint.len > 0);
+    const width = page.width - 2 * style.margin;
+    const hint_y = note_baseline(fonts.small, 0);
+    try draw.clipped(fonts.small, page, style.margin, hint_y, hint, @floatFromInt(width));
+    fonts.small.fade(page, style.margin, hint_y, width, style.quiet);
+}
+
 /// The rows a web address typed takes first: its article saved, and it followed.
 pub const address_rows = 2;
 
@@ -226,10 +236,7 @@ pub fn render(
         try draw_row(fonts, page, rows_top, "Save article", from);
         try draw_row(fonts, page, rows_top + row_height, "Follow as reading list", from);
     } else if (search.words_of(typed).len == 0) {
-        const hint = "Find a book by its title or its author.";
-        const hint_y = note_baseline(fonts.small, 0);
-        try fonts.small.draw(page, style.margin, hint_y, hint);
-        fonts.small.fade(page, style.margin, hint_y, width, style.quiet);
+        try render_hint(fonts, page, "Find a book by its title or its author.");
     } else if (matches.len == 0) {
         const note_y = note_baseline(fonts.small, 0);
         try fonts.small.draw(page, style.margin, note_y, "No books match.");

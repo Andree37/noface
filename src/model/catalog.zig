@@ -17,7 +17,8 @@ pub const id_bytes_max = 64;
 /// One line of the device's own list of books read into a book, or null for a line that
 /// names none. Its texts are taken from `alloc`, which the caller owns (the library
 /// reads each line into a fixed buffer). The list is outside data: a line that can't
-/// be read is null, never asserted.
+/// be read is null, never asserted. A book given always has a title: where the list
+/// gives none, its file's name (`file_name`), as a book noface's walk finds is named.
 pub const ParseRow = fn (std.mem.Allocator, []const u8) error{OutOfMemory}!?Entry;
 
 /// Every line of the device's own list, `data`, read by `parse_row` into the books it
@@ -436,10 +437,10 @@ pub const InList = struct {
     }
 };
 
-/// The next book of `e`'s series not yet read, by its place in the series: its index
-/// among `books`.
-pub fn next_in_series(books: anytype, e: *const Entry) ?u32 {
-    const mine = e.series orelse return null;
+/// The next book of series `mine` after its place not yet read, by its place in the
+/// series: its index among `books`.
+pub fn next_in_series(books: anytype, mine: Series) ?u32 {
+    assert(mine.name.len > 0); // A series always has a name
     var best: ?u32 = null;
     var best_place: f32 = 0;
     for (0..books.count()) |i| {
@@ -542,6 +543,7 @@ pub const FileName = struct {
             }
         }
         assert(len <= name.title.len);
+        assert((len > 0) == (name.title.len > 0)); // A colon for three bytes, never none
         return buf[0..len];
     }
 };
@@ -556,7 +558,9 @@ pub fn file_name(path: []const u8) FileName {
     const extension_has_letters = for (base[@min(dot + 1, base.len)..]) |c| {
         if (std.ascii.isAlphabetic(c)) break true;
     } else false;
-    const stem = if (extension_has_letters) base[0..dot] else base;
+    // A name starting with its only dot (".kfx") has no extension, nothing ahead of it
+    // to name the book: kept whole, so a file's name always gives a title
+    const stem = if (extension_has_letters and dot > 0) base[0..dot] else base;
     var fields = std.mem.splitSequence(u8, stem, " -- ");
     const first = fields.first();
     _ = fields.next();
@@ -569,6 +573,7 @@ pub fn file_name(path: []const u8) FileName {
         .series = series_of_fields(first, third orelse ""),
     };
     assert(name.title.len <= stem.len);
+    if (base.len > 0) assert(name.title.len > 0); // Every file's name gives a title
     return name;
 }
 
@@ -609,11 +614,38 @@ test "a file's name gives its title: as shared libraries write theirs, its first
     try std.testing.expectEqualStrings("A _ B", file_name("/d/A _ B.pdf").title_into(&buf));
     // No first field: not a title written so
     try std.testing.expectEqualStrings(" -- x -- y", file_name("/d/ -- x -- y.pdf").title);
+    // Nothing ahead of its dot: named by the whole of it
+    try std.testing.expectEqualStrings(".kfx", file_name("/d/.kfx").title);
     // Several fields: the first, whatever follows
     const many = "/d/T -- A -- S #1 -- P -- 2020 -- f00d -- Shared.epub";
     const name = file_name(many);
     try std.testing.expectEqualStrings("T", name.title_into(&buf));
     try std.testing.expectEqualStrings("S", name.series.?.name);
+}
+
+/// Whether `text` reads back whole as a field of a line of noface's own files, apart by
+/// tabs (model/hidden.zig, model/series_override.zig): none of the tab or line's end
+/// that would end it early, or make another line of it.
+pub fn fits_line(text: []const u8) bool {
+    return std.mem.indexOfAny(u8, text, "\t\r\n") == null;
+}
+
+/// A book's whole `path` as such a field (`fits_line`), or null for one no line can
+/// hold: one not from the root, or with a line's end or a tab in it.
+pub fn line_path(path: []const u8) ?[]const u8 {
+    if (path.len == 0 or path[0] != '/') return null;
+    if (!fits_line(path)) return null;
+    assert(path.len > 0);
+    return path;
+}
+
+test "a path a line holds is one from the root, with no tab or line's end in it" {
+    try std.testing.expectEqualStrings("/a b/c.pdf", line_path("/a b/c.pdf").?);
+    try std.testing.expect(line_path("") == null);
+    try std.testing.expect(line_path("relative.epub") == null);
+    try std.testing.expect(line_path("/a\tb.epub") == null);
+    try std.testing.expect(line_path("/a\nb.epub") == null);
+    try std.testing.expect(line_path("/a\rb.epub") == null);
 }
 
 /// A series and a book's place in it, from a file name (`file_name`).
@@ -1524,8 +1556,8 @@ test "next in a series skips what's read" {
         },
     };
     const listed: InList = .{ .entries = &entries };
-    try std.testing.expectEqual(@as(u32, 1), next_in_series(listed, &entries[0]).?);
-    try std.testing.expect(next_in_series(listed, &entries[1]) == null);
+    try std.testing.expectEqual(@as(u32, 1), next_in_series(listed, entries[0].series.?).?);
+    try std.testing.expect(next_in_series(listed, entries[1].series.?) == null);
 }
 
 test "sorting by title holds together when one series is named with and without The" {

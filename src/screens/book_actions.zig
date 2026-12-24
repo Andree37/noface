@@ -313,20 +313,21 @@ pub const Sheet = struct {
         }
     }
 
-    /// The books on this device, their ids in the library's scratch, where the series
-    /// lists are made too, all emptied when they end: null, the log saying so, when
-    /// there's no room there for them all.
+    /// The books on this device beside the book's, listed or hidden as it is, their ids
+    /// in the library's scratch, where the series lists are made too, all emptied when
+    /// they end: null, the log saying so, when there's no room there for them all.
     fn local_books(s: *Sheet) ?books.LocalBooks {
         const scratch = &s.a.regions.library_scratch_budget;
         assert(scratch.live == 0); // The library is read in it only between screens
         scratch.restart();
         assert(s.a.regions.book.empty()); // Never beside an open book, as setup.zig counts
-        const listed = s.lib.local_books(scratch.allocator()) catch |err| {
+        const listed = s.lib.local_books(scratch.allocator(), s.e) catch |err| {
             log.info("series: books not listed ({s})", .{@errorName(err)});
             scratch.reset(.give_back);
             return null;
         };
-        assert(listed.count() <= s.lib.local_count()); // Those listed, never the hidden
+        assert(listed.count() > 0); // The book's own among them
+        assert(listed.count() <= s.lib.local_count());
         return listed;
     }
 

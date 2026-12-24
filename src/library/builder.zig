@@ -451,7 +451,7 @@ const Hidden = struct {
     /// `hides` names it, asked before the book is read.
     fn hides_path(h: *const Hidden, path: []const u8) bool {
         assert(path.len > 0);
-        const book = hidden.path_name(path) orelse return false;
+        const book = catalog.line_path(path) orelse return false;
         return h.names_book(book);
     }
 
@@ -485,7 +485,7 @@ fn read_hidden(b: *Build) !Hidden {
         const line = (try lines.next()) orelse break;
         const book = hidden.named(line) orelse continue;
         try names.append(alloc, try alloc.dupe(u8, book));
-        if (hidden.path_name(book) != null) paths += 1;
+        if (catalog.line_path(book) != null) paths += 1;
     }
     std.mem.sort([]const u8, names.items, {}, name_less);
     assert(lines.at <= lines.reader.size);
@@ -529,6 +529,7 @@ fn add_catalog(b: *Build, part: index.Part) void {
         // A row whose texts don't fit (longer than the line, many times over) is passed
         var e = (source.parse_row(row_memory.allocator(), line) catch continue) orelse
             continue;
+        assert(e.title.len > 0); // `catalog.ParseRow`'s
         e.origin = .device;
         if (part == .listed) {
             // Without room to note it, the walk lists it too, this time
@@ -747,6 +748,7 @@ fn read_walked(
     var about = own;
     if (own.title.len == 0) about.title = name.title_into(title_buffer);
     if (own.series == null) about.series = name.series;
+    assert(about.title.len > 0); // Its own, or its file's name (`catalog.file_name`)
     return about;
 }
 

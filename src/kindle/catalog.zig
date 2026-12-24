@@ -102,6 +102,28 @@ pub fn fix_title(alloc: std.mem.Allocator, raw: []const u8) error{OutOfMemory}![
     return result;
 }
 
+/// What a row's book is called: the catalog's title, cleaned (`fix_title`); where that
+/// leaves nothing, its file's name, as a book noface's walk finds is named when it gives
+/// no title (`library.file_name`); for a book in the cloud, without a file, the store's
+/// key. Empty only for a row that gives none of them. Its texts in `alloc`.
+fn title_of(
+    alloc: std.mem.Allocator,
+    raw: []const u8,
+    name: library.FileName,
+    key: []const u8,
+) error{OutOfMemory}![]const u8 {
+    const fixed = try fix_title(alloc, raw);
+    if (fixed.len > 0) return fixed;
+    if (name.title.len > 0) {
+        const from_name = name.title_into(try alloc.alloc(u8, name.title.len));
+        assert(from_name.len > 0); // `title_into` keeps a title
+        return from_name;
+    }
+    const from_key = try alloc.dupe(u8, key);
+    assert(from_key.len == key.len);
+    return from_key;
+}
+
 /// Authors can repeat as "Liu, Cixin [Liu, Cixin]".
 pub fn clean_author(raw: []const u8) []const u8 {
     const end = std.mem.indexOf(u8, raw, " [") orelse raw.len;
@@ -113,6 +135,7 @@ pub fn clean_author(raw: []const u8) []const u8 {
 pub fn parse(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]library.Entry {
     const entries = try library.parse_list(alloc, data, parse_row);
     for (entries) |entry| assert(entry.percent <= percent_max);
+    for (entries) |entry| assert(entry.title.len > 0); // Its file's name at least
     return entries;
 }
 
@@ -129,6 +152,19 @@ fn seconds(text: []const u8) u64 {
     const date_s = if (number <= date_s_max) number else 0;
     assert(date_s <= date_s_max);
     return date_s;
+}
+
+/// Amazon's latest place, from any device, from its columns: its short position and its
+/// time in milliseconds. None in a list from before the columns.
+fn outside_place(short_text: []const u8, ms_text: []const u8) ?library.OutsidePlace {
+    const short = std.fmt.parseInt(u32, short_text, 10) catch return null;
+    const ms = std.fmt.parseInt(u64, ms_text, 10) catch 0;
+    const whole_s = ms / std.time.ms_per_s;
+    // Past any date in seconds: not a date this column holds, so none
+    const last = if (whole_s <= date_s_max) whole_s else 0;
+    assert(last <= date_s_max);
+    assert(last == 0 or last == whole_s); // Its seconds, or none
+    return .{ .short = short, .last = last };
 }
 
 /// One book's row: its fields, tab separated. Null for a row that names no book.
@@ -157,12 +193,7 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     const guid = fields.next() orelse "";
     // A list from before the column, or a flag that isn't one, counts as bought or sent
     const sideloaded = std.mem.eql(u8, fields.next() orelse "0", "1");
-    // Amazon's latest place, from any device: none in a list from before the columns
-    const outside_short = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch null;
-    const outside_ms = std.fmt.parseInt(u64, fields.next() orelse "", 10) catch 0;
-    const outside_whole_s = outside_ms / std.time.ms_per_s;
-    // Past any date in seconds: not a date this column holds, so none
-    const outside_s = if (outside_whole_s <= date_s_max) outside_whole_s else 0;
+    const outside = outside_place(fields.next() orelse "", fields.next() orelse "");
     if (book_path.len == 0 and availability == .local) return null;
     // A book in the cloud the store has no key for can be neither downloaded nor opened:
     // not listed, as a book on the Kindle without a path isn't
@@ -172,11 +203,13 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     if (std.ascii.endsWithIgnoreCase(book_path, ".epub")) return null;
     const owned_path = try alloc.dupeSentinel(u8, book_path, 0);
     // From the copy: its name borrows the path it's read from
-    const series = library.series_from_file_name(owned_path);
+    const name = library.file_name(owned_path);
+    const named = try title_of(alloc, title, name, key);
+    if (named.len == 0) return null; // Nothing to call it by: no book it names
     const percent_whole: u32 = @intFromFloat(std.math.clamp(percent, 0, percent_max));
     return .{
         .path = owned_path,
-        .title = try fix_title(alloc, title),
+        .title = named,
         // Every text copied into `alloc`: none borrows `line`, which the next is read into
         .author = try alloc.dupe(u8, clean_author(author)),
         .percent = percent_whole,
@@ -194,11 +227,8 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
         .kind = try alloc.dupe(u8, kind),
         .guid = try alloc.dupe(u8, guid),
         .sideloaded = sideloaded,
-        .outside = if (outside_short) |short| .{
-            .short = short,
-            .last = outside_s,
-        } else null,
-        .series = series,
+        .outside = outside,
+        .series = name.series,
     };
 }
 
@@ -312,6 +342,21 @@ test "an EPUB in the catalog is left to the library's walk of the folder" {
     const rows = try parse(arena.allocator(), "/d/a.EPUB\tA\tx\n/d/b.kfx\tB\tx\n");
     try std.testing.expectEqual(@as(usize, 1), rows.len);
     try std.testing.expectEqualStrings("/d/b.kfx", rows[0].path);
+}
+
+test "a row whose title cleans away to nothing is named by its file, or its key" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const data = "/d/Untitled.kfx\t\tx\n/d/Junk.kfx\t -- x\tx\n" ++
+        "/d/Mark.kfx\t[x] \u{2022} _\tx\n/d/.kfx\t_\tx\n" ++
+        "\t\tx\t0\t0\t0\t\t0\t1\tKEY\n\t\tx\t0\t0\t0\t\t0\t2\n";
+    const rows = try parse(arena.allocator(), data);
+    try std.testing.expectEqual(@as(usize, 5), rows.len); // The last names nothing
+    try std.testing.expectEqualStrings("Untitled", rows[0].title);
+    try std.testing.expectEqualStrings("Junk", rows[1].title);
+    try std.testing.expectEqualStrings("Mark", rows[2].title);
+    try std.testing.expectEqualStrings(".kfx", rows[3].title);
+    try std.testing.expectEqualStrings("KEY", rows[4].title);
 }
 
 test "titles get their colons back and lose a series prefix" {

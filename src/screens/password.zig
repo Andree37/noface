@@ -54,7 +54,8 @@ pub const Entry = struct {
 
     pub fn on_tap(e: *Entry, t: screen.Tap) !screen.Step(Query) {
         assert(e.typed.len <= e.typed.buf.len);
-        if (t.y < search_sheet.top) return .close; // Above the sheet: not now
+        // Above the sheet, the library's strip, which a tap leaves be, as the library's
+        // search does: only Cancel closes it
         if (search_sheet.bar_hit(search_sheet.top, t.x, t.y)) |h| {
             return if (h == .cancel) .close else .stay;
         }

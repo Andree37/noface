@@ -292,8 +292,7 @@ const State = struct {
     sorted: bool = false,
     count: u32 = 0, // Books let through
     hero_slot: index.Slot = .{},
-    next_slots: [2]index.Slot = @splat(.{}), // The book after the one just read, by turns
-    next_turn: u1 = 0,
+    next_slot: index.Slot = .{}, // The book after the one just read
     search_slots: [search_sheet.max_rows]index.Slot = @splat(.{}),
     search_entries: [search_sheet.max_rows]catalog.Entry = undefined,
     search_filled: u32 = 0,
@@ -822,14 +821,13 @@ pub const Library = struct {
         l.lay_out();
     }
 
-    /// The next book of `e`'s series not read yet, read back and picked, or null.
-    pub fn next_in_series(l: *Library, e: *const catalog.Entry) ?Picked {
+    /// The next book of series `mine` after its place, not read yet, read back and
+    /// picked, or null. `mine` is the caller's: never in a slot this reads into.
+    pub fn next_in_series(l: *Library, mine: catalog.Series) ?Picked {
         const s = l.state;
         const ix = s.opened() orelse return null;
-        s.next_turn +%= 1;
-        const slot = &s.next_slots[s.next_turn];
-        assert(&slot.entry != e); // Each next goes in the other slot
-        const id = catalog.next_in_series(view.ById{ .ix = ix }, e) orelse return null;
+        const slot = &s.next_slot;
+        const id = catalog.next_in_series(view.ById{ .ix = ix }, mine) orelse return null;
         ix.read(id, slot);
         assert(!slot.entry.is_read());
         return .{ .id = id, .entry = &slot.entry };
@@ -866,22 +864,33 @@ pub const Library = struct {
         return t;
     }
 
-    /// The books on this device the library lists, never the hidden, by their ids in
-    /// the open index (`LocalBooks`), the ids in `alloc`: for the series screens, which
-    /// list them all. An error when `alloc` runs out of room.
-    pub fn local_books(l: *Library, alloc: std.mem.Allocator) !LocalBooks {
+    /// The books on this device beside `e`, one of them, by their ids in the open index
+    /// (`LocalBooks`), the ids in `alloc`: those listed for a book listed, those hidden
+    /// for a hidden one, so a series of hidden books never shows among the books
+    /// listed, nor one listed among the hidden. For the series screens, which list them
+    /// all. An error when `alloc` runs out of room.
+    pub fn local_books(
+        l: *Library,
+        alloc: std.mem.Allocator,
+        e: *const catalog.Entry,
+    ) !LocalBooks {
+        assert(e.is_local());
         const s = l.state;
-        const ix = s.opened() orelse return .{ .ix = null, .ids = &.{} };
+        const ix = s.opened().?; // `e` was read from it
         assert(ix.header.local <= ix.header.records());
-        // Room for every book here, the hidden too, of which those listed are some
-        const ids = try alloc.alloc(u32, ix.header.local);
+        const part: index.Part = if (e.hidden) .hidden else .listed;
+        const run = ix.header.ids(part);
+        const ids = try alloc.alloc(u32, @min(run.len, ix.header.local));
         var found: u32 = 0;
-        for (0..ix.header.count) |id| {
+        var beside = false;
+        for (run.first..run.first + run.len) |id| {
             if (ix.numbers(@intCast(id)).availability != .local) continue;
             ids[found] = @intCast(id);
             found += 1;
+            if (!beside) beside = std.mem.eql(u8, ix.entry(@intCast(id)).path, e.path);
         }
         assert(found <= ix.header.local);
+        assert(beside); // `e` among them, so its series' list always has a row
         return .{ .ix = ix, .ids = ids[0..found] };
     }
 
@@ -909,18 +918,18 @@ pub const Library = struct {
 /// asked for, so nothing of them is copied but their ids: good while the library stays
 /// open, as it does under the screens given them.
 pub const LocalBooks = struct {
-    ix: ?*const index.Index, // Null: no index, and no books
+    ix: *const index.Index,
     ids: []const u32,
 
     pub fn count(b: LocalBooks) u32 {
-        if (b.ix == null) assert(b.ids.len == 0);
+        assert(b.ids.len <= b.ix.header.local);
         return @intCast(b.ids.len);
     }
 
     /// Book `i` of them, its texts in the index's mapped files.
     pub fn get(b: LocalBooks, i: u32) catalog.Entry {
         assert(i < b.ids.len);
-        const e = b.ix.?.entry(b.ids[i]); // Books, so an index
+        const e = b.ix.entry(b.ids[i]);
         assert(e.is_local());
         return e;
     }

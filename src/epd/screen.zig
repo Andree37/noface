@@ -398,8 +398,7 @@ pub fn Screen(comptime P: type) type {
 
         /// Whether the framebuffer holds, row for row, what noface last sent: false
         /// once another program (the device's own, locking or waking) has drawn into
-        /// it, or where noface never sent a row. What's drawn and kept to show soon
-        /// isn't sent yet: settled first, it is.
+        /// it, where noface never sent a row, or where it drew and keeps to show soon.
         pub fn shows_own(s: *const S) bool {
             return shows_own_rows(S, s);
         }
@@ -442,10 +441,10 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             return show_area_soon(P, S, s, .{ .area = area, .refresh = r });
         }
 
-        /// Part of the screen, drawn already, kept to show by the next refresh of kind
-        /// `r` asked for (`show_soon`), joined with it as one, or sent on its own by the
-        /// next catch up or settle: never sent here, unless it would reach over part of
-        /// what's kept of another kind, which is shown first.
+        /// Part of the screen, drawn already, kept to be sent by whatever sends what's
+        /// kept next (a `show_soon` of kind `r`, joined with it as one, a catch up or a
+        /// settle): never sent here, unless it would reach over part of what's kept of
+        /// another kind, which is shown first.
         pub fn keep_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             return keep_area_soon(P, S, s, .{ .area = area, .refresh = r });
@@ -647,8 +646,12 @@ fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) 
     collect_done(P, S, s, fd);
     if (!P.send(fd, area, r, marker)) return error.SendUpdate;
     if (s.waiter.thread != null) s.waiter.post(marker);
-    // Printed once sent, while the panel refreshes: nothing draws into the framebuffer
-    // till this returns, so the rows are those sent, and the panel never waits for it
+    // Printed once sent, while the panel refreshes, so the panel never waits for it:
+    // noface draws nothing into the framebuffer till this returns. Another program may:
+    // drawn in the moment between the send and the print, its pixels are printed as
+    // noface's, and its screen may be kept to put back after a lock. Never a refresh
+    // sent over another's, as every lock and wake waits for the driver whatever the
+    // prints say (screens/lock.zig `settle_stock`)
     print_rows(S, s, area);
     return marker;
 }
@@ -660,24 +663,15 @@ fn print_rows(comptime S: type, s: *S, area: Area) void {
     for (area.y..area.y + area.h) |y| s.row_prints[y] = row_print(S, s, @intCast(y));
 }
 
-/// Whether every row of the framebuffer is as noface last sent it, or drawn by noface
-/// and kept to show soon, not sent yet (`Screen.shows_own`).
+/// Whether every row of the framebuffer is as noface last sent it (`Screen.shows_own`).
+/// A row drawn and kept to show soon, not sent yet, isn't: told apart from one another
+/// program drew over, it may be either, so it's taken for not noface's.
 fn shows_own_rows(comptime S: type, s: *const S) bool {
     assert(s.height <= rows_max);
     for (0..s.height) |y| {
-        if (kept_row(S, s, @intCast(y))) continue; // Noface's, drawn since it was sent
         if (s.row_prints[y] != row_print(S, s, @intCast(y))) return false;
     }
     return true;
-}
-
-/// Whether row `y` lies in an area kept to show soon.
-fn kept_row(comptime S: type, s: *const S, y: u32) bool {
-    assert(y < s.height);
-    for (s.kept.areas[0..s.kept.count]) |soon| {
-        if (y >= soon.area.y and y < soon.area.y + soon.area.h) return true;
-    }
-    return false;
 }
 
 /// Row `y`'s pixels' print: never 0, which says no print was kept (`row_prints`).

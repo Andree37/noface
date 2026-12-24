@@ -690,7 +690,8 @@ const Stack = struct {
     /// lock's cover, a hidden book's page) is left in it, and kept to show soon without
     /// being sent (`keep_soon`): the front's drawing, shown soon by the page's refresh
     /// as it opens, is joined with it into one area and one refresh. A front that shows
-    /// none of that kind has it sent alone by the loop's next catch up.
+    /// none of that kind has it sent alone as the stack counts the front shown
+    /// (`mark_shown`'s settle), before any tap counts.
     fn clear_band(stack: *Stack) !void {
         assert(stack.top().kind.leaves_strip);
         assert(stack.strip_shown() == null);

@@ -65,11 +65,14 @@ pub const folder_name = "Catalogs";
 /// which saves another beside it, numbered.
 const saved: source_lines.Keyed = .{
     .name = "catalogs-saved",
-    // 3: where the book is, its catalog's folder before its file's name: two catalogs of
-    // one title share a folder, and a file of one may be named as another's taken off.
-    // 2, its file's name alone, and 1, which said no version and named none, read as
-    // none saved
-    .version = 3,
+    // 4: an entry's key is the address of the entry that offered its file, a book's row
+    // never noting a book got from its page of editions (feed.zig `Feed.offered`). 3,
+    // which may key a Project Gutenberg book by its row's link to that page, so its
+    // edition's row would offer it again, and 2 and 1, read as none saved. 3: where the
+    // book is, its catalog's folder before its file's name: two catalogs of one title
+    // share a folder, and a file of one may be named as another's taken off. 2, its
+    // file's name alone, and 1, which said no version and named none
+    .version = 4,
     .older = .none, // Lost, a book saved before offers Download again: nothing worse
 };
 /// How a line of the saved file starts: two keys, a tab after each.
@@ -488,21 +491,24 @@ test "a saved file of another version reads as none saved; an older one is made 
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = try path_in(&path_buffer, dir, saved.name);
     // A later noface's: read as none, and kept as it is
-    const later = "# version 4\n";
+    const later = std.fmt.comptimePrint("# version {d}\n", .{saved.version + 1});
     const newer = try std.mem.concat(alloc, u8, &.{ later, keys, "Books/Poems.epub\n" });
     try std.testing.expect(file.write_small(path, newer));
     try std.testing.expect(!was_saved(dir, catalog, entry, dir));
     note_saved(dir, catalog, entry, "Books", "Poems.epub");
     try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, path));
-    // The second, its file's name alone, and the first, which said no version and named
-    // no file: read as none, made again
+    // The third, keyed by a row leading to a page of editions, the second, its file's
+    // name alone, and the first, which said no version and named no file: read as none,
+    // made again
+    const third = try std.mem.concat(alloc, u8, &.{ "# version 3\n", keys, "Books/Poems.epub\n" });
     const second = try std.mem.concat(alloc, u8, &.{ "# version 2\n", keys, "Poems.epub\n" });
-    for ([_][]const u8{ second, keys[0 .. keys.len - 1] }) |older| {
+    for ([_][]const u8{ third, second, keys[0 .. keys.len - 1] }) |older| {
         try std.testing.expect(file.write_small(path, older));
         try std.testing.expect(!was_saved(dir, catalog, entry, dir));
         note_saved(dir, catalog, entry, "Books", "Poems.epub");
         try std.testing.expect(was_saved(dir, catalog, entry, dir));
-        const made_parts = .{ "# version 3\n", keys, "Books/Poems.epub\n" };
+        const head = std.fmt.comptimePrint("# version {d}\n", .{saved.version});
+        const made_parts = .{ head, keys, "Books/Poems.epub\n" };
         const made = try std.mem.concat(alloc, u8, &made_parts);
         try std.testing.expectEqualStrings(made, try file.read_whole(alloc, path));
     }

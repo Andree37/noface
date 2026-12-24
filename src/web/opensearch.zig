@@ -243,7 +243,8 @@ test "a template is filled: the words encoded, the counts from their offsets, th
     // A count the server requires: as many as a page is read to
     const counted = (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" ++
         "&n={count}" }, "tea")).?;
-    const counted_want = std.fmt.comptimePrint("https://lib.example/s?q=tea&n={d}", .{feed.items_max});
+    const counted_want =
+        std.fmt.comptimePrint("https://lib.example/s?q=tea&n={d}", .{feed.items_max});
     try std.testing.expectEqualStrings(counted_want, counted);
     try std.testing.expectEqualStrings(
         "https://lib.example/s?q=a-b_c.d~e",

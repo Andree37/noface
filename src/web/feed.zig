@@ -1191,10 +1191,11 @@ test "a navigation feed's sections, below the root, offer no Download" {
     const base = "https://lib.example/opds/navcatalog/4e617574686f7273";
     const feed = (try read(arena.allocator(), authors, base)).?;
     try std.testing.expectEqual(Offer.none, feed.offered(0));
-    try std.testing.expectEqualStrings("https://lib.example/opds/category/authors/1", feed.items[0].catalog.?);
+    const page = "https://lib.example/opds/category/authors/1";
+    try std.testing.expectEqualStrings(page, feed.items[0].catalog.?);
 }
 
-test "an Atom text of escaped markup is read as its words; a content of text's media type, as text" {
+test "an Atom text of escaped markup is read as its words; a text media type's content, as text" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // RFC 4287, 3.1.1.2 (html), 4.1.3.3 (a media type starting "text/")

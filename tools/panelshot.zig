@@ -15,6 +15,7 @@ const linux = std.os.linux;
 const cover = core.cover;
 const file = core.file;
 const library = core.library;
+const library_view = core.library_view;
 const menu = core.menu;
 const notes = core.notes;
 const sheet = core.book_actions;
@@ -250,11 +251,29 @@ fn page_books(
     };
 }
 
+/// The books of `entries`, in their order, that `through` lets through but `lead`, as the
+/// library finds them (`library_view.count_through`, `library_view.page`): their indexes
+/// in `entries`, in `alloc`.
+fn shown(
+    alloc: std.mem.Allocator,
+    entries: []const catalog.Entry,
+    through: catalog.Through,
+    lead: ?u32,
+) ![]u32 {
+    const items = try alloc.alloc(library_view.Item, entries.len);
+    for (items, 0..) |*item, i| item.* = .{ .id = @intCast(i), .key = 0 };
+    const books: catalog.InList = .{ .entries = entries };
+    const count = library_view.count_through(books, items, through, lead);
+    const visible = try alloc.alloc(u32, count);
+    const filled = library_view.page(items, 0, count, visible);
+    assert(filled == count);
+    return visible;
+}
+
 /// The library, at page `index` when given, of the books read when a third argument is.
 fn render_library(shot: *const Shot) !void {
     const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
-    const visible = try shot.allocator.alloc(u32, entries.len);
     const filter: catalog.Filter = if (shot.argv.len > 3) .read else .all;
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
     const documents = core.storage.documents;
@@ -264,7 +283,8 @@ fn render_library(shot: *const Shot) !void {
         .documents = documents,
         .lists = &.every,
     };
-    const count = catalog.select(entries, view, lead, visible);
+    const visible = try shown(shot.allocator, entries, view, lead);
+    const count: u32 = @intCast(visible.len);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
     if (lead) |lead_index| assert(lead_index < entries.len);
@@ -288,7 +308,6 @@ fn render_library(shot: *const Shot) !void {
 fn render_library_search(shot: *const Shot) !void {
     const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
-    const visible = try shot.allocator.alloc(u32, entries.len);
     const query = if (shot.argv.len > 2) std.mem.sliceTo(shot.argv[2], 0) else "the";
     const documents = core.storage.documents;
     const view: catalog.Through = .{
@@ -297,7 +316,8 @@ fn render_library_search(shot: *const Shot) !void {
         .documents = documents,
         .lists = &.every,
     };
-    const count = catalog.select(entries, view, null, visible);
+    const visible = try shown(shot.allocator, entries, view, null);
+    const count: u32 = @intCast(visible.len);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
     // The search's heading in the hero's place: every match listed, the hero too
@@ -350,7 +370,6 @@ fn render_sheet(shot: *const Shot) !void {
     const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
-    const visible = try shot.allocator.alloc(u32, entries.len);
     const documents = core.storage.documents;
     const view: catalog.Through = .{
         .filter = .all,
@@ -358,7 +377,8 @@ fn render_sheet(shot: *const Shot) !void {
         .documents = documents,
         .lists = &.every,
     };
-    const count = catalog.select(entries, view, lead, visible);
+    const visible = try shown(shot.allocator, entries, view, lead);
+    const count: u32 = @intCast(visible.len);
     if (count == 0) return error.EmptyLibrary;
     assert(count <= entries.len);
     assert(visible[0] < entries.len);

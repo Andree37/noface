@@ -83,16 +83,19 @@ const NameEntry = struct {
     pub const Result = []const u8; // As typed, kept in `name`
     pub const touches = typing.touches;
     a: *app.App,
+    about: []const u8, // The book it's for, under the field
     name: search.Query = .{},
     typist: typing.Typist = .{ .keys = .{ .enter = .done } },
 
     pub fn draw(e: *NameEntry, part: screen.Part) !void {
         assert(e.name.len <= e.name.buf.len);
+        assert(e.about.len > 0);
         const a = e.a;
         const page = a.display.on_screen();
         if (part == .all) {
             // Not over the list it came from
             page.fill_rect(0, 0, page.width, page.height, style.white);
+            try search_sheet.render_hint(a.ui, page, e.about);
         }
         try search_sheet.render_bar(a.ui, page, sheet_top, e.name.slice(), "Series name", .none);
         const keys_due = e.typist.redraw_keys(part == .all);
@@ -190,7 +193,9 @@ pub const Series = struct {
     /// Never in front, nor drawn: what it opens is (screen.zig `host`).
     pub const host = true;
     a: *app.App,
-    books: LocalBooks, // Every book on the device, read from the library as needed
+    /// Every book on the device beside `e`, listed or hidden as it is, `e` among them:
+    /// read from the library as needed.
+    books: LocalBooks,
     e: *const catalog.Entry,
     /// On the library's scratch, a bump region, which takes back only its last block:
     /// freeing here keeps nothing back, and the caller empties the scratch as it ends.
@@ -234,7 +239,8 @@ pub const Series = struct {
         }
         s.names.shrinkRetainingCapacity(each_series_once(s.names.items).len);
         try s.rows.append(alloc, .{ .label = "New series\u{2026}", .page = 0, .note = "" });
-        try s.rows.append(alloc, .{ .label = "Not in a series", .page = 0, .note = "" });
+        const in_none = if (s.e.series == null) "Now" else "";
+        try s.rows.append(alloc, .{ .label = "Not in a series", .page = 0, .note = in_none });
         for (s.names.items) |n| {
             const note = if (is_in(s.e.series, n)) "Now" else "";
             try s.rows.append(alloc, .{ .label = n, .page = 0, .note = note });
@@ -270,7 +276,7 @@ pub const Series = struct {
         }
         if (picked == 0) {
             s.phase = .naming;
-            s.naming = .{ .a = s.a };
+            s.naming = .{ .a = s.a, .about = s.e.title };
             return .{ .push = screen.open(&s.naming, &s.naming_ending) };
         }
         assert(picked >= rows_before_series);
@@ -378,16 +384,20 @@ pub const Series = struct {
         assert(i < s.books.count());
         assert(m.places.len == s.books.count());
         const alloc = s.arena.allocator();
+        // Listed in the series (`manage_list`), so at a number in it
+        assert(is_in(m.places[i], m.name));
+        const now = m.places[i].?.index;
         s.number_rows[0] = .{ .label = "Take out of this series", .page = 0, .note = "" };
         for (s.number_rows[1..], 1..) |*r, n| {
+            const number: f32 = @floatFromInt(n);
             var taken: []const u8 = "";
             for (m.places, 0..) |place, j| {
                 if (j == i or !is_in(place, m.name)) continue;
-                if (place.?.index != @as(f32, @floatFromInt(n))) continue;
+                if (place.?.index != number) continue;
                 taken = s.books.get(@intCast(j)).title;
             }
             const label = try std.fmt.allocPrint(alloc, "#{d}  {s}", .{ n, taken });
-            r.* = .{ .label = label, .page = 0, .note = "" };
+            r.* = .{ .label = label, .page = 0, .note = if (number == now) "Now" else "" };
         }
         const heading = try std.fmt.allocPrint(alloc, "Number in {s}", .{m.name});
         return s.pick(heading, s.books.get(i).title, &s.number_rows);
@@ -460,6 +470,7 @@ fn manage_list(
         try rows.append(alloc, .{ .label = books.get(i).title, .page = 0, .note = "Add" });
     }
     assert(rows.items.len == order.items.len);
+    assert(order.items.len > 0); // `first` is among `books`, in the series or not
     assert(in_series <= order.items.len);
     assert(next >= 1);
     assert(next <= catalog.max_index);
@@ -487,13 +498,15 @@ fn save(target: [:0]const u8, book: []const u8, place: Place) bool {
 fn save_file(target: [:0]const u8, book: []const u8, place: Place) !void {
     assert(book.len > 0);
     if (place) |p| assert(p.index >= 0);
+    // First, so a line no file holds is refused before anything is written
+    var line_buffer: [line_bytes_max]u8 = undefined;
+    const line = try overrides.format_line(&line_buffer, book, place);
     var write_buffer: [4096]u8 = undefined;
     var out: file.Beside = undefined;
     try out.create(target, &write_buffer);
     defer out.abandon(); // Left beside, unless put in place
     try save_others(&out.writer, target, book);
-    var line_buffer: [line_bytes_max]u8 = undefined;
-    out.writer.write(try overrides.format_line(&line_buffer, book, place));
+    out.writer.write(line);
     _ = try out.finish();
     try out.replace();
     if (place) |p| {

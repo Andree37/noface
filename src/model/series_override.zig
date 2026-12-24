@@ -19,13 +19,15 @@ pub fn file_path(buffer: []u8, state_dir: []const u8) ![:0]u8 {
 /// A book's series set by hand: null for "not in one".
 pub const Override = struct { path: []const u8, series: ?catalog.Series };
 
-/// The overrides in `text`, in `alloc`; lines that don't parse are skipped. Their paths
-/// and names borrow `text`, kept as long as they are.
+/// The overrides in `text`, in `alloc`; lines that don't parse are skipped. A line may
+/// end "\r\n", as a file edited on another computer's does. Their paths and names
+/// borrow `text`, kept as long as they are.
 // Assertions: it reads the overrides file, which is outside data.
 pub fn parse(alloc: std.mem.Allocator, text: []const u8) ![]Override {
     var out: std.ArrayList(Override) = .empty;
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |line| {
+    while (lines.next()) |whole| {
+        const line = std.mem.trimEnd(u8, whole, "\r");
         var fields = std.mem.splitScalar(u8, line, '\t');
         const path = fields.next() orelse continue;
         const name = fields.next() orelse continue;
@@ -55,10 +57,14 @@ pub fn is_for(text: []const u8, path: []const u8) bool {
     return std.mem.startsWith(u8, text, path) and text[path.len] == '\t';
 }
 
-/// `path`'s line, with its break, in `buffer`: an empty name and 0 for no series.
+/// `path`'s line, with its break, in `buffer`: an empty name and 0 for no series. An
+/// error for a path or name no line holds (`catalog.line_path`, `catalog.fits_line`),
+/// which would read back as another book's, or as none.
 pub fn format_line(buffer: []u8, path: []const u8, series: ?catalog.Series) ![]const u8 {
     assert(path.len > 0);
+    if (catalog.line_path(path) == null) return error.NotHeld;
     const name = if (series) |s| s.name else "";
+    if (!catalog.fits_line(name)) return error.NotHeld;
     const index = if (series) |s| s.index else 0;
     const text = try std.fmt.bufPrint(buffer, "{s}\t{s}\t{d}\n", .{ path, name, index });
     assert(is_for(text, path));
@@ -122,6 +128,24 @@ test "a line reads back as written, and is known by its book's path" {
     // A path that only begins the same is another book's
     try std.testing.expect(!is_for(text, "/b/dark"));
     try std.testing.expect(!is_for(text, "/b/other.kfx"));
+}
+
+test "a file's lines read the same ending as another computer's do" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const list = try parse(arena.allocator(), "/b/a.kfx\tSaga\t2\r\n/b/c.kfx\t\t0\r\n");
+    try std.testing.expectEqual(@as(usize, 2), list.len);
+    try std.testing.expectEqual(@as(f32, 2), find(list, "/b/a.kfx").?.series.?.index);
+    try std.testing.expect(find(list, "/b/c.kfx").?.series == null);
+}
+
+test "a path or name no line holds is never written" {
+    var buffer: [128]u8 = undefined;
+    const saga: catalog.Series = .{ .name = "Saga", .index = 1 };
+    try std.testing.expectError(error.NotHeld, format_line(&buffer, "/b/a\tb.kfx", saga));
+    try std.testing.expectError(error.NotHeld, format_line(&buffer, "/b/a\nb.kfx", null));
+    const torn: catalog.Series = .{ .name = "Sa\nga", .index = 1 };
+    try std.testing.expectError(error.NotHeld, format_line(&buffer, "/b/a.kfx", torn));
 }
 
 test "typed names are capitalised" {

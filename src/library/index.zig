@@ -262,13 +262,18 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// its password straight away, never first trying none; its flags two bytes, its
 /// availability among them: every book read again once. 18: a locked PDF kept as an
 /// origin of its own (`Record.Found.locked_pdf`), three bits where it was a PDF's two
-/// and a bit of its own, so the cover's bits moved: every book read again once.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 18 };
+/// and a bit of its own, so the cover's bits moved: every book read again once. 19: a
+/// book of the device's catalog whose title cleans away to nothing (none in its
+/// database, or only a file name's leftovers) titled by its file's name, as a walked
+/// book is, or else its store key, and a row giving none of them not listed; a file's
+/// name with nothing ahead of its only dot (".epub") titled by the whole of it: every
+/// book has a title, and every book is read again once.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 19 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
 /// and raised with it.
-pub const made_by_print: u64 = 0x76848a782b002165;
+pub const made_by_print: u64 = 0xb9e770558522c3bd;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 
@@ -362,7 +367,17 @@ pub const Header = extern struct {
 
 /// The books the library lists, or those hidden from it (model/hidden.zig): each its
 /// own run of ids, so nothing that looks through the books listed meets a hidden one.
-pub const Part = enum { listed, hidden };
+pub const Part = enum {
+    listed,
+    hidden,
+
+    /// The part book `e` is in.
+    pub fn of(e: *const catalog.Entry) Part {
+        const part: Part = if (e.hidden) .hidden else .listed;
+        assert((part == .hidden) == e.hidden);
+        return part;
+    }
+};
 
 /// A run of ids: `len` of them from `first`.
 pub const Ids = struct { first: u32, len: u32 };

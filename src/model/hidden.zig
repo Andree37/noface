@@ -29,23 +29,19 @@ pub fn name_bytes_max(comptime path_bytes_max: u32) u32 {
 
 /// Book `e`'s name, the line that hides it without its end, into `buffer`: by its
 /// store's key and kind when the store knows it, else by its whole path. Null for a
-/// book no line can hold (`holds`, `path_name`): never hidden, as it can't be named.
+/// book no line can hold (`holds`, `catalog.line_path`): never hidden, as it can't be
+/// named.
 pub fn name_of(buffer: []u8, e: *const catalog.Entry) ?[]const u8 {
-    if (!e.in_store()) return path_name(e.path);
+    if (!e.in_store()) {
+        const path = catalog.line_path(e.path) orelse return null;
+        assert(named(path) != null);
+        return path;
+    }
     if (!holds(e.key, e.kind)) return null;
     const line = std.fmt.bufPrint(buffer, "{s}\t{s}", .{ e.key, e.kind }) catch return null;
     assert(line.len > e.key.len);
     assert(named(line) != null);
     return line;
-}
-
-/// A book's whole `path` as its name, or null for one no line can hold: one not from
-/// the root, or with a line's end or a tab in it, which would read back as another.
-pub fn path_name(path: []const u8) ?[]const u8 {
-    if (path.len == 0 or path[0] != '/') return null;
-    if (std.mem.indexOfAny(u8, path, "\t\r\n") != null) return null;
-    assert(named(path) != null);
-    return path;
 }
 
 /// Whether a line holds a book's `key` and `kind` whole, and reads back as them: each
@@ -100,9 +96,6 @@ test "a line names a book by key and kind, or by path; any other names none" {
     try std.testing.expect(named("B0ABC") == null);
     try std.testing.expect(named("  ") == null);
     try std.testing.expect(named("") == null);
-    try std.testing.expect(path_name("relative.epub") == null);
-    try std.testing.expect(path_name("/a\tb.epub") == null);
-    try std.testing.expect(path_name("/a\nb.epub") == null);
 }
 
 test "a line holds a book's ids only when each is one plain word that fits" {

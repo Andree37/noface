@@ -40,6 +40,7 @@ const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
+const index = @import("../library/index.zig");
 const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
 const page_cache = @import("../layout/page_cache.zig");
@@ -1975,6 +1976,13 @@ const Browser = struct {
         const outcome = closed.outcome;
         // Said on the library as it's drawn again, or at once where it isn't first
         const said = closed.notice();
+        // Its series copied first, to find the next of it by: `entry` is in the slot it
+        // was picked from (`Picked`), which saving lays out afresh (the hero read again
+        // as the books' order moved) and finding the next reads over; and the library
+        // read again after (`back_in_library`) lets go of the index its texts were in
+        var series_buffer: [index.text_bytes_max]u8 = undefined;
+        const series = series_copy(&series_buffer, entry.series);
+        const part: index.Part = .of(entry); // Its series' next among the books beside it
         b.lib.save(id, closed.progress); // Its place and time read, in the library's index
         // Laid out again, a book read may have left the books let through (Unread): the
         // page kept one there is, as a card over the library ends back to it (`on_resume`)
@@ -1988,7 +1996,8 @@ const Browser = struct {
         b.back_in_library(now_us()); // What was saved to the lists meanwhile
         const whole: Whole = .{ .notice = said, .leaving = closed.leaving };
         if (closed.was_read or !closed.progress.is_read()) return .{ .everything = whole };
-        const next = b.lib.next_in_series(entry) orelse return .{ .everything = whole };
+        const mine = series orelse return .{ .everything = whole };
+        const next = b.lib.next_in_series(mine, part) orelse return .{ .everything = whole };
         // The next is one not read yet, so never the book just finished
         assert(!next.entry.is_read());
         assert(next.id != id);
@@ -2002,6 +2011,16 @@ const Browser = struct {
         // again: said now, over the book, as it's about this one
         say_at_once(a, said);
         return .{ .open = offer };
+    }
+
+    /// `series` copied, its name into `buffer`: the caller's own, whatever slot or index
+    /// the name was read from is read over or let go of after.
+    fn series_copy(buffer: *[index.text_bytes_max]u8, series: ?catalog.Series) ?catalog.Series {
+        const s = series orelse return null;
+        assert(s.name.len > 0); // A series always has a name
+        assert(s.name.len <= buffer.len); // As the index keeps its texts
+        @memcpy(buffer[0..s.name.len], s.name);
+        return .{ .name = buffer[0..s.name.len], .index = s.index, .last = s.last };
     }
 
     /// The up-next card ended: the next book now, or the library back.

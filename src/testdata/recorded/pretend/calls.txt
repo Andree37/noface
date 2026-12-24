@@ -76,6 +76,16 @@
 -- run
 ## a book of one page is marked read by a turn on past it
 -- run
+## turns taken together mark a book read by where their sum goes: two on from the page before the last do, on then back at the last don't
+-- run
+-- run
+## running on past the last phrase marks a book read, running partway doesn't
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/opt/pretend/bin/pretend-ctl awake 0
 ## the toolbar's chapter skip goes to the next chapter of the contents, in a book whose chapters share one file
 -- run
 -- run

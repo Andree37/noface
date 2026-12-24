@@ -22,6 +22,7 @@ pub const Press = actions.Press;
 pub const Point = actions.Point;
 
 pub const Turns = actions.Turns;
+pub const PageTurn = actions.PageTurn;
 
 const failed = os.failed;
 const now_us = os.now_us;
@@ -363,7 +364,8 @@ pub const Touch = struct {
     /// 1 on or -1 back) and the turns already waiting behind it, so turning faster than
     /// the panel refreshes jumps once to where the finger was going instead of drawing
     /// every page on the way, each a refresh behind. They stop at the first page and at
-    /// the last (`turns.last_page`). Null when they lead nowhere new: at either end.
+    /// the last (`turns.last_page`): `to` is null when they lead nowhere new, at either
+    /// end, and `past_last` says when their sum ran on past the last page.
     ///
     /// Which actions turn, and which way, is the screen's (`turns.turn_of`). Each is
     /// judged against the screen as it is, which is what the finger saw: nothing is
@@ -382,18 +384,22 @@ pub const Touch = struct {
         turns: actions.Turns(Error),
         first: i32,
         current: u32,
-    ) Error!?u32 {
+    ) Error!PageTurn {
         assert(first == 1 or first == -1);
         const wanted: i64 = @as(i64, current) + first + in.take_turns(Error, turns);
         // Turned back past the first page, it's the first; on past the last, the last
+        var past_last = false;
         const target: u32 = if (wanted <= 0) 0 else blk: {
             const page: u32 = @intCast(@min(wanted, std.math.maxInt(u32)));
-            break :blk @min(page, try turns.last_page(turns.context, page));
+            const last = try turns.last_page(turns.context, page);
+            past_last = wanted > last;
+            break :blk @min(page, last);
         };
-        if (target == current) return null;
+        if (target == current) return .{ .to = null, .past_last = past_last };
         in.drop_stashed_touch();
         assert(target != current);
-        return target;
+        assert(!past_last or target > current); // Only on can run past the last
+        return .{ .to = target, .past_last = past_last };
     }
 
     /// Sums the page turns already waiting behind the one being handled, up to the
@@ -603,8 +609,8 @@ pub fn Input(comptime E: type) type {
             return in.panel.latest_drag();
         }
 
-        pub fn take_turn(in: *I, comptime T: type, turns: Turns(T), first: i32, at: u32) T!?u32 {
-            return in.panel.take_turn(T, turns, first, at);
+        pub fn take_turn(in: *I, comptime T: type, turns: Turns(T), by: i32, at: u32) T!PageTurn {
+            return in.panel.take_turn(T, turns, by, at);
         }
 
         /// Opens the touch panel and the device's own sources, and takes the panel from
@@ -917,11 +923,13 @@ test "turns waiting are summed up to the first that isn't one, kept for the call
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
     // From page 4, the turn and the 2 waiting fold into one, to 7; the page moved, so
     // the tap kept behind them, aimed at page 4, is dropped, never played
-    try std.testing.expectEqual(@as(?u32, 7), try panel.take_turn(error{}, turns, 1, 4));
+    const turned_1_4 = try panel.take_turn(error{}, turns, 1, 4);
+    try std.testing.expectEqual(PageTurn{ .to = 7, .past_last = false }, turned_1_4);
     try std.testing.expect(panel.stashed == null);
     // The next turn, 1 on, ended by the lock, which no finger made: kept all the same
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(?u32, 8), try panel.take_turn(error{}, turns, 1, 7));
+    const turned_1_7 = try panel.take_turn(error{}, turns, 1, 7);
+    try std.testing.expectEqual(PageTurn{ .to = 8, .past_last = false }, turned_1_7);
     try std.testing.expectEqual(Action.lock, panel.ready().?);
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
     // The turn moved nothing (at the last page): the page touched is still the one shown,
@@ -929,16 +937,36 @@ test "turns waiting are summed up to the first that isn't one, kept for the call
     const stuck = [_]Step{ .{ .act = on }, .{ .act_queued = on }, .{ .act_queued = toolbar } };
     script = .{ .steps = &stuck };
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(?u32, null), try panel.take_turn(error{}, turns, 1, 9));
+    const stuck_turn = try panel.take_turn(error{}, turns, 1, 9);
+    try std.testing.expectEqual(PageTurn{ .to = null, .past_last = true }, stuck_turn);
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
+    // Summed, not by the first: two on from the page before the last run past it; on
+    // then back at the last doesn't; back then two on does
+    const two_on = [_]Step{ .{ .act = on }, .{ .act_queued = on } };
+    script = .{ .steps = &two_on };
+    _ = panel.ready().?;
+    const ran_past = try panel.take_turn(error{}, turns, 1, 8);
+    try std.testing.expectEqual(PageTurn{ .to = 9, .past_last = true }, ran_past);
+    const on_back = [_]Step{ .{ .act = on }, .{ .act_queued = back } };
+    script = .{ .steps = &on_back };
+    _ = panel.ready().?;
+    const stayed = try panel.take_turn(error{}, turns, 1, 9);
+    try std.testing.expectEqual(PageTurn{ .to = null, .past_last = false }, stayed);
+    const back_on = [_]Step{ .{ .act = back }, .{ .act_queued = on }, .{ .act_queued = on } };
+    script = .{ .steps = &back_on };
+    _ = panel.ready().?;
+    const back_then_on = try panel.take_turn(error{}, turns, -1, 9);
+    try std.testing.expectEqual(PageTurn{ .to = null, .past_last = true }, back_then_on);
     // Back past the first page: the first, which moved from page 1
     const back_steps = [_]Step{ .{ .act = on }, .{ .act_queued = back }, .{ .act_queued = back } };
     script = .{ .steps = &back_steps };
     _ = panel.ready().?;
-    try std.testing.expectEqual(@as(?u32, 0), try panel.take_turn(error{}, turns, -1, 1));
+    const turned_1_1 = try panel.take_turn(error{}, turns, -1, 1);
+    try std.testing.expectEqual(PageTurn{ .to = 0, .past_last = false }, turned_1_1);
     // A step after a wait came later: nothing was waiting for it
     const later = [_]Step{ .{ .act = on }, .{ .wait_ms = 1 }, .{ .act_queued = on } };
     script = .{ .steps = &later };
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(?u32, 4), try panel.take_turn(error{}, turns, 1, 3));
+    const turned_1_3 = try panel.take_turn(error{}, turns, 1, 3);
+    try std.testing.expectEqual(PageTurn{ .to = 4, .past_last = false }, turned_1_3);
 }

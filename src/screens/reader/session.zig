@@ -219,16 +219,6 @@ pub const Session = struct {
         }
     }
 
-    /// Whether the reader's page is the book's last: the layout taken one page past it
-    /// first, so a first open's pages ahead say.
-    pub fn on_last_page(s: *Session) LayoutError!bool {
-        try s.layout_until(s.current + 1);
-        const last = s.current + 1 == s.paging.pages.len;
-        // The page after it is laid out, or the layout reached the book's end
-        assert(!last or s.paging.progress() == null or s.paging.progress().?.forward_done());
-        return last;
-    }
-
     /// Finishes a first open's layout now, before anything that needs every page.
     pub fn finish_layout(s: *Session) !void {
         while (s.layout_pending()) _ = try s.layout_step();

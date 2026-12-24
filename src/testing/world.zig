@@ -88,8 +88,8 @@ pub const RadioSeen = struct { asked_off: bool = false, off_at_end: bool = false
 /// Whether noface started the job a sync needs, found stopped.
 pub const CloudSyncSeen = struct { restarted: bool = false };
 
-/// Books asked of the store to download.
-pub const StoreSeen = struct { downloads_asked: u32 = 0 };
+/// Books asked of the store to download, and to mark read.
+pub const StoreSeen = struct { downloads_asked: u32 = 0, marks_read_asked: u32 = 0 };
 
 /// The web a scenario's fetches reach, whichever the family: each address's page, its
 /// body as a server sends it. An address not here is a site with no such page.

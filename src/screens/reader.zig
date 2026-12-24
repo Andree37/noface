@@ -1055,26 +1055,28 @@ pub const Reader = struct {
     }
 
     /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
-    /// `take_turn`), stopping at either end, and saves the place every few turns. A
-    /// turn on from the last page of a book not read yet finishes it (`finish_book`).
+    /// `take_turn`), stopping at either end, and saves the place every few turns.
+    /// Turns that, summed, run on past the last page finish a book not read yet
+    /// (`finish_book`), whichever way the first of them went.
     fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
         assert(direction == 1 or direction == -1);
         const s = r.s;
-        const taken = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
-        const target = taken orelse {
-            const unread = !r.read_so_far.is_read(); // A book read stays as it is
-            if (direction == 1 and unread and try s.on_last_page()) r.finish_book();
-            return;
-        };
-        try s.show(target, .turn, touched, false);
-        r.since_save += 1;
-        if (r.since_save >= save_every) r.save();
-        assert(r.since_save < save_every);
+        const turn = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
+        if (turn.to) |target| {
+            try s.show(target, .turn, touched, false);
+            r.since_save += 1;
+            if (r.since_save >= save_every) r.save();
+            assert(r.since_save < save_every);
+        }
+        // After the page, so its notice is drawn over it; a book read stays as it is
+        if (turn.past_last and !r.read_so_far.is_read()) r.finish_book();
+        assert(!turn.past_last or s.current + 1 == s.paging.pages.len);
     }
 
-    /// The book read, as a turn on past its last page says: marked so, as the menu's
-    /// Mark as read marks it, and said, as nothing else on the page changes.
+    /// The book read, as a turn on past its last page says, or running on past its
+    /// last phrase: marked so, as the menu's Mark as read marks it, and said, as
+    /// nothing else on the page changes.
     fn finish_book(r: *Reader) void {
         assert(r.view == .page);
         assert(!r.read_so_far.is_read());
@@ -1120,19 +1122,22 @@ pub const Reader = struct {
     fn tick_running(r: *Reader) !void {
         assert(r.reading());
         const run = &r.run.?;
-        if (try run.tick(r.a, r.s, now_us())) |at| {
-            try r.follow_phrase(at);
-            try run.show_moved(r.a, r.s);
-        }
+        if (try run.tick(r.a, r.s, now_us())) |at| try r.phrase_moved(at);
         r.run.?.sync_awake(); // Shown whole again, or at the book's end, stopped
     }
 
-    /// The reader's place at the phrase now on screen (Session.follow), saved every
-    /// few pages, as turning saves it.
-    fn follow_phrase(r: *Reader, at: book_model.Pos) !void {
+    /// What running moved to shown: the reader's place at the phrase now on screen
+    /// (Session.follow), saved every few pages, as turning saves it. Moved on past the
+    /// last phrase, to the book's end, it's a turn on past the last page: a book not
+    /// read yet is finished (`finish_book`), after what's shown, its notice over it.
+    fn phrase_moved(r: *Reader, at: book_model.Pos) !void {
+        assert(r.reading());
+        const run = &r.run.?;
         r.since_save += try r.s.follow(at);
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);
+        try run.show_moved(r.a, r.s);
+        if (!run.can_go_on() and !r.read_so_far.is_read()) r.finish_book();
     }
 
     /// A tap while running (run_mode.Run.tap): the card it asked for opened, or the
@@ -1143,10 +1148,7 @@ pub const Reader = struct {
         switch (try run.tap(r.a, r.s, x, y, touch, now_us())) {
             .nothing => {},
             .card => return r.pause_running(),
-            .moved => |at| {
-                try r.follow_phrase(at);
-                try run.show_moved(r.a, r.s);
-            },
+            .moved => |at| try r.phrase_moved(at),
         }
         run.sync_awake();
     }

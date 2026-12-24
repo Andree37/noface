@@ -101,6 +101,10 @@ pub const Took = struct {
     }
 };
 
+/// Where a turn and those waiting behind it lead (input.zig `take_turn`): the page,
+/// null when it's the one already shown, and whether their sum ran on past the last.
+pub const PageTurn = struct { to: ?u32, past_last: bool };
+
 /// A screen's page turns, as input.zig `take_turn` takes them: which way an action
 /// waiting behind the turn being made turns, and the last page there is, which a screen
 /// still laying out its pages lays out as far as `page` first (an error of `Error` if

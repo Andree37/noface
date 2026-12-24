@@ -518,6 +518,40 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "turns taken together mark a book read by where their sum goes: two on " ++
+            "from the page before the last do, on then back at the last don't",
+        .run = struct {
+            fn run() !void {
+                const to_last = tap_on(toolbar.scrub_place(1, 1));
+                const last_page = [_]Step{ top, to_last, lift, page_middle };
+                const twice = [_]Step{ back, settle, forward, queued(forward) };
+                const two_on = try play(&(last_page ++ twice));
+                try expect(two_on.finished[0], "two turns on past the last page didn't mark it");
+                const on_back = try play(&(last_page ++ .{ forward, queued(back) }));
+                try expect(!on_back.finished[0], "on then back at the last page marked it");
+            }
+        }.run,
+    },
+    .{
+        .name = "running on past the last phrase marks a book read, running partway doesn't",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(
+                    arena.allocator(),
+                    &.{made_book.long_paragraph},
+                    made_book.one_entry,
+                );
+                const world: World = .{ .custom_epub = book };
+                const partway = try play_on(world, &(taps.start_running ++ .{settle}));
+                try expect(!partway.finished[0], "running partway marked it");
+                const through = try play_on(world, &(taps.start_running ++ .{a_minute}));
+                try expect(through.finished[0], "running on past the last phrase didn't mark it");
+            }
+        }.run,
+    },
+    .{
         .name = "the toolbar's chapter skip goes to the next chapter of the contents, " ++
             "in a book whose chapters share one file",
         .run = struct {

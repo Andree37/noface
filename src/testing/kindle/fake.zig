@@ -33,6 +33,8 @@ const sync_call = "com.lab126.quickactions syncAndCheck 1";
 const curl_http_error: u32 = 22;
 const lights_service = "com.lab126.powerd";
 const download_action = "com.lab126.readnow kppDownloadAction";
+const mark_action = "com.lab126.readnow kppMarkAsReadAction";
+const marked_read = "kppMAR = \"actionRead\"";
 
 /// What `date` prints as a scenario starts, the same every run so tests see the same
 /// screen: its clock then moves on a minute for each the test clock runs, as a Kindle's
@@ -75,6 +77,8 @@ pub const FakeKindle = struct {
     archive_started: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
+    /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
+    marks_read_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
     /// folder written `$RUN` (it differs every run): what calls.txt compares.
     transcript: std.ArrayList(u8) = .empty,
@@ -247,7 +251,10 @@ pub const FakeKindle = struct {
         return .{
             .radio = .{ .asked_off = k.radio_asked_off(), .off_at_end = k.radio_off() },
             .cloud_sync = .{ .restarted = k.archive_started },
-            .store = .{ .downloads_asked = k.downloads_asked },
+            .store = .{
+                .downloads_asked = k.downloads_asked,
+                .marks_read_asked = k.marks_read_asked,
+            },
             .writes = k.writes,
             .sets = k.sets.items,
         };
@@ -381,6 +388,9 @@ pub const FakeKindle = struct {
             if (answer_places(k, args[1], out)) |n| return n;
             if (is_write(args[1])) k.writes += 1;
             if (std.mem.indexOf(u8, args[1], download_action) != null) k.downloads_asked += 1;
+            const marks = std.mem.indexOf(u8, args[1], mark_action) != null;
+            const read_it = std.mem.indexOf(u8, args[1], marked_read) != null;
+            if (marks and read_it) k.marks_read_asked += 1;
         }
         k.ran.append(k.alloc, k.alloc.dupe(u8, program) catch return null) catch return null;
         return 0;

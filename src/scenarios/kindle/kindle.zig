@@ -2,6 +2,9 @@
 //! quick panel's controls, and the clock the library's status strip reads, which only the
 //! Kindle's fake moves on.
 const std = @import("std");
+const file = @import("../../sys/file.zig");
+const state = @import("../../sys/state.zig");
+const catalog = @import("../../model/catalog.zig");
 const input_mod = @import("../../input/action.zig");
 const menu_ui = @import("../../ui/menu.zig");
 const panel = @import("../../screens/panel.zig");
@@ -323,4 +326,78 @@ pub const all = [_]Scenario{
         }.run,
         .needs = needs(&.{ .radio, .bluetooth, .cloud_sync, .warmth_schedule }),
     },
+    .{
+        .name = "a book the Kindle's store marks, read to its end by noface 0.5.9 or " ++
+            "before, is marked read in the store once, and one marked unread since stays",
+        .run = struct {
+            fn run() !void {
+                // Read to its end in noface when 99% counted as read: marked in the store
+                // (calls.txt), shown as the store's mark shows it
+                const stepped = try play_on(.{
+                    .library = true,
+                    .device = read_kept(false),
+                    .left_before = read_by_0_5_9,
+                }, &.{settle});
+                const store_marked = try play_on(.{
+                    .library = true,
+                    .device = read_kept(true),
+                    .left_before = read_by_0_5_9,
+                }, &.{settle});
+                const asked_once = stepped.seen.store.marks_read_asked == 1;
+                try expect(asked_once, "the store wasn't asked once");
+                const shown_read = stepped.screen_hash == store_marked.screen_hash;
+                try expect(shown_read, "it isn't shown read as the store's mark shows it");
+                const marked_asked = store_marked.seen.store.marks_read_asked;
+                try expect(marked_asked == 0, "a book the store marked was asked");
+                // Its file saved since by this noface (marked unread, say): left as it is
+                const unread = try play_on(.{
+                    .library = true,
+                    .device = read_kept(false),
+                    .left_before = unread_since,
+                }, &.{settle});
+                try expect(unread.seen.store.marks_read_asked == 0, "it was marked read again");
+            }
+        }.run,
+        .needs = needs(&.{.store}),
+    },
 };
+
+/// A book the store keeps the mark of, on the device, at 40% in the stock reader a
+/// while ago, and marked read in the store or not.
+fn read_kept(store_marked: bool) World.Device {
+    return .{ .catalog = .{ .books = if (store_marked) &kept_marked else &kept_unmarked } };
+}
+
+const kept_book: catalog.Entry = .{
+    .path = "/mnt/us/documents/Read Book.kfx",
+    .title = "Read Book",
+    .author = "Some Author",
+    .percent = 40,
+    .last = 5,
+    .key = "KEYREAD",
+    .kind = "PDOC",
+    .guid = "r",
+};
+const kept_unmarked = [_]catalog.Entry{kept_book};
+const kept_marked = [_]catalog.Entry{marked: {
+    var e = kept_book;
+    e.finished = true;
+    break :marked e;
+}};
+
+/// The book's place as noface 0.5.9 saved it on reaching its end, since the stock
+/// reader's: at 100%, which counted it read then, its file not saying how it marks.
+fn read_by_0_5_9(dir: [:0]const u8) !void {
+    try place_left(dir, "para 4\nbyte 0\npercent 100\nopened 1800000000\n");
+}
+
+/// The same place saved by this noface since, marked unread: its file says so.
+fn unread_since(dir: [:0]const u8) !void {
+    try place_left(dir, "para 0\nbyte 0\npercent 100\nopened 1800000000\nmarks 2\n");
+}
+
+fn place_left(dir: [:0]const u8, text: []const u8) !void {
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = try state.path_for(&path_buffer, dir, kept_book.path);
+    if (!file.write_small(path, text)) return error.CantWrite;
+}

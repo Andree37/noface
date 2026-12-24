@@ -78,10 +78,12 @@ const popular = root ++ opened(1);
 /// The rows of Popular's first page, under the Search row its line's search gives every
 /// page: a book, one only sold, one leading to the page of its editions, as Project
 /// Gutenberg lists its books, then Next page; of its next page, under Search and
-/// Previous page, a book offered only as a PDF; and of the page of its editions, under
-/// Search, the one given freely, the one only sold having nowhere to go.
+/// Previous page, a book offered only as a PDF, then three whose complete entries give
+/// no file: one only sold, one a web page, one a feed of two books; and of the page of
+/// its editions, under Search, the one given freely, the one only sold having nowhere to
+/// go.
 const popular_rows = .{ .novel = 1, .sold = 2, .editions = 3, .next = 4 };
-const next_rows = .{ .pdf = 2 };
+const next_rows = .{ .pdf = 2, .kept = 3, .page = 4, .two = 5 };
 const edition_rows = .{ .free = 1 };
 
 /// The world the catalog is reached in.
@@ -307,6 +309,25 @@ pub const all = [_]Scenario{
                     .{ download, settle, wait(2 * page_ms), settle } ++ leave;
                 const card_saved = try play_on(online, &by_card);
                 try expect(card_saved.screen_hash == by_row.screen_hash, "the card saved another");
+            }
+        }.run,
+    },
+    .{
+        .name = "Download on a book whose complete entry gives no file says the catalog " ++
+            "doesn't give it freely, nothing got: an entry only sold, a page, several books",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ leave_sources;
+                const next_page = popular ++ opened(popular_rows.next);
+                const page = try play_on(online, &next_page);
+                const none = try play_on(online, &(next_page ++ leave));
+                inline for (.{ next_rows.kept, next_rows.page, next_rows.two }) |row| {
+                    const said = try play_on(online, &(next_page ++ downloaded(row)));
+                    try expect(said.screen_hash != page.screen_hash, "it said nothing");
+                    try expect(!said.opened[0], "a book opened for the catalog");
+                    const left = try play_on(online, &(next_page ++ downloaded(row) ++ leave));
+                    try expect(left.screen_hash == none.screen_hash, "a book was saved");
+                }
             }
         }.run,
     },
@@ -539,12 +560,25 @@ const catalog_web = [_]World.Web.Page{
     },
     .{ .address = "https://www.gutenberg.org/files/notes.epub", .body = test_books.notes },
     .{ .address = "https://www.gutenberg.org/covers/novel.png", .body = test_books.cover },
-    // A book's page of editions none of which is given freely
+    // Complete entries (OPDS 1.2, 5.1) that give no file freely: an entry document only
+    // sold, a web page where one was named, and a feed of two books, not one entry
     .{ .address = "https://www.gutenberg.org/ebooks/unfree.opds", .body =
-    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Kept Back</title>
-    \\<entry><title>Kept Back</title>
+    \\<entry xmlns="http://www.w3.org/2005/Atom"><title>Kept Back</title>
     \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
-    \\ href="/buy/kept.epub"/></entry></feed>
+    \\ href="/buy/kept.epub"/></entry>
+    },
+    .{ .address = "https://www.gutenberg.org/ebooks/page.opds", .body =
+    \\<!DOCTYPE html><html><head><title>Only a Page</title></head><body>
+    \\<a href="/files/novel.epub">A Short Novel</a></body></html>
+    },
+    .{ .address = "https://www.gutenberg.org/ebooks/two.opds", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Two in One</title>
+    \\<entry><title>A Short Novel</title>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/novel.epub"/></entry>
+    \\<entry><title>Notes and Pictures</title>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/notes.epub"/></entry></feed>
     },
     .{ .address = root_address ++ "popular?page=2", .body =
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Popular</title>
@@ -552,9 +586,15 @@ const catalog_web = [_]World.Web.Page{
     \\<entry><title>Three Pages</title><author><name>Cy Printer</name></author>
     \\<link rel="http://opds-spec.org/acquisition/open-access" type="application/pdf"
     \\ href="/files/pages.pdf"/></entry>
-    \\<entry><title>Kept Back</title><content type="text">Kay Keeper</content>
-    \\<link type="application/atom+xml;profile=opds-catalog" rel="subsection"
-    \\ href="/ebooks/unfree.opds"/></entry></feed>
+    \\<entry><title>Kept Back</title><author><name>Kay Keeper</name></author>
+    \\<link rel="alternate" type="application/atom+xml;type=entry;profile=opds-catalog"
+    \\ href="/ebooks/unfree.opds"/></entry>
+    \\<entry><title>Only a Page</title>
+    \\<link rel="alternate" type="application/atom+xml;type=entry;profile=opds-catalog"
+    \\ href="/ebooks/page.opds"/></entry>
+    \\<entry><title>Two in One</title>
+    \\<link rel="alternate" type="application/atom+xml;type=entry;profile=opds-catalog"
+    \\ href="/ebooks/two.opds"/></entry></feed>
     },
     // Its results at the template its line gives (opds_catalogs.zig), never the
     // description its pages name

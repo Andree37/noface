@@ -775,15 +775,16 @@ test "lists are followed in their file, once each, a reader's notes kept" {
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "reading-lists");
     defer test_paths.remove_folder(dir);
-    try std.testing.expectEqual(@as(usize, 0), (try lists.read(alloc, dir)).len);
+    var both: [2]source_lines.Named = undefined;
+    try std.testing.expectEqual(@as(u32, 0), lists.page(dir, 0, &both).count);
     try std.testing.expect(try lists.add(alloc, dir, "https://a.org/feed", "A"));
     try std.testing.expect(try lists.add(alloc, dir, "https://b.org/rss", "B's news"));
     try std.testing.expect(try lists.add(alloc, dir, "https://a.org/feed", "Again")); // Once
-    const both = try lists.read(alloc, dir);
-    try std.testing.expectEqual(@as(usize, 2), both.len);
-    try std.testing.expectEqualStrings("https://b.org/rss", both[1].address);
-    try std.testing.expectEqualStrings("B's news", both[1].title);
-    try std.testing.expectEqualStrings("A", both[0].title); // Kept as first followed
+    const shown = lists.page(dir, 0, &both);
+    try std.testing.expectEqual(source_lines.Shown{ .filled = 2, .count = 2 }, shown);
+    try std.testing.expectEqual(source_lines.key("https://b.org/rss"), both[1].key);
+    try std.testing.expectEqualStrings("B's news", both[1].name());
+    try std.testing.expectEqualStrings("A", both[0].name()); // Kept as first followed
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const text = try file.read_whole(alloc, try data_path(&path_buffer, dir, lists.name));
     try std.testing.expect(std.mem.startsWith(u8, text, header)); // Its note first
@@ -873,9 +874,11 @@ test "a list checked names its items by the title it was followed as" {
     var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
     const places: Places = .{ .data_dir = dir, .documents = dir, .now_us = 0, .now_s = 0 };
     // Its line read as a check begins it, its fetch stood in for by the file above
-    const lines = try lists.read(alloc, dir);
-    try std.testing.expectEqualStrings("As followed", lines[0].title);
-    test_checking(&check, address, lines[0].title);
+    const followed = lists.mapped(dir).?;
+    defer followed.done();
+    const line = followed.line_of(source_lines.key(address)).?;
+    try std.testing.expectEqualStrings("As followed", line.title);
+    test_checking(&check, address, line.title);
     try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
     // Its folder named after its line's title, not its list's own
     var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
@@ -976,8 +979,10 @@ test "a list titled in Latin-1 keeps one folder, its one-list view showing its a
     try std.testing.expectEqual(@as(u32, 1), try check.waiting_items(places));
     // Its folder asked for again, as each getting and each tap on Sources asks
     var name_buffer: [source_lines.folder_bytes_max]u8 = undefined;
-    const lines = try lists.read(alloc, dir);
-    const kept = lists.folder_of(dir, key, lines[0].title, &name_buffer);
+    const followed = lists.mapped(dir).?;
+    defer followed.done();
+    const title = followed.line_of(key).?.title;
+    const kept = lists.folder_of(dir, key, title, &name_buffer);
     // Its articles got into the folder a getting makes of it (`Get.next_item`), and
     // its one-list view, as Sources makes it, shows them
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -985,9 +990,9 @@ test "a list titled in Latin-1 keeps one folder, its one-list view showing its a
     const got_in = try article_download.titled_folder(&folder_buffer, "/d", articles, kept);
     var article_buffer: [file.own_path_bytes_max]u8 = undefined;
     const article = try std.fmt.bufPrint(&article_buffer, "{s}/1.epub", .{got_in});
-    const shown: catalog.Lists = .{ .one = .of(key, lines[0].title, kept) };
+    const shown: catalog.Lists = .{ .one = .of(key, title, kept) };
     const seen = shown.have_article(article, "/d");
-    _ = lists.folder_of(dir, key, lines[0].title, &name_buffer);
+    _ = lists.folder_of(dir, key, title, &name_buffer);
     var folders_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folders_path = try data_path(&folders_buffer, dir, lists.folders.name);
     const folders = try file.read_whole(alloc, folders_path);
@@ -1012,10 +1017,13 @@ test "a feed a page names with a space in its address is followed at that addres
     try std.testing.expect(try lists.add(alloc, dir, found, "Mine"));
     // Followed twice, as the reader may: still one line
     try std.testing.expect(try lists.add(alloc, dir, found, "Mine"));
-    const followed = try lists.read(alloc, dir);
-    try std.testing.expectEqual(@as(usize, 1), followed.len);
-    try std.testing.expectEqualStrings(found, followed[0].address);
-    try std.testing.expectEqualStrings("Mine", followed[0].title);
+    var out: [1]source_lines.Named = undefined;
+    try std.testing.expectEqual(@as(u32, 1), lists.page(dir, 0, &out).count);
+    const followed = lists.mapped(dir).?;
+    defer followed.done();
+    const line = followed.line_of(source_lines.key(found)).?;
+    try std.testing.expectEqualStrings(found, line.address);
+    try std.testing.expectEqualStrings("Mine", line.title);
 }
 
 test "lists far past a few hundred kilobytes are all followed" {
@@ -1043,17 +1051,15 @@ test "lists far past a few hundred kilobytes are all followed" {
 }
 
 test "a list's line written by a Windows editor, a byte order mark first, is followed" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "reading-bom");
     defer test_paths.remove_folder(dir);
     var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
     const lists_path = try data_path(&lists_buffer, dir, lists.name);
     try std.testing.expect(file.write_small(lists_path, "\xef\xbb\xbfhttps://a.org/feed\tA\r\n"));
-    const followed = try lists.read(alloc, dir);
-    try std.testing.expectEqual(@as(usize, 1), followed.len);
+    var out: [1]source_lines.Named = undefined;
+    try std.testing.expectEqual(@as(u32, 1), lists.page(dir, 0, &out).count);
+    try std.testing.expect(is_followed(dir, source_lines.key("https://a.org/feed")));
 }
 
 /// `list` written as a check's fetch of it would leave it, in the working folder of `dir`.

@@ -8,8 +8,9 @@
 //! changes it, so one taken out stays out. Its file is mapped and read through a line
 //! at a time, however long, so it takes no memory: only what a pass keeps of it is
 //! copied (`Store.page`). A UTF-8 byte order mark, as an editor may write first, is
-//! passed over. So is its folders' file (`Store.folders`), a line for every line ever
-//! saved into.
+//! passed over (`Store.mapped`). Its folders' file (`Store.folders`), a line for every
+//! line ever saved into, written by noface alone, is likewise mapped and read through a
+//! line at a time.
 //!
 //! A file says the version of what it holds on a note line of its own, "# version N",
 //! written under its header as noface makes it (`version_line`), among the notes it
@@ -387,24 +388,14 @@ pub const Store = struct {
     fn first_parts(s: Store) [3][]const u8 {
         assert(s.header.len > 0);
         assert(std.mem.endsWith(u8, s.header, "\n")); // Its own lines, the version's after
-        return .{ s.header, version_line, s.defaults };
-    }
-
-    /// Its lines, in the order its file gives them, read into `alloc`, the file copied
-    /// whole: none for a file that can't be read. For the tests, which look at every
-    /// line; noface reads a line at a time from the mapping (`mapped`).
-    pub fn read(s: Store, alloc: std.mem.Allocator, data_dir: []const u8) ![]const Line {
-        assert(data_dir.len > 0);
-        const m = s.mapped(data_dir) orelse return &.{};
-        defer m.done();
-        const data = try alloc.dupe(u8, m.data); // Kept past the mapping
-        var lines: std.ArrayList(Line) = .empty;
-        var texts = std.mem.splitScalar(u8, data, '\n');
-        while (texts.next()) |text| {
-            try lines.append(alloc, line_in(text) orelse continue);
+        // Each a note saying no version, so the version's line after it is the one read
+        // (`version_of` reads the notes a file starts with)
+        var lines = std.mem.splitScalar(u8, s.header[0 .. s.header.len - "\n".len], '\n');
+        while (lines.next()) |line| {
+            assert(std.mem.startsWith(u8, line, "#"));
+            assert(!std.mem.startsWith(u8, line, version_mark));
         }
-        assert(lines.items.len <= data.len);
-        return lines.items;
+        return .{ s.header, version_line, s.defaults };
     }
 
     /// `address` added as `title`, at the file's foot: the file made first where there's
@@ -524,6 +515,12 @@ fn folder_in(data: []const u8, line_key: u64, out: *[folder_bytes_max]u8) ?[]con
     return null;
 }
 
+/// How many lines `store` holds in `dir`, for the tests: a page of none read through.
+fn test_count(store: Store, dir: []const u8) u32 {
+    var none: [0]Named = .{};
+    return store.page(dir, 0, &none).count;
+}
+
 /// A store for the tests: a note, and one line by default.
 const test_store: Store = .{
     .name = "lines.txt",
@@ -544,16 +541,15 @@ test "lines are added once each, the file made with its note and defaults first"
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "source-lines");
     defer test_paths.remove_folder(dir);
-    const none = (try test_store.read(alloc, dir));
-    try std.testing.expectEqual(@as(usize, 1), none.len); // The default, unwritten
+    try std.testing.expectEqual(@as(u32, 1), test_count(test_store, dir)); // The default
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const at = try test_store.path(&path_buffer, dir);
     try std.testing.expect(!file.exists(at));
     try std.testing.expect(try test_store.add(alloc, dir, "https://a.org/feed", "A"));
     try std.testing.expect(try test_store.add(alloc, dir, "https://a.org/feed", "Again"));
-    const both = try test_store.read(alloc, dir);
-    try std.testing.expectEqual(@as(usize, 2), both.len);
-    try std.testing.expectEqualStrings("A", both[1].title); // Kept as first added
+    var both: [2]Named = undefined;
+    try std.testing.expectEqual(Shown{ .filled = 2, .count = 2 }, test_store.page(dir, 0, &both));
+    try std.testing.expectEqualStrings("A", both[1].name()); // Kept as first added
     const text = try file.read_whole(alloc, at);
     const want = "# Lines\n# version 1\nhttps://d.org/feed\tDefault\nhttps://a.org/feed\tA\n";
     try std.testing.expectEqualStrings(want, text);
@@ -570,7 +566,7 @@ test "a line rewritten or taken out, the rest kept; a default taken out stays ou
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const at = try test_store.path(&path_buffer, dir);
     try std.testing.expectEqualStrings("# Lines\n# version 1\n", try file.read_whole(alloc, at));
-    try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+    try std.testing.expectEqual(@as(u32, 0), test_count(test_store, dir));
     try std.testing.expect(file.write_small(at, "# Mine\nhttps://a.org/f\nhttps://b.org/f\tB\n"));
     try std.testing.expect(test_store.rewrite(dir, key("https://a.org/f"), "https://a.org/f\tA"));
     const named = "# Mine\nhttps://a.org/f\tA\nhttps://b.org/f\tB\n";
@@ -632,9 +628,10 @@ test "an address a page gives with a space in it is added once, and read back wh
     const address = (try url.resolve(alloc, "https://books.example/", "my catalog.xml")).?;
     try std.testing.expect(try test_store.add(alloc, dir, address, "Mine"));
     try std.testing.expect(try test_store.add(alloc, dir, address, "Mine"));
-    const lines = try test_store.read(alloc, dir);
-    try std.testing.expectEqual(@as(usize, 2), lines.len); // The default, and this once
-    try std.testing.expectEqualStrings(address, lines[1].address);
+    try std.testing.expectEqual(@as(u32, 2), test_count(test_store, dir)); // The default too
+    const m = test_store.mapped(dir).?;
+    defer m.done();
+    try std.testing.expectEqualStrings(address, m.line_of(key(address)).?.address);
 }
 
 test "a file far past a few hundred kilobytes is read through, its last line found" {
@@ -678,7 +675,7 @@ test "a reader's note starting as the version line does, among the lines, says n
         "https://b.org/f\tB\n";
     try std.testing.expectEqual(@as(?u32, 1), version_of(noted));
     try std.testing.expect(file.write_small(at, noted));
-    try std.testing.expectEqual(@as(usize, 2), (try test_store.read(alloc, dir)).len);
+    try std.testing.expectEqual(@as(u32, 2), test_count(test_store, dir));
     try std.testing.expect(try test_store.add(alloc, dir, "https://c.org/f", "C"));
     // Without its own: the first version's, whatever a note among the lines says
     try std.testing.expectEqual(@as(?u32, 1), version_of("https://a.org/f\n# version 9\n"));
@@ -695,7 +692,7 @@ test "a file of a newer version reads as nothing and is never written; one witho
     const at = try test_store.path(&path_buffer, dir);
     const newer = "# Lines\n# version 2\nhttps://a.org/f\tA\n";
     try std.testing.expect(file.write_small(at, newer));
-    try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+    try std.testing.expectEqual(@as(u32, 0), test_count(test_store, dir));
     try std.testing.expect(!try test_store.add(alloc, dir, "https://b.org/f", "B"));
     try std.testing.expect(!test_store.rewrite(dir, key("https://a.org/f"), null));
     try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, at));
@@ -703,14 +700,14 @@ test "a file of a newer version reads as nothing and is never written; one witho
     for ([_][]const u8{ "# version 1\n", "" }) |said| {
         const text = try std.mem.concat(alloc, u8, &.{ said, "https://a.org/f\tA\n" });
         try std.testing.expect(file.write_small(at, text));
-        try std.testing.expectEqual(@as(usize, 1), (try test_store.read(alloc, dir)).len);
+        try std.testing.expectEqual(@as(u32, 1), test_count(test_store, dir));
     }
     try std.testing.expectEqual(@as(?u32, 1), version_of("# Lines\n"));
     // A version line saying none noface has had, as a hand may leave it: as a newer one's
     for ([_][]const u8{ "# version 0\n", "# version one\n" }) |said| {
         const text = try std.mem.concat(alloc, u8, &.{ said, "https://a.org/f\tA\n" });
         try std.testing.expect(file.write_small(at, text));
-        try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+        try std.testing.expectEqual(@as(u32, 0), test_count(test_store, dir));
         try std.testing.expect(!test_store.rewrite(dir, key("https://a.org/f"), null));
         try std.testing.expectEqualStrings(text, try file.read_whole(alloc, at));
     }

@@ -297,8 +297,8 @@ const Walk = struct {
         assert(w.closing == 0); // Every element due to close closed first
         assert(w.closes_now == null);
         const kind = kind_of(tag.name);
-        // A tag's self-closing flag is taken on an empty element alone (HTML 13.2.6.4.7)
-        const closes_at_once = kind == .empty or w.depth == depth_max;
+        // A self-closing flag is set only where HTML takes it, on foreign elements
+        const closes_at_once = kind == .empty or tag.self_closing or w.depth == depth_max;
         if (w.skipping != null) {
             if (!closes_at_once) w.push(unnumbered, tag.name);
             return null;
@@ -1041,4 +1041,58 @@ test "bold nested past the deepest in a blockquote, round loose text, is read" {
     try page.appendSlice(alloc, "deep words</blockquote>");
     const article = (try read(alloc, page.items, "https://s.org/")).?;
     try std.testing.expect(std.mem.indexOf(u8, article.body, "deep words") != null);
+}
+
+test "a tag named with a colon, as Word's and namespaced ones are, is read, never a crash" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<body><p>A paragraph long enough, with commas, here and there.</p>" ++
+        "<a:>x</a:><x:/><svg:>y<o:p>Word's own, long enough, with commas, it is.</o:p></body>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "Word's own") != null);
+}
+
+test "an inline SVG's title or style closing itself leaves the article after it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<body><div><svg><title/><style/><path d=\"M0 0\"/></svg>" ++
+        "<p>The paragraph after the icon, long enough, with commas, here.</p></div></body>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "after the icon") != null);
+}
+
+test "hostile pages, nested deep, broken and odd, are read without a crash" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const prose = "words, with commas, long enough to count as a paragraph, ";
+    const pieces = [_][]const u8{
+        "<a:>",        "<x:/>",   "</a:>",                 "<svg>",     "</svg>",
+        "<math>",      "</math>", "<title/>",              "<title>",   "</title>",
+        "<style/>",    "<b>",     "</b>",                  "<i>",       "</i>",
+        "<p>",         "</p>",    "<li>",                  "<ul>",      "</ul>",
+        "<div>",       "</div>",  "<blockquote>",          "<script>",  "</script>",
+        "<!--",        "-->",     "<",                     "</",        ">",
+        "&amp",        "&#x80;",  "&notit;",               "&#9999999", "&NotEqualTilde;",
+        "<img src=a>", "<br/>",   "<hr>",                  "<h2>",      "</h2>",
+        "<table>",     "<tr>",    "<td>",                  "<dd>",      "<pre>",
+        "\xe9",        "<o:p>",   "<meta charset=latin1>", "<article>", prose,
+    };
+    var prng = std.Random.DefaultPrng.init(0x68746d6c);
+    const random = prng.random();
+    var page: std.ArrayList(u8) = .empty;
+    for (0..2_000) |_| {
+        page.clearRetainingCapacity();
+        const count = random.uintLessThan(u32, 200);
+        for (0..count) |_| {
+            const piece = pieces[random.uintLessThan(usize, pieces.len)];
+            // Now and then a piece many times over, nested past the deepest
+            const times: u32 = if (random.uintLessThan(u32, 50) == 0) depth_max + 8 else 1;
+            for (0..times) |_| try page.appendSlice(alloc, piece);
+        }
+        const article = try read(alloc, page.items, "https://s.org/") orelse continue;
+        try std.testing.expect(std.unicode.utf8ValidateSlice(article.body));
+    }
 }

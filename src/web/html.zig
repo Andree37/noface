@@ -17,10 +17,14 @@ const entities = @import("html_entities.zig");
 /// `noframes`; 13.2.5.3) and script data's (`script`; 13.2.5.4), as "in head" and "in
 /// body" switch the tokenizer to them (13.2.6.4.4, 13.2.6.4.7). Script data's escaped
 /// states (13.2.5.15 on), in which a `<!--` lets a script hold `<script>…</script>`,
-/// aren't followed: its first `</script>` ends it.
+/// aren't followed: its first `</script>` ends it. Inside SVG and MathML, foreign content
+/// (13.2.6.5), these are elements as any other.
 const raw_text_tags = [_][]const u8{
     "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script",
 };
+/// The elements foreign content is inside of (HTML 13.2.6.5), whose start tags "in body"
+/// inserts as foreign elements (13.2.6.4.7).
+const foreign_roots = [_][]const u8{ "svg", "math" };
 
 /// What a `<` starts, by what follows it (HTML 13.2.5.6, "tag open state", and 13.2.5.7,
 /// "end tag open state").
@@ -53,14 +57,19 @@ pub const Tokens = struct {
     tokens: xml.Tokenizer,
     /// The element whose content is next, read as text to its end tag (`raw_text_tags`).
     raw: ?[]const u8 = null,
+    /// How many SVG or MathML elements are open round the tokens read: inside one, the
+    /// content is foreign (13.2.6.5).
+    foreign: u32 = 0,
 
     pub fn init(html: []const u8) Tokens {
         assert(html.len <= std.math.maxInt(u32));
         return .{ .tokens = .{ .data = html } };
     }
 
-    /// The next token, or null at the end of the page. Tags' self-closing flags are as
-    /// written: HTML takes one only on a void element (13.2.6.4.7), so the reader asks.
+    /// The next token, or null at the end of the page. A tag's name is as written, never
+    /// empty (13.2.5.8: `o:p` is a name whole); its self-closing flag is set only where
+    /// HTML takes it, on foreign elements (13.2.6.5), as elsewhere it takes one only on a
+    /// void element, which closes at once anyway (13.2.6.4.7).
     pub fn next(t: *Tokens) ?xml.Token {
         const data = t.tokens.data;
         assert(t.tokens.position <= data.len);
@@ -74,13 +83,7 @@ pub const Tokens = struct {
             }
             if (data[start] != '<') return t.tokens.next(); // Text, to the next `<`
             switch (opening_of(data[start..])) {
-                .tag => {
-                    const token = t.tokens.next() orelse return null;
-                    if (token == .open and one_of(token.open.name, &raw_text_tags)) {
-                        t.raw = token.open.name;
-                    }
-                    return token;
-                },
+                .tag => return t.tag(start),
                 .text => {
                     t.tokens.token_start = start;
                     t.tokens.position = start + 1;
@@ -91,6 +94,37 @@ pub const Tokens = struct {
             }
             assert(t.tokens.position > start);
         } else unreachable;
+    }
+
+    /// The tag at `start`, an opening or a closing one by `opening_of`, as HTML reads it:
+    /// null for one that never ends, which takes the rest of the page.
+    fn tag(t: *Tokens, start: u32) ?xml.Token {
+        const data = t.tokens.data;
+        assert(opening_of(data[start..]) == .tag);
+        const token = t.tokens.next() orelse return null;
+        const closing = data[start + 1] == '/';
+        const name_start: u32 = start + 1 + @intFromBool(closing);
+        const name = data[name_start..name_end(data, name_start)];
+        assert(name.len > 0); // `opening_of` saw a letter there
+        switch (token) {
+            .close => {
+                if (t.foreign > 0 and one_of(name, &foreign_roots)) t.foreign -= 1;
+                return .{ .close = name };
+            },
+            .open => |written| {
+                const root = one_of(name, &foreign_roots);
+                const foreign = t.foreign > 0 or root;
+                if (root and !written.self_closing) t.foreign += 1;
+                if (!foreign and one_of(name, &raw_text_tags)) t.raw = name;
+                assert(t.foreign <= data.len); // Each a tag of the page's
+                return .{ .open = .{
+                    .name = name,
+                    .attributes = written.attributes,
+                    .self_closing = written.self_closing and foreign,
+                } };
+            },
+            .text => unreachable, // At a `<` and a letter, a tag
+        }
     }
 
     /// The content of the element `name`, up to its end tag, as text: null for none,
@@ -114,6 +148,15 @@ pub const Tokens = struct {
 pub fn one_of(name: []const u8, comptime list: []const []const u8) bool {
     inline for (list) |item| if (std.ascii.eqlIgnoreCase(name, item)) return true;
     return false;
+}
+
+/// Where a tag's name from `from` on ends: at white space, `/` or `>` (HTML 13.2.5.8,
+/// "tag name state"), or at the page's end.
+fn name_end(data: []const u8, from: u32) u32 {
+    assert(from < data.len);
+    const end = std.mem.indexOfAnyPos(u8, data, from, "\t\n\x0c\r />") orelse data.len;
+    assert(end >= from);
+    return @intCast(end);
 }
 
 /// Where the raw text of element `name` from `from` on ends: at its end tag, `</`, its
@@ -402,6 +445,30 @@ test "a script's, a style's and a title's content is text to its own end tag" {
     // One never closed runs to the page's end
     const unclosed = try test_tokens(alloc, "<style>a</styl");
     try std.testing.expectEqualStrings("<style>[a</styl]", unclosed);
+}
+
+test "a tag's name is as written, a colon and all, never empty (HTML 13.2.5.8)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const read = try test_tokens(alloc, "<a:>x</a:><x:/><o:title>Word's</o:title><o:p></o:p>");
+    const want = "<a:>[x]</a:><x:><o:title>[Word's]</o:title><o:p></o:p>";
+    try std.testing.expectEqualStrings(want, read);
+}
+
+test "inside SVG and MathML a title or a style is markup, and closes itself (13.2.6.5)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<svg><title/><style/></svg><p>x</p><math><mi/></math><title>a<b></title>";
+    const read = try test_tokens(alloc, page);
+    const want = "<svg><title><style></svg><p>[x]</p><math><mi></math><title>[a<b>]</title>";
+    try std.testing.expectEqualStrings(want, read);
+    var tokens: Tokens = .init("<svg><path/></svg><div/>");
+    try std.testing.expect(!tokens.next().?.open.self_closing); // `svg` stays open
+    try std.testing.expect(tokens.next().?.open.self_closing);
+    _ = tokens.next();
+    try std.testing.expect(!tokens.next().?.open.self_closing); // HTML's `div` takes none
 }
 
 test "comments end as HTML ends them, the empty ones at once" {

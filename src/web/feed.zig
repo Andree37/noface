@@ -357,7 +357,7 @@ const Reading = struct {
         } else if (std.mem.eql(u8, name, "author")) {
             r.in_author = false;
         }
-        if (r.field != .none and ended(name, r.field.element())) {
+        if (r.field != .none and std.ascii.eqlIgnoreCase(name, r.field.element())) {
             if (r.field == .item_identifier) try r.item.?.identified(r.alloc);
             r.field = .none;
         } else if (r.field != .none) {
@@ -393,7 +393,7 @@ fn atom_field(tag: xml.Tag, in_author: bool) ?Field {
     assert(!tag.self_closing); // Text is kept inside an element
     assert(tag.name.len > 0);
     if (in_author) return if (std.mem.eql(u8, tag.name, "name")) .item_author else null;
-    if (std.mem.eql(u8, local_name(tag.name), "identifier")) return .item_identifier;
+    if (std.mem.eql(u8, tag.name, "identifier")) return .item_identifier;
     if (!worded(tag)) return null;
     if (std.mem.eql(u8, tag.name, "summary")) return .item_summary;
     if (std.mem.eql(u8, tag.name, "content")) return .item_content;
@@ -814,20 +814,6 @@ fn isbn13_checked(number: []const u8) bool {
     const digit_max = 9;
     assert(sum <= odd_weight * digit_max * isbn13_len); // Each digit weighed
     return sum % modulus == 0;
-}
-
-/// An element's name without its namespace's prefix (Namespaces in XML 1.0, 4).
-fn local_name(name: []const u8) []const u8 {
-    const colon = std.mem.lastIndexOfScalar(u8, name, ':') orelse return name;
-    assert(colon < name.len);
-    return name[colon + 1 ..];
-}
-
-/// Whether an element's end, named `name`, ends the element named `element`: its
-/// local name the same, a prefixed Dublin Core `identifier`'s too.
-fn ended(name: []const u8, element: []const u8) bool {
-    assert(element.len > 0);
-    return std.ascii.eqlIgnoreCase(local_name(name), element);
 }
 
 /// `text` with its entities decoded (CDATA kept as written), its white space each run one

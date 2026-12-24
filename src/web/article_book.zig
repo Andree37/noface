@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const zip_write = @import("../epub/zip_write.zig");
 const epub = @import("../epub/epub.zig");
 const memory = @import("../base/memory.zig");
+const xml = @import("../base/xml.zig");
 const article_mod = @import("article.zig");
 const Article = article_mod.Article;
 
@@ -52,6 +53,12 @@ pub fn media_type(bytes: []const u8) ?[]const u8 {
 /// and a doctype.
 const svg_sniff_bytes = 1024;
 
+/// The media type of a picture of the article that's kept in its book: null for one
+/// that couldn't be fetched, or whose bytes are none of the core media types.
+fn kept_media(picture: ?[]const u8) ?[]const u8 {
+    return media_type(picture orelse return null);
+}
+
 /// `article`, fetched from `address` at `modified` (an ISO 8601 date and time, as EPUB's
 /// `dcterms:modified` wants it), made into an EPUB in `alloc`, with `pictures`, each
 /// the bytes of the article's picture of its place, or null for one that couldn't be
@@ -71,10 +78,10 @@ pub fn made(
     try add_file(&archive, alloc, "META-INF/container.xml", container);
     try add_file(&archive, alloc, "content.opf", opf);
     try add_file(&archive, alloc, "nav.xhtml", nav);
-    try add_file(&archive, alloc, "article.xhtml", try chapter(alloc, article));
+    try add_file(&archive, alloc, "article.xhtml", try chapter(alloc, article, pictures));
     for (pictures, 0..) |picture, index| {
-        const bytes = picture orelse continue;
-        if (media_type(bytes) == null) continue;
+        if (kept_media(picture) == null) continue;
+        const bytes = picture.?;
         var name_buffer: [article_mod.picture_name_bytes_max]u8 = undefined;
         const name = article_mod.picture_name(&name_buffer, @intCast(index));
         try add_file(&archive, alloc, name, bytes);
@@ -140,8 +147,7 @@ fn package(
         \\
     );
     for (pictures, 0..) |picture, index| {
-        const bytes = picture orelse continue;
-        const media = media_type(bytes) orelse continue;
+        const media = kept_media(picture) orelse continue;
         var name_buffer: [article_mod.picture_name_bytes_max]u8 = undefined;
         const name = article_mod.picture_name(&name_buffer, @intCast(index));
         try out.print(alloc, "<item id=\"picture{d}\" href=\"{s}\" media-type=\"{s}\"/>\n", .{
@@ -172,9 +178,15 @@ fn element(
     try out.print(alloc, "</{s}>\n", .{close});
 }
 
-/// The article's chapter: its title, a byline (its author and site), and its body.
-fn chapter(alloc: std.mem.Allocator, article: Article) ![]const u8 {
+/// The article's chapter: its title, a byline (its author and site), and its body, with
+/// the pictures of `pictures` not kept in the book left out of it.
+fn chapter(
+    alloc: std.mem.Allocator,
+    article: Article,
+    pictures: []const ?[]const u8,
+) ![]const u8 {
     assert(article.title.len > 0);
+    assert(pictures.len == article.pictures.len);
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(alloc,
         \\<?xml version="1.0" encoding="UTF-8"?>
@@ -190,10 +202,39 @@ fn chapter(alloc: std.mem.Allocator, article: Article) ![]const u8 {
     }
     try article_mod.escaped(&out, alloc, article.site);
     try out.appendSlice(alloc, "</em></p>\n");
-    try out.appendSlice(alloc, article.body);
+    try shown_body(&out, alloc, article.body, pictures);
     try out.appendSlice(alloc, "\n</body></html>\n");
-    assert(out.items.len > article.body.len);
+    assert(out.items.len > 0);
     return out.items;
+}
+
+/// `body`, the article's XHTML, appended without the `img` of each picture of
+/// `pictures` not kept in the book (`kept_media`), so it refers to none it hasn't.
+fn shown_body(
+    out: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    body: []const u8,
+    pictures: []const ?[]const u8,
+) !void {
+    const before = out.items.len;
+    var tokens: xml.Tokenizer = .{ .data = body };
+    var copied: u32 = 0; // Where in the body what's appended has reached
+    // A token a turn
+    while (tokens.next()) |token| {
+        const tag = switch (token) {
+            .open => |tag| tag,
+            .close, .text => continue,
+        };
+        if (!std.mem.eql(u8, tag.name, "img")) continue;
+        const source = xml.attribute(tag.attributes, "src") orelse continue;
+        const index = article_mod.picture_index(source) orelse continue;
+        assert(index < pictures.len); // The article names its own pictures alone
+        if (kept_media(pictures[index]) != null) continue;
+        try out.appendSlice(alloc, body[copied..tokens.token_start]);
+        copied = tokens.position;
+    }
+    try out.appendSlice(alloc, body[copied..]);
+    assert(out.items.len - before <= body.len);
 }
 
 test "an article's book opens as an EPUB, its title, author, text and pictures read" {
@@ -206,7 +247,7 @@ test "an article's book opens as an EPUB, its title, author, text and pictures r
         .site = "site.org",
         .language = "en",
         .body = "<p>The article's own text, kept as written.</p>" ++
-            "<img src=\"pictures/0\" alt=\"\"/><img src=\"pictures/1\" alt=\"\"/>",
+            "<img src=\"pictures/0\" alt=\"\"/><p>Between.</p><img src=\"pictures/1\" alt=\"\"/>",
         .pictures = &.{ "https://site.org/a.png", "https://site.org/b.png" },
     };
     // A PNG's signature for the first; the second couldn't be fetched
@@ -222,6 +263,11 @@ test "an article's book opens as an EPUB, its title, author, text and pictures r
     for (read.paragraphs) |paragraph| try text.appendSlice(alloc, paragraph.text);
     try std.testing.expect(std.mem.indexOf(u8, text.items, "The article's own text") != null);
     try std.testing.expect(std.mem.indexOf(u8, text.items, "site.org") != null);
+    // The picture that couldn't be fetched is left out of the chapter, the other kept
+    const written = try chapter(alloc, article, &pictures);
+    const shown = "<img src=\"pictures/0\" alt=\"\"/><p>Between.</p>\n</body>";
+    try std.testing.expect(std.mem.indexOf(u8, written, shown) != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "pictures/1") == null);
 }
 
 test "a picture's kind is told by its bytes" {

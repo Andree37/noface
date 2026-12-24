@@ -509,6 +509,16 @@ code in RFCs:
 > CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
 > WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## WHATWG's HTML and Encoding tables
+
+`src/web/html_entities.zig` is generated from the HTML Standard's table of named
+character references (<https://html.spec.whatwg.org/entities.json>, the table of its
+section 13.5), and the windows-1252 table in `src/text/encoding.zig` is the Encoding
+Standard's `index-windows-1252.txt` (<https://encoding.spec.whatwg.org/>), for noface's
+own reading of web pages and feeds. Both standards are by WHATWG (Apple, Google, Mozilla,
+Microsoft) and licensed under the Creative Commons Attribution 4.0 International License
+(<https://creativecommons.org/licenses/by/4.0/>).
+
 ## ITU-T T.88's datastream example (test data)
 
 `src/pdf/testdata/jbig2/t88_h1.jb2` is the 860-byte datastream of Annex H.1 of

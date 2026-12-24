@@ -247,9 +247,11 @@ const Reading = struct {
     title: std.ArrayList(u8) = .empty,
     /// Whether its title is escaped markup (`escaped_markup`).
     title_escaped: bool = false,
-    /// The item whose elements are being read, inside it, and whether inside its author.
+    /// The item whose elements are being read, inside it, and whether inside its author,
+    /// or inside its `source`, whose elements are the source feed's (RFC 4287, 4.2.11).
     item: ?Building = null,
     in_author: bool = false,
+    in_source: bool = false,
     field: Field = .none,
     /// Whether a link said it's an OPDS catalog's page.
     catalog_seen: bool = false,
@@ -270,6 +272,13 @@ const Reading = struct {
         if (std.ascii.eqlIgnoreCase(name, r.item_tag()) and !tag.self_closing) {
             r.item = .{};
             r.in_author = false;
+            r.in_source = false;
+        } else if (r.in_source) {
+            assert(r.item != null); // The source feed's title, authors, links: none the entry's
+        } else if (r.item != null and r.form == .atom and r.field == .none and
+            std.mem.eql(u8, name, "source") and !tag.self_closing)
+        {
+            r.in_source = true; // An entry's own element (4.2.11), not one inside its texts
         } else if (std.ascii.eqlIgnoreCase(name, "title") and !tag.self_closing) {
             const list_title: Field = if (r.title.items.len == 0) .list_title else .none;
             r.field = if (r.item != null) .item_title else list_title;
@@ -350,10 +359,14 @@ const Reading = struct {
         assert(r.items.items.len <= items_max);
         if (std.ascii.eqlIgnoreCase(name, r.item_tag())) {
             r.field = .none; // An item's text ends with it, its own end missing or not
+            r.in_source = false; // Its source too
             const done = r.item orelse return true;
             r.item = null;
             if (r.items.items.len == items_max) return false;
             if (try done.made(r.alloc)) |made| try r.items.append(r.alloc, made);
+        } else if (r.in_source) {
+            assert(r.field == .none); // No text kept inside it
+            if (std.mem.eql(u8, name, "source")) r.in_source = false;
         } else if (std.mem.eql(u8, name, "author")) {
             r.in_author = false;
         }
@@ -1155,6 +1168,26 @@ test "a book of two authors, each its own Atom author, names both apart" {
     const feed = (try read(arena.allocator(), books, "https://lib.example/opds/new")).?;
     const both = "Terry Pratchett" ++ authors_apart ++ "Neil Gaiman";
     try std.testing.expectEqualStrings(both, feed.items[0].author);
+}
+
+test "an entry's source, the feed it's copied from, gives none of the entry's own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // RFC 4287, 4.2.11: a source's author, title and links are the source feed's
+    const books =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title>New</title>
+        \\<entry><title>Good Omens</title>
+        \\<author><name>Terry Pratchett</name></author>
+        \\<source><title>Elsewhere</title><author><name>A Curator</name></author>
+        \\<link rel="alternate" href="/elsewhere"/></source>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/g.epub"/></entry></feed>
+    ;
+    const feed = (try read(arena.allocator(), books, "https://lib.example/opds/new")).?;
+    try std.testing.expectEqual(@as(usize, 1), feed.items.len);
+    try std.testing.expectEqualStrings("Terry Pratchett", feed.items[0].author);
+    try std.testing.expectEqualStrings("Good Omens", feed.items[0].title);
+    try std.testing.expectEqualStrings("https://lib.example/g.epub", feed.items[0].address);
 }
 
 test "a navigation feed's sections, below the root, offer no Download" {

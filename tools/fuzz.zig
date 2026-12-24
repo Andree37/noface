@@ -33,25 +33,77 @@ const webp = @import("fuzz/webp.zig");
 const zip = @import("fuzz/zip.zig");
 const assert = std.debug.assert;
 
-/// A format fuzzed: the name it's asked for by, and its run.
+/// A format fuzzed: the name it's asked for by, its run, and the longest one of its
+/// inputs may take unless asked, in processor time (common.zig `Run`).
 const Format = struct {
     name: []const u8,
     fuzz: *const fn (run: *const common.Run) common.Error!void,
     replay: *const fn (input: []const u8) common.Error!void,
+    input_ms_max: u64,
 };
 
 /// Every format fuzzed: one more is a module in fuzz/ and its row here.
 const formats = [_]Format{
-    .{ .name = "ccitt", .fuzz = ccitt.fuzz, .replay = ccitt.replay },
-    .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
-    .{ .name = "jpeg", .fuzz = jpeg.Picture.fuzz, .replay = jpeg.Picture.replay },
-    .{ .name = "jbig2", .fuzz = jbig2.fuzz, .replay = jbig2.replay },
-    .{ .name = "jpx", .fuzz = jpx.Picture.fuzz, .replay = jpx.Picture.replay },
-    .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
-    .{ .name = "png", .fuzz = png.Picture.fuzz, .replay = png.Picture.replay },
-    .{ .name = "svg", .fuzz = svg.fuzz, .replay = svg.replay },
-    .{ .name = "webp", .fuzz = webp.Picture.fuzz, .replay = webp.Picture.replay },
-    .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
+    .{
+        .name = "ccitt",
+        .fuzz = ccitt.fuzz,
+        .replay = ccitt.replay,
+        .input_ms_max = ccitt.input_ms_max,
+    },
+    .{
+        .name = "epub",
+        .fuzz = epub.fuzz,
+        .replay = epub.replay,
+        .input_ms_max = epub.input_ms_max,
+    },
+    .{
+        .name = "jpeg",
+        .fuzz = jpeg.Picture.fuzz,
+        .replay = jpeg.Picture.replay,
+        .input_ms_max = jpeg.input_ms_max,
+    },
+    .{
+        .name = "jbig2",
+        .fuzz = jbig2.fuzz,
+        .replay = jbig2.replay,
+        .input_ms_max = jbig2.input_ms_max,
+    },
+    .{
+        .name = "jpx",
+        .fuzz = jpx.Picture.fuzz,
+        .replay = jpx.Picture.replay,
+        .input_ms_max = jpx.input_ms_max,
+    },
+    .{
+        .name = "pdf",
+        .fuzz = pdf.fuzz,
+        .replay = pdf.replay,
+        .input_ms_max = pdf.input_ms_max,
+    },
+    .{
+        .name = "png",
+        .fuzz = png.Picture.fuzz,
+        .replay = png.Picture.replay,
+        .input_ms_max = png.input_ms_max,
+    },
+    .{
+        .name = "svg",
+        .fuzz = svg.fuzz,
+        .replay = svg.replay,
+        .input_ms_max = svg.input_ms_max,
+    },
+    .{
+        .name = "webp",
+        .fuzz = webp.Picture.fuzz,
+        .replay = webp.Picture.replay,
+        .input_ms_max = webp.input_ms_max,
+    },
+    .{
+        .name = "zip",
+        .fuzz = zip.fuzz,
+        .replay = zip.replay,
+        .input_ms_max = zip.input_ms_max,
+    },
 };
 
 comptime {
@@ -61,9 +113,6 @@ comptime {
 }
 
 const iterations_default = 10_000;
-/// The longest an input may take unless asked, on this computer, in processor time, built
-/// with the app's safety checks.
-const input_ms_default = 2000;
 /// The most a corpus's file may hold to be read in: larger ones are passed over.
 const corpus_file_bytes_max = 8 << 20;
 
@@ -90,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
         iterations_default;
     const seed = if (args.len > 3) try std.fmt.parseInt(u64, args[3], 10) else 1;
     const corpus = if (args.len > 4) try read_corpus(init.io, gpa, args[4]) else &.{};
-    const ms = if (args.len > 5) try std.fmt.parseInt(u64, args[5], 10) else input_ms_default;
+    const ms = if (args.len > 5) try std.fmt.parseInt(u64, args[5], 10) else format.input_ms_max;
     const run: common.Run = .{
         .io = init.io,
         .format = format.name,

@@ -20,6 +20,7 @@ const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
 const wifi_pause = @import("model/wifi_pause.zig");
+const test_paths = @import("sys/test_paths.zig");
 
 const Airplane = wifi_pause.Airplane;
 
@@ -82,12 +83,10 @@ fn pause_radio(
     // On already: noface's own doing if its note is there (the ask made at the last
     // try), else the reader's
     switch (airplane_of(Radio, note)) {
-        // Still off with noface's note: the last ask didn't take. The note goes, as it's
-        // no pause of noface's, and the next try asks again
-        .off => if (note_marked(note)) {
-            note_forget(note);
-            return .later;
-        },
+        // Still off, with or without noface's note: asked below. A note there is from an
+        // ask that hasn't shown yet (a connection manager busy with it) and stays, so the
+        // ask landing late is still noface's to undo
+        .off => {},
         .noface => {
             log.info("wifi: off while reading", .{});
             return .paused;
@@ -137,4 +136,55 @@ fn note_forget(note: *const NotePath) void {
     note.invariants();
     // Ignored: A note already gone is what forgetting wants, so its failing to go is no matter
     _ = linux.unlink(note.path());
+}
+
+/// A radio whose airplane mode takes `reads_left` reads to show an ask that has landed,
+/// as a connection manager busy with the ask does. For the test below.
+const LaggingRadio = struct {
+    pub const cuts_bluetooth = false;
+    var shown_off = false; // What a read says
+    var asked_off = false; // What was last asked
+    var reads_left: u32 = 0; // Reads before an ask shows
+
+    // Assertions: a stand-in for the device, its answers whatever the test set
+    pub fn off() ?bool {
+        if (reads_left > 0) {
+            reads_left -= 1;
+        } else {
+            shown_off = asked_off;
+        }
+        return shown_off;
+    }
+    pub fn set_off(radio_off: bool) void {
+        asked_off = radio_off;
+    }
+};
+
+const NoBluetooth = struct {
+    pub fn on() ?bool {
+        return false;
+    }
+};
+
+test "an ask for airplane mode slower than the check is still noface's to undo" {
+    var folder_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&folder_buffer, "wifi-saver-lag");
+    defer test_paths.remove_folder(dir);
+    const note = try NotePath.in(dir);
+    const saver = Saver(LaggingRadio, NoBluetooth, 1);
+    LaggingRadio.shown_off = false;
+    LaggingRadio.asked_off = false;
+    LaggingRadio.reads_left = 0;
+    // Asked off; the connection manager answers the next read before it has acted
+    try std.testing.expectEqual(wifi_pause.Outcome.asked, saver.pause(&note, false));
+    LaggingRadio.reads_left = 1;
+    // Looked at again `check_us` later: still on, so it's asked again, its note kept
+    try std.testing.expectEqual(wifi_pause.Outcome.asked, saver.pause(&note, false));
+    try std.testing.expect(note_marked(&note));
+    // The ask lands: airplane mode on, by noface's doing, so the retry settles it
+    try std.testing.expectEqual(wifi_pause.Outcome.paused, saver.pause(&note, false));
+    // The book closes: noface turns back on what it turned off
+    saver.restore(&note);
+    try std.testing.expect(!LaggingRadio.off().?);
+    try std.testing.expect(!note_marked(&note));
 }

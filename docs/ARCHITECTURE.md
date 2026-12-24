@@ -14,7 +14,9 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
 - `src/epd/`: the e-ink screen on any device: the framebuffer (`fb.zig`) and the
   screen drawn into it (`screen.zig`). Screens ask for a kind of refresh (`.page`,
   `.screen`, `.flash`, `.quick`, `.clock`, `.clean`); the panel driver turns those into
-  its waveforms.
+  its waveforms. The screen keeps a print of each row as noface last sent it, so the
+  lock screen tells noface's own pixels from the device's screensaver drawn over them,
+  never keeps those to put back, and waits for the device's refresh before its own.
 - `src/panels/`: each panel driver: `kindle_hwtcon.zig`, MediaTek's, on every Kindle
   noface knows, and `pretend.zig`, the pretend reader's.
 - `src/input/`: touch input on any device: what touches become (`action.zig`), how a

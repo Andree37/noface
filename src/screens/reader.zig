@@ -456,11 +456,7 @@ pub const Reader = struct {
             // Leaving: what comes next takes the stop
             // A hidden book's page shows again only behind its PIN, as the hidden books
             // do in the library: the lock put nothing back (`on_lock`)
-            .lock => |c| if (c.ended() == .done) {
-                if (r.entry.hidden) {
-                    r.open_child(.{ .pin = .{ .screen = pin_screen.make(r.a) } });
-                } else try r.woken();
-            },
+            .lock => |c| if (c.ended() == .done) try r.unlocked(c.ended().done),
             .pin => |c| switch (c.ended()) {
                 // Typed: the page alone, drawn afresh from the book, never a screen kept
                 // from before, which a lock while the pad was up would have taken
@@ -571,6 +567,20 @@ pub const Reader = struct {
         }
         assert(r.over == .none);
         return r.ready();
+    }
+
+    /// The lock screen ended as the device woke, the page `put_back` or not: not, the
+    /// device's own screensaver drawn over it before the lock was heard, it's drawn
+    /// afresh. A hidden book's shows again only behind its PIN.
+    fn unlocked(r: *Reader, put_back: bool) !void {
+        assert(!r.a.input.panel.locked);
+        if (put_back) assert(!r.entry.hidden); // Never kept (`on_lock`)
+        if (r.entry.hidden) {
+            r.open_child(.{ .pin = .{ .screen = pin_screen.make(r.a) } });
+            return;
+        }
+        if (!put_back) try r.to_page(@intCast(r.s.current));
+        try r.woken();
     }
 
     fn woken(r: *Reader) !void {

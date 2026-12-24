@@ -650,6 +650,9 @@ const Browser = struct {
     /// The status being read, begun on a tick and looked at on the ticks after, so the
     /// device's answers are never waited for: null when none is.
     status_reading: ?platform.status.Reading = null,
+    /// The wall clock's second as that reading began, when the device's clock was read:
+    /// the minute the strip's clock shows once it's taken in (`read_status`).
+    status_begun_s: u64 = 0,
     /// Wrong PINs typed for the hidden books lately, kept from one asking to the next.
     /// The device's count of locks as the hidden books were last unlocked: a lock since
     /// puts them behind their PIN again (`relock_if_locked`).
@@ -882,7 +885,8 @@ const Browser = struct {
     }
 
     /// The chore due now (`due`), done. Drawn whole on a tick, no touch asking: by the
-    /// stack, which counts the screen shown from then (screen.zig `redrawn_unasked`).
+    /// stack; the page alone: here, said `shown`. Either way the stack counts the screen
+    /// shown from then (screen.zig `redrawn_unasked`).
     pub fn on_tick(b: *Browser) !screen.Step(void) {
         b.invariants();
         assert(b.over == .none); // In front, ticking
@@ -917,7 +921,12 @@ const Browser = struct {
             assert(next.everything.notice.len == 0); // A tick says nothing
             return .{ .redraw = .all };
         }
-        return b.step(next, now);
+        const result = try b.step(next, now);
+        if (next != .page) return result;
+        // The page drawn again, no touch asking (books moved by a download come): taps
+        // touched meanwhile were meant for it as it was
+        assert(result == .stay);
+        return .shown;
     }
 
     pub fn on_action(b: *Browser, action: input_mod.Action) !screen.Step(void) {
@@ -1615,24 +1624,28 @@ const Browser = struct {
     /// again on the next tick.
     fn step_status(b: *Browser) !void {
         if (b.status_reading == null) {
+            b.status_begun_s = os.unix_time(); // As the device's clock is read, below
             b.status_reading = @as(platform.status.Reading, undefined); // Begun below
             platform.status.begin(&b.status_reading.?, b.a.quick);
         }
         const fresh = platform.status.ended(&b.status_reading.?) orelse return;
         b.status_reading = null;
-        try b.read_status(fresh);
+        try b.read_status(fresh, b.status_begun_s);
         assert(b.status_reading == null);
     }
 
     /// The clock, battery, charger and Wi-Fi as just read, `fresh`: if anything the status
     /// strip along the top shows moved on, draws it again, alone: no flash, nothing else
-    /// on the page drawn again, and a notice on it stays.
-    fn read_status(b: *Browser, fresh: quick_model.Quick) !void {
+    /// on the page drawn again, and a notice on it stays. Its clock was read at
+    /// `begun_s`, the reading's start, on the wall clock.
+    fn read_status(b: *Browser, fresh: quick_model.Quick, begun_s: u64) !void {
         const a = b.a;
-        // Read once the status is: the minute its clock was read in
         const read_at: Now = .read();
+        // Its clock is the minute the reading began in, however long the device took to
+        // answer: one ending in the next minute is read again as that one begins
+        const begun: Now = .{ .mono_us = read_at.mono_us, .unix_s = begun_s };
         b.status_stale = false;
-        b.status_minute = read_at.minute();
+        b.status_minute = begun.minute();
         b.status_read_us = read_at.mono_us;
         a.quick = fresh; // For what else shows it: the panel, the reader's toolbar
         // Against the strip on screen, whatever read the status since it was drawn
@@ -2363,10 +2376,11 @@ const Browser = struct {
     }
 
     /// Woken, or the lock screen ended as noface leaves (which goes on to leave).
-    fn on_woken(b: *Browser, ending: screen.Ending(void)) Next {
+    fn on_woken(b: *Browser, ending: screen.Ending(bool)) Next {
         const a = b.a;
         assert(ending != .closed); // It wakes, or noface leaves: it's never closed
         if (ending != .done) return .nothing;
+        assert(!ending.done); // Nothing put back, as asked: it's all drawn again below
         assert(!a.input.panel.locked); // Awake, back in front
         a.note_battery(); // What sleeping (or charging) did
         // Drawn at once, as it was before sleeping: the status and the list are read on
@@ -2485,6 +2499,44 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     work.post(.{ .context = &nothing, .run = job.run });
     try std.testing.expectEqual(Chore.cover_made, b.due(next));
     try std.testing.expectEqual(@as(u64, std.time.us_per_min), b.until_due(next));
+}
+
+test "a status read across a minute's turn is read again in the minute it ended in" {
+    // The device's clock read in a minute's last second, its answer taken in the next:
+    // the strip shows the minute read, so the new one is due at once
+    const alloc = std.testing.allocator;
+    const State = @typeInfo(@FieldType(books.Library, "state")).pointer.child;
+    const state = try alloc.create(State);
+    defer alloc.destroy(state);
+    state.* = .{};
+    const read = try alloc.alloc(books.PageBooks, pages_read);
+    defer alloc.free(read);
+    @memset(read, .{});
+    var a: app.App = undefined;
+    a.quick = .{};
+    var b: Browser = .{
+        .a = &a, // Its status alone, as the strip read is the one on screen
+        .lib = .{ .shared = undefined, .sources = undefined, .state = state },
+        .pages = .{ .bufs = undefined }, // Not drawn into: the strip read is the same
+        .shown_books = &read[0],
+        .near_books = &read[1],
+        .next_look_us = 2 * idle_tick_us,
+        .reading = .{ .budget = .{ .name = "reading lists", .child = alloc, .limit = 0 } },
+        .getting = .{ .budget = .{ .name = "reading lists", .child = alloc, .limit = 0 } },
+    };
+    var work: worker.Worker = .{ .runs = .in_turn };
+    b.lib.sources.work = &work;
+    os.fake_us = 0;
+    defer os.fake_us = null;
+    const start_s = os.unix_time();
+    try std.testing.expectEqual(@as(u64, 0), start_s % std.time.s_per_min); // A minute's start
+    const begun_s = start_s + std.time.s_per_min - 1; // Its last second
+    os.fake_us = std.time.us_per_min; // The next minute's first second
+    try b.read_status(.{}, begun_s);
+    const now: Now = .read();
+    try std.testing.expect(now.minute() == begun_s / std.time.s_per_min + 1);
+    try std.testing.expectEqual(begun_s / std.time.s_per_min, b.status_minute);
+    try std.testing.expectEqual(Chore.status, b.due(now));
 }
 
 test "a place not saved is said however the book ended, and only then" {

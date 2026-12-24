@@ -15,6 +15,8 @@ const now_us = os.now_us;
 const app = @import("../app.zig");
 const platform = @import("../platform.zig");
 const lock_ui = @import("../ui/lock.zig");
+const style = @import("../ui/style.zig");
+const device = @import("../model/device.zig");
 const screen = @import("screen.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -27,7 +29,8 @@ comptime {
     assert(shape_tolerance_percent < 100);
 }
 
-/// `restore` puts the screen from before back on waking; a caller that redraws
+/// `restore` puts the screen from before back on waking, when it was noface's own as
+/// the device locked (`Lock.Result` says whether it was); a caller that redraws
 /// everything anyway passes false, saving a whole-screen refresh. `page_clock`: what's
 /// put back is a book's page, whose clock is drawn afresh into it, in the same refresh.
 pub const Options = struct { restore: bool = true, page_clock: bool = false };
@@ -36,7 +39,11 @@ pub const Options = struct { restore: bool = true, page_clock: bool = false };
 /// book's cover, drawn again when stock paints over it, until the device wakes (done)
 /// or noface leaves (interrupted: a computer, or a stop, goes to the screen under it).
 /// A screen update that fails is logged, never fatal: the device is asleep, and the
-/// reader shouldn't wake to an error. A hidden book shows only behind its PIN
+/// reader shouldn't wake to an error. Opened with its wake told already (a lock and
+/// its wake heard in one read, or a wake whose lock went unheard), it shows no cover:
+/// what a lock does is done (the screens over the one taking it closed, the lock
+/// counted, the place saved), and the wake next draws the screen under it once. A
+/// hidden book shows only behind its PIN
 /// (model/hidden.zig), never on the lock, which anyone who picks the device up sees:
 /// its lock shows no book.
 pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
@@ -55,7 +62,11 @@ pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
 }
 
 pub const Lock = struct {
-    pub const Result = void; // Done when the device wakes
+    /// Done when the device wakes: whether the screen from before was put back. Not, for
+    /// a caller that didn't ask (`Options.restore`), or when the device's own software
+    /// had drawn over noface's screen before the lock was heard: that's never kept, so
+    /// the caller draws its screen again.
+    pub const Result = bool;
     /// Another lock while asleep changes nothing.
     pub const takes = screen.Takes{ .lock = true };
     a: *app.App,
@@ -66,6 +77,10 @@ pub const Lock = struct {
     /// device's own software paints as it locks: the device's (`Input.lock_repaints`).
     repaints: LockRepaints,
     redraws: u32 = 0,
+    /// The screen from before is kept (`Kept.saved`), noface's own as the lock was heard.
+    kept_own: bool = false,
+    /// The cover was sent (`show`): what another program drew over is told by it.
+    cover_shown: bool = false,
 
     /// Drawn once, as it opens; repainted on ticks after.
     pub fn draw(l: *Lock, part: screen.Part) !void {
@@ -74,16 +89,33 @@ pub const Lock = struct {
         l.show();
     }
 
-    /// Keeps the screen from before, and shows the cover with a flash.
+    /// Keeps the screen from before, if it's to be put back and is noface's own, waits
+    /// out the device's own refresh where it drew over noface's screen (`settle_stock`),
+    /// and shows the cover with a flash: none with its wake told already, which comes
+    /// next.
     fn show(l: *Lock) void {
         assert(l.redraws == 0);
+        assert(!l.kept_own);
+        assert(!l.cover_shown);
         const a = l.a;
-        @memcpy(a.lock_kept.saved, a.display.screen.pixels);
+        // Never the device's own pixels: a lock heard late, its screensaver drawn, and
+        // its refresh, which may still run, done before noface sends anything. Noface's
+        // own screen still: nothing of another's to wait for, the lock shown at once
+        if (a.display.screen.shows_own()) {
+            if (l.options.restore) @memcpy(a.lock_kept.saved, a.display.screen.pixels);
+            l.kept_own = l.options.restore;
+        } else settle_stock(a);
+        if (a.input.panel.wake_queued()) {
+            l.redraws = l.repaints.count; // No cover, so none to draw again
+            log.info("lock: woken already, no cover shown", .{});
+            return;
+        }
         draw_target(a, l.entry);
         assert(a.lock_kept.shown != null); // Drawn now, or kept from the last lock
         a.display.present(a.lock_kept.cover, .flash) catch |err| {
             log.info("lock screen not shown: {s}", .{@errorName(err)});
         };
+        l.cover_shown = true; // In the framebuffer, whether or not it was refreshed
         // Its last drawing, with no repaint to come: the device may sleep (the
         // family's `Power.sleep`, which waits for the panel where it suspends it)
         if (l.repaints.count == 0) platform.power.sleep();
@@ -100,7 +132,7 @@ pub const Lock = struct {
         return .{ .modes = l.modes, .tick_us = tick_us, .locked = true };
     }
 
-    pub fn on_tick(l: *Lock) !screen.Step(void) {
+    pub fn on_tick(l: *Lock) !screen.Step(bool) {
         assert(l.redraws < l.repaints.count); // No more ticks after the last redraw
         l.repaint();
         assert(l.redraws <= l.repaints.count);
@@ -114,46 +146,49 @@ pub const Lock = struct {
         assert(l.redraws < l.repaints.count);
         l.redraws += 1;
         const a = l.a;
-        // Only when stock painted over it, and only the pixels it changed.
-        if (stock_painted(a)) {
-            log.info("lock cover repainted", .{});
-            settle_stock(a) catch |err| {
-                log.info("lock cover not repainted: {s}", .{@errorName(err)});
-                return;
-            };
-            a.display.present(a.lock_kept.cover, .screen) catch |err| {
-                log.info("lock cover not repainted: {s}", .{@errorName(err)});
-            };
-        }
+        if (!l.drawn_over()) return;
+        log.info("lock cover repainted", .{});
+        settle_stock(a);
+        a.display.present(a.lock_kept.cover, .screen) catch |err| {
+            log.info("lock cover not repainted: {s}", .{@errorName(err)});
+        };
         assert(l.redraws <= l.repaints.count);
     }
 
-    /// Waking: the screen from before back, unless the caller redraws it anyway.
-    pub fn on_action(l: *Lock, action: input_mod.Action) !screen.Step(void) {
+    /// Waking: the screen from before back, if it was kept (`Result`).
+    pub fn on_action(l: *Lock, action: input_mod.Action) !screen.Step(bool) {
         assert(l.a.input.panel.locked);
         if (action != .unlock) return .stay; // Touches and the rest, while asleep
-        l.wake();
-        assert(action == .unlock);
-        return .{ .done = {} };
+        return .{ .done = l.wake() };
     }
 
-    fn wake(l: *Lock) void {
-        assert(l.a.input.panel.locked);
-        l.a.input.panel.touched_now();
-        if (l.options.restore) {
-            // Painted over as it woke, as when it locked (`repaint`): its refresh first
-            if (stock_painted(l.a)) {
-                settle_stock(l.a) catch |err| {
-                    log.info("screen not put back: {s}", .{@errorName(err)});
-                    return;
-                };
-            }
-            put_back(l.a, l.options.page_clock);
-        }
-        assert(l.a.input.panel.last_input > 0);
+    /// Whether the screen from before was put back.
+    fn wake(l: *Lock) bool {
+        const a = l.a;
+        assert(a.input.panel.locked);
+        if (l.kept_own) assert(l.options.restore);
+        a.input.panel.touched_now();
+        defer assert(a.input.panel.last_input > 0);
+        // Drawn over as it woke, as when it locked (`repaint`): its refresh done first,
+        // whoever draws next, this or the screen under it. Not drawn over: nothing of
+        // another's to wait for, and the wake drawn at once
+        if (l.drawn_over()) settle_stock(a);
+        if (!l.kept_own) return false;
+        put_back(a, l.options.page_clock);
+        return true;
     }
 
-    pub fn on_tap(l: *Lock, _: screen.Tap) !screen.Step(void) {
+    /// Whether another program (the device's own, locking or waking) has drawn over
+    /// what the lock left on the screen: the cover, compared whole, once it's sent;
+    /// before, noface's screen as it last sent it (`shows_own`).
+    fn drawn_over(l: *const Lock) bool {
+        const a = l.a;
+        assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
+        if (!l.cover_shown) return !a.display.screen.shows_own();
+        return !std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover);
+    }
+
+    pub fn on_tap(l: *Lock, _: screen.Tap) !screen.Step(bool) {
         assert(l.a.input.panel.locked);
         assert(l.redraws <= l.repaints.count);
         return .stay; // A touch while asleep does nothing
@@ -177,21 +212,22 @@ fn put_back(a: *app.App, page_clock: bool) void {
     };
 }
 
-/// Whether the device's own software painted over the lock screen: the screen no
-/// longer shows the cover noface drew.
-fn stock_painted(a: *const app.App) bool {
-    assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
-    assert(a.lock_kept.cover.ptr != a.display.screen.pixels.ptr);
-    return !std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover);
-}
-
 /// Waits, bounded, for stock's own refresh of what it painted, which may still be
 /// running: sent over it, the two collide in the driver, which can wedge until a
-/// restart.
-fn settle_stock(a: *app.App) !void {
+/// restart. Noface's own kept to show soon is sent only after (`settle_driver`). Only
+/// where stock drew: the driver can't say it's idle, so the wait takes up to its
+/// longest full refresh (panels/kindle_hwtcon.zig `wait_idle`), too long to make every
+/// wake wait. How long it took is logged. A failure is logged, never fatal: the driver's
+/// wait has run whatever noface's own said.
+fn settle_stock(a: *app.App) void {
     assert(a.display.screen.pixels.len > 0);
-    try a.display.screen.settle_driver();
+    const started_us = os.now_us();
+    a.display.screen.settle_driver() catch |err| {
+        log.info("lock: noface's own refresh not waited for: {s}", .{@errorName(err)});
+    };
     assert(a.display.screen.in_flight == null);
+    const took_ms = (os.now_us() - started_us) / std.time.us_per_ms;
+    log.info("lock: waited {d} ms for the device's own refresh", .{took_ms});
 }
 
 /// Draws what the lock screen shows into `a.lock_kept.cover`, unless it's there already:
@@ -377,6 +413,65 @@ test "a cover and a picture of another shape tell apart" {
     try std.testing.expect(same_shape(&cover_big, &cover_small));
     try std.testing.expect(!same_shape(&map, &cover_small));
     try std.testing.expect(same_shape("not a picture", &cover_small));
+}
+
+/// When the device's own software draws its screensaver into the framebuffer, as the
+/// lock screen's test plays it: before noface hears the lock, or once its cover shows.
+const StockPaints = enum { before_lock, after_cover };
+
+/// What a lock and a wake came to, for the test below.
+const Woken = struct { put_back: bool, screen: u8, cover_shown: bool };
+
+/// A lock and a wake asking for the screen back, on a screen in memory showing noface's
+/// page all of one gray, the device's own software drawing over it when `paints` says.
+fn lock_and_wake(paints: StockPaints) !Woken {
+    const alloc = std.testing.allocator;
+    const size = comptime device.screen(device.target);
+    var eink = try platform.Screen.fake(alloc, size.width_px, size.height_px);
+    defer alloc.free(eink.map);
+    var input = platform.Input.scripted(.{
+        .touch = -1,
+        .width = size.width_px,
+        .height = size.height_px,
+        .x_max = size.width_px,
+        .y_max = size.height_px,
+    });
+    var a: app.App = undefined;
+    a.display.screen = &eink;
+    a.input = &input;
+    a.user.settings = .{}; // No picture of the reader's: the book's lock screen
+    a.lock_kept = try .init(alloc, @intCast(eink.pixels.len));
+    defer a.lock_kept.release(alloc);
+    a.lock_kept.locks = 0;
+    // No book's lock screen drawn already, kept from the last lock: drawn as it is
+    @memset(a.lock_kept.cover, style.white);
+    a.lock_kept.shown = .no_book;
+    const page = style.white / 2; // Noface's page, sent and shown
+    const screensaver = style.white / 4; // The device's own, never sent by noface
+    @memset(eink.pixels, page);
+    try eink.show(.page);
+    try eink.settle();
+    if (paints == .before_lock) @memset(eink.pixels, screensaver);
+    var l = make(&a, null, .{});
+    try l.draw(.all);
+    const cover_shown = std.mem.allEqual(u8, eink.pixels, style.white);
+    if (paints == .after_cover) @memset(eink.pixels, screensaver);
+    input.apply(l.setting(), false); // As the stack sets it, locked
+    const step = try l.on_action(.unlock);
+    return .{ .put_back = step.done, .screen = eink.pixels[0], .cover_shown = cover_shown };
+}
+
+test "the screen put back on waking is noface's own, never the device's screensaver" {
+    // Drawn over before the lock was heard: nothing kept, the caller draws again
+    const late = try lock_and_wake(.before_lock);
+    try std.testing.expect(late.cover_shown);
+    try std.testing.expect(!late.put_back);
+    try std.testing.expect(late.screen != style.white / 2);
+    // Drawn over the cover: noface's page back, stock's refresh waited for first
+    const early = try lock_and_wake(.after_cover);
+    try std.testing.expect(early.cover_shown);
+    try std.testing.expect(early.put_back);
+    try std.testing.expectEqual(@as(u8, style.white / 2), early.screen);
 }
 
 test "the cover is drawn again as often as the device says, and never on one that doesn't" {

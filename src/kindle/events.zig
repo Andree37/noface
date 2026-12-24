@@ -19,6 +19,7 @@ const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
 const Action = input.Action;
 const Moment = input.Moment;
+const Told = input.Told;
 const InputEvent = evdev.InputEvent;
 const failed = os.failed;
 const now_us = os.now_us;
@@ -145,12 +146,12 @@ pub fn locked_wait_ms(s: *const Sources) i32 {
 /// After the wait, in order: the power key always drained, a dead power watcher
 /// restarted (which may find the Kindle awake), the USB watcher restarted, then what
 /// the USB watcher and powerd's said.
-pub fn after_wait(s: *Sources, m: Moment) ?Action {
-    if (from_power_key(s, m)) |action| return action;
-    if (restart_watcher_if_dead(s, m)) |action| return action;
+pub fn after_wait(s: *Sources, m: Moment) Told {
+    if (from_power_key(s, m)) |action| return .one(action);
+    if (restart_watcher_if_dead(s, m)) |action| return .one(action);
     restart_usb_watcher_if_dead(s);
-    if (from_usb_watcher(s)) |action| return action;
-    return from_power_watcher(s);
+    if (from_usb_watcher(s)) |action| return .one(action);
+    return from_power_watcher(s, m.locked);
 }
 
 /// A watcher's pipe to poll, or -1, which poll passes over, when it isn't running.
@@ -264,12 +265,14 @@ fn from_usb_watcher(s: *Sources) ?Action {
 
 /// What powerd's watcher reads, as lipc.zig asks for it (`lipc.power_watched`).
 pub const PowerEvent = enum { lock, unlock };
+/// Its names as powerd says them.
+const lock_name = "goingToScreenSaver";
+const unlock_name = "outOfScreenSaver";
 
-/// The newest power event in what was read, so a quick lock and unlock settles
-/// on where the Kindle ended up.
+/// The newest power event in what was read: where the Kindle ended up.
 pub fn last_power_event(line: []const u8) ?PowerEvent {
-    const lock = std.mem.lastIndexOf(u8, line, "goingToScreenSaver");
-    const unlock = std.mem.lastIndexOf(u8, line, "outOfScreenSaver");
+    const lock = std.mem.lastIndexOf(u8, line, lock_name);
+    const unlock = std.mem.lastIndexOf(u8, line, unlock_name);
     if (unlock) |unlock_at| {
         assert(unlock_at < line.len);
         // The two names can't overlap, so they never start at the same place
@@ -286,21 +289,44 @@ pub fn charger_changed(line: []const u8) bool {
     return charging or not_charging;
 }
 
-/// Locking, waking, and a charger coming or going, from powerd.
-fn from_power_watcher(s: *Sources) ?Action {
-    const w = s.power_watcher orelse return null;
+/// Locking, waking, and a charger coming or going, from powerd, with noface `locked`
+/// or not as it reads them (`power_told`).
+fn from_power_watcher(s: *Sources, locked: bool) Told {
+    const w = s.power_watcher orelse return .none;
     assert(w.out >= 0); // A running watcher's pipe
     var buffer: [512]u8 = undefined;
     const line = read_watcher(w.out, &buffer) orelse {
         power_watcher_died(s);
-        return null;
+        return .none;
     };
     assert(line.len <= buffer.len);
-    if (last_power_event(line)) |event| {
-        return if (event == .lock) .lock else .unlock;
+    return power_told(line, locked);
+}
+
+/// Everything powerd's `line` says, for noface `locked` or not as it reads it: a
+/// charger come or gone first, heard by the screen in front before a lock covers it;
+/// then the lock or wake it ended on (`last_power_event`), after the one it came
+/// through. A wake heard awake came through a lock, heard in this read or never: the
+/// lock comes first, so every screen does what a lock does (lock.zig, which, its wake
+/// told already, shows no cover). A lock heard locked came through a wake when the line
+/// has one, which comes first.
+fn power_told(line: []const u8, locked: bool) Told {
+    var told: Told = .none;
+    if (charger_changed(line)) told.add(.charger);
+    const last = last_power_event(line) orelse return told;
+    switch (last) {
+        .unlock => {
+            if (!locked) told.add(.lock);
+            told.add(.unlock);
+        },
+        .lock => {
+            if (locked and std.mem.indexOf(u8, line, unlock_name) != null) told.add(.unlock);
+            told.add(.lock);
+        },
     }
-    if (charger_changed(line)) return .charger;
-    return null;
+    assert(told.count > 0);
+    assert(told.said()[told.count - 1] == if (last == .lock) Action.lock else Action.unlock);
+    return told;
 }
 
 /// Without closing it, the dead pipe would wake every wait at once, forever.
@@ -369,6 +395,27 @@ test "powerd hears about touches only while they're fresh" {
     // Told just now
     try std.testing.expect(!should_tell_powerd(false, 10 * min, 10 * min, 10 * min - 1000));
     try std.testing.expect(!should_tell_powerd(true, 10 * min, 10 * min, 0)); // Locked
+}
+
+test "every lock, wake and charger a read says is told, from where noface is" {
+    const T = struct {
+        fn expect(line: []const u8, locked: bool, want: []const Action) !void {
+            const told = power_told(line, locked);
+            try std.testing.expectEqualSlices(Action, want, told.said());
+        }
+    };
+    // A lock and its wake in one read: both, so the lock screen comes and goes
+    try T.expect("goingToScreenSaver\noutOfScreenSaver\n", false, &.{ .lock, .unlock });
+    // A charger with a lock: neither dropped, the charger first
+    try T.expect("charging\ngoingToScreenSaver\n", false, &.{ .charger, .lock });
+    // A wake heard awake, its lock unheard: the lock it came through, then the wake
+    try T.expect("outOfScreenSaver\n", false, &.{ .lock, .unlock });
+    try T.expect("outOfScreenSaver\n", true, &.{.unlock});
+    // Woken and locked again in one read, under the lock screen: both
+    try T.expect("outOfScreenSaver\ngoingToScreenSaver\n", true, &.{ .unlock, .lock });
+    try T.expect("goingToScreenSaver\n", true, &.{.lock});
+    try T.expect("notCharging\n", true, &.{.charger});
+    try T.expect("something else\n", false, &.{});
 }
 
 test "the newest power event wins" {

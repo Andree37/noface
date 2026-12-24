@@ -32,7 +32,10 @@
 //!   - `fn on_resume(s) !Step(Result)` the screen it opened over itself has ended.
 //!   - `pub const leaves_strip = true;` for a screen that draws nothing over the status
 //!     strip along the top (style.status_height) of the screen under it, so that
-//!     one's strip shows still (the library's search, its stats).
+//!     one's strip shows still (the library's search, its stats). Over a screen with
+//!     no strip (a hidden book's page under its PIN), the band is cleared to white as
+//!     it opens, and shown by the same refresh as the front's own drawing (the page's
+//!     kind, joined into its area), so nothing of what was there before stays.
 //!   - `pub fn strip_setting(s) u64`, `fn on_strip_tick(s) !bool` and
 //!     `fn on_strip_charger(s) void`, for a screen with a strip a screen over it may
 //!     leave showing (the library): how soon its strip next wants a tick, a tick for
@@ -70,6 +73,7 @@ const platform = @import("../platform.zig");
 const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
 const device = @import("../model/device.zig");
+const style = @import("../ui/style.zig");
 
 pub const Tap = input_mod.Tap;
 pub const Action = input_mod.Action;
@@ -83,6 +87,10 @@ pub const Part = enum { all, changing };
 pub fn Step(comptime Result: type) type {
     return union(enum) {
         stay, // Nothing changed on screen
+        /// Drawn anew by the screen itself, no touch asking (its list read again on a
+        /// tick): what taps land on may have moved, so a tap touched before it's shown
+        /// was meant for what it showed before, and is dropped (`Stack.mark_shown`).
+        shown,
         redraw: Part, // Draw it again
         done: Result, // Finished, with this result
         close, // Finished with nothing: cancelled, or tapped outside it
@@ -146,6 +154,10 @@ fn interrupts(action: Action) bool {
 /// once it's drawn, and a tap touched before that is dropped, so doing it while drawing
 /// would lose the taps of a reader who saw the screen and went on.
 pub const after_shown_us = 1000;
+
+/// What the log says once a wake has been handled and the screen it left is shown, with
+/// how long after the wake was read, in ms: a test run's measure of the wake's redraw.
+pub const woke_log = "woken, shown in ";
 
 /// The most screens open at once, each over the one before: the library, a book, a
 /// card over it, a list from the card, a list from that, the keyboard, and the lock
@@ -217,7 +229,7 @@ pub const Frame = struct {
 };
 
 /// A step with its result kept: what the stack does next.
-const Turn = union(enum) { stay, redraw: Part, push: Frame, end };
+const Turn = union(enum) { stay, shown, redraw: Part, push: Frame, end };
 
 /// Screen `s`, to open with `.push` (or `run_root`): how it ends is written to
 /// `ending`, null until then, for the screen under it to read in its `on_resume`.
@@ -272,6 +284,7 @@ fn Kinds(comptime S: type) type {
             assert(e.* == null); // Its hooks never write how it ended: `ended_as` does
             switch (step) {
                 .stay => return .stay,
+                .shown => return .shown,
                 .redraw => |p| return .{ .redraw = p },
                 .push => |f| {
                     // Only a screen that hears how the one it opens ends may open one
@@ -367,7 +380,7 @@ fn HostKinds(comptime S: type) type {
             };
             assert(e.* == null); // Its hooks never write how it ended: `ended_as` does
             switch (step) {
-                .stay, .redraw => unreachable, // It would be left in front
+                .stay, .shown, .redraw => unreachable, // It would be left in front
                 .push => |f| {
                     // Another, over it: one it holds may sit at its start, its address
                     // its own, and is another by its kind
@@ -672,7 +685,26 @@ const Stack = struct {
         assert(stack.top().screen == f.screen);
         log.info("screen: {s} opened", .{f.kind.name});
         stack.input.apply(stack.scope(), true);
+        if (f.kind.leaves_strip and stack.strip_shown() == null) try stack.clear_band();
         try f.draw(.all);
+    }
+
+    /// The band along the top that the screen in front leaves showing (`leaves_strip`),
+    /// over a screen that shows no strip there: cleared to white, so nothing stale (a
+    /// lock's cover, a hidden book's page) is left in it, and kept to show soon without
+    /// being sent (`keep_soon`): the front's drawing, shown soon by the page's refresh
+    /// as it opens, is joined with it into one area and one refresh. A front that shows
+    /// none of that kind has it sent alone as the stack counts the front shown
+    /// (`mark_shown`'s settle), before any tap counts.
+    fn clear_band(stack: *Stack) !void {
+        assert(stack.top().kind.leaves_strip);
+        assert(stack.strip_shown() == null);
+        const eink = stack.eink;
+        const band = style.status_height;
+        assert(band <= eink.height);
+        assert(band * eink.stride <= eink.pixels.len);
+        @memset(eink.pixels[0 .. band * eink.stride], style.white);
+        try eink.keep_soon(0, 0, eink.width, band, .page);
     }
 
     /// Takes the screen in front off, its ending written already.
@@ -703,11 +735,15 @@ const Stack = struct {
     fn route(stack: *Stack, action: Action) !void {
         assert(stack.depth > 0);
         const changes_before = stack.changes;
+        const handed_us = os.now_us();
         try stack.hand(action);
         assert(stack.depth <= depth_max);
         // Another screen is in front, drawn: from now on taps are meant for it. A
         // failed hand-off leaves the loop, so nothing more is meant for any
         if (stack.changes != changes_before) try stack.mark_shown();
+        if (action != .unlock) return;
+        const took_ms = (os.now_us() - handed_us) / std.time.us_per_ms;
+        log.info(woke_log ++ "{d} ms", .{took_ms});
     }
 
     /// `route`'s hand-off, the screens it opens or ends drawn by its end.
@@ -750,9 +786,11 @@ const Stack = struct {
         const turn: Turn = if (took) .stay else turn: {
             break :turn try f.kind.call(f.screen, f.ending, .{ .act = action });
         };
-        // Drawn whole on a tick, no touch asking (a list read again, say): a tap touched
-        // before was meant for the screen as it was, whose places may have moved
-        const redrawn_unasked = action == .tick and turn == .redraw and turn.redraw == .all;
+        // Drawn anew, no touch asking (a list read again, say), by the screen itself or
+        // whole on a tick: a tap touched before was meant for the screen as it was,
+        // whose places may have moved
+        const redrawn_whole = action == .tick and turn == .redraw and turn.redraw == .all;
+        const redrawn_unasked = turn == .shown or redrawn_whole;
         try stack.settle(turn);
         // Whatever a tick showed, by the screen itself or by the stack, is a refresh a
         // test run waits on as on a touch's
@@ -768,7 +806,7 @@ const Stack = struct {
         var t = first;
         for (0..settle_turns_max) |_| {
             switch (t) {
-                .stay => return,
+                .stay, .shown => return, // Shown already: `hand` counts it shown
                 .redraw => |p| return stack.top().draw(p),
                 .push => |f| {
                     try stack.push(f);
@@ -818,7 +856,7 @@ const Stack = struct {
             }
             ended = false;
             switch (try stack.resume_top()) {
-                .stay => {},
+                .stay, .shown => {},
                 .redraw => |p| try stack.top().draw(p),
                 .push => |opened| {
                     // Opened as the device locks or noface leaves: ended before it shows
@@ -1268,4 +1306,185 @@ test "the charger come or gone is the covering front's alone, the strip under it
     _ = try run_root(&a, &root);
     try std.testing.expectEqual(@as(u32, 0), root.chargers); // Its strip unseen, untold
     try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // The front's, in front
+}
+
+/// A screen that leaves the strip showing, as the PIN pad does: shows the screen
+/// under the band by the page's refresh as it opens (drawing nothing of its own), and
+/// is ended by a tap.
+const ShowsBelowStrip = struct {
+    pub const Result = void;
+    pub const touches = input_modes.Modes.sheet;
+    pub const leaves_strip = true;
+    eink: ?*platform.Screen = null, // Set before the run
+
+    pub fn draw(s: *ShowsBelowStrip, part: Part) !void {
+        assert(part == .all);
+        const eink = s.eink.?;
+        const top = style.status_height;
+        try eink.show_soon(0, top, eink.width, eink.height - top, .page);
+    }
+
+    pub fn on_tap(s: *ShowsBelowStrip, _: Tap) !Step(void) {
+        assert(s.eink != null); // Drawn, so shown
+        assert(s.eink.?.in_flight == null); // Every refresh waited for before a tap
+        return .{ .done = {} };
+    }
+};
+
+/// A root with no status strip, opening `Over`, a screen that leaves the strip showing,
+/// over itself at once, as a hidden book opens its PIN.
+fn BareRoot(comptime Over: type) type {
+    comptime assert(@hasDecl(Over, "leaves_strip"));
+    comptime assert(!@hasDecl(Over, "on_strip_tick")); // No strip of its own either
+    return struct {
+        pub const Result = void;
+        pub const takes = Takes{ .lock = true, .leave = true };
+        child: Over = .{},
+        child_ending: ?Ending(void) = null,
+
+        pub fn draw(r: *@This(), part: Part) !void {
+            assert(part == .all); // Drawn once, as it opens, before what it opens
+            assert(r.child_ending == null);
+        }
+
+        pub fn on_open(r: *@This()) !Step(void) {
+            assert(r.child_ending == null); // Opened once
+            return .{ .push = open(&r.child, &r.child_ending) };
+        }
+
+        pub fn on_resume(r: *@This()) !Step(void) {
+            assert(r.child_ending != null);
+            assert(r.child_ending.? != .closed); // Ended by its tap, or the stop
+            return .{ .done = {} };
+        }
+
+        pub fn on_tap(_: *@This(), _: Tap) !Step(void) {
+            unreachable; // The screen over it is in front till it ends, and so does this
+        }
+
+        pub fn on_action(r: *@This(), action: Action) !Step(void) {
+            assert(action == .stop); // A script that runs out stops noface
+            assert(r.child_ending != null);
+            return .{ .done = {} };
+        }
+    };
+}
+
+/// What a run left: the band along the top black still, or cleared to white, and how
+/// many updates it sent.
+const BandRun = struct { band: enum { black, white }, updates: u32 };
+
+/// Runs `root` on a screen in memory first drawn all black, as a lock's cover leaves
+/// it, one tap in its middle played.
+fn band_after_run(root: anytype) !BandRun {
+    defer os.fake_us = null; // Scripted touches move the test clock
+    const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
+    var steps = [_]input_mod.Step{middle};
+    var script = input_mod.Script{ .steps = &steps };
+    var input = platform.Input.scripted(.{
+        .touch = -1,
+        .width = test_screen.width_px,
+        .height = test_screen.height_px,
+        .x_max = test_screen.width_px,
+        .y_max = test_screen.height_px,
+        .script = &script,
+    });
+    var a: app.App = undefined;
+    a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
+    if (@hasField(@TypeOf(root.child), "eink")) root.child.eink = &eink;
+    @memset(eink.pixels, 0);
+    assert(eink.updates == 0); // Counted from here
+    _ = try run_root(&a, root);
+    assert(eink.in_flight == null); // The last waited for as the loop ends
+    const band = eink.pixels[0 .. style.status_height * eink.stride];
+    // Below it, the front's own, which draws nothing here: as it was
+    try std.testing.expectEqual(@as(u8, 0), eink.pixels[band.len]);
+    const updates = eink.updates;
+    if (std.mem.allEqual(u8, band, style.white)) return .{ .band = .white, .updates = updates };
+    try std.testing.expect(std.mem.allEqual(u8, band, 0));
+    return .{ .band = .black, .updates = updates };
+}
+
+test "a screen leaving the strip over one without a strip clears the band it leaves" {
+    // Shown with the front's own refresh, joined into one
+    const cleared: BandRun = .{ .band = .white, .updates = 1 };
+    var bare = BareRoot(ShowsBelowStrip){};
+    try std.testing.expectEqual(cleared, try band_after_run(&bare));
+    // A front that shows nothing: the band shown alone
+    var silent = BareRoot(LeavesStrip){};
+    try std.testing.expectEqual(cleared, try band_after_run(&silent));
+    // Over a strip, the band is the strip's, and left as it is
+    var with_strip = StripRoot(LeavesStrip){};
+    const left: BandRun = .{ .band = .black, .updates = 0 };
+    try std.testing.expectEqual(left, try band_after_run(&with_strip));
+}
+
+/// A root whose tick sends a refresh and says `said`, as the library's page drawn again
+/// on a tick does, counting the taps it's handed.
+const DrawsOnTick = struct {
+    pub const Result = void;
+    pub const takes = Takes{ .lock = true, .leave = true };
+    pub const touches = input_modes.Modes.sheet;
+    pub const tick_us: u64 = after_shown_us;
+    eink: *platform.Screen,
+    said: Step(void),
+    taps: u32 = 0,
+
+    pub fn draw(_: *DrawsOnTick, _: Part) !void {}
+
+    pub fn on_tap(r: *DrawsOnTick, _: Tap) !Step(void) {
+        r.taps += 1;
+        return .stay;
+    }
+
+    pub fn on_tick(r: *DrawsOnTick) !Step(void) {
+        try r.eink.show(.page);
+        return r.said;
+    }
+
+    pub fn on_action(_: *DrawsOnTick, action: Action) !Step(void) {
+        assert(action == .stop); // A script that runs out stops noface
+        return .{ .done = {} };
+    }
+};
+
+/// How many taps reach a root whose tick draws and says `said`: one tap, touched as
+/// the tick came, before its refresh was done.
+fn taps_after_tick(said: Step(void)) !u32 {
+    defer os.fake_us = null; // Scripted touches move the test clock
+    const touched: input_mod.Step = .{ .act_queued = .{ .tap = test_middle } };
+    var steps = [_]input_mod.Step{ .{ .act = .tick }, touched };
+    var script = input_mod.Script{ .steps = &steps };
+    var input = platform.Input.scripted(.{
+        .touch = -1,
+        .width = test_screen.width_px,
+        .height = test_screen.height_px,
+        .x_max = test_screen.width_px,
+        .y_max = test_screen.height_px,
+        .script = &script,
+    });
+    var a: app.App = undefined;
+    a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
+    eink.memory_refresh_us = after_shown_us; // A refresh takes time, as the panel's does
+    var root = DrawsOnTick{ .eink = &eink, .said = said };
+    _ = try run_root(&a, &root);
+    assert(eink.updates == 1); // The tick's own, and nothing else
+    assert(root.taps <= 1); // The one tap, or none
+    return root.taps;
+}
+
+test "a tap touched while a tick drew the screen anew is dropped, as the screen moved" {
+    try std.testing.expectEqual(@as(u32, 0), try taps_after_tick(.shown));
+    // A tick that changed nothing taps land on: the tap is the screen's
+    try std.testing.expectEqual(@as(u32, 1), try taps_after_tick(.stay));
 }

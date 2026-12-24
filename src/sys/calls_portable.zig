@@ -146,9 +146,14 @@ pub fn munmap(address: [*]const u8, len: usize) usize { // usize: Linux's syscal
     return linux_result(c.munmap(@ptrCast(@alignCast(@constCast(address))), len));
 }
 pub const timespec = c.timespec;
-pub const CLOCK = enum { MONOTONIC, REALTIME };
+pub const CLOCK = enum { MONOTONIC, BOOTTIME, REALTIME };
 pub fn clock_gettime(clock: CLOCK, time: *timespec) usize { // usize: Linux's syscall ABI
-    const id = if (clock == .MONOTONIC) c.CLOCK.MONOTONIC else c.CLOCK.REALTIME;
+    const id = switch (clock) {
+        .MONOTONIC => c.CLOCK.MONOTONIC,
+        // A Mac's monotonic clock goes on through sleep, as Linux's boot clock does
+        .BOOTTIME => c.CLOCK.MONOTONIC,
+        .REALTIME => c.CLOCK.REALTIME,
+    };
     const result = linux_result(c.clock_gettime(id, time));
     // A clock's time is never before its start, nor its nanoseconds a whole second
     if (result == 0) assert(time.sec >= 0);

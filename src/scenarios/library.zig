@@ -46,6 +46,7 @@ const state = @import("../sys/state.zig");
 const file = @import("../sys/file.zig");
 const path_in = @import("../base/path.zig").path_in;
 const hidden_list = @import("../model/hidden.zig");
+const woken_at_once = taps.woken_at_once;
 
 /// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
 /// either side are looked at again on it.
@@ -373,6 +374,24 @@ pub const all = [_]Scenario{
             "each put the hidden books behind their PIN again; a wrong PIN is tried again, " ++
             "and the right one shows them",
         .run = struct {
+            /// A lock and its wake told at once, a sheet open over the hidden books in
+            /// `world`: the sheet closed and the books behind their PIN, as for any lock,
+            /// every book shown (`every`) by one redraw, and no cover shown.
+            fn woken_at_once_relocks(world: World, every: u64) !void {
+                const sheet_open = unlocked() ++ [_]Step{ filter_button, settle };
+                const before = try play_on(world, &sheet_open);
+                const at_once = [_]Step{ lock_it, woken_at_once, settle };
+                const woke = try play_on(world, &(sheet_open ++ at_once));
+                try expect(woke.screen_hash == every, "they showed past a wake");
+                try expect(woke.updates == before.updates + 1, "not drawn again once");
+                // Locked and woken at once, on a panel whose refreshes and driver's waits
+                // take their time: the library shown with no wait for the driver
+                var timed = world;
+                timed.panel_takes_time = true;
+                const quick = try play_on(timed, &[_]Step{ lock_it, wake, settle });
+                try expect(quick.woke_ms_max.? < taps.woke_shown_ms_max, "the wake waited");
+            }
+
             fn run() !void {
                 const world: World = .{ .library = true };
                 const listed = try play_on(world, &unlocked());
@@ -393,6 +412,7 @@ pub const all = [_]Scenario{
                 const locked = [_]Step{ lock_it, lock_shown, wake, settle };
                 const woken = try play_on(world, &(unlocked() ++ locked));
                 try expect(woken.screen_hash == every.screen_hash, "they showed past a lock");
+                try woken_at_once_relocks(world, every.screen_hash);
                 // A book opened from among them, locked and woken: its PIN asked before
                 // its page shows again; typed, the page; then closed: every book
                 const first_book = tap_in(library_ui.book_rect(0, 0));

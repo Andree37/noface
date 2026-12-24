@@ -39,6 +39,7 @@
 ## locking and waking mid-book keeps the place and the screen
 -- run
 -- run
+-- run
 ## after jumping to a chapter, Back returns to the page being read
 -- run
 -- run
@@ -222,6 +223,11 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+-- run
+/mnt/us/noface/noface-launch export
 -- run
 /mnt/us/noface/noface-launch export
 -- run

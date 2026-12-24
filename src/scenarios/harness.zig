@@ -32,6 +32,7 @@ const session = @import("../screens/reader/session.zig");
 const os = @import("../sys/os.zig");
 const reader = @import("../screens/reader.zig");
 const library_screen = @import("../screens/library.zig");
+const screen_loop = @import("../screens/screen.zig");
 const style = @import("../ui/style.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const dictionary = @import("../model/dictionary.zig");
@@ -168,6 +169,9 @@ pub const Outcome = struct {
     /// The library's page turns as the log said them (`LibraryTurns`).
     library_turns: LibraryTurns,
     library_notices: LibraryNotices,
+    /// The longest a wake took to be shown, on the test clock, as the log said each
+    /// (screens/screen.zig `woke_log`): null with none.
+    woke_ms_max: ?u64,
     /// What the fake device saw noface do, by feature; its `sets` copied as
     /// `World.sets_into` asks, none otherwise.
     seen: World.Seen,
@@ -269,6 +273,9 @@ pub const World = struct {
 
 /// How long a refresh takes in a world whose panel takes time (`World.panel_takes_time`).
 const panel_refresh_us = device.refreshes(device.target).quickest_ms * std.time.us_per_ms;
+/// How long a wait for the driver takes there: the longest full refresh, as the panel's
+/// wait gives one that can't say it's done (panels/kindle_hwtcon.zig `wait_idle`).
+const panel_driver_us = device.refreshes(device.target).full_ms_max * std.time.us_per_ms;
 
 /// A day read before the run: how many days before today, and for how long.
 pub const ReadDay = struct { days_ago: u32, minutes: u32 };
@@ -715,7 +722,10 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     const fixed_name = try state.sibling(&fixed_buf, state_path, .fixed);
     const fixed_path = try harness.dupeSentinel(u8, fixed_name, 0);
     const devices = try play_on_devices(harness, steps, &fake, fixed_path);
-    if (world.panel_takes_time) devices.screen.memory_refresh_us = panel_refresh_us;
+    if (world.panel_takes_time) {
+        devices.screen.memory_refresh_us = panel_refresh_us;
+        devices.screen.memory_driver_us = panel_driver_us;
+    }
 
     // Before any font: the decoders allocate through it, in the region the device has,
     // so a picture with no room there has none here
@@ -1281,6 +1291,25 @@ pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
     return turns;
 }
 
+/// The longest any wake took to be shown, as the log the app wrote in the scenario's
+/// folder `dir` says (screens/screen.zig `woke_log`), or null if none was.
+pub fn woke_ms_logged(dir: []const u8) !?u64 {
+    assert(dir.len > 0);
+    const text = (try app_log_mapped(dir)) orelse return null;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    var longest: ?u64 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.indexOf(u8, line, screen_loop.woke_log) orelse continue;
+        const after = line[at + screen_loop.woke_log.len ..];
+        const end = std.mem.indexOfScalar(u8, after, ' ') orelse continue;
+        const ms = std.fmt.parseInt(u64, after[0..end], 10) catch continue;
+        longest = @max(longest orelse 0, ms);
+    }
+    return longest;
+}
+
 /// The notices the library said, as the log the app wrote says: drawn on a library
 /// page, or at once over whatever was on screen.
 pub const LibraryNotices = struct { drawn: u32 = 0, at_once: u32 = 0 };
@@ -1363,6 +1392,7 @@ pub fn play_on_outcome(
         .laid_out_pages = try laid_out_logged(ran.dir),
         .library_turns = try library_turns_logged(ran.dir),
         .library_notices = try library_notices_logged(ran.dir),
+        .woke_ms_max = try woke_ms_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
         .screen_hash = std.hash.Wyhash.hash(0, ran.last_screen),

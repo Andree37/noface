@@ -7,7 +7,6 @@ const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
 const linux = @import("../sys/calls.zig");
 const device = @import("../model/device.zig");
-const Action = input.Action;
 const Moment = input.Moment;
 
 /// Nothing is held: whether `open` made them, for `release` to say they're given back.
@@ -80,10 +79,10 @@ pub fn before_wait(s: *Sources, m: Moment) void {
 }
 
 /// Has nothing to say.
-pub fn after_wait(s: *Sources, m: Moment) ?Action {
+pub fn after_wait(s: *Sources, m: Moment) input.Told {
     assert(@intFromPtr(s) != 0);
     assert(m.last_input_us <= m.now_us);
-    return null;
+    return .none;
 }
 
 pub fn news_waiting(s: *const Sources) bool {
@@ -98,7 +97,7 @@ test "the pretend reader's sources say nothing, opened or scripted" {
     var fds: [slots]linux.pollfd = undefined;
     poll_fds(&s, m, &fds);
     try std.testing.expectEqual(@as(i32, -1), fds[0].fd);
-    try std.testing.expectEqual(@as(?Action, null), after_wait(&s, m));
+    try std.testing.expectEqual(@as(u32, 0), after_wait(&s, m).count);
     try std.testing.expect(!news_waiting(&s));
     release(&s);
 }

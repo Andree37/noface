@@ -197,6 +197,7 @@ test {
     _ = @import("sys/paths.zig");
     _ = @import("model/wifi_pause.zig");
     _ = @import("sys/wifi_note.zig");
+    _ = @import("wifi_saver.zig");
     _ = @import("platform/absent/wifi_saver.zig");
     _ = @import("platform/conforms.zig");
     _ = @import("formats.zig");

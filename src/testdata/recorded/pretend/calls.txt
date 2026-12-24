@@ -779,6 +779,8 @@ test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2
 -- run
 ## finishing the hero of a series, with another book under way, still offers the next of its series
 -- run
+## finishing a hidden book of a series offers the next of it among the hidden books, never a listed book of the same series
+-- run
 ## a tap on the library's strip over a locked PDF's password leaves it asking, as over the library's search
 -- run
 ## a book of a series that stops once finished says so then, never as the next one, read straight on, closes

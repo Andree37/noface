@@ -45,6 +45,7 @@ const wake = taps.wake;
 const state = @import("../sys/state.zig");
 const file = @import("../sys/file.zig");
 const path_in = @import("../base/path.zig").path_in;
+const hidden_list = @import("../model/hidden.zig");
 
 /// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
 /// either side are looked at again on it.
@@ -1148,6 +1149,48 @@ pub const all = [_]Scenario{
                     .seconds = 600,
                 });
                 if (!saved) return error.CantWrite;
+            }
+        }.run,
+    },
+    .{
+        .name = "finishing a hidden book of a series offers the next of it among the hidden " ++
+            "books, never a listed book of the same series",
+        .run = struct {
+            fn run() !void {
+                const r = try play_on(.{
+                    .library = true,
+                    // The second listed, between them: what Up next offered before
+                    .books = &.{ saga_first, saga_third, saga_listed },
+                    .read_before = .{}, // The first, the hidden books' latest
+                    .left_before = hide_first_and_third,
+                }, &([_]Step{settle} ++ to_pin() ++ pin_typed("1234") ++ [_]Step{settle} ++
+                    pin_typed("1234") ++ [_]Step{
+                    settle,
+                    tap_in(library_ui.book_rect(0, 0)), settle, // The first, among the hidden
+                    top, tool(.more), tap_on(more.place(.finished)), // Mark as finished
+                    tool(.home), // Home, where the next one is offered
+                    card_row(1, 0), // Up next: Read it now
+                    settle, top, tool(.home), // Home
+                }));
+                try expect(r.finished[0], "the first wasn't marked finished");
+                try expect(r.opened[1], "the hidden next of the series wasn't offered");
+            }
+
+            const saga_first = "Scenario Book -- noface tests -- Scenario Saga #1.epub";
+            const saga_listed = "Scenario Book -- noface tests -- Scenario Saga #2.epub";
+            const saga_third = "Scenario Book -- noface tests -- Scenario Saga #3.epub";
+
+            /// The first and third of the series hidden, by their paths, the second listed.
+            fn hide_first_and_third(dir: [:0]const u8) !void {
+                var first_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const first = try path_in(&first_buffer, dir, saga_first);
+                var third_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const third = try path_in(&third_buffer, dir, saga_third);
+                var lines_buffer: [2 * file.own_path_bytes_max + 2]u8 = undefined;
+                const lines = try std.fmt.bufPrint(&lines_buffer, "{s}\n{s}\n", .{ first, third });
+                var hidden_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const at = try hidden_list.file_path(&hidden_buffer, dir);
+                if (!file.write_small(at, lines)) return error.CantWrite;
             }
         }.run,
     },

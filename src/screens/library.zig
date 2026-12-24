@@ -1982,6 +1982,7 @@ const Browser = struct {
         // read again after (`back_in_library`) lets go of the index its texts were in
         var series_buffer: [index.text_bytes_max]u8 = undefined;
         const series = series_copy(&series_buffer, entry.series);
+        const part: index.Part = .of(entry); // Its series' next among the books beside it
         b.lib.save(id, closed.progress); // Its place and time read, in the library's index
         // Laid out again, a book read may have left the books let through (Unread): the
         // page kept one there is, as a card over the library ends back to it (`on_resume`)
@@ -1995,8 +1996,8 @@ const Browser = struct {
         b.back_in_library(now_us()); // What was saved to the lists meanwhile
         const whole: Whole = .{ .notice = said, .leaving = closed.leaving };
         if (closed.was_read or !closed.progress.is_read()) return .{ .everything = whole };
-        const next = b.lib.next_in_series(series orelse return .{ .everything = whole }) orelse
-            return .{ .everything = whole };
+        const mine = series orelse return .{ .everything = whole };
+        const next = b.lib.next_in_series(mine, part) orelse return .{ .everything = whole };
         // The next is one not read yet, so never the book just finished
         assert(!next.entry.is_read());
         assert(next.id != id);

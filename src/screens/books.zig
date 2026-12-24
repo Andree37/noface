@@ -462,7 +462,11 @@ pub const Library = struct {
         const in_order = if (s.sorted) all else view.sort(ix, l.shared.items, s.look.order, part);
         // The hidden books are shown on their own: none of them leads
         const hero_id = switch (part) {
-            .listed => catalog.pick_hero(view.ById{ .ix = ix }),
+            .listed => pick: {
+                const listed: view.InPart = .{ .ix = ix, .part = .listed };
+                const place = catalog.pick_hero(listed) orelse break :pick null;
+                break :pick listed.id(place);
+            },
             .hidden => null,
         };
         if (hero_id) |h| ix.read(h, &s.hero_slot);
@@ -470,7 +474,8 @@ pub const Library = struct {
         // A heading in the hero's place lists every book, the hero's too
         const headed = library_ui.heads(s.look.filter, s.look.words.words());
         const leave_out = if (headed) null else hero_id;
-        s.count = view.count_through(ix, in_order, s.through(l.sources.documents), leave_out);
+        const by_id: view.ById = .{ .ix = ix };
+        s.count = view.count_through(by_id, in_order, s.through(l.sources.documents), leave_out);
         s.sorted = true;
         assert(s.count <= in_order.len);
         // The hero leads, ahead of the list, unless a search lists every match
@@ -821,15 +826,19 @@ pub const Library = struct {
         l.lay_out();
     }
 
-    /// The next book of series `mine` after its place, not read yet, read back and
-    /// picked, or null. `mine` is the caller's: never in a slot this reads into.
-    pub fn next_in_series(l: *Library, mine: catalog.Series) ?Picked {
+    /// The next book of series `mine` after its place, among the books of `part` (a
+    /// series stays within its part, as `local_books` lists it), not read yet, read
+    /// back and picked, or null. `mine` is the caller's: never in a slot this reads into.
+    pub fn next_in_series(l: *Library, mine: catalog.Series, part: index.Part) ?Picked {
         const s = l.state;
         const ix = s.opened() orelse return null;
         const slot = &s.next_slot;
-        const id = catalog.next_in_series(view.ById{ .ix = ix }, mine) orelse return null;
+        const in_part: view.InPart = .{ .ix = ix, .part = part };
+        const place = catalog.next_in_series(in_part, mine) orelse return null;
+        const id = in_part.id(place);
         ix.read(id, slot);
         assert(!slot.entry.is_read());
+        assert(index.Part.of(&slot.entry) == part);
         return .{ .id = id, .entry = &slot.entry };
     }
 
@@ -878,8 +887,7 @@ pub const Library = struct {
         const s = l.state;
         const ix = s.opened().?; // `e` was read from it
         assert(ix.header.local <= ix.header.records());
-        const part: index.Part = if (e.hidden) .hidden else .listed;
-        const run = ix.header.ids(part);
+        const run = ix.header.ids(.of(e));
         const ids = try alloc.alloc(u32, @min(run.len, ix.header.local));
         var found: u32 = 0;
         var beside = false;

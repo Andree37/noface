@@ -32,6 +32,8 @@ pub const process = @import("sys/process.zig");
 pub const book = @import("model/book.zig");
 pub const note_rules = @import("model/notes.zig");
 pub const catalog = @import("model/catalog.zig");
+/// The books a library view shows, found as the library finds them.
+pub const library_view = @import("library/view.zig");
 pub const quick = @import("model/quick.zig");
 pub const search = @import("model/search.zig");
 pub const device = @import("model/device.zig");

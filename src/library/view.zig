@@ -10,7 +10,8 @@ const memory = @import("../base/memory.zig");
 const index = @import("index.zig");
 const builder = @import("builder.zig");
 
-const Item = index.Item;
+/// A book's id, and a number to go by: what `sort`, `count_through` and `page` work on.
+pub const Item = index.Item;
 
 /// What the library uses beside its books read back, taken once at startup: an item for
 /// every book it can hold, and the buffers a build writes through. One library uses
@@ -123,17 +124,19 @@ const Books = struct {
 };
 
 /// Sets each item's key to how many of the books up to it `view` lets through, but
-/// `leave_out`: how many in all. `sorted` is a part's books, as `sort` gave them.
+/// `leave_out`: how many in all. `sorted` names books of `books` by id (`at`): a
+/// part's books of an index (`ById`) as `sort` gave them, or a list's in its order
+/// (`catalog.InList`).
 pub fn count_through(
-    ix: *const index.Index,
+    books: anytype,
     sorted: []Item,
     view: catalog.Through,
     leave_out: ?u32,
 ) u32 {
-    assert(sorted.len <= ix.header.records());
+    assert(sorted.len <= books.count());
     var through: u32 = 0;
     for (sorted) |*item| {
-        const e = ix.entry(item.id);
+        const e = books.at(item.id);
         if (item.id != leave_out and catalog.lets_through(e, view)) {
             through += 1;
         }
@@ -169,16 +172,41 @@ pub fn page(sorted: []const Item, first: u32, end: u32, ids: []u32) u32 {
     return filled;
 }
 
-/// The books of an index by id, for the catalog's rules that look through books.
+/// Every book of an index, listed and hidden alike, by id: for `count_through`.
 pub const ById = struct {
     ix: *const index.Index,
 
     pub fn count(b: ById) u32 {
-        return b.ix.header.count;
+        return b.ix.header.records();
     }
 
     pub fn at(b: ById, id: u32) catalog.Entry {
+        assert(id < b.count());
         return b.ix.entry(id);
+    }
+};
+
+/// The books of one part of an index (listed, or hidden), by their place in it, the
+/// first 0: for the catalog's rules that look through books (`catalog.pick_hero`,
+/// `catalog.next_in_series`), which give back a place, `id` the book's id at it. So a
+/// rule looks through one part alone, as a series stays within its part.
+pub const InPart = struct {
+    ix: *const index.Index,
+    part: index.Part,
+
+    pub fn count(b: InPart) u32 {
+        return b.ix.header.ids(b.part).len;
+    }
+
+    pub fn at(b: InPart, place: u32) catalog.Entry {
+        return b.ix.entry(b.id(place));
+    }
+
+    pub fn id(b: InPart, place: u32) u32 {
+        assert(place < b.count());
+        const ids = b.ix.header.ids(b.part);
+        assert(ids.first + place < b.ix.header.records());
+        return ids.first + place;
     }
 };
 
@@ -233,4 +261,69 @@ pub fn totals(
     assert(t.books == ix.header.count);
     assert(t.finished + t.in_progress <= t.books);
     return t;
+}
+
+/// A view of the tests' books, in documents folder `/d`.
+fn test_through(filter: catalog.Filter, words: []const u8) catalog.Through {
+    return .{ .filter = filter, .words = words, .documents = "/d", .lists = &.every };
+}
+
+/// The indexes of `entries` `through` lets through, but `leave_out`, in order: by
+/// `count_through` and `page`, as the library finds a page's books.
+fn test_shown(
+    entries: []const catalog.Entry,
+    through: catalog.Through,
+    leave_out: ?u32,
+    out: []u32,
+) u32 {
+    var items: [8]Item = undefined;
+    assert(entries.len <= items.len);
+    for (items[0..entries.len], 0..) |*item, i| item.* = .{ .id = @intCast(i), .key = 0 };
+    const books: catalog.InList = .{ .entries = entries };
+    const count = count_through(books, items[0..entries.len], through, leave_out);
+    return page(items[0..entries.len], 0, @min(count, @as(u32, @intCast(out.len))), out);
+}
+
+test "the books a view shows leave out the hero, and keep those the filter lets through" {
+    const rows = [_]catalog.Entry{
+        .{ .path = "/a", .title = "Done", .author = "", .percent = 99, .last = 3 },
+        .{ .path = "/b", .title = "Fresh", .author = "", .percent = 0, .last = 2 },
+        .{ .path = "/c", .title = "Now", .author = "", .percent = 34, .last = 1 },
+    };
+    const hero = catalog.pick_hero(catalog.InList{ .entries = &rows });
+    try std.testing.expectEqual(@as(u32, 2), hero.?);
+    var out: [3]u32 = undefined;
+    try std.testing.expectEqual(2, test_shown(&rows, test_through(.all, ""), hero, &out));
+    try std.testing.expectEqual(1, test_shown(&rows, test_through(.unread, ""), hero, &out));
+    try std.testing.expectEqual(@as(u32, 1), out[0]);
+    try std.testing.expectEqual(1, test_shown(&rows, test_through(.read, ""), hero, &out));
+    try std.testing.expectEqual(@as(u32, 0), out[0]);
+}
+
+test "the books a search shows are those whose title or author match" {
+    const rows = [_]catalog.Entry{
+        .{ .path = "/a", .title = "Artemis", .author = "Andy Weir", .percent = 0, .last = 1 },
+        .{
+            .path = "/b",
+            .title = "Skeleton Crew",
+            .author = "King, Stephen",
+            .percent = 0,
+            .last = 1,
+        },
+        .{
+            .path = "/c",
+            .title = "Project Hail Mary",
+            .author = "Andy Weir",
+            .percent = 100,
+            .last = 1,
+        },
+    };
+    var out: [3]u32 = undefined;
+    try std.testing.expectEqual(2, test_shown(&rows, test_through(.all, "weir"), null, &out));
+    try std.testing.expectEqual(1, test_shown(&rows, test_through(.all, "SKELETON"), null, &out));
+    try std.testing.expectEqual(@as(u32, 1), out[0]);
+    try std.testing.expectEqual(1, test_shown(&rows, test_through(.read, "weir"), null, &out));
+    try std.testing.expectEqual(0, test_shown(&rows, test_through(.all, "tolkien"), null, &out));
+    var one: [1]u32 = undefined;
+    try std.testing.expectEqual(1, test_shown(&rows, test_through(.all, "weir"), null, &one));
 }

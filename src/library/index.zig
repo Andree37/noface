@@ -367,7 +367,17 @@ pub const Header = extern struct {
 
 /// The books the library lists, or those hidden from it (model/hidden.zig): each its
 /// own run of ids, so nothing that looks through the books listed meets a hidden one.
-pub const Part = enum { listed, hidden };
+pub const Part = enum {
+    listed,
+    hidden,
+
+    /// The part book `e` is in.
+    pub fn of(e: *const catalog.Entry) Part {
+        const part: Part = if (e.hidden) .hidden else .listed;
+        assert((part == .hidden) == e.hidden);
+        return part;
+    }
+};
 
 /// A run of ids: `len` of them from `first`.
 pub const Ids = struct { first: u32, len: u32 };

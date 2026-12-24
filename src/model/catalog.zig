@@ -1038,32 +1038,6 @@ pub fn lets_through(e: Entry, through: Through) bool {
     return result;
 }
 
-/// Fills `out` with indexes of the entries view `through` lets through, leaving out the
-/// hero, and returns how many, stopping when `out` is full.
-pub fn select(
-    entries: []const Entry,
-    through: Through,
-    hero: ?u32,
-    out: []u32,
-) u32 {
-    if (hero) |h| assert(h < entries.len);
-    assert(entries.len <= std.math.maxInt(u32));
-    var n: u32 = 0;
-    for (entries, 0..) |e, i| {
-        if (hero) |h| {
-            if (i == h) continue;
-        }
-        if (lets_through(e, through)) {
-            if (n == out.len) break;
-            out[n] = @intCast(i);
-            n += 1;
-        }
-    }
-    assert(n <= out.len);
-    assert(n <= entries.len);
-    return n;
-}
-
 /// Whether a book's title, author or series has `query` in it.
 pub fn matches_query(e: Entry, query: []const u8) bool {
     assert(query.len > 0);
@@ -1276,20 +1250,13 @@ test "a series place that isn't a number sorts last and keeps the sort whole" {
     }
 }
 
-test "hero is the latest book in progress, and leaves the grid" {
+test "hero is the latest book in progress" {
     const rows = [_]Entry{
         .{ .path = "/a", .title = "Done", .author = "", .percent = 99, .last = 3 },
         .{ .path = "/b", .title = "Fresh", .author = "", .percent = 0, .last = 2 },
         .{ .path = "/c", .title = "Now", .author = "", .percent = 34, .last = 1 },
     };
-    const hero = pick_hero(InList{ .entries = &rows });
-    try std.testing.expectEqual(@as(u32, 2), hero.?);
-    var out: [3]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 2), select(&rows, look(.all, ""), hero, &out));
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.unread, ""), hero, &out));
-    try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.read, ""), hero, &out));
-    try std.testing.expectEqual(@as(u32, 0), out[0]);
+    try std.testing.expectEqual(@as(u32, 2), pick_hero(InList{ .entries = &rows }).?);
 }
 
 /// A view of the tests' books, in documents folder `/d`.
@@ -1339,34 +1306,6 @@ test "a hidden book shows under the hidden filter alone, and a downloaded one is
     try std.testing.expect(lets_through(away, look(.all, "")));
     here.availability = .downloading;
     try std.testing.expect(!lets_through(here, look(.downloaded, "")));
-}
-
-test "search keeps books whose title or author match" {
-    const rows = [_]Entry{
-        .{ .path = "/a", .title = "Artemis", .author = "Andy Weir", .percent = 0, .last = 1 },
-        .{
-            .path = "/b",
-            .title = "Skeleton Crew",
-            .author = "King, Stephen",
-            .percent = 0,
-            .last = 1,
-        },
-        .{
-            .path = "/c",
-            .title = "Project Hail Mary",
-            .author = "Andy Weir",
-            .percent = 100,
-            .last = 1,
-        },
-    };
-    var out: [3]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 2), select(&rows, look(.all, "weir"), null, &out));
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.all, "SKELETON"), null, &out));
-    try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.read, "weir"), null, &out));
-    try std.testing.expectEqual(@as(u32, 0), select(&rows, look(.all, "tolkien"), null, &out));
-    var one: [1]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.all, "weir"), null, &one));
 }
 
 test "with nothing in progress the hero is the latest opened, never one just downloaded" {

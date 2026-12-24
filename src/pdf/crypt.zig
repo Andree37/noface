@@ -214,7 +214,8 @@ pub const Handler = struct {
     }
 
     /// Revisions 2 to 4: the key made from `password` as the user's, else (as the
-    /// owner's) from the user password the owner's unlocks. Whether either opened it.
+    /// owner's) from the user password the owner's unlocks, the password tried in
+    /// PDFDocEncoding then as given. Whether any opened it.
     fn open_md5(
         handler: *Handler,
         encrypt: Dict,
@@ -239,15 +240,17 @@ pub const Handler = struct {
             .permissions = @truncate(@as(u64, @bitCast(permissions))),
             .id = id,
         };
+        // The password in PDFDocEncoding, as the spec has it, then its bytes as given, as
+        // some writers lock with UTF-8 (qpdf's `--password-mode=auto` tries both so)
         var encoded: [padded_bytes]u8 = undefined;
-        const typed = pdf_doc_password(password, &encoded);
+        const candidates = [_][]const u8{ pdf_doc_password(password, &encoded), password };
         var key = handler.key.md5;
-        const opened = opened: {
-            if (handler.md5_user(&key, values, typed)) break :opened true;
+        const opened = for (candidates) |candidate| {
+            if (handler.md5_user(&key, values, candidate)) break true;
             var user: [padded_bytes]u8 = undefined;
-            owner_to_user(key, values.owner, typed, &user);
-            break :opened handler.md5_user(&key, values, &user);
-        };
+            owner_to_user(key, values.owner, candidate, &user);
+            if (handler.md5_user(&key, values, &user)) break true;
+        } else false;
         handler.key = .{ .md5 = key };
         assert(handler.key.md5.len == key_len);
         return opened;
@@ -834,6 +837,24 @@ test "a revision 3 password typed with an accent opens what it locked" {
     }));
     _ = try Handler.of(accented, id, "caf\xe9"); // PDFDocEncoding: opens
     _ = try Handler.of(accented, id, "caf\u{e9}"); // As typed, UTF-8: must open too
+}
+
+test "a revision 3 file a writer locked with the password's UTF-8 bytes opens as typed" {
+    // Not as 7.6.4.3.1 asks, but as some writers do: /O and /U made for the user
+    // password's UTF-8 bytes "caf\xC3\xA9" and owner "owner", outside noface (algorithms
+    // 3 and 5). Its PDFDocEncoding form is tried first and fails; the bytes as typed open
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
+    const utf8 = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "1db180ee096ef298f775ab936441800c82e5252de0b0fdc1205823063e56c326",
+        "bbd93309381b7447521326c92c67e88c00000000000000000000000000000000",
+    }));
+    _ = try Handler.of(utf8, id, "caf\u{e9}");
+    _ = try Handler.of(utf8, id, "owner");
+    try std.testing.expectError(error.NeedsPassword, Handler.of(utf8, id, "cafe"));
 }
 
 test "a revision 2 key is 5 bytes whatever /Length says" {

@@ -154,7 +154,6 @@ pub const Lock = struct {
     pub fn on_action(l: *Lock, action: input_mod.Action) !screen.Step(bool) {
         assert(l.a.input.panel.locked);
         if (action != .unlock) return .stay; // Touches and the rest, while asleep
-        assert(action == .unlock);
         return .{ .done = l.wake() };
     }
 
@@ -442,7 +441,7 @@ fn lock_and_wake(paints: StockPaints) !Woken {
     try l.draw(.all);
     const cover_shown = std.mem.allEqual(u8, eink.pixels, style.white);
     if (paints == .after_cover) @memset(eink.pixels, screensaver);
-    input.panel.locked = true; // As the lock screen's setting has it
+    input.apply(l.setting(), false); // As the stack sets it, locked
     const step = try l.on_action(.unlock);
     return .{ .put_back = step.done, .screen = eink.pixels[0], .cover_shown = cover_shown };
 }

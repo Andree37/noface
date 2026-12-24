@@ -565,6 +565,7 @@ pub const LockRepaints = struct { count: u32, gap_us: u64 };
 pub const Told = struct {
     actions: [told_max]Action = undefined,
     count: u32 = 0,
+    next: u32 = 0, // How many have been handed out (`take`)
 
     /// The most one read says: a charger, and a lock and a wake in either order.
     pub const told_max = 3;
@@ -586,6 +587,14 @@ pub const Told = struct {
         assert(t.count <= told_max);
         return t.actions[0..t.count];
     }
+
+    /// The next not handed out yet, if one is left.
+    pub fn take(t: *Told) ?Action {
+        assert(t.next <= t.count);
+        if (t.next == t.count) return null;
+        t.next += 1;
+        return t.actions[t.next - 1];
+    }
 };
 
 /// Touch input with the device's own event sources, `E`: one turn of the event loop's
@@ -598,15 +607,10 @@ pub fn Input(comptime E: type) type {
 
         panel: Touch,
         sources: E.Sources,
-        /// When the watchdog last heard noface is alive, on the monotonic clock.
-        heartbeat_us: u64 = 0,
-        /// What the device's sources said after the last wait, and how much of it has
-        /// been handed out: the rest comes before the next wait.
-        told: Told = .none,
-        told_next: u32 = 0,
+        heartbeat_us: u64 = 0, // When the watchdog last heard noface is alive, monotonic
+        told: Told = .none, // Said after the last wait: the rest handed out before the next
 
-        /// How the lock screen is drawn again on this device.
-        pub const lock_repaints: LockRepaints = E.lock_repaints;
+        pub const lock_repaints: LockRepaints = E.lock_repaints; // The lock screen's, here
 
         /// The next action, if one comes: a touch, the device locking or waking, a
         /// computer, a tick, or a stop. Waits once, till something happens, the next
@@ -695,16 +699,14 @@ fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action
     E.before_wait(&in.sources, in.panel.moment());
     wait_for_events(E, I, in, wakes);
     in.told = E.after_wait(&in.sources, in.panel.moment());
-    in.told_next = 0;
+    assert(in.told.next == 0);
     return take_told(I, in);
 }
 
 /// The next of what the device's sources said after the last wait, if any is left.
 fn take_told(comptime I: type, in: *I) ?Action {
-    assert(in.told_next <= in.told.count);
-    if (in.told_next == in.told.count) return null;
-    const action = in.told.said()[in.told_next];
-    in.told_next += 1;
+    const action = in.told.take() orelse return null;
+    assert(in.told.next <= in.told.count);
     if (action == .unlock) beat_awake(I, in);
     return action;
 }

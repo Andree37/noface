@@ -146,6 +146,7 @@ const LaggingRadio = struct {
     var asked_off = false; // What was last asked
     var reads_left: u32 = 0; // Reads before an ask shows
 
+    // Assertions: a stand-in for the device, its answers whatever the test set
     pub fn off() ?bool {
         if (reads_left > 0) {
             reads_left -= 1;

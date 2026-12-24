@@ -583,6 +583,14 @@ pub const Reader = struct {
         try r.woken();
     }
 
+    /// A wake heard with no lock screen up (lock.zig `woke_unseen`): the page drawn
+    /// afresh where the device's own screensaver was drawn over it, and a hidden book
+    /// behind its PIN again, as after any lock.
+    fn woken_unseen(r: *Reader) !void {
+        const drawn_over = lock.woke_unseen(r.a);
+        if (drawn_over or r.entry.hidden) try r.unlocked(false);
+    }
+
     fn woken(r: *Reader) !void {
         assert(!r.a.input.panel.locked);
         r.a.note_battery(); // What sleeping cost
@@ -611,7 +619,8 @@ pub const Reader = struct {
             // The bolt shows in the toolbar, read once it's shown
             .charger => r.status_stale = true,
             .computer, .stop => return r.finish(.quit),
-            .unlock, .drag, .drag_end => {},
+            .unlock => try r.woken_unseen(),
+            .drag, .drag_end => {},
             .tap, .hold, .swipe, .page_key, .pull => {
                 if (try r.on_touch(action)) |outcome| return r.finish(outcome);
             },

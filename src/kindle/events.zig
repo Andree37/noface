@@ -305,17 +305,18 @@ fn from_power_watcher(s: *Sources, locked: bool) Told {
 
 /// Everything powerd's `line` says, for noface `locked` or not as it reads it: a
 /// charger come or gone first, heard by the screen in front before a lock covers it;
-/// then the lock or wake it ended on (`last_power_event`), after the one it came
-/// through. A wake heard awake came through a lock noface never saw (the device's own
-/// screensaver up: missed, or in this same read), so the lock comes first; a lock heard
-/// locked came through a wake when the line has one, which comes first.
+/// then the lock or wake it ended on (`last_power_event`), after the other when the
+/// line has it and noface isn't there already: a lock and its wake in one read, awake,
+/// or a wake and a lock again, locked. A wake alone, heard awake, is told alone: its
+/// lock went unheard, and the screen in front puts right what the device's own
+/// screensaver drew (lock.zig `woke_unseen`).
 fn power_told(line: []const u8, locked: bool) Told {
     var told: Told = .none;
     if (charger_changed(line)) told.add(.charger);
     const last = last_power_event(line) orelse return told;
     switch (last) {
         .unlock => {
-            if (!locked) told.add(.lock);
+            if (!locked and std.mem.indexOf(u8, line, lock_name) != null) told.add(.lock);
             told.add(.unlock);
         },
         .lock => {
@@ -407,8 +408,8 @@ test "every lock, wake and charger a read says is told, from where noface is" {
     try T.expect("goingToScreenSaver\noutOfScreenSaver\n", false, &.{ .lock, .unlock });
     // A charger with a lock: neither dropped, the charger first
     try T.expect("charging\ngoingToScreenSaver\n", false, &.{ .charger, .lock });
-    // A wake heard awake: the lock it came through, missed, then the wake
-    try T.expect("outOfScreenSaver\n", false, &.{ .lock, .unlock });
+    // A wake heard awake, its lock unheard: the wake alone, for the screen in front
+    try T.expect("outOfScreenSaver\n", false, &.{.unlock});
     try T.expect("outOfScreenSaver\n", true, &.{.unlock});
     // Woken and locked again in one read, under the lock screen: both
     try T.expect("outOfScreenSaver\ngoingToScreenSaver\n", true, &.{ .unlock, .lock });

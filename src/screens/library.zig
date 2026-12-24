@@ -945,7 +945,8 @@ const Browser = struct {
                 break :blk .nothing;
             },
             .computer, .stop => .leave,
-            .drag, .drag_end, .unlock => .nothing,
+            .unlock => b.woken_unseen(),
+            .drag, .drag_end => .nothing,
         };
         return b.step(next, now);
     }
@@ -2373,6 +2374,16 @@ const Browser = struct {
         assert(b.over == .none);
         b.over = .{ .lock = .{ .screen = lock.make(b.a, hero, .{ .restore = false }) } };
         return .{ .open = b.over.lock.frame() };
+    }
+
+    /// A wake heard with no lock screen up (lock.zig `woke_unseen`): drawn again whole,
+    /// as after any wake, whether or not the device's own screensaver was drawn over it,
+    /// as the hidden books go behind their PIN again.
+    fn woken_unseen(b: *Browser) Next {
+        const drawn_over = lock.woke_unseen(b.a);
+        log.info("woken unseen, drawn over: {}", .{drawn_over});
+        b.relock_if_locked();
+        return b.on_woken(.{ .done = false });
     }
 
     /// Woken, or the lock screen ended as noface leaves (which goes on to leave).

@@ -119,6 +119,15 @@ pub const Script = struct {
         unreachable; // See `passes_max`: the last pass always returns
     }
 
+    /// Whether the next step is a wake made at the same moment as the one played
+    /// (`act_queued`), not yet played.
+    fn wake_queued(script: *const Script) bool {
+        assert(script.at <= script.steps.len);
+        if (script.waiting_us > 0 or script.at == script.steps.len) return false;
+        const step = script.steps[script.at];
+        return step == .act_queued and step.act_queued == .unlock;
+    }
+
     /// The action of the next step when it was made at the same moment as the one
     /// played (`act_queued`): already waiting, as touches read but not yet handled are
     /// on the panel. Null once the next step comes later, or there's none.
@@ -207,6 +216,9 @@ pub const Touch = struct {
     drag_slot: ?u32 = null,
     last_input: u64 = 0,
     stashed: ?Action = null,
+    /// What the device's sources said after the last wait: the rest handed out before
+    /// the next (`Input.poll`).
+    told: Told = .none,
     locked: bool = false, // Nothing to check on a timer, so sleep until an event
     script: ?*Script = null, // Set in scenario tests: actions to play instead of the panel
     /// Set in a test run on the device: noface says in its log each time it goes back
@@ -276,6 +288,14 @@ pub const Touch = struct {
         in.edge_zones = m.edge_zones;
         in.rolls_over = m.rolls_over;
         assert(std.meta.eql(in.modes(), m));
+    }
+
+    /// Whether the next action is a wake read already, not yet handed out: the
+    /// device's news (`told`), or a scenario's step made at the same moment.
+    pub fn wake_queued(in: *const Touch) bool {
+        if (in.told.peek()) |next| return next == .unlock;
+        const script = in.script orelse return false;
+        return script.wake_queued();
     }
 
     /// Keeps `action` back, for the next call to `poll`: a lock noface starts under,
@@ -588,6 +608,13 @@ pub const Told = struct {
         return t.actions[0..t.count];
     }
 
+    /// The next not handed out yet, left where it is, if one is left.
+    pub fn peek(t: *const Told) ?Action {
+        assert(t.next <= t.count);
+        if (t.next == t.count) return null;
+        return t.actions[t.next];
+    }
+
     /// The next not handed out yet, if one is left.
     pub fn take(t: *Told) ?Action {
         assert(t.next <= t.count);
@@ -608,7 +635,6 @@ pub fn Input(comptime E: type) type {
         panel: Touch,
         sources: E.Sources,
         heartbeat_us: u64 = 0, // When the watchdog last heard noface is alive, monotonic
-        told: Told = .none, // Said after the last wait: the rest handed out before the next
 
         pub const lock_repaints: LockRepaints = E.lock_repaints; // The lock screen's, here
 
@@ -698,15 +724,15 @@ fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action
     heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
     E.before_wait(&in.sources, in.panel.moment());
     wait_for_events(E, I, in, wakes);
-    in.told = E.after_wait(&in.sources, in.panel.moment());
-    assert(in.told.next == 0);
+    in.panel.told = E.after_wait(&in.sources, in.panel.moment());
+    assert(in.panel.told.next == 0);
     return take_told(I, in);
 }
 
 /// The next of what the device's sources said after the last wait, if any is left.
 fn take_told(comptime I: type, in: *I) ?Action {
-    const action = in.told.take() orelse return null;
-    assert(in.told.next <= in.told.count);
+    const action = in.panel.told.take() orelse return null;
+    assert(in.panel.told.next <= in.panel.told.count);
     if (action == .unlock) beat_awake(I, in);
     return action;
 }

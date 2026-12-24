@@ -129,6 +129,9 @@ pub fn typed(comptime word: []const u8) [word.len]Step {
 pub const backspace = tap_on(keyboard.place(.backspace));
 pub const enter = tap_on(keyboard.place(.enter));
 pub const wake: Step = .{ .act = .unlock };
+/// The device woken, heard in the same read as the lock just played: a lock and its
+/// wake told at once, as one whose lock went unheard is (kindle/events.zig `power_told`).
+pub const woken_at_once: Step = .{ .act_queued = .unlock };
 /// The quick panel pulled down from the top, and its way out to the device's own
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };

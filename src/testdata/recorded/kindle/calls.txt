@@ -226,6 +226,9 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 -- run
 -- run
+/mnt/us/noface/noface-launch export
+-- run
+-- run
 -- run
 -- run
 -- run

@@ -14,6 +14,7 @@ const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const encoding = @import("../text/encoding.zig");
 const url = @import("url.zig");
+const html_mod = @import("html.zig");
 
 /// The largest list read, as fetched and as read into UTF-8: past any service's feed
 /// of saved links.
@@ -434,22 +435,60 @@ fn escaped_markup(tag: xml.Tag) bool {
 }
 
 /// The words of an Atom text read, `escaped` markup or not (`escaped_markup`), one line:
-/// its entities decoded (`one_line`), and, of markup, its elements taken out between
-/// words and the entities they were written with decoded in turn (RFC 4287, 3.1.1.2).
+/// its entities decoded (`one_line`); of markup, the HTML its entities decoded give
+/// (RFC 4287, 3.1.1.2), read as HTML reads it (`shown_words`).
 fn words_of(alloc: std.mem.Allocator, text: []const u8, escaped: bool) ![]const u8 {
     assert(text.len <= list_bytes_max);
-    const line = try one_line(alloc, text);
-    if (!escaped) return line;
+    if (!escaped) return one_line(alloc, text);
+    var markup: std.ArrayList(u8) = .empty;
+    try xml.decode(&markup, alloc, text);
+    const shown = try shown_words(alloc, markup.items);
+    const line = try spaced(alloc, shown);
+    assert(line.len <= shown.len);
+    return line;
+}
+
+/// The elements whose content isn't shown and which hold any (HTML 15.3.1, "Hidden
+/// elements"; the void ones among them, `link` and `meta`, hold none to pass over).
+const hidden_tags = [_][]const u8{
+    "datalist", "head", "noembed", "noframes", "rp", "script", "style", "template", "title",
+};
+/// The phrasing elements (HTML 3.2.5.2.5) shown inside a line of text, whose tags part no
+/// words: `W<i>or</i>d` is one word. Any other element's tag parts the words either side.
+const inline_tags = [_][]const u8{
+    "a",     "abbr", "b",      "bdi", "bdo", "cite", "code", "data", "del",
+    "dfn",   "em",   "i",      "ins", "kbd", "mark", "q",    "s",    "samp",
+    "small", "span", "strong", "sub", "sup", "time", "u",    "var",  "wbr",
+};
+
+/// The words HTML `markup` shows, read by HTML's tokenizer (web/html.zig): its text, its
+/// character references read as HTML's, passing over the content of a hidden element
+/// (`hidden_tags`), with a space where a tag parts words (`inline_tags`). Its white space
+/// as written.
+fn shown_words(alloc: std.mem.Allocator, markup: []const u8) ![]const u8 {
+    assert(markup.len <= list_bytes_max);
     var words: std.ArrayList(u8) = .empty;
-    var tokens: xml.Tokenizer = .{ .data = line };
-    // Bounded: each token moves on through the line
+    var tokens = html_mod.Tokens.init(markup);
+    var hidden: ?[]const u8 = null; // The hidden element whose content is being passed
+    // Bounded: each token moves on through the markup
     while (tokens.next()) |token| switch (token) {
-        .text => |given| try words.appendSlice(alloc, given),
-        .open, .close => try words.append(alloc, ' '), // An element's words apart
+        .open => |tag| if (hidden == null) {
+            if (html_mod.one_of(tag.name, &hidden_tags)) {
+                hidden = tag.name;
+            } else if (!html_mod.one_of(tag.name, &inline_tags)) {
+                try words.append(alloc, ' ');
+            }
+        },
+        .close => |name| if (hidden) |inside| {
+            if (std.ascii.eqlIgnoreCase(name, inside)) hidden = null;
+        } else if (!html_mod.one_of(name, &inline_tags)) {
+            try words.append(alloc, ' ');
+        },
+        .text => |given| if (hidden == null) {
+            try words.appendSlice(alloc, try html_mod.decoded(alloc, given, .text));
+        },
     };
-    const plain = try one_line(alloc, words.items);
-    assert(plain.len <= words.items.len);
-    return plain;
+    return words.items;
 }
 
 /// What an entry's authors' names are written apart by, as a list of names is.
@@ -829,19 +868,23 @@ fn isbn13_checked(number: []const u8) bool {
     return sum % modulus == 0;
 }
 
-/// `text` with its entities decoded (CDATA kept as written), its white space each run one
-/// space, trimmed.
+/// `text` with its entities decoded (CDATA kept as written), one line (`spaced`).
 fn one_line(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
     assert(text.len <= list_bytes_max);
     var decoded: std.ArrayList(u8) = .empty;
     try xml.decode(&decoded, alloc, text);
+    return spaced(alloc, decoded.items);
+}
+
+/// `text` with its white space each run one space, trimmed.
+fn spaced(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
     var line: std.ArrayList(u8) = .empty;
-    var words = std.mem.tokenizeAny(u8, decoded.items, xml.whitespace);
+    var words = std.mem.tokenizeAny(u8, text, xml.whitespace);
     while (words.next()) |word| {
         if (line.items.len > 0) try line.append(alloc, ' ');
         try line.appendSlice(alloc, word);
     }
-    assert(line.items.len <= decoded.items.len);
+    assert(line.items.len <= text.len);
     return line.items;
 }
 
@@ -1235,6 +1278,30 @@ test "an Atom text of escaped markup is read as its words; a text media type's c
     try std.testing.expectEqualStrings("Plain words.", feed.items[0].summary);
     try std.testing.expectEqualStrings("Kept <as> written", feed.items[1].title);
     try std.testing.expectEqualStrings("One Two", feed.items[1].summary);
+}
+
+test "an escaped markup's words are read as HTML reads them, never as XML" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const cases = [_][2][]const u8{
+        // A `<` starting no tag is text (HTML 13.2.5.6), its words after it kept
+        .{ "5 &lt; 6 and more", "5 < 6 and more" },
+        .{ "a &lt; b, c &gt; d", "a < b, c > d" },
+        // A script's and a style's content are never shown (HTML 15.3.1)
+        .{ "&lt;style&gt;p { color: red }&lt;/style&gt;Words" ++
+            "&lt;script&gt;x(1 &lt; 2)&lt;/script&gt;", "Words" },
+        // An inline element parts no word; a break and a block do
+        .{ "W&lt;i&gt;or&lt;/i&gt;d", "Word" },
+        .{ "One&lt;br&gt;Two&lt;div&gt;Three&lt;/div&gt;", "One Two Three" },
+        // HTML's references, its names written without a `;` among them, and a literal
+        // `<b>` written as references twice over
+        .{ "Caf&amp;eacute; &amp;copy 2026", "Caf\u{e9} \u{a9} 2026" },
+        .{ "&amp;lt;b&amp;gt;", "<b>" },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqualStrings(case[1], try words_of(alloc, case[0], true));
+    }
 }
 
 test "a partial entry whose book is in its complete entry offers that entry to get" {

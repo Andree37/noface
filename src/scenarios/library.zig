@@ -1052,7 +1052,7 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "BUG: a hidden book is put in a new series from its card among the hidden books",
+        .name = "a hidden book is put in a new series from its card among the hidden books",
         .run = struct {
             fn run() !void {
                 const new_series = tap_on(goto_ui.lines.place(.{ .row = 0 }));
@@ -1078,7 +1078,8 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "BUG: a book of the device's with no title, being read, shows in the stats",
+        .name = "a book of the device's with no title, being read, shows in the stats by " ++
+            "its file's name",
         .needs = .initOne(.catalog),
         .run = struct {
             fn run() !void {
@@ -1106,7 +1107,7 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "BUG: finishing the hero of a series, with another book under way, still " ++
+        .name = "finishing the hero of a series, with another book under way, still " ++
             "offers the next of its series",
         .run = struct {
             fn run() !void {
@@ -1147,6 +1148,23 @@ pub const all = [_]Scenario{
                     .seconds = 600,
                 });
                 if (!saved) return error.CantWrite;
+            }
+        }.run,
+    },
+    .{
+        .name = "a tap on the library's strip over a locked PDF's password leaves it asking, " ++
+            "as over the library's search",
+        .run = struct {
+            fn run() !void {
+                const r = try play_on(.{
+                    .books = &.{"locked.pdf"},
+                    .book = .locked_pdf,
+                    .library = true,
+                }, &(.{
+                    tap_in(library_ui.hero_rect(width)), settle, // Its password asked
+                    tap_on(library_ui.place(.menu)), settle, // The strip's menu, under it
+                } ++ typed("user") ++ .{ taps.enter, settle }));
+                try expect(r.opened[0], "the password wasn't asked still");
             }
         }.run,
     },

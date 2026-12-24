@@ -165,14 +165,13 @@ const workspace = @import("../../gfx/workspace.zig");
 /// a map of ranges past any character reads fewer codes; and curves cut and filter
 /// chains charged to the page's time (render/path.zig, pdf/document.zig), so a page of
 /// them inks less once its time is spent.
-/// 15: a Latin ligature's character (U+FB00 to U+FB06, as a TeX font's `fi` glyph reads)
-/// read as its letters when a page's text is built (pdf/walk.zig `place`, through
-/// text/unicode.zig `letters_of`), so a book's saved text holds "find" where it held
-/// "\u{FB01}nd", and search and the dictionary find it. And an encrypted file's object of
-/// more side-by-side values than objects nest deep decrypted (pdf/document.zig
-/// `decrypt_strings`), and an AES string that isn't whole blocks losing only its tail
-/// (pdf/crypt.zig `aes_cbc`), so such a file's fonts' widths and its text read where
-/// they were lost. The test PDFs' print moves with the header alone.
+/// 15: an encrypted file's object of more side-by-side values than objects nest deep
+/// decrypted (pdf/document.zig `decrypt_strings`), and an AES string that isn't whole
+/// blocks losing only its tail (pdf/crypt.zig `aes_cbc`), so such a file's fonts'
+/// widths and its text read where they were lost. And a damaged file whose trailer is
+/// its cross-reference stream's dictionary keeping its `/Encrypt` (pdf/xref.zig
+/// `recover`), so its saved text is its text decrypted, where it was the encrypted
+/// bytes. The test PDFs' print moves with the header alone.
 const version: u32 = 15;
 
 /// A saved file's kind and version, keyed by `key`.

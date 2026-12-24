@@ -156,10 +156,12 @@ fn joined(alloc: std.mem.Allocator, base: []const u8, reference: []const u8) !?[
     return if (fetchable(whole)) whole else null;
 }
 
-/// `address` with each space and C0 control percent-encoded (the WHATWG URL standard,
-/// 1.3, "C0 control percent-encode set", which the path's, query's and fragment's sets
-/// add the space to), into `alloc`: one word, as a file of addresses keeps it
-/// (source_lines.zig).
+/// `address` with each C0 control and space percent-encoded, into `alloc`: one word, as
+/// a file of addresses keeps it (source_lines.zig). These are the part of the WHATWG URL
+/// standard's sets (1.3: the C0 controls of the "C0 control percent-encode set", and the
+/// space the fragment, query and path sets add) that splits a word; the rest of those
+/// sets (DEL, past ASCII, quotes, angle brackets) is left as the page wrote it, as one
+/// word holds it and a server reads it alike.
 fn one_word(alloc: std.mem.Allocator, address: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (address) |byte| {

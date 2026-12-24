@@ -144,11 +144,37 @@ pub fn encode(cp: u21, out: *[4]u8) ?[]const u8 {
     return out[0..length];
 }
 
+/// What a character folds to (`fold`): one letter, or a Latin ligature's two or three.
+pub const Folded = struct {
+    len: u8 = 0,
+    code_points: [ligature_letters_max]u21 = undefined,
+
+    pub fn slice(folded: *const Folded) []const u21 {
+        assert(folded.len >= 1);
+        assert(folded.len <= ligature_letters_max);
+        return folded.code_points[0..folded.len];
+    }
+};
+
 /// `cp` as words are matched, ignoring case and accents: its base letter (its
 /// canonical decomposition's first code point, as Unicode gives it) case-folded, so "Ação"
-/// and "acao" match. One code point for one, so a match's place in the text is where it
-/// starts; a letter with no base of its own (æ, ß, ø) is only case-folded.
-pub fn fold(cp: u21) u21 {
+/// and "acao" match; a letter with no base of its own (æ, ß, ø) is only case-folded. A
+/// Latin ligature folds to its letters, each so folded (`ligature_letters`), so "find"
+/// matches "ﬁnd"; any other character to one code point.
+pub fn fold(cp: u21) Folded {
+    assert(cp <= code_point_max);
+    var folded: Folded = .{};
+    var single: [1]u21 = undefined;
+    for (ligature_letters(cp, &single)) |letter| {
+        folded.code_points[folded.len] = fold_letter(letter);
+        folded.len += 1;
+    }
+    assert(folded.len >= 1);
+    return folded;
+}
+
+/// `fold` of a character that isn't a ligature: one code point for one.
+fn fold_letter(cp: u21) u21 {
     assert(cp <= code_point_max);
     if (cp < ascii_end) return std.ascii.toLower(@intCast(cp));
     // Typographic quotes are the keyboard's plain ones: "don't" finds “don’t”
@@ -182,12 +208,11 @@ fn base(cp: u21) u21 {
 const latin_ligature_first = 0xfb00;
 const latin_ligature_last = 0xfb06;
 /// The most letters a Latin ligature stands for (ﬃ, ﬄ).
-pub const ligature_letters_max = 3;
+const ligature_letters_max = 3;
 
 /// The letters `cp` is: a Latin ligature's by its compatibility decomposition (ﬁ is f
-/// then i), else `cp` itself, put in `single`. So text read from glyphs is the letters
-/// a reader types and a dictionary keeps.
-pub fn letters_of(cp: u21, single: *[1]u21) []const u21 {
+/// then i), else `cp` itself, put in `single`.
+fn ligature_letters(cp: u21, single: *[1]u21) []const u21 {
     assert(cp <= code_point_max);
     single[0] = cp;
     if (cp < latin_ligature_first or cp > latin_ligature_last) return single;
@@ -467,20 +492,28 @@ test "words match however their letters are accented or cased" {
         .{ 0xdf, 0xdf }, // ß: one code point for one
         .{ '1', '1' }, .{ ' ', ' ' }, .{ 0x2019, '\'' }, .{ 0x201c, '"' }, // Quotes plain
     };
-    for (pairs) |pair| try std.testing.expectEqual(pair[1], fold(pair[0]));
+    for (pairs) |pair| {
+        const folded = fold(pair[0]);
+        try std.testing.expectEqualSlices(u21, &.{pair[1]}, folded.slice());
+    }
 }
 
-test "a Latin ligature is its letters, any other character itself" {
-    var single: [1]u21 = undefined;
-    try std.testing.expectEqualSlices(u21, &.{ 'f', 'i' }, letters_of(0xfb01, &single));
-    try std.testing.expectEqualSlices(u21, &.{ 'f', 'f', 'l' }, letters_of(0xfb04, &single));
-    try std.testing.expectEqualSlices(u21, &.{ 's', 't' }, letters_of(0xfb06, &single));
-    try std.testing.expectEqualSlices(u21, &.{0xe6}, letters_of(0xe6, &single)); // æ
-    try std.testing.expectEqualSlices(u21, &.{0xfb07}, letters_of(0xfb07, &single));
-    for (latin_ligature_first..latin_ligature_last + 1) |cp| {
-        const parts = letters_of(@intCast(cp), &single);
-        for (parts) |letter| try std.testing.expect(is_letter(letter));
+test "a Latin ligature folds to its letters, so a word typed finds one set with it" {
+    const ligatures = [_]struct { cp: u21, letters: []const u21 }{
+        .{ .cp = 0xfb00, .letters = &.{ 'f', 'f' } },
+        .{ .cp = 0xfb01, .letters = &.{ 'f', 'i' } },
+        .{ .cp = 0xfb02, .letters = &.{ 'f', 'l' } },
+        .{ .cp = 0xfb03, .letters = &.{ 'f', 'f', 'i' } },
+        .{ .cp = 0xfb04, .letters = &.{ 'f', 'f', 'l' } },
+        .{ .cp = 0xfb05, .letters = &.{ 's', 't' } }, // A long s and t, the long s folded
+        .{ .cp = 0xfb06, .letters = &.{ 's', 't' } },
+    };
+    for (ligatures) |ligature| {
+        const folded = fold(ligature.cp);
+        try std.testing.expectEqualSlices(u21, ligature.letters, folded.slice());
     }
+    const after = fold(0xfb07); // Past the Latin ligatures: one code point for one
+    try std.testing.expectEqual(1, after.len);
 }
 
 test "letters are told from digits, marks, spaces and punctuation in any script" {
@@ -516,7 +549,10 @@ test "a word folded once folds to itself again, in every script" {
         const surrogate = cp >= 0xd800 and cp <= 0xdfff; // Never in UTF-8
         if (surrogate) continue;
         const folded = fold(cp);
-        try std.testing.expectEqual(folded, fold(folded));
+        for (folded.slice()) |letter| {
+            const again = fold(letter);
+            try std.testing.expectEqualSlices(u21, &.{letter}, again.slice());
+        }
     }
 }
 
@@ -558,7 +594,8 @@ test "ASCII is answered as Unicode's tables answer it" {
         try std.testing.expectEqual(uucode.get(.simple_lowercase_mapping, cp), lowercase(cp));
         try std.testing.expectEqual(uucode.get(.simple_uppercase_mapping, cp), uppercase(cp));
         const folded = uucode.get(.case_folding_simple, base(uucode.get(.case_folding_simple, cp)));
-        try std.testing.expectEqual(folded, fold(cp));
+        const ours = fold(cp);
+        try std.testing.expectEqualSlices(u21, &.{folded}, ours.slice());
     }
 }
 

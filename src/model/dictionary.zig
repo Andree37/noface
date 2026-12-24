@@ -181,12 +181,15 @@ pub fn fold(buf: []u8, word: []const u8) ?[]const u8 {
     while (i < word.len) {
         const c = unicode.character_at(word, i) orelse return null;
         i += c.len;
-        // A curly apostrophe plain too, as the search has it
-        var out: [4]u8 = undefined;
-        const folded = unicode.encode(search.fold(c.cp), &out) orelse return null;
-        if (n + folded.len > buf.len) return null;
-        @memcpy(buf[n..][0..folded.len], folded);
-        n += @intCast(folded.len);
+        // A curly apostrophe plain too, and a ligature its letters, as the search has them
+        const letters = search.fold(c.cp);
+        for (letters.slice()) |letter| {
+            var out: [4]u8 = undefined;
+            const folded = unicode.encode(letter, &out) orelse return null;
+            if (n + folded.len > buf.len) return null;
+            @memcpy(buf[n..][0..folded.len], folded);
+            n += @intCast(folded.len);
+        }
     }
     assert(i == word.len);
     assert(n <= buf.len);
@@ -253,6 +256,20 @@ test "words are found however the book writes them" {
     try std.testing.expect(d.lookup("run").?.base_form() == null);
     try std.testing.expect(d.lookup("walk") == null);
     try std.testing.expect(d.lookup("\u{2014}") == null);
+}
+
+test "a word set with a ligature finds the plain word's entry" {
+    // A PDF's text keeps a ligature's glyph as its one character (ﬁ, U+FB01): the key
+    // is folded to its letters, as the dictionary's keys are
+    const alloc = std.testing.allocator;
+    const file = try build(alloc, &.{
+        .{ "affix", "affix", "noun\n1 an addition to a word" },
+        .{ "find", "find", "verb\n1 to come upon" },
+    });
+    defer alloc.free(file);
+    const d = Dictionary.open(file).?;
+    try std.testing.expectEqualStrings("find", d.lookup("\u{FB01}nd").?.word);
+    try std.testing.expectEqualStrings("affix", d.lookup("a\u{FB03}x,").?.word);
 }
 
 test "a damaged file is refused, not read past its end" {

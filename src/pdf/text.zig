@@ -536,14 +536,17 @@ test "a ToUnicode map of every code over and over is read to its most, not for e
     try std.testing.expect(read.to_unicode.count() <= 1 << 16);
 }
 
-test "a ligature's glyph is read as its letters, so search and the dictionary find its words" {
+test "a ligature's glyph is one character of the text, which search folds to its letters" {
     // A font without `ToUnicode` naming a glyph `fi` (StandardEncoding's 0xAE, or by
-    // `/Differences`), as TeX's Type 1 fonts do: read as U+FB01, one character, which
-    // search folds (unicode.fold) to no letter, so "find" never matches "\u{FB01}nd"
+    // `/Differences`), as TeX's Type 1 fonts do: read as U+FB01, one character for its
+    // one glyph, so the book's character places stay the glyphs'; search and the
+    // dictionary fold it to "fi" (unicode.fold), so "find" matches "\u{FB01}nd"
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " ++
         "<< /Differences [97 /fi] >> >>";
-    try std.testing.expectEqualStrings("fibc", try text_in_font(alloc, font, "null"));
+    try std.testing.expectEqualStrings("\u{FB01}bc", try text_in_font(alloc, font, "null"));
+    const folded = unicode.fold(0xFB01);
+    try std.testing.expectEqualSlices(u21, &.{ 'f', 'i' }, folded.slice());
 }

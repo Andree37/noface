@@ -84,48 +84,105 @@ pub fn typed_address(buffer: *[typed_bytes_max]u8, typed: []const u8) ?[]const u
 }
 
 /// `reference`, as the page at `base` gives it, made a whole address into `alloc` (RFC
-/// 3986, 5.2, without dot segments removed, which servers read alike): null for one
+/// 3986, 5.2.2, without dot segments removed, which servers read alike): null for one
 /// that isn't to fetch (another scheme, no host, or none to make). Whatever it gives is
-/// `fetchable`.
+/// `fetchable`, and one word (`one_word`): what can't be in one percent-encoded.
 pub fn resolve(alloc: std.mem.Allocator, base: []const u8, reference: []const u8) !?[]const u8 {
     assert(fetchable(base));
-    // Its tabs and line breaks dropped wherever they are, as a browser drops them (the
-    // WHATWG URL standard's basic parser), so one address is one line
+    // Its spaces and C0 controls at either end dropped, and its tabs and line breaks
+    // wherever they are, as a browser drops them (the WHATWG URL standard, 4.4, "basic
+    // URL parser"), so one address is one line
     var kept: std.ArrayList(u8) = .empty;
-    for (std.mem.trim(u8, reference, " ")) |byte| {
+    for (std.mem.trim(u8, reference, &c0_or_space)) |byte| {
         if (byte != '\t' and byte != '\r' and byte != '\n') try kept.append(alloc, byte);
     }
-    const trimmed = std.mem.trim(u8, kept.items, " ");
-    if (trimmed.len == 0) return null;
-    if (after_scheme(trimmed) != null) {
-        return if (fetchable(trimmed)) try alloc.dupe(u8, trimmed) else null;
+    if (kept.items.len == 0) return null;
+    const whole = try joined(alloc, base, kept.items) orelse return null;
+    const address = try one_word(alloc, whole);
+    assert(fetchable(address));
+    return address;
+}
+
+/// The bytes a reference is trimmed of at either end: the C0 controls and the space
+/// (the WHATWG URL standard, 4.4, "C0 control or space").
+const c0_or_space = blk: {
+    var bytes: [' ' + 1]u8 = undefined;
+    for (&bytes, 0..) |*byte, i| byte.* = i;
+    break :blk bytes;
+};
+
+/// `reference`, not empty, made whole against `base` (RFC 3986, 5.2.2, "Transform
+/// References"), into `alloc`: null for one not to fetch.
+fn joined(alloc: std.mem.Allocator, base: []const u8, reference: []const u8) !?[]const u8 {
+    assert(reference.len > 0);
+    if (after_scheme(reference) != null) {
+        return if (fetchable(reference)) reference else null;
     }
     // Another scheme (data:, mailto:, javascript:): none to fetch
-    if (std.mem.indexOfScalar(u8, trimmed, ':')) |colon| {
-        const slash = std.mem.indexOfAny(u8, trimmed, "/?#") orelse trimmed.len;
+    if (std.mem.indexOfScalar(u8, reference, ':')) |colon| {
+        const slash = std.mem.indexOfAny(u8, reference, "/?#") orelse reference.len;
         if (colon < slash) return null;
     }
     const scheme_end = std.mem.indexOf(u8, base, "://").? + "://".len;
     assert(scheme_end < base.len); // A host follows (`fetchable`)
     const rest = base[scheme_end..];
     const authority_end = scheme_end + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len);
-    if (std.mem.startsWith(u8, trimmed, "//")) {
-        // Its own host after the base's scheme: none ("//", "///a") is no address
-        const whole = try std.mem.concat(alloc, u8, &.{ base[0 .. scheme_end - 2], trimmed });
-        return if (fetchable(whole)) whole else null;
-    }
-    if (trimmed[0] == '/') {
-        return try std.mem.concat(alloc, u8, &.{ base[0..authority_end], trimmed });
-    }
-    // Relative to the page's folder: its path up to its last slash
     const path_end = authority_end + (std.mem.indexOfAny(u8, base[authority_end..], "?#") orelse
         base.len - authority_end);
-    const folder_end = if (std.mem.lastIndexOfScalar(u8, base[authority_end..path_end], '/')) |at|
-        authority_end + at + 1
-    else
-        authority_end;
-    const separator: []const u8 = if (folder_end == authority_end) "/" else "";
-    return try std.mem.concat(alloc, u8, &.{ base[0..folder_end], separator, trimmed });
+    const query_end = path_end + (std.mem.indexOfScalar(u8, base[path_end..], '#') orelse
+        base.len - path_end);
+    assert(authority_end <= path_end);
+    assert(path_end <= query_end);
+    const whole = switch (reference[0]) {
+        // Its own host after the base's scheme: none ("//", "///a") is no address
+        '/' => if (std.mem.startsWith(u8, reference, "//"))
+            try std.mem.concat(alloc, u8, &.{ base[0 .. scheme_end - "//".len], reference })
+        else
+            try std.mem.concat(alloc, u8, &.{ base[0..authority_end], reference }),
+        // No path: the base's, with this query; or the base's and its query, with this
+        // fragment
+        '?' => try std.mem.concat(alloc, u8, &.{ base[0..path_end], reference }),
+        '#' => try std.mem.concat(alloc, u8, &.{ base[0..query_end], reference }),
+        // Relative to the page's folder: its path up to its last slash, "/" for a base
+        // with no path (5.2.3, "Merge Paths")
+        else => merged: {
+            const slash = std.mem.lastIndexOfScalar(u8, base[authority_end..path_end], '/');
+            const folder_end = if (slash) |at| authority_end + at + 1 else authority_end;
+            const separator: []const u8 = if (slash == null) "/" else "";
+            const parts = .{ base[0..folder_end], separator, reference };
+            break :merged try std.mem.concat(alloc, u8, &parts);
+        },
+    };
+    return if (fetchable(whole)) whole else null;
+}
+
+/// `address` with each C0 control and space percent-encoded, into `alloc`: one word, as
+/// a file of addresses keeps it (source_lines.zig). These are the part of the WHATWG URL
+/// standard's sets (1.3: the C0 controls of the "C0 control percent-encode set", and the
+/// space the fragment, query and path sets add) that splits a word; the rest of those
+/// sets (DEL, past ASCII, quotes, angle brackets) is left as the page wrote it, as one
+/// word holds it and a server reads it alike.
+fn one_word(alloc: std.mem.Allocator, address: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (address) |byte| {
+        if (byte > ' ') {
+            try out.append(alloc, byte);
+        } else {
+            try out.print(alloc, "%{X:0>2}", .{byte});
+        }
+    }
+    assert(is_one_word(out.items));
+    assert(out.items.len >= address.len);
+    return out.items;
+}
+
+/// Whether `address` is one word: no space or C0 control in it, as `resolve` gives
+/// every address, and a file of addresses reads one back whole (source_lines.zig).
+pub fn is_one_word(address: []const u8) bool {
+    for (address) |byte| {
+        if (byte <= ' ') return false;
+    }
+    return true;
 }
 
 test "a page's site is its host, without www" {
@@ -159,9 +216,12 @@ test "an address a page gives is made whole against the page's" {
     // A host of its own that's empty: no address
     try std.testing.expectEqual(null, try resolve(alloc, base, "//"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "///post"));
-    // A line break inside one, as a page may write it, is no part of it
+    // A line break inside one, as a page may write it, is no part of it; a space or a
+    // control is percent-encoded, so the address is one word
     const broken = (try resolve(alloc, base, "/img/\n  a.jpg")).?;
-    try std.testing.expectEqualStrings("https://site.org/img/  a.jpg", broken);
+    try std.testing.expectEqualStrings("https://site.org/img/%20%20a.jpg", broken);
+    const spaced = (try resolve(alloc, base, "http://x.org/my file\x01.png")).?;
+    try std.testing.expectEqualStrings("http://x.org/my%20file%01.png", spaced);
 }
 
 test "an address is told from a search's words as it's typed" {
@@ -174,4 +234,21 @@ test "an address is told from a search's words as it's typed" {
     for (words_typed ++ [_][]const u8{"ftp://x.org"}) |words| {
         try std.testing.expectEqual(null, typed_address(&buffer, words));
     }
+}
+
+test "a reference of a query or a fragment alone keeps the base's path (RFC 3986, 5.2.2)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A catalog's next page written `<link rel="next" href="?page=2"/>`: R.path empty, so
+    // T.path = Base.path, T.query = R.query
+    const base = "https://lib.example/opds/popular?page=1";
+    const next = (try resolve(alloc, base, "?page=2")).?;
+    try std.testing.expectEqualStrings("https://lib.example/opds/popular?page=2", next);
+    // RFC 3986, 5.4.1's own examples
+    const rfc_base = "http://a/b/c/d;p?q";
+    const query = (try resolve(alloc, rfc_base, "?y")).?;
+    try std.testing.expectEqualStrings("http://a/b/c/d;p?y", query);
+    const fragment = (try resolve(alloc, rfc_base, "#s")).?;
+    try std.testing.expectEqualStrings("http://a/b/c/d;p?q#s", fragment);
 }

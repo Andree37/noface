@@ -10,8 +10,16 @@ permissions:
   contents: read
 
 jobs:
+  # Each step is a job of its own, run side by side: the steps share nothing but the
+  # code, so the run takes as long as its slowest step, not their sum.
   build:
     runs-on: ubuntu-latest
+    strategy:
+      # Every step reports, whichever fails first
+      fail-fast: false
+      matrix:
+        step: [build, tools, check, test, scenarios, layouts]
+    name: zig build ${{ matrix.step }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,9 +27,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - run: zig build
-      - run: zig build tools
-      - run: zig build check
-      - run: zig build test
-      - run: zig build scenarios
-      - run: zig build layouts
+          # Each step's compiled pieces kept between runs apart from the others'
+          cache-key: ${{ matrix.step }}
+      # `zig build` with no step names its default step, the app and its launcher
+      - run: zig build ${{ matrix.step == 'build' && '' || matrix.step }}

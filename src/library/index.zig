@@ -267,7 +267,11 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// database, or only a file name's leftovers) titled by its file's name, as a walked
 /// book is, or else its store key, and a row giving none of them not listed; a file's
 /// name with nothing ahead of its only dot (".epub") titled by the whole of it: every
-/// book has a title, and every book is read again once.
+/// book has a title. Also in 19, as one raise a release: a PDF's title and author
+/// without a text string's language escape (pdf/info.zig), and a damaged PDF whose
+/// trailer is its cross-reference stream's dictionary read with its `/Info` and
+/// `/Encrypt` (pdf/xref.zig `recover`), so its title, author and lock are its own.
+/// Every book is read again once.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 19 };
 
 /// The print of what the test "an index is written as its version's recorded print"

@@ -1098,8 +1098,10 @@ fn encrypted_stream(dict: Dict, encrypt_metadata: bool) bool {
     return true;
 }
 
-/// Every string in `value`, nested ones too, undone with object `number` `generation`'s key: walked
-/// with a stack of the arrays and dictionaries still to go through.
+/// Every string in `value`, nested ones too, undone with object `number` `generation`'s
+/// key: walked depth first in place, with a frame for each array or dictionary entered
+/// and not yet gone through, so no more frames than the parser lets values nest
+/// (object.zig `depth_max`), however many values sit side by side.
 fn decrypt_strings(
     alloc: std.mem.Allocator,
     handler: *const crypt.Handler,
@@ -1108,15 +1110,12 @@ fn decrypt_strings(
     generation: u16,
 ) Error!void {
     assert(number < xref.objects_max);
-    var stack: [object.depth_max + 1]*Object = undefined;
-    stack[0] = value;
-    var depth: u32 = 1;
-    // Each turn takes one value off; a value is put on once, so the turns are bounded
-    // by the values an object can hold, which its bytes bound
+    var stack: [object.depth_max]Container = undefined;
+    var depth: u32 = 0;
+    var current = value;
+    // Each turn goes to one value, each value once, so the turns are bounded by the
+    // values an object can hold, which its bytes bound
     for (0..lexer.file_size_max) |_| {
-        if (depth == 0) return;
-        depth -= 1;
-        const current = stack[depth];
         switch (current.*) {
             .string => |string| current.* = .{
                 .string = try handler.decrypt(
@@ -1127,28 +1126,46 @@ fn decrypt_strings(
                     handler.strings,
                 ),
             },
-            .array => |array| for (@constCast(array)) |*item| {
-                if (!contains_string(item.*)) continue;
-                if (depth == stack.len) return error.Malformed;
-                stack[depth] = item;
-                depth += 1;
-            },
-            .dict => |dict| for (@constCast(dict.entries)) |*entry| {
-                if (!contains_string(entry.value)) continue;
-                if (depth == stack.len) return error.Malformed;
-                stack[depth] = &entry.value;
+            .array, .dict => {
+                if (depth == stack.len) return error.Malformed; // Deeper than read
+                stack[depth] = .{ .value = current };
                 depth += 1;
             },
             .null, .boolean, .integer, .real, .name, .ref => {},
         }
         assert(depth <= stack.len);
+        // The next value: the innermost container's next, those gone through left
+        current = while (depth > 0) {
+            if (stack[depth - 1].next()) |item| break item;
+            depth -= 1;
+        } else return;
     }
     return error.Malformed; // More values than bytes can't be
 }
 
-fn contains_string(value: Object) bool {
-    return value == .string or value == .array or value == .dict;
-}
+/// An array or a dictionary being walked by `decrypt_strings`, and how far.
+const Container = struct {
+    value: *Object,
+    /// Of its values (a dictionary's entries' values), the index of the next one
+    index: u32 = 0,
+
+    /// Its next value, null when every one has been gone to.
+    fn next(container: *Container) ?*Object {
+        assert(container.value.* == .array or container.value.* == .dict);
+        const at = container.index;
+        const item: *Object = switch (container.value.*) {
+            .array => |array| if (at < array.len) &@constCast(array)[at] else return null,
+            .dict => |dict| if (at < dict.entries.len)
+                &@constCast(dict.entries)[at].value
+            else
+                return null,
+            .null, .boolean, .integer, .real, .name, .ref, .string => unreachable,
+        };
+        container.index += 1;
+        assert(container.index > at);
+        return item;
+    }
+};
 
 /// What a page takes from its ancestors when it doesn't give its own (7.7.3.4).
 const Inherited = struct {
@@ -1838,4 +1855,54 @@ test "a page tree's shared kids are read once: a page listed once, a shared arra
     for (bodies.items[3..][0..nodes]) |*body| body.* = own;
     const doc = try Document.open(alloc, try test_files.pdf(alloc, bodies.items), "");
     try std.testing.expectEqual(pages, doc.pages.len);
+}
+
+test "an encrypted file's object holding many arrays or strings side by side is read" {
+    // A composite font's /W (9.7.4.3) is an array of dozens of arrays; an /Info of
+    // many string entries. `decrypt_strings` puts each such value on a stack the size
+    // of how deep objects nest, not of how many sit side by side.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/rc4_40_owner.pdf"); // Opens with no password
+    var widths: std.ArrayList(u8) = .empty;
+    try widths.append(alloc, '[');
+    for (0..40) |i| try widths.print(alloc, "{d} [500] ", .{i});
+    try widths.append(alloc, ']');
+    var doc = try Document.open(alloc, try test_update(alloc, file, 8, widths.items), "");
+    const read = try doc.value(.{ .num = 8, .gen = 0 });
+    try std.testing.expect(read == .array);
+    try std.testing.expectEqual(80, read.array.len);
+}
+
+test "an AES file's string that isn't whole blocks loses that string, not its object" {
+    // A writer that leaves one string unencrypted (a `/Lang` of 22 bytes) in an AES file:
+    // `aes_cbc` refuses it, `decrypt_strings` fails, and the whole catalog with it, so
+    // the document can't be opened at all
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/aes_128_owner.pdf"); // Opens with no password
+    const catalog = "<< /Type /Catalog /Pages 2 0 R /Lang (en-US-x-written-plain) >>";
+    const updated = try test_update(alloc, file, 3, catalog);
+    const doc = try Document.open(alloc, updated, "");
+    try std.testing.expectEqual(1, doc.pages.len);
+}
+
+/// `file`, a test file of objects 1 to 7, the catalog 3, with an update after it
+/// giving object `num` the body `body`.
+fn test_update(alloc: std.mem.Allocator, file: []const u8, num: u32, body: []const u8) ![]u8 {
+    const previous = std.mem.lastIndexOf(u8, file, "\nxref\n").? + 1;
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const open = std.mem.indexOfPos(u8, file, trailer_at, "<<").? + "<<".len;
+    const close = std.mem.lastIndexOf(u8, file, ">>").?;
+    const entries = try std.mem.replaceOwned(u8, alloc, file[open..close], "/Size 8", "");
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, file);
+    const object_at = out.items.len;
+    try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ num, body });
+    const update_at = out.items.len;
+    try out.print(alloc, "xref\n{d} 1\n{d:0>10} 00000 n \ntrailer\n<< /Size 9 {s} /Prev {d} >>\n" ++
+        "startxref\n{d}\n%%EOF\n", .{ num, object_at, entries, previous, update_at });
+    return out.items;
 }

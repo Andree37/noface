@@ -5,9 +5,11 @@
 //! lock with a key the reader is given, not DRM: no Amazon or Adobe DRM is touched.
 const std = @import("std");
 const assert = std.debug.assert;
+const encodings = @import("encodings.zig");
 const key_aes = @import("key_aes.zig");
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
+const unicode = @import("../text/unicode.zig");
 const Dict = object.Dict;
 const Object = object.Object;
 const Md5 = std.crypto.hash.Md5;
@@ -212,7 +214,8 @@ pub const Handler = struct {
     }
 
     /// Revisions 2 to 4: the key made from `password` as the user's, else (as the
-    /// owner's) from the user password the owner's unlocks. Whether either opened it.
+    /// owner's) from the user password the owner's unlocks, the password tried in
+    /// PDFDocEncoding then as given. Whether any opened it.
     fn open_md5(
         handler: *Handler,
         encrypt: Dict,
@@ -237,13 +240,17 @@ pub const Handler = struct {
             .permissions = @truncate(@as(u64, @bitCast(permissions))),
             .id = id,
         };
+        // The password in PDFDocEncoding, as the spec has it, then its bytes as given, as
+        // some writers lock with UTF-8 (qpdf's `--password-mode=auto` tries both so)
+        var encoded: [padded_bytes]u8 = undefined;
+        const candidates = [_][]const u8{ pdf_doc_password(password, &encoded), password };
         var key = handler.key.md5;
-        const opened = opened: {
-            if (handler.md5_user(&key, values, password)) break :opened true;
+        const opened = for (candidates) |candidate| {
+            if (handler.md5_user(&key, values, candidate)) break true;
             var user: [padded_bytes]u8 = undefined;
-            owner_to_user(key, values.owner, password, &user);
-            break :opened handler.md5_user(&key, values, &user);
-        };
+            owner_to_user(key, values.owner, candidate, &user);
+            if (handler.md5_user(&key, values, &user)) break true;
+        } else false;
         handler.key = .{ .md5 = key };
         assert(handler.key.md5.len == key_len);
         return opened;
@@ -296,7 +303,8 @@ fn key_kind(encrypt: Dict, version: u8, revision: u8) Error!Key {
     }
     const md5_revision = std.enums.fromInt(Md5Revision, revision) orelse
         return error.Unsupported;
-    return .{ .md5 = .{ .len = try md5_key_length(encrypt, version), .revision = md5_revision } };
+    const len = try md5_key_length(encrypt, version, md5_revision);
+    return .{ .md5 = .{ .len = len, .revision = md5_revision } };
 }
 
 /// Whether `U` is what `key` makes of the padding (2) or of the padding and ID (3, 4).
@@ -415,6 +423,35 @@ const Md5Values = struct {
     id: []const u8,
 };
 
+/// `password` as revisions 2 to 4 take it, in PDFDocEncoding (7.6.4.3.1; 7.6.4.3.2
+/// algorithm 2 step a), cut to the bytes that are padded: each character, typed as
+/// UTF-8, as its PDFDocEncoding byte (annex D), and a byte that starts no character
+/// PDFDocEncoding has (a password given in its bytes, or a character it lacks) as itself.
+fn pdf_doc_password(password: []const u8, out: *[padded_bytes]u8) []const u8 {
+    var len: u32 = 0;
+    var at: u32 = 0;
+    // Each turn takes at least a byte of the password, or ends at the bytes padded
+    for (0..password.len) |_| {
+        if (at == password.len or len == padded_bytes) break;
+        const character = unicode.character_at(password, at);
+        const byte: ?u8 = if (character) |c| pdf_doc_byte(c.cp) else null;
+        out[len] = byte orelse password[at];
+        len += 1;
+        at += if (byte != null) character.?.len else 1;
+    }
+    assert(at <= password.len);
+    assert(len <= at);
+    return out[0..len];
+}
+
+/// The PDFDocEncoding byte standing for `cp` (annex D), null for none.
+fn pdf_doc_byte(cp: u21) ?u8 {
+    for (encodings.pdf_doc, 0..) |encoded, byte| {
+        if (encoded == cp) return @intCast(byte);
+    }
+    return null;
+}
+
 /// The password padded or cut to `padded_bytes`.
 fn pad(password: []const u8) [padded_bytes]u8 {
     var out: [padded_bytes]u8 = undefined;
@@ -426,12 +463,13 @@ fn pad(password: []const u8) [padded_bytes]u8 {
     return out;
 }
 
-/// An MD5 file key's length in bytes: 5 for V1; `/Length` bits for V2 and V3, 40 when
-/// it gives none; for V4 its crypt filter's (7.6.5), else the top one's, else 128 bits,
-/// as AESV2 needs. The streams' filter first, as theirs is the most read.
-fn md5_key_length(encrypt: Dict, version: u8) Error!u8 {
+/// An MD5 file key's length in bytes: 5 for V1 and for revision 2 whatever its
+/// `/Length` (7.6.4.3.2 algorithm 2 step i); `/Length` bits for V2 and V3, 40 when it
+/// gives none; for V4 its crypt filter's (7.6.5), else the top one's, else 128 bits, as
+/// AESV2 needs. The streams' filter first, as theirs is the most read.
+fn md5_key_length(encrypt: Dict, version: u8, revision: Md5Revision) Error!u8 {
     assert(version < version_aes_256);
-    if (version == 0 or version == 1) return md5_key_len_min;
+    if (version == 0 or version == 1 or revision == .two) return md5_key_len_min;
     // Held to the most bits before it's scaled, so a byte count can't overflow
     const length_bounds: lexer.Bounds = .{ .min = 0, .max = md5_key_bits_max };
     const given: ?Object = if (version < version_crypt_filters)
@@ -623,13 +661,15 @@ fn aes_256_unwrap(
 }
 
 /// AES-CBC through `decryptor`, AES-128's or AES-256's, with the IV as the data's first 16
-/// bytes, and its PKCS#5 padding removed when it reads as padding.
+/// bytes, and its PKCS#5 padding removed when it reads as padding. Only whole blocks are
+/// undone (7.6.3.2 algorithm 1: AES output is whole blocks): a damaged or unencrypted
+/// value's tail past its last whole block is dropped, so only that value suffers.
 fn aes_cbc(alloc: std.mem.Allocator, decryptor: anytype, data: []const u8) Error![]const u8 {
-    if (data.len <= aes_block) return &.{}; // No more than its IV: an empty string
-    if (data.len % aes_block != 0) return error.Malformed;
-    assert(data.len > aes_block);
-    const out = try alloc.alloc(u8, data.len - aes_block);
-    cbc_decrypt(decryptor, data, out);
+    const whole = data[0 .. data.len - data.len % aes_block];
+    if (whole.len <= aes_block) return &.{}; // No more than its IV: an empty string
+    assert(whole.len % aes_block == 0);
+    const out = try alloc.alloc(u8, whole.len - aes_block);
+    cbc_decrypt(decryptor, whole, out);
     assert(out.len > 0); // More than the IV, as checked above
     const last = out[out.len - 1];
     const padded = last >= 1 and last <= aes_block and for (out[out.len - last ..]) |byte| {
@@ -774,4 +814,62 @@ test "RC4 is its own inverse and matches a known vector" {
     try std.testing.expectEqualSlices(u8, &expected, &data);
     rc4("Key", &data);
     try std.testing.expectEqualStrings("Plaintext", &data);
+}
+
+test "a revision 3 password typed with an accent opens what it locked" {
+    // 7.6.4.3.2 algorithm 2 step a, and 7.6.4.3.1: a revision 2 to 4 password is the
+    // typed text in PDFDocEncoding, `é` the byte E9. The keyboard types UTF-8 (C3 A9).
+    // /O and /U made for the user password "caf\xE9" and owner "owner" by algorithms 3
+    // and 5, outside noface; "user"'s alongside, proving the entries are made right.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
+    const ascii = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "d798239dd347dc3afe3dd10515bb584300000000000000000000000000000000",
+    }));
+    _ = try Handler.of(ascii, id, "user");
+    const accented = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "1db180c488f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "fcb7d2dcae54647e7c36ad830239f72c00000000000000000000000000000000",
+    }));
+    _ = try Handler.of(accented, id, "caf\xe9"); // PDFDocEncoding: opens
+    _ = try Handler.of(accented, id, "caf\u{e9}"); // As typed, UTF-8: must open too
+}
+
+test "a revision 3 file a writer locked with the password's UTF-8 bytes opens as typed" {
+    // Not as 7.6.4.3.1 asks, but as some writers do: /O and /U made for the user
+    // password's UTF-8 bytes "caf\xC3\xA9" and owner "owner", outside noface (algorithms
+    // 3 and 5). Its PDFDocEncoding form is tried first and fails; the bytes as typed open
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
+    const utf8 = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
+        "1db180ee096ef298f775ab936441800c82e5252de0b0fdc1205823063e56c326",
+        "bbd93309381b7447521326c92c67e88c00000000000000000000000000000000",
+    }));
+    _ = try Handler.of(utf8, id, "caf\u{e9}");
+    _ = try Handler.of(utf8, id, "owner");
+    try std.testing.expectError(error.NeedsPassword, Handler.of(utf8, id, "cafe"));
+}
+
+test "a revision 2 key is 5 bytes whatever /Length says" {
+    // 7.6.4.3.2 algorithm 2 step i: "n shall always be 5 for security handlers of
+    // revision 2". /O and /U made so for user "user" and owner "owner", outside noface:
+    // version 1 reads them; version 2 with a /Length of 128 makes a 16-byte key instead
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+    const entries = "/R 2 /P -4 " ++
+        "/O <94e8094419662a774442fb072e3d9f19e9d130ec09a4d0061e78fe920f7ab62f> " ++
+        "/U <b1f625689bca1356d125453c43cfa750c0296b5c271c03f1cc359fa658a4fa21> >>";
+    const one = try test_dict(alloc, "<< /Filter /Standard /V 1 " ++ entries);
+    _ = try Handler.of(one, id, "user");
+    const two = try test_dict(alloc, "<< /Filter /Standard /V 2 /Length 128 " ++ entries);
+    _ = try Handler.of(two, id, "user");
 }

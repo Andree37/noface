@@ -90,10 +90,16 @@ pub fn text_string(
     return out.list.items;
 }
 
+/// What opens and closes a text string's language escape (7.9.2.2.1): U+001B, a
+/// language code, then U+001B again. PDFDocEncoding has no character for it.
+const language_escape = 0x1B;
+
 /// UTF-8 written into room for `bytes_max` bytes, a whole character at a time.
 const Utf8 = struct {
     list: std.ArrayList(u8),
     bytes_max: u32,
+    /// Inside a language escape, whose characters aren't the text's
+    in_escape: bool = false,
 
     fn init(alloc: std.mem.Allocator, bytes_max: u32) error{OutOfMemory}!Utf8 {
         assert(bytes_max > 0);
@@ -106,8 +112,13 @@ const Utf8 = struct {
     }
 
     /// `code_point` written when it fits: false once it doesn't, the text ending there. A
-    /// character that says nothing (0, half a surrogate pair) is passed over.
+    /// character that says nothing (0, half a surrogate pair, a language escape and what
+    /// it holds) is passed over.
     fn append(utf8: *Utf8, code_point: u21) bool {
+        assert(code_point <= unicode.code_point_max);
+        assert(utf8.list.items.len <= utf8.bytes_max);
+        if (code_point == language_escape) utf8.in_escape = !utf8.in_escape;
+        if (code_point == language_escape or utf8.in_escape) return true;
         if (code_point == 0 or utf16.is_surrogate(code_point)) return true;
         var out: [4]u8 = undefined;
         const encoded = unicode.encode(code_point, &out).?; // Surrogates were passed over
@@ -131,6 +142,16 @@ test "text strings in each encoding come out as UTF-8" {
     const wide = "\xFE\xFF\x00D\x00\xFC\xD8\x3D\xDE\x00";
     try std.testing.expectEqualStrings("D\u{fc}\u{1F600}", try text_string(alloc, wide, max));
     try std.testing.expectEqualStrings("ok", try text_string(alloc, "\xEF\xBB\xBFok", max));
+}
+
+test "a text string's language escape is no part of its text" {
+    // 7.9.2.2.1: in a UTF-16BE text string, U+001B, a language code and U+001B again
+    // mark the language of what follows, and are not shown
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const marked = "\xFE\xFF\x00\x1B\x00e\x00n\x00\x1B\x00H\x00i";
+    try std.testing.expectEqualStrings("Hi", try text_string(alloc, marked, test_bytes_max));
 }
 
 test "a long title is cut between characters, as long as is kept and no longer" {
@@ -178,4 +199,34 @@ test "a PDF's title and author, a locked one's none" {
     try std.testing.expectEqualStrings("", locked.title);
     try std.testing.expect(locked.locked);
     try std.testing.expect(try about(alloc, "not a pdf", max) == null);
+}
+
+test "a damaged file whose trailer is its table stream's dictionary keeps its title and lock" {
+    // 7.5.8.2: a file with a cross-reference stream has no `trailer` keyword, its
+    // stream's dictionary its trailer. Its `startxref` damaged, the scan for objects
+    // (xref.zig `recover`) finds a trailer only after `trailer`, and else makes one of
+    // the catalog alone: `/Info`, `/ID` and `/Encrypt` lost.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const max = test_bytes_max;
+    const plain = try test_stream_trailer(alloc, @embedFile("testdata/plain.pdf"));
+    try std.testing.expectEqualStrings("Secret Title", (try about(alloc, plain, max)).?.title);
+    const locked = try test_stream_trailer(alloc, @embedFile("testdata/aes_256_user.pdf"));
+    try std.testing.expect((try about(alloc, locked, max)).?.locked);
+}
+
+/// `file`, a classic table's, with its table and trailer given instead as an empty
+/// table stream holding the trailer's entries, and `startxref` pointing at nothing.
+fn test_stream_trailer(alloc: std.mem.Allocator, file: []const u8) ![]const u8 {
+    const table_at = std.mem.lastIndexOf(u8, file, "\nxref\n").? + 1;
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const open = std.mem.indexOfPos(u8, file, trailer_at, "<<").? + "<<".len;
+    const close = std.mem.lastIndexOf(u8, file, ">>").?;
+    assert(table_at < trailer_at);
+    assert(open <= close);
+    return std.fmt.allocPrint(alloc, "{s}50 0 obj\n<< /Type /XRef {s} /W [1 4 1] " ++
+        "/Length 0 >>\nstream\n\nendstream\nendobj\nstartxref\n1\n%%EOF\n", .{
+        file[0..table_at], file[open..close],
+    });
 }

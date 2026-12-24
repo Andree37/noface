@@ -18,7 +18,7 @@ jobs:
       # Every step reports, whichever fails first
       fail-fast: false
       matrix:
-        step: [build, tools, check, test, scenarios, layouts]
+        step: [install, tools, check, test, scenarios, layouts]
     name: zig build ${{ matrix.step }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,5 +29,5 @@ jobs:
           version: 0.17.1
           # Each step's compiled pieces kept between runs apart from the others'
           cache-key: ${{ matrix.step }}
-      # `zig build` with no step names its default step, the app and its launcher
-      - run: zig build ${{ matrix.step == 'build' && '' || matrix.step }}
+      # `install` is what `zig build` with no step builds: the app and its launcher
+      - run: zig build ${{ matrix.step }}

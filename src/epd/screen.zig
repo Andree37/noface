@@ -345,6 +345,7 @@ pub fn Screen(comptime P: type) type {
     return struct {
         const S = @This();
         const refreshing = Refreshing(P, S);
+        const settling = Settling(P, S);
 
         fd: ?i32, // The display's device; null for a screen in memory only
         map: []align(4096) u8,
@@ -362,7 +363,7 @@ pub fn Screen(comptime P: type) type {
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
         /// Each row's print as noface last sent it (`send_area`): none sent yet is 0,
         /// which no row's print is taken for (`row_print`).
-        row_prints: [rows_max]u64 = @splat(0),
+        row_prints: [rows_max]u32 = @splat(0),
 
         /// The framebuffer, if its driver is `P`'s, as `P` prepares it.
         pub fn open() OpenError!S {
@@ -388,11 +389,12 @@ pub fn Screen(comptime P: type) type {
         pub const show_region = refreshing.show_region;
         pub const show_soon = refreshing.show_soon;
         pub const catch_up = refreshing.catch_up;
+        pub const keep_soon = refreshing.keep_soon;
         pub const wake_fd = refreshing.wake_fd;
-        pub const sent = refreshing.sent;
-        pub const settle = refreshing.settle;
-        pub const settle_driver = refreshing.settle_driver;
-        pub const show_ahead = refreshing.show_ahead;
+        pub const sent = settling.sent;
+        pub const settle = settling.settle;
+        pub const settle_driver = settling.settle_driver;
+        pub const show_ahead = settling.show_ahead;
 
         /// Whether the framebuffer holds, row for row, what noface last sent: false
         /// once another program (the device's own, locking or waking) has drawn into
@@ -426,7 +428,7 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             assert(area.within(s.width, s.height));
             s.kept.drop_covered(area);
-            try settle(s);
+            try settle_all(P, S, s);
             s.in_flight = try send_area(P, S, s, area, r);
         }
 
@@ -438,6 +440,15 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             return show_area_soon(P, S, s, .{ .area = area, .refresh = r });
+        }
+
+        /// Part of the screen, drawn already, kept to show by the next refresh of kind
+        /// `r` asked for (`show_soon`), joined with it as one, or sent on its own by the
+        /// next catch up or settle: never sent here, unless it would reach over part of
+        /// what's kept of another kind, which is shown first.
+        pub fn keep_soon(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
+            const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
+            return keep_area_soon(P, S, s, .{ .area = area, .refresh = r });
         }
 
         /// What was kept to show soon, sent if the update in flight has finished: never
@@ -455,7 +466,12 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             if (s.kept.empty() and in_flight_done(S, s)) return null;
             return s.waiter.wake.read_end();
         }
+    };
+}
 
+/// How screen `S` waits for what it sent through panel driver `P`, and for the driver.
+fn Settling(comptime P: type, comptime S: type) type {
+    return struct {
         /// How many updates have been sent so far, counting up: two reads say whether
         /// any was sent between them.
         pub fn sent(s: *const S) u32 {
@@ -469,10 +485,11 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             return settle_all(P, S, s);
         }
 
-        /// Waits, bounded, for the driver to finish what any program sent (`wait_driver_idle`).
+        /// Waits, bounded, for the driver to finish what any program sent
+        /// (`wait_driver_idle`), and only then sends what's kept to show soon, so none
+        /// goes out over another program's refresh (`settle_driver_first`).
         pub fn settle_driver(s: *S) ShowError!void {
-            try settle(s);
-            wait_driver_idle(P, S, s);
+            return settle_driver_first(P, S, s);
         }
 
         /// A whole-screen refresh, `work` done a step at a time while it runs (`Ahead`).
@@ -622,12 +639,17 @@ fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) 
     s.next_marker += 1;
     s.updates += 1;
     s.sent_us = os.now_us();
-    print_rows(S, s, area);
     // In memory: nothing to send, but waited for all the same
-    const fd = s.fd orelse return marker;
+    const fd = s.fd orelse {
+        print_rows(S, s, area);
+        return marker;
+    };
     collect_done(P, S, s, fd);
     if (!P.send(fd, area, r, marker)) return error.SendUpdate;
     if (s.waiter.thread != null) s.waiter.post(marker);
+    // Printed once sent, while the panel refreshes: nothing draws into the framebuffer
+    // till this returns, so the rows are those sent, and the panel never waits for it
+    print_rows(S, s, area);
     return marker;
 }
 
@@ -638,20 +660,33 @@ fn print_rows(comptime S: type, s: *S, area: Area) void {
     for (area.y..area.y + area.h) |y| s.row_prints[y] = row_print(S, s, @intCast(y));
 }
 
-/// Whether every row of the framebuffer is as noface last sent it (`Screen.shows_own`).
+/// Whether every row of the framebuffer is as noface last sent it, or drawn by noface
+/// and kept to show soon, not sent yet (`Screen.shows_own`).
 fn shows_own_rows(comptime S: type, s: *const S) bool {
     assert(s.height <= rows_max);
     for (0..s.height) |y| {
+        if (kept_row(S, s, @intCast(y))) continue; // Noface's, drawn since it was sent
         if (s.row_prints[y] != row_print(S, s, @intCast(y))) return false;
     }
     return true;
 }
 
+/// Whether row `y` lies in an area kept to show soon.
+fn kept_row(comptime S: type, s: *const S, y: u32) bool {
+    assert(y < s.height);
+    for (s.kept.areas[0..s.kept.count]) |soon| {
+        if (y >= soon.area.y and y < soon.area.y + soon.area.h) return true;
+    }
+    return false;
+}
+
 /// Row `y`'s pixels' print: never 0, which says no print was kept (`row_prints`).
-fn row_print(comptime S: type, s: *const S, y: u32) u64 {
+/// XxHash32: 32-bit multiplies and rotates alone, which a 32-bit ARM core does in a
+/// cycle or two, where a 64-bit hash's wide multiplies take several instructions each.
+fn row_print(comptime S: type, s: *const S, y: u32) u32 {
     assert(y < s.height);
     const row = s.pixels[y * s.stride ..][0..s.width];
-    const result = std.hash.Wyhash.hash(y, row) | 1;
+    const result = std.hash.XxHash32.hash(y, row) | 1;
     assert(result != 0);
     return result;
 }
@@ -726,6 +761,14 @@ fn wait_in_memory(comptime S: type, s: *const S) void {
 /// `soon`, drawn already, kept to show soon and sent if the panel is free
 /// (`Screen.show_soon`).
 fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowError!void {
+    try keep_area_soon(P, S, s, soon);
+    try catch_up_kept(P, S, s);
+    // Sent, or kept behind the one in flight
+    if (!s.kept.empty()) assert(s.in_flight != null);
+}
+
+/// `soon`, drawn already, kept to show soon, never sent here (`Screen.keep_soon`).
+fn keep_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowError!void {
     assert(soon.area.w > 0);
     assert(soon.area.h > 0);
     assert(soon.area.within(s.width, s.height));
@@ -736,9 +779,7 @@ fn show_area_soon(comptime P: type, comptime S: type, s: *S, soon: Soon) ShowErr
         const kept_alone = s.kept.keep(soon);
         assert(kept_alone);
     }
-    try catch_up_kept(P, S, s);
-    // Sent, or kept behind the one in flight
-    if (!s.kept.empty()) assert(s.in_flight != null);
+    assert(!s.kept.empty());
 }
 
 /// The first of what was kept to show soon, sent once the update in flight has
@@ -755,6 +796,18 @@ fn catch_up_kept(comptime P: type, comptime S: type, s: *S) ShowError!void {
     s.in_flight = try send_area(P, S, s, next.area, next.refresh);
     s.kept.drop_first();
     assert(s.in_flight != null);
+}
+
+/// Noface's update in flight waited for, then the driver's, whoever sent it, and only
+/// then what's kept to show soon sent and waited for (`Screen.settle_driver`). The
+/// driver's wait has no error of its own, and runs whatever noface's own wait said.
+fn settle_driver_first(comptime P: type, comptime S: type, s: *S) ShowError!void {
+    const own: WaitError!void = if (s.in_flight) |marker| wait_marker(P, S, s, marker) else {};
+    assert(s.in_flight == null); // Let go of whatever the wait said
+    wait_driver_idle(P, S, s);
+    try own;
+    try settle_all(P, S, s);
+    assert(s.kept.empty());
 }
 
 /// The update in flight waited for, then each area kept to show soon sent and waited
@@ -863,6 +916,9 @@ const NoPanel = struct {
     /// The last update sent: its part of the screen and its refresh.
     var sent_area: Area = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
     var sent_refresh: Refresh = .page;
+    /// The driver's waits for whatever it refreshes (`wait_idle`) made before the last
+    /// update was sent.
+    var idle_waits_at_send: u32 = 0;
 
     pub fn accepts(name: []const u8) bool {
         return name.len == 0;
@@ -871,6 +927,7 @@ const NoPanel = struct {
         _ = .{ fd, marker };
         sent_area = area;
         sent_refresh = r;
+        idle_waits_at_send = idle_waits;
         return true;
     }
     pub fn wait(fd: i32, marker: u32) Waited {
@@ -920,6 +977,7 @@ const NoPanel = struct {
         collect_fails = false;
         sent_area = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         sent_refresh = .page;
+        idle_waits_at_send = 0;
     }
 };
 
@@ -946,6 +1004,30 @@ test "the screen tells its own pixels, as last sent, from another program's" {
     try screen.show_region(0, own.height_px - 1, own.width_px, 1, .page);
     try screen.settle();
     try std.testing.expect(screen.shows_own());
+}
+
+test "what's kept to show soon is sent only once the driver has finished another's refresh" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it, and is waited for in place
+    try screen.show(.page);
+    // Drawn while that one runs, kept behind it; then the device's own software draws
+    try screen.keep_soon(0, 0, own.width_px, 1, .clock);
+    @memset(screen.pixels, 0);
+    try screen.settle_driver();
+    try std.testing.expectEqual(@as(u32, 1), NoPanel.idle_waits);
+    try std.testing.expectEqual(Refresh.clock, NoPanel.sent_refresh); // The kept one, sent
+    try std.testing.expectEqual(@as(u32, 1), NoPanel.idle_waits_at_send); // After the wait
+    // Noface's own wait failing: the driver's is waited for all the same
+    try screen.show(.page);
+    NoPanel.wait_fails = true;
+    try std.testing.expectError(error.WaitComplete, screen.settle_driver());
+    try std.testing.expectEqual(@as(u32, 2), NoPanel.idle_waits);
 }
 
 test "a screen in memory is refused at a size noface isn't laid out for" {

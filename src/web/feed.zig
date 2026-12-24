@@ -709,22 +709,25 @@ fn parameter(given: []const u8, name: []const u8) ?[]const u8 {
 /// The feed a page at `base` names in its head (the RSS Autodiscovery spec; HTML, the
 /// `link` element, `rel` a set of tokens holding "alternate"): the first `link` there of
 /// RSS's, Atom's or RDF's media type, made whole against `base`. Null for none, the
-/// page's `body` or the end of its `head` ending the looking.
-pub fn linked(alloc: std.mem.Allocator, html: []const u8, base: []const u8) !?[]const u8 {
+/// page's `body` or the end of its `head` ending the looking. The page read as HTML
+/// reads it (web/html.zig): a script's text holds no link, attribute names match in
+/// any case, and an address's references are read as an attribute's are.
+pub fn linked(alloc: std.mem.Allocator, page: []const u8, base: []const u8) !?[]const u8 {
     assert(url.fetchable(base));
-    assert(html.len <= list_bytes_max);
-    var tokens: xml.Tokenizer = .{ .data = xml.without_mark(html) };
+    assert(page.len <= list_bytes_max);
+    var tokens = html_mod.Tokens.init(xml.without_mark(page));
     // Bounded: each token moves on through the page
     while (tokens.next()) |token| switch (token) {
         .open => |tag| {
             if (std.ascii.eqlIgnoreCase(tag.name, "body")) return null;
             if (!std.ascii.eqlIgnoreCase(tag.name, "link")) continue;
-            const rel = xml.attribute(tag.attributes, "rel") orelse continue;
+            const rel = html_mod.attribute(tag.attributes, "rel") orelse continue;
             if (!holds_token(rel, "alternate")) continue;
-            const given = xml.attribute(tag.attributes, "type") orelse continue;
+            const given = html_mod.attribute(tag.attributes, "type") orelse continue;
             if (!feed_type(given)) continue;
-            const href = xml.attribute(tag.attributes, "href") orelse continue;
-            return try url.resolve(alloc, base, try xml.decoded(alloc, href)) orelse continue;
+            const href = html_mod.attribute(tag.attributes, "href") orelse continue;
+            const address = try html_mod.decoded(alloc, href, .attribute);
+            return try url.resolve(alloc, base, address) orelse continue;
         },
         .close => |name| if (std.ascii.eqlIgnoreCase(name, "head")) return null,
         .text => {},
@@ -1010,6 +1013,23 @@ test "a page's own feed is found in its head, its address made whole" {
     const none = "<html><head><title>T</title></head><body>" ++
         "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/late\"></body>";
     try std.testing.expectEqual(null, try linked(alloc, none, "https://blog.org/"));
+}
+
+test "a page's own feed is found as HTML reads the page, never as XML would" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A script's text is no markup (HTML 13.2.5.4); attribute names match in any case
+    // (13.2.5.33); in an attribute, `&copy=` is no reference (13.2.5.73) and `&amp;` one
+    const page =
+        \\<!DOCTYPE html><html><head>
+        \\<script>document.write('<link rel="alternate" type="application/rss+xml"
+        \\ href="/fake">')</script>
+        \\<LINK REL=alternate TYPE="application/atom+xml" HREF="/feed?a=1&copy=2&amp;b=3">
+        \\</head><body></body></html>
+    ;
+    const found = (try linked(alloc, page, "https://blog.org/")).?;
+    try std.testing.expectEqualStrings("https://blog.org/feed?a=1&copy=2&b=3", found);
 }
 
 test "a catalog's root lists its sections by their links, and says how it's searched" {

@@ -311,6 +311,9 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
         if (std.mem.eql(u8, model, layout_model)) continue; // Built and tested already
         const layout = std.meta.stringToEnum(Layout, model).?;
         others += 1;
+        // Each model's own step too, so it can be built alone (CI runs them side by side)
+        const one_name = b.fmt("layout-{s}", .{model});
+        const one = b.step(one_name, b.fmt("Lay out and test for {s}", .{model}));
         const target = b.resolveTargetQuery(family_build(layout).app);
         assert(target.result.ptrBitWidth() == 32); // As the app's system calls are written
         const module = b.createModule(.{
@@ -325,17 +328,19 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
             .name = b.fmt("noface-{s}", .{model}),
             .root_module = module,
         });
-        layouts_step.dependOn(&laid_out.step);
+        one.dependOn(&laid_out.step);
         // The launcher too, which reaches the family's parts through platform.zig
-        layouts_step.dependOn(&launcher_for(b, layout).step);
-        layouts_step.dependOn(&b.addRunArtifact(unit_tests(b, b.graph.host, model)).step);
+        one.dependOn(&launcher_for(b, layout).step);
+        one.dependOn(&b.addRunArtifact(unit_tests(b, b.graph.host, model)).step);
         const name = b.fmt("noface-scenarios-{s}", .{model});
-        if (host_scenarios(b, name, model)) |run| layouts_step.dependOn(&run.step);
+        if (host_scenarios(b, name, model)) |run| one.dependOn(&run.step);
+        assert(one.dependencies.items.len >= 3);
+        assert(one.dependencies.items.len <= 4);
+        layouts_step.dependOn(one);
     }
     // Built and tested for every model but the one built
     assert(others == all_layouts.len - 1);
-    assert(layouts_step.dependencies.items.len >= 3 * others);
-    assert(layouts_step.dependencies.items.len <= 4 * others);
+    assert(layouts_step.dependencies.items.len == others);
     return layouts_step;
 }
 

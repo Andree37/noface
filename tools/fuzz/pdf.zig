@@ -411,7 +411,7 @@ test "a short run of made PDFs and every regression: none crashes or hangs" {
         .seed = 0x706466,
         .corpus = &.{},
         .input_ms_max = input_ms_max,
-        .verbose = false,
+        .verbose = true,
     };
     try fuzz(&run);
 }

@@ -58,6 +58,10 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool)
         .running = book.running,
         .bookmarked = s.is_bookmarked(s.current),
         .fixed = s.paging.kind == .fixed,
+        // Until the pages are known, nor is each chapter's: a skip lays the rest out
+        // first (view.zig `needs_all_pages`), so both are shown there to be used
+        .chapter_before = at == null or s.chapter_skip(false) != null,
+        .chapter_after = at == null or s.chapter_skip(true) != null,
     };
     const sheet = if (sheet_open) a.aa_kept.tab else null;
     try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);

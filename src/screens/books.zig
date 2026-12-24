@@ -1036,8 +1036,44 @@ fn open_index(sources: Sources, s: *State) void {
             @errorName(err),
         });
     };
+    mark_read_by_percent(ix, sources.state_dir);
     s.sorted = false; // The items were sorted by state key
     assert(ix.header.count <= books_max);
+}
+
+/// Books whose mark the device's store keeps (`platform.store.keeps_mark`), read to
+/// their end in noface 0.5.9 or before, when 99% counted as read (sys/state.zig
+/// `read_by_percent`), and not marked in the store: marked read there once, with the
+/// store's own Mark as read, as the menu's marks them (book_actions.zig `mark_read`),
+/// and shown so at once. Their state file is saved first, as now, which says it's done:
+/// a mark sent but not recorded would be sent at every load, and a later Mark as
+/// unread wouldn't stay. One whose file can't be saved is tried at the next load. The
+/// journal isn't told, as Mark as read tells it: they weren't finished today. Only a
+/// book whose record is that far in has its file read: the drive is slow.
+fn mark_read_by_percent(ix: *const index.Index, state_dir: []const u8) void {
+    assert(state_dir.len > 0);
+    var marked: u32 = 0;
+    for (0..ix.header.records()) |i| {
+        const id: u32 = @intCast(i);
+        const e = ix.entry(id);
+        if (!e.is_local() or e.is_read() or !platform.store.keeps_mark(&e)) continue;
+        if (e.percent < state.read_percent_by_percent) continue;
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const path = state.path_for(&path_buffer, state_dir, e.path) catch continue;
+        var kept = file.Kept.at(path);
+        const saved = state.load(&kept);
+        if (!kept.known or !state.read_by_percent(saved)) continue;
+        if (!state.save(&kept, saved)) continue;
+        platform.store.mark_read(&e, true);
+        var r = ix.record(id);
+        r.flags.finished = true; // As the store's catalog will list it
+        ix.write_record(id, &r) catch |err| {
+            log.info("library: mark not shown ({s}), shown once listed", .{@errorName(err)});
+        };
+        marked += 1;
+    }
+    assert(marked <= ix.header.records());
+    if (marked > 0) log.info("library: {d} read by their percent marked read", .{marked});
 }
 
 /// What's set over `library`'s page `page_index`, as a test looks at it.

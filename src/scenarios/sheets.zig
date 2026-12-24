@@ -29,6 +29,7 @@ const themes_tab = taps.themes_tab;
 const tool = taps.tool;
 const top = taps.top;
 const typed = taps.typed;
+const settle = taps.settle;
 
 const offers = platform.offers;
 const width = taps.width;
@@ -209,6 +210,36 @@ pub const all = [_]Scenario{
                 }
                 const final = names;
                 return .offer(&final);
+            }
+        }.run,
+    },
+    .{
+        .name = "a second tap on a Go To row, made while the first was answered, " ++
+            "never turns the page jumped to",
+        .run = struct {
+            fn run() !void {
+                const row = tap_on(goto_ui.lines.place(.{ .row = 1 }));
+                const once = try play(&.{ top, tool(.goto), row, settle });
+                const twice = try play(&.{ top, tool(.goto), row, taps.queued(row), settle });
+                try expect(same_place(once.saved, twice.saved), "the second tap turned the page");
+            }
+        }.run,
+    },
+    .{
+        .name = "a second tap on a search result, made while the first was answered, " ++
+            "never turns the page jumped to",
+        .run = struct {
+            fn run() !void {
+                const row = tap_on(goto_ui.lines.place(.{ .row = 0 }));
+                const on = [_]Step{ forward, forward, forward, forward, forward };
+                const search = on ++ [_]Step{ top, tool(.search) } ++ typed("garden") ++
+                    [_]Step{ taps.enter, settle };
+                const once = try play(&(search ++ [_]Step{ row, settle }));
+                const twice = try play(&(search ++ [_]Step{ row, taps.queued(row), settle }));
+                const start = try play(&on);
+                const moved = !same_place(once.saved, start.saved);
+                try expect(moved, "the result didn't move the place");
+                try expect(same_place(once.saved, twice.saved), "the second tap turned the page");
             }
         }.run,
     },

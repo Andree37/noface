@@ -256,15 +256,16 @@ test "rows parse and library.sort newest first" {
     try std.testing.expectEqualStrings("Old", rows[1].title);
 }
 
-test "finished stays read after our progress replaces the percent" {
+test "read is the device's finished mark, never how far in a book is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const data = "/a\tA\tx\t99.1\t1\t1\n/b\tB\tx\t40\t1\t2\n" ++
         "/c\tC\tx\t40\t1\t1\n/d\tD\tx\t0\t1\t0\n";
     const rows = try parse(arena.allocator(), data);
-    try std.testing.expect(rows[0].is_read());
-    rows[0].percent = 3; // Read again from the start, or marked as unread
-    try std.testing.expect(!rows[0].is_read());
+    try std.testing.expect(!rows[0].is_read()); // At its end, not marked
+    try std.testing.expect(rows[0].in_progress());
+    try std.testing.expect(rows[1].is_read()); // Marked, partway in
+    rows[1].percent = 3; // Read again from the start: still marked
     try std.testing.expect(rows[1].is_read());
     try std.testing.expect(!rows[2].is_read());
     try std.testing.expect(rows[2].in_progress());

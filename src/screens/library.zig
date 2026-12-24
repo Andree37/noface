@@ -1808,7 +1808,7 @@ const Browser = struct {
         b.invariants();
         const from = b.pages.page;
         const taken = b.a.input.take_turn(error{}, Turns.of(b), direction, from);
-        const target = (taken catch |err| switch (err) {}) orelse return .nothing;
+        const target = (taken catch |err| switch (err) {}).to orelse return .nothing;
         assert(target != from);
         b.toward = if (target > from) 1 else -1;
         b.pages.page = target;

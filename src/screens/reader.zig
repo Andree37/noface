@@ -54,6 +54,7 @@ const card_screen = @import("card.zig");
 /// The quick panel, pulled down over a book.
 const BookPanel = panel.Panel(.book);
 
+/// Pages turned between saves of the place, so a turn seldom waits on the drive.
 const save_every = 10;
 
 const clock_check_us = 10 * std.time.us_per_s;
@@ -555,13 +556,17 @@ pub const Reader = struct {
         r.opening = f;
     }
 
-    /// After a handler: a screen it made opens over the book, else the book waits for
-    /// the next action.
+    /// After a handler: a screen it made opens over the book, the reading clock stopped
+    /// while it covers the page, whatever it is (the lock, a sheet, a held word's
+    /// selection, the quick panel), till the book is back in front (`ready`); else the
+    /// book waits for the next action.
     fn after(r: *Reader) screen.Step(Outcome) {
         if (r.opening) |f| {
             assert(r.over != .none);
             r.s.settle(); // What's over the book may decode, or draw pages
+            r.s.pause_clock();
             r.opening = null;
+            assert(r.s.pace.clock.stopped());
             return .{ .push = f };
         }
         assert(r.over == .none);
@@ -586,7 +591,8 @@ pub const Reader = struct {
         if (!r.goes_on_beside(action)) r.s.settle();
         if (r.s.layout_pending() and view_rules.needs_all_pages(action, r.view, r.sheet(), r.s)) {
             try r.s.finish_layout();
-            // The page's footer gains its count; anything else is about to be redrawn
+            // The page's footer gains its count; anything else is redrawn by the action
+            // (a chapter skip that goes nowhere too: `on_toolbar`)
             if (r.reading() and r.run == null) try r.s.show_footer();
         }
         switch (action) {
@@ -833,7 +839,6 @@ pub const Reader = struct {
 
     /// The lock screen over the book, the place saved first.
     fn on_lock(r: *Reader) screen.Step(Outcome) {
-        r.s.pause_clock(); // Asleep isn't reading
         // Running shows its screen whole again once it's unlocked, and the device may
         // sleep under the lock: the tick after unlocking holds it awake again if it runs
         if (r.run) |*run| {
@@ -992,7 +997,6 @@ pub const Reader = struct {
         const a = r.a;
         if (try r.s.picture_at(x, y)) |img| {
             a.input.panel.end_drag();
-            r.s.pause_clock();
             const f = try picture_view.begin(&r.picture, a, img) orelse return;
             return r.open_over(.picture, f);
         }
@@ -1052,16 +1056,34 @@ pub const Reader = struct {
 
     /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
     /// `take_turn`), stopping at either end, and saves the place every few turns.
+    /// Turns that, summed, run on past the last page finish a book not read yet
+    /// (`finish_book`), whichever way the first of them went.
     fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
         assert(direction == 1 or direction == -1);
         const s = r.s;
-        const taken = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
-        const target = taken orelse return;
-        try s.show(target, .turn, touched, false);
-        r.since_save += 1;
-        if (r.since_save >= save_every) r.save();
-        assert(r.since_save < save_every);
+        const turn = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
+        if (turn.to) |target| {
+            try s.show(target, .turn, touched, false);
+            r.since_save += 1;
+            if (r.since_save >= save_every) r.save();
+            assert(r.since_save < save_every);
+        }
+        // After the page, so its notice is drawn over it; a book read stays as it is
+        if (turn.past_last and !r.read_so_far.is_read()) r.finish_book();
+        assert(!turn.past_last or s.current + 1 == s.paging.pages.len);
+    }
+
+    /// The book read, as a turn on past its last page says, or running on past its
+    /// last phrase: marked so, as the menu's Mark as read marks it, and said, as
+    /// nothing else on the page changes.
+    fn finish_book(r: *Reader) void {
+        assert(r.view == .page);
+        assert(!r.read_so_far.is_read());
+        const place: book_actions.Place = .{ .open = r.s };
+        const marked = book_actions.mark_read(r.a, r.entry, &r.read_so_far, true, place);
+        assert(r.read_so_far.is_read() == marked);
+        app.show_notice(r.a, if (marked) "Marked as read." else book_actions.not_marked_notice);
     }
 
     // Running mode (reader/run.zig)
@@ -1100,19 +1122,22 @@ pub const Reader = struct {
     fn tick_running(r: *Reader) !void {
         assert(r.reading());
         const run = &r.run.?;
-        if (try run.tick(r.a, r.s, now_us())) |at| {
-            try r.follow_phrase(at);
-            try run.show_moved(r.a, r.s);
-        }
+        if (try run.tick(r.a, r.s, now_us())) |at| try r.phrase_moved(at);
         r.run.?.sync_awake(); // Shown whole again, or at the book's end, stopped
     }
 
-    /// The reader's place at the phrase now on screen (Session.follow), saved every
-    /// few pages, as turning saves it.
-    fn follow_phrase(r: *Reader, at: book_model.Pos) !void {
+    /// What running moved to shown: the reader's place at the phrase now on screen
+    /// (Session.follow), saved every few pages, as turning saves it. Moved on past the
+    /// last phrase, to the book's end, it's a turn on past the last page: a book not
+    /// read yet is finished (`finish_book`), after what's shown, its notice over it.
+    fn phrase_moved(r: *Reader, at: book_model.Pos) !void {
+        assert(r.reading());
+        const run = &r.run.?;
         r.since_save += try r.s.follow(at);
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);
+        try run.show_moved(r.a, r.s);
+        if (!run.can_go_on() and !r.read_so_far.is_read()) r.finish_book();
     }
 
     /// A tap while running (run_mode.Run.tap): the card it asked for opened, or the
@@ -1123,10 +1148,7 @@ pub const Reader = struct {
         switch (try run.tap(r.a, r.s, x, y, touch, now_us())) {
             .nothing => {},
             .card => return r.pause_running(),
-            .moved => |at| {
-                try r.follow_phrase(at);
-                try run.show_moved(r.a, r.s);
-            },
+            .moved => |at| try r.phrase_moved(at),
         }
         run.sync_awake();
     }
@@ -1233,10 +1255,12 @@ pub const Reader = struct {
                 try r.draw_toolbar();
             },
             .chapter_prev, .chapter_next => |direction| {
-                const sections = try r.scratch.alloc(u32, s.paging.pages.len);
-                for (s.paging.pages, sections) |p, *out| out.* = s.paragraphs[p.para].section;
-                const forward = direction == .chapter_next;
-                s.set_page(toolbar.chapter_target(sections, s.current, forward), .jump);
+                // None that way: the page stays. The bar's drawn again either way: a tap
+                // that laid the rest out first (`needs_all_pages`) found the count and
+                // the chapters the bar was drawn without, its button faded if it went
+                // nowhere (controls.zig `draw_toolbar`)
+                const target = s.chapter_skip(direction == .chapter_next);
+                if (target) |page| s.set_page(page, .jump);
                 try r.draw_toolbar();
             },
             .scrub => r.open_over(.controls, try controls.drag_scrub(&r.pending, a, s, t.x)),

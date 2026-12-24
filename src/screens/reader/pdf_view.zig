@@ -149,6 +149,7 @@ fn place_words(
             .para = index,
             .start = found_word.start,
             .end = found_word.end,
+            .box_is_line = false, // Its font's size: a letter's tail may reach past it
         };
         if (marked(marks, word)) draw_underline(page, box, underline);
         hits.add_word(word);

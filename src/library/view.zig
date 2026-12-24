@@ -286,7 +286,14 @@ fn test_shown(
 
 test "the books a view shows leave out the hero, and keep those the filter lets through" {
     const rows = [_]catalog.Entry{
-        .{ .path = "/a", .title = "Done", .author = "", .percent = 99, .last = 3 },
+        .{
+            .path = "/a",
+            .title = "Done",
+            .author = "",
+            .percent = 99,
+            .last = 3,
+            .finished = true,
+        },
         .{ .path = "/b", .title = "Fresh", .author = "", .percent = 0, .last = 2 },
         .{ .path = "/c", .title = "Now", .author = "", .percent = 34, .last = 1 },
     };
@@ -316,6 +323,7 @@ test "the books a search shows are those whose title or author match" {
             .author = "Andy Weir",
             .percent = 100,
             .last = 1,
+            .finished = true,
         },
     };
     var out: [3]u32 = undefined;

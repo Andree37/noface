@@ -18,6 +18,11 @@ pub const State = struct {
     words_left: ?u64 = null,
     // Marked read: kept here for books whose mark the device's store doesn't keep
     finished: bool = false,
+    /// How `finished` was kept when this was saved: a file without it is from before
+    /// the mark alone said a book was read (`marks_by_percent`), and is read as marked
+    /// where its percent said so then (`read_by_percent`). Saved, it's always
+    /// `marks_now`, which says that step is done.
+    marks: u32 = marks_now,
     // The Back button's place, when a jump left one, and the pages turned since: kept
     // so it's still there when the book is opened again
     back_para: ?u32 = null,
@@ -54,6 +59,21 @@ pub const Spans = [read_spans_max][2]u64;
 /// The paragraphs as 0.2.0 numbered them, and as noface does since.
 pub const numbering_0_2 = 1;
 pub const numbering_now = 2;
+
+/// How a book was read, by state files: by its percent too (noface 0.5.9 and before,
+/// whose files don't say), and by its mark alone (catalog.zig `Progress.finished`).
+pub const marks_by_percent = 1;
+pub const marks_now = 2;
+/// What counted a book read by its percent alone, in files from `marks_by_percent`.
+pub const read_percent_by_percent = 99;
+
+/// A file from before the mark alone said read, at a percent that counted the book read
+/// then: read as marked now, once (`parse`; screens/books.zig `mark_read_by_percent`
+/// for a book whose mark the device's store keeps).
+pub fn read_by_percent(saved: State) bool {
+    return saved.marks == marks_by_percent and
+        (saved.percent orelse 0) >= read_percent_by_percent;
+}
 
 /// `<dir>/state-<16 hex>`, named by the book's whole path (`key_for`).
 pub fn path_for(buf: []u8, dir: []const u8, book_path: []const u8) ![:0]u8 {
@@ -292,8 +312,8 @@ pub fn sibling(buf: []u8, state_path: []const u8, kind: Kind) ![:0]u8 {
 pub fn parse(content: []const u8) State {
     // None saved (a book never opened): nothing to number
     if (content.len == 0) return .{};
-    // A file that doesn't say how it numbers is 0.2.0's
-    var s = State{ .numbering = numbering_0_2 };
+    // A file that doesn't say how it numbers is 0.2.0's; nor how it marks, 0.5.9's
+    var s = State{ .numbering = numbering_0_2, .marks = marks_by_percent };
     var lines = std.mem.tokenizeScalar(u8, content, '\n');
     while (lines.next()) |line| {
         var words = std.mem.tokenizeScalar(u8, line, ' ');
@@ -306,6 +326,12 @@ pub fn parse(content: []const u8) State {
             }
         }
     }
+    // Any older mark is one from before the mark alone said read
+    if (s.marks < marks_now) s.marks = marks_by_percent;
+    // Read by its percent then, it's marked read now, once: saved, it says it's marked
+    // as now, so being marked unread since stays
+    s.finished = s.finished or read_by_percent(s);
+    assert(s.marks == marks_by_percent or s.marks >= marks_now);
     return s;
 }
 
@@ -369,9 +395,11 @@ pub fn look(path: [*:0]const u8) State {
     return load(&kept);
 }
 
-/// Writes every value of `s`, by name, one a line, unless what `kept` holds is unknown.
-/// Whether it was written.
-pub fn save(kept: *const file.Kept, s: State) bool {
+/// Writes every value of `given`, by name, one a line, unless what `kept` holds is
+/// unknown, marked as now (`State.marks`). Whether it was written.
+pub fn save(kept: *const file.Kept, given: State) bool {
+    var s = given;
+    s.marks = @max(s.marks, marks_now); // A later noface's kept as it says
     // Sized for the longest state, so every one is written whole
     var buf: [file_bytes_max]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
@@ -454,6 +482,19 @@ test "a book's files keep the names they have on the drive" {
     }
 }
 
+test "a file from when 99% counted as read is marked read once, and unread stays" {
+    try std.testing.expect(parse("para 10\npercent 99\n").finished);
+    try std.testing.expect(parse("para 10\npercent 100\n").finished);
+    try std.testing.expect(!parse("para 10\npercent 98\n").finished);
+    try std.testing.expect(!parse("para 10\n").finished);
+    // Saved as now, it says so: marked unread then, at 100%, it stays unread
+    try std.testing.expectEqual(@as(u32, marks_by_percent), parse("percent 99\n").marks);
+    try std.testing.expect(read_by_percent(parse("percent 99\n")));
+    try std.testing.expect(!read_by_percent(parse("percent 99\nmarks 2\n")));
+    try std.testing.expectEqual(@as(u32, marks_by_percent), parse("percent 9\nmarks 0\n").marks);
+    try std.testing.expect(!parse("percent 100\nfinished 0\nmarks 2\n").finished);
+}
+
 test "the device's position wins until we have our own" {
     try std.testing.expect(prefer_outside(.{}, 100));
     try std.testing.expect(prefer_outside(.{ .para = 5, .opened = 100 }, 200));
@@ -492,7 +533,7 @@ test "files are written by name and read back" {
         .finished = true,
     };
     const text = "para 12\nbyte 5\npercent 37\nopened 1793990000\nseconds 4200\n" ++
-        "words_left 51000\nfinished 1\nnumbering 2\n";
+        "words_left 51000\nfinished 1\nnumbering 2\nmarks 2\n";
     try std.testing.expectEqual(want, parse(text));
     // A value an older version didn't write reads as its default
     try std.testing.expectEqual(@as(u64, 0), parse("para 1\nbyte 2\n").seconds);

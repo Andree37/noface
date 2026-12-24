@@ -120,10 +120,11 @@ pub fn draw_delete_bubble(
         const word_box = word_rect(w);
         if (!word_box.overlaps(clear)) continue;
         // A glyph may reach a pixel or two past its word's box: cleared too, inside the
-        // space between words
+        // space between words; and up and down as far as its letters may reach
         const left_wide = word_box.x -| glyph_overhang;
         const width_wide = word_box.w + (word_box.x - left_wide) + glyph_overhang;
-        screen_page.fill_rect(left_wide, word_box.y, width_wide, word_box.h, style.white);
+        const room = letters_room(w, words);
+        screen_page.fill_rect(left_wide, room.y, width_wide, room.h, style.white);
     }
     screen_page.fill_rect(clear.x, clear.y, clear.w, clear.h, style.white);
     draw.box(screen_page, left, top, bubble_width, bubble_height);
@@ -154,6 +155,38 @@ fn bubble_top(band: selection.Band, words: []const book_model.Word, screen_heigh
     const above = (line_above orelse band.top -| bubble_gap) -| (bubble_height + bubble_border);
     assert(above + bubble_height <= screen_height);
     return above;
+}
+
+/// The part of the screen word `word`'s letters may take, what the Delete bubble
+/// clears of it: its box, where that's its whole line (`Word.box_is_line`); else its
+/// box and its share of the space its line spacing leaves, half the gap to the line
+/// over it and half to the one under it, in its column, where a letter's tail or
+/// accent reaches. A line further than the word's own height isn't the next line of
+/// its text, as across a picture, a rule or a paragraph's gap: that side keeps to the
+/// box, so nothing but the text's own room is cleared.
+fn letters_room(word: book_model.Word, words: []const book_model.Word) style.Rect {
+    const box = word_rect(word);
+    assert(box.h > 0);
+    if (word.box_is_line) return box;
+    const bottom = box.y + box.h;
+    var over: ?u32 = null; // Where the nearest line over it ends
+    var under: ?u32 = null; // Where the nearest line under it starts
+    for (words) |w| {
+        const other = word_rect(w);
+        // Only lines over or under it: another column's are no limit
+        if (other.x >= box.x + box.w or box.x >= other.x + other.w) continue;
+        const other_bottom = other.y + other.h;
+        if (other.y >= bottom) under = @min(under orelse other.y, other.y);
+        if (other_bottom <= box.y) over = @max(over orelse other_bottom, other_bottom);
+    }
+    // The next line's within a line's height, else none is
+    const over_gap = if (over) |foot| box.y - foot else 0;
+    const under_gap = if (under) |top| top - bottom else 0;
+    const top_room = box.y - if (over_gap < box.h) over_gap / 2 else 0;
+    const bottom_room = bottom + if (under_gap < box.h) under_gap / 2 else 0;
+    assert(top_room <= box.y);
+    assert(bottom_room >= bottom);
+    return .{ .x = box.x, .y = top_room, .w = box.w, .h = bottom_room - top_room };
 }
 
 /// Word `w`'s part of the screen, for what the Delete bubble clears.

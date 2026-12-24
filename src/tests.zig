@@ -93,6 +93,7 @@ test {
     _ = @import("screens/reader/shown_store.zig");
     _ = @import("screens/reader/records.zig");
     _ = @import("screens/reader/session.zig");
+    _ = @import("screens/reader/chapters.zig");
     _ = @import("screens/reader/pace.zig");
     _ = @import("screens/reader/pagination.zig");
     _ = @import("screens/reader/view.zig");

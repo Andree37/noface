@@ -133,6 +133,8 @@ pub const wake: Step = .{ .act = .unlock };
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };
 pub const panel_home: ?Step = if (menu_ui.place(panel.over_book, .home)) |p| tap_on(p) else null;
+/// The quick panel over a book closed, below it, as every family's panel closes.
+pub const panel_close = tap_on(menu_ui.place(panel.over_book, .close).?);
 /// The Sources page, from the library's panel: the menu's corner, then its tile, each
 /// seen first.
 pub const open_sources = [_]Step{
@@ -172,6 +174,26 @@ pub const pause_button = tap_on(run_view.pause_place(height));
 pub const pause_resume = pause_row(.resume_running);
 pub const pause_text_settings = pause_row(.text_settings);
 pub const pause_stop = pause_row(.stop);
+
+/// Every control of the reader's toolbar a book offers, each closed again, then a lock
+/// and reading on: what any book, however odd, takes without stopping.
+pub const every_control = [_]Step{
+    forward,                                         back,
+    swipe(1),                                        swipe(-1),
+    top,                                             tool(.bookmark),
+    tool(.bookmark),                                 tool(.chapter_next),
+    tool(.chapter_prev),                             tool(.goto),
+    tap_on(goto_ui.lines.place(.{ .tab = .notes })), tap_on(goto_ui.lines.place(.close)),
+    page_middle,                                     lock_it,
+    lock_shown,                                      wake,
+    forward,
+};
+/// Running through a book: a minute of it, a phrase on and back, paused and carried
+/// on, then stopped.
+pub const running_through = start_running ++ [_]Step{
+    wait(std.time.ms_per_min), forward,                       back,      pause_tap,
+    pause_resume,              wait(std.time.ms_per_min / 2), pause_tap, pause_stop,
+};
 
 /// The pause card's row for `choice`, its rows in the order of its choices.
 fn pause_row(choice: run_mode.Paused) Step {

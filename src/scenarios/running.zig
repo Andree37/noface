@@ -4,6 +4,9 @@ const settings_model = @import("../model/settings.zig");
 const assert = std.debug.assert;
 const running_model = @import("../model/running.zig");
 const phrases = @import("../model/phrases.zig");
+const toolbar = @import("../ui/toolbar.zig");
+const aa = @import("../ui/aa.zig");
+const made_book = @import("made_book.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
 const Scenario = harness.Scenario;
@@ -22,6 +25,8 @@ const pause_button = taps.pause_button;
 const pause_resume = taps.pause_resume;
 const pause_stop = taps.pause_stop;
 const pause_tap = taps.pause_tap;
+const pause_text_settings = taps.pause_text_settings;
+const tap_on = taps.tap_on;
 const running_middle = taps.running_middle;
 const start_running = taps.start_running;
 const wait = taps.wait;
@@ -155,11 +160,11 @@ pub const all = [_]Scenario{
                 const paused = try play(&(start_running ++ [_]Step{ settle, running_middle }));
                 try expect(!paused.awake_at_end, "the device was held awake while paused");
                 // Near the book's end: run past its last phrase, then lock and wake
-                const near_end: World = .{ .read_before = .{ .para = 120 } };
-                const to_end = start_running ++ [_]Step{phrases_on(15)};
-                const ended = try play_on(near_end, &to_end);
+                const ending: World = .{ .read_before = near_end };
+                const to_end = start_running ++ [_]Step{phrases_on(near_end_phrases)};
+                const ended = try play_on(ending, &to_end);
                 try expect(!ended.awake_at_end, "the device was held awake at the book's end");
-                const relocked = try play_on(near_end, &(to_end ++
+                const relocked = try play_on(ending, &(to_end ++
                     [_]Step{ lock_it, wake, phrases_on(2) }));
                 try expect(same_place(relocked.saved, ended.saved), "the end moved after a lock");
             }
@@ -216,4 +221,48 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{ .name = "running through a book of one short paragraph", .run = struct {
+        fn run() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+            defer arena.deinit();
+            const book = try made_book.one_paragraph(arena.allocator());
+            _ = try play_on(.{ .custom_epub = book }, &taps.running_through);
+        }
+    }.run },
+    .{ .name = "running through a book of only pictures", .run = struct {
+        fn run() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+            defer arena.deinit();
+            const pictures = &.{ made_book.picture, made_book.picture };
+            const book = try made_book.epub(arena.allocator(), pictures, made_book.one_entry);
+            _ = try play_on(.{ .custom_epub = book }, &taps.running_through);
+        }
+    }.run },
+    .{
+        .name = "a text size changed from running's pause card at the book's end " ++
+            "shows the book's last words, not a blank page after them",
+        .run = struct {
+            fn run() !void {
+                // Near the book's end: run past its last phrase, then the text settings
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const close = tap_on(toolbar.close_under_sheet());
+                const steps = start_running ++ [_]Step{
+                    phrases_on(near_end_phrases), pause_tap,         pause_text_settings,
+                    taps.font_tab,                taps.largest_size, lift,
+                    settle,                       close,             settle,
+                };
+                const looked: World = .{ .read_before = near_end, .pages_into = arena.allocator() };
+                const r = try play_on(looked, &steps);
+                try expect(r.settings.size == aa.size_row.steps - 1, "the size didn't change");
+                try expect(!harness.blank_page_shown(r.shown), "a page with no words was shown");
+            }
+        }.run,
+    },
 };
+
+/// A place near the scenario book's end: its last three paragraphs, of some sixty words
+/// each, which running at its first pace goes through within `near_end_phrases` of
+/// the longest a phrase may stay, on any screen.
+const near_end: harness.ReadBefore = .{ .para = 120 };
+const near_end_phrases = 15;

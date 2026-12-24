@@ -49,7 +49,8 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   same way for the device and the tests), `main.zig` (startup), `scenarios.zig` (the
   scenario tests, also run on the device as `noface selftest`; the scenarios
   themselves are in `scenarios/`, by what they're about, with `harness.zig`, which
-  plays them, and `taps.zig`, their touches by name), `core.zig` (what the
+  plays them, `taps.zig`, their touches by name, and `made_book.zig`, the books they
+  make for themselves), `core.zig` (what the
   tools share) and `tests.zig` (every unit test). The scenarios stay at the top
   because a Zig program's main file can only import files below it.
 - What a screen keeps between openings sits beside the drawing it serves, in `ui/`

@@ -5,14 +5,20 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write # Publishing the release
-  id-token: write # Signing the build's provenance
-  attestations: write # Storing it, so anyone can check a download came from this build
+# Nothing by default: each job asks for what it needs
+permissions: {}
 
 jobs:
-  release:
+  # The checks, each a job of its own side by side, reading the code only; the release
+  # is made only once every one has passed.
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        step: [check, test, scenarios, layouts]
+    name: zig build ${{ matrix.step }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,10 +26,23 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - run: zig build check
-      - run: zig build test
-      - run: zig build scenarios
-      - run: zig build layouts
+          cache-key: ${{ matrix.step }}
+      - run: zig build ${{ matrix.step }}
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Publishing the release
+      id-token: write # Signing the build's provenance
+      attestations: write # Storing it, so anyone can check a download came from this build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
       - name: Package
         # One zip per model build.zig ships, and the table of them (ZIPS.md)
         run: zig build package -Dversion="${GITHUB_REF_NAME#v}"

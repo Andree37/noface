@@ -28,6 +28,8 @@ Needs [Zig](https://ziglang.org) 0.17.
   screen's density (`src/ui/style.zig`), never pixels. A build is laid out for one
   model, `-Dlayout=<model>` (the Paperwhite unless asked), and starts only on that
   one's screen.
+- `zig build layout-<model>`: the same for one model, each of the steps `layouts` runs;
+  CI runs them side by side, reading their names from `zig build --help`.
 - `zig build gates`: all of the above at once, as every change passes before it's
   committed. Its exit status is the answer: read that, not what scrolls past.
 - `zig build conformance -- fetch`, then `-- run`: public test suites, opt-in and not a

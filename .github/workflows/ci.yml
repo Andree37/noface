@@ -10,8 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # The steps the build has, each run as a job of its own below: the default model's
+  # build, tools, check, tests and scenarios, and every other model's layout one step
+  # each (build.zig `layout-<model>`), read from the build so this file names no model.
+  steps:
     runs-on: ubuntu-latest
+    outputs:
+      steps: ${{ steps.list.outputs.steps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,9 +24,34 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - run: zig build
-      - run: zig build tools
-      - run: zig build check
-      - run: zig build test
-      - run: zig build scenarios
-      - run: zig build layouts
+          cache-key: steps
+      - id: list
+        run: |
+          layouts=$(zig build --help | grep -oE '^ +layout-[a-z0-9_]+' | tr -d ' ')
+          test -n "$layouts"
+          steps=$(printf '%s\n' install tools check test scenarios $layouts \
+            | jq -R . | jq -sc .)
+          echo "steps=$steps" >> "$GITHUB_OUTPUT"
+
+  # Each step a job of its own, side by side: they share nothing but the code, so the
+  # run takes as long as its slowest step, not their sum.
+  build:
+    needs: steps
+    runs-on: ubuntu-latest
+    strategy:
+      # Every step reports, whichever fails first
+      fail-fast: false
+      matrix:
+        step: ${{ fromJSON(needs.steps.outputs.steps) }}
+    name: zig build ${{ matrix.step }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          # Each step's compiled pieces kept between runs apart from the others'
+          cache-key: ${{ matrix.step }}
+      # `install` is what `zig build` with no step builds: the app and its launcher
+      - run: zig build ${{ matrix.step }}

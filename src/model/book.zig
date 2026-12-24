@@ -191,6 +191,29 @@ pub fn is_running(text: []const u8) bool {
     return false;
 }
 
+/// Whether paragraph `p` puts ink on a page from byte `from` on, as the layout sets it
+/// (layout/text.zig `layout_page`): a word, or the picture it stands for, from its
+/// start. A note's are kept out of the text, for its panel.
+pub fn inks_from(p: Paragraph, from: u32) bool {
+    assert(from <= p.text.len);
+    if (p.note) return false;
+    if (p.image != null) return from == 0;
+    return !is_blank(p.text[from..]);
+}
+
+/// Whether anything from `at` to the book's end puts ink on a page: nothing does past
+/// its last word, where a page would be blank. A place found outside the book's text
+/// (a saved one, the device's) may be there.
+pub fn inked_after(paragraphs: []const Paragraph, at: Pos) bool {
+    if (at.para >= paragraphs.len) return false;
+    if (inks_from(paragraphs[at.para], at.byte)) return true;
+    // Bounded by the book; a place on its words is found at the next paragraph or so
+    for (paragraphs[at.para + 1 ..]) |p| {
+        if (inks_from(p, 0)) return true;
+    }
+    return false;
+}
+
 /// Whether `text` puts no ink on a page: only spaces of any width and characters drawn
 /// as nothing (a zero-width space), by Unicode's rules.
 pub fn is_blank(text: []const u8) bool {

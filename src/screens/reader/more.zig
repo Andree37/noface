@@ -36,7 +36,7 @@ fn label(option: Option) []const u8 {
         .beginning => "Go to beginning",
         .details => "Book details",
         .refresh => "Refresh screen",
-        .finished => "Mark as finished",
+        .finished => "Mark as read", // As the library's sheet says (ui/book_actions.zig)
         .unread => "Mark as unread",
         .cancel => "Cancel",
     };
@@ -81,8 +81,12 @@ pub fn begin(
         .progress = progress,
         .background = try s.lend_current(),
     };
+    // Read or not as closing now would save it: the page now, not the place last
+    // saved, which a turn back since may have left (`sess.save_progress`)
+    var now = progress.*;
+    now.percent = s.percent().?; // Opened over the whole book laid out (`needs_all_pages`)
     // No Cancel: tapping above the sheet closes it
-    const read_option: Option = if (progress.is_read()) .unread else .finished;
+    const read_option: Option = if (now.is_read()) .unread else .finished;
     m.list = .{ .go_to_page, .beginning, .details, .refresh, read_option };
     // Where `place` says each option is
     for (m.list, 0..) |option, row| {
@@ -224,11 +228,14 @@ pub const More = struct {
             left = line_of(&m.left_buffer, "{s} left in the book", .{time});
         }
         const highlights = highlights_model.count(s.notes.highlights.items);
-        const counts = line_of(
-            &m.counts_buffer,
-            "{d} chapters, {d} highlights, {d} bookmarks",
-            .{ s.chapters.len, highlights, s.notes.bookmarks.items.len },
-        );
+        const chapters = s.chapters.len;
+        const bookmarks = s.notes.bookmarks.items.len;
+        const counts_format = "{d} chapter{s}, {d} highlight{s}, {d} bookmark{s}";
+        const counts = line_of(&m.counts_buffer, counts_format, .{
+            chapters,   plural(chapters),
+            highlights, plural(highlights),
+            bookmarks,  plural(bookmarks),
+        });
         m.details_rows = .{
             .{ .quiet = true, .label = progress },
             .{ .quiet = true, .label = read },
@@ -237,3 +244,8 @@ pub const More = struct {
         };
     }
 };
+
+/// A count's noun's ending: none for one, an "s" for any other.
+fn plural(count: u64) []const u8 {
+    return if (count == 1) "" else "s";
+}

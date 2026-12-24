@@ -227,44 +227,6 @@ pub fn page_at(x: i32, total: u32) u32 {
     return page;
 }
 
-/// Page where the chapter before or after the current one starts.
-/// `sections` holds each page's section. Back goes to this chapter's start first.
-pub fn chapter_target(sections: []const u32, current: u32, forward: bool) u32 {
-    assert(current < sections.len);
-    assert(sections.len <= std.math.maxInt(u32));
-    const page = current;
-    var target: u32 = undefined;
-    if (forward) {
-        target = chapter_target_next(sections, page);
-        assert(target >= page);
-    } else {
-        target = chapter_target_previous(sections, page);
-        assert(target <= page);
-    }
-    assert(target < sections.len);
-    return target;
-}
-
-fn chapter_target_next(sections: []const u32, current: u32) u32 {
-    assert(current < sections.len);
-    var page = current + 1;
-    while (page < sections.len) : (page += 1) {
-        if (sections[page] != sections[current]) return page;
-    }
-    return current;
-}
-
-fn chapter_target_previous(sections: []const u32, current: u32) u32 {
-    assert(current < sections.len);
-    var start = current;
-    while (start > 0 and sections[start - 1] == sections[current]) start -= 1;
-    if (start != current or start == 0) return start;
-    start -= 1;
-    while (start > 0 and sections[start - 1] == sections[current - 1]) start -= 1;
-    assert(start < current);
-    return start;
-}
-
 /// Where the reader is in the book: a page of how many.
 pub const Position = struct { index: u32, total: u32 };
 
@@ -329,6 +291,9 @@ pub const Book = struct {
     running: bool, // Read in Running mode: the Aa sheet's Running button shows it on
     bookmarked: bool, // The page shown has a bookmark: its tool shows filled
     fixed: bool = false, // Laid out by its file (a PDF): Aa's font and layout kept by it
+    /// A chapter to skip back to, and on to: a button with none drawn faded.
+    chapter_before: bool = true,
+    chapter_after: bool = true,
 };
 
 /// The toolbar over the page, its Aa sheet open on `sheet` if it is, as a family with
@@ -376,6 +341,16 @@ pub fn render(
     page.fill_rect(0, bottom_top, page.width, edge, style.black);
     icons.skip(page, skip_inset, bottom_top + chapter_icon_drop, false);
     icons.skip(page, w - skip_inset, bottom_top + chapter_icon_drop, true);
+    // Faded where there's no chapter to go to, as a list's pager is (draw.zig `Pager`)
+    const button_top = bottom_top + edge;
+    const button_height = chapters_band - edge;
+    const next_width = page.width - chapter_next_left;
+    if (!book.chapter_before) {
+        page.tint(0, button_top, chapter_prev_right, button_height, style.disabled);
+    }
+    if (!book.chapter_after) {
+        page.tint(chapter_next_left, button_top, next_width, button_height, style.disabled);
+    }
     try draw_scrub(fonts, page, book.at, false);
 }
 
@@ -454,15 +429,4 @@ test "scrubber maps position to page" {
     try std.testing.expectEqual(@as(u32, 279), page_at(screen_width, 280));
     try std.testing.expectEqual(@as(u32, 140), page_at(screen_width / 2, 280));
     try std.testing.expectEqual(@as(u32, 0), page_at(screen_width / 2, 1));
-}
-
-test "chapter skipping" {
-    const sections = [_]u32{ 1, 1, 2, 2, 2, 3, 3 };
-    try std.testing.expectEqual(@as(u32, 2), chapter_target(&sections, 0, true));
-    try std.testing.expectEqual(@as(u32, 5), chapter_target(&sections, 3, true));
-    try std.testing.expectEqual(@as(u32, 6), chapter_target(&sections, 6, true));
-    // Back to the start of this one, then to the one before
-    try std.testing.expectEqual(@as(u32, 2), chapter_target(&sections, 4, false));
-    try std.testing.expectEqual(@as(u32, 0), chapter_target(&sections, 2, false));
-    try std.testing.expectEqual(@as(u32, 0), chapter_target(&sections, 0, false));
 }

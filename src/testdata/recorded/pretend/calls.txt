@@ -55,6 +55,37 @@
 ## a book opened at a place mid-page saves its page breaks as the book falls, not the one forced at the place
 -- run
 -- run
+## a lock in the middle of every reader action, then reading on
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+## a book of one page stays unread, opened, and marked read then unread
+-- run
+-- run
+## the menu marks a book read after turning back from its last page
+-- run
+## the toolbar's chapter skip goes to the next chapter of the contents, in a book whose chapters share one file
+-- run
+-- run
+-- run
+-- run
+## reading time doesn't count while the dictionary's sheet covers the page
+-- run
+-- run
+## reading time doesn't count while the quick panel covers the page
+-- run
+-- run
+-- run
+## a book whose place was saved after its last word opens on a page with words on it
+-- run
 ## holding a word looks it up, and its Highlight button highlights it
 -- run
 -- run
@@ -81,6 +112,11 @@
 -- run
 -- run
 ## a highlight's handle still drags once the book is laid out behind it
+-- run
+-- run
+-- run
+-- run
+## a highlight across pages is selected, its start dragged and deleted from its second page
 -- run
 -- run
 -- run
@@ -113,6 +149,13 @@
 -- run
 -- run
 ## with more typefaces than the Aa grid has cells, its last cell turns it to the next page, whose typefaces are chosen and saved like the first's
+-- run
+## a second tap on a Go To row, made while the first was answered, never turns the page jumped to
+-- run
+-- run
+## a second tap on a search result, made while the first was answered, never turns the page jumped to
+-- run
+-- run
 -- run
 ## the filter's button drops the list of the filters the family offers and the orders, those in use marked; a tap off it closes it, one on Unread shows those, and one on Author sorts by it, marked when the list drops again
 -- run
@@ -907,6 +950,18 @@ test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
+## running through a book of one short paragraph
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/opt/pretend/bin/pretend-ctl awake 0
+## running through a book of only pictures
+-- run
+## a text size changed from running's pause card at the book's end shows the book's last words, not a blank page after them
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/opt/pretend/bin/pretend-ctl awake 0
 ## changing the text size again and again takes no more memory
 -- run
 -- run
@@ -946,6 +1001,19 @@ test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
 ## the app has the device's memory and no more
+## a book of one short paragraph takes every control
+-- run
+## a book of only pictures takes every control
+-- run
+## a word longer than a page, and contents nested deep or listed wide, take every control
+-- run
+-- run
+-- run
+## a book with an empty body opens or is refused, never stops noface
+-- run
+## a book of empty paragraphs and spaces alone opens or is refused, and runs
+-- run
+-- run
 ## a locked PDF asks for its password, again after a wrong one, and opens with the right one
 -- run
 -- run

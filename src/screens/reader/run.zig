@@ -70,8 +70,8 @@ pub const Run = struct {
     /// Which way the reader's tap just moved the pace: shown in the dial while the
     /// phrase that tap brought up is on screen.
     pace_moved: ?Pace = null,
-    /// Where what's on screen is in the book: the phrase's start, or past the last
-    /// phrase at the book's end. The reader's place follows it.
+    /// Where what's on screen is in the book: the phrase's start, or the last one's at
+    /// the book's end (`set_phrase`). The reader's place follows it.
     place: ?book_model.Pos = null,
     /// The device held awake, as running last asked (platform.power.hold_awake).
     awake: bool = false,
@@ -124,9 +124,13 @@ pub const Run = struct {
     ) !void {
         assert(from.para < s.paragraphs.len); // The reader's place, inside the book
         // Put back where it was, it goes on with its phrases; anywhere else (the
-        // reader jumped, from the toolbar), the phrases before it aren't these
+        // reader jumped, from the toolbar), the phrases before it aren't these, nor
+        // is the place they left
         if (run.place) |place| {
-            if (place.para != from.para or place.byte != from.byte) run.history_len = 0;
+            if (place.para != from.para or place.byte != from.byte) {
+                run.history_len = 0;
+                run.place = null;
+            }
         }
         try run.set_phrase(a, s, from);
         run.dial_x = try view.show_whole(run, a, s);
@@ -223,12 +227,19 @@ pub const Run = struct {
         return run.place.?;
     }
 
-    /// The phrase at `at`, or the first after it, and where that is: at the book's
-    /// end, `at` itself, past the last phrase.
+    /// The phrase at `at`, or the first after it, and where that is. At the book's end
+    /// there's none, and the place stays at the last phrase shown, on the book's words,
+    /// never past them, where a page laid out from it would be blank; or at `at`, shown
+    /// from where no phrase comes.
     fn set_phrase(run: *Run, a: *app.App, s: *sess.Session, at: book_model.Pos) !void {
         run.phrase = try view.phrase_at(a, s, at);
-        run.place = if (run.phrase) |p| .{ .para = p.para, .byte = p.start } else at;
+        if (run.phrase) |p| {
+            run.place = .{ .para = p.para, .byte = p.start };
+        } else if (run.place == null) {
+            run.place = at;
+        }
         assert(run.place != null);
+        assert(run.place.?.para < s.paragraphs.len);
     }
 
     /// What a move put on screen, in one clean refresh (run_view.zig).

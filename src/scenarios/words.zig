@@ -25,6 +25,7 @@ const forward = taps.forward;
 const highlight_button = taps.highlight_button;
 const hold = taps.hold;
 const lift = taps.lift;
+const swipe = taps.swipe;
 const tap = taps.tap;
 const tap_on = taps.tap_on;
 const tool = taps.tool;
@@ -194,6 +195,40 @@ pub const all = [_]Scenario{
                 try expect(kept.highlights == 1, "the word wasn't highlighted");
                 try expect(dragged.highlights == 1, "the drag made another highlight");
                 try expect(dragged.notes != kept.notes, "the handle's drag didn't move the end");
+            }
+        }.run,
+    },
+    .{
+        .name = "a highlight across pages is selected, its start dragged and deleted " ++
+            "from its second page",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const notes = "highlight kindle.highlight-10 10 6000\n";
+                const world: World = .{ .notes_before = notes, .dictionary = true };
+                var looked = world;
+                looked.pages_into = arena.allocator();
+                // The second page, every word of it highlighted
+                const second = try play_on(looked, &.{swipe(1)});
+                const words = shown_words(second.shown, 1);
+                try expect(words.len > 4, "no words on the second page");
+                const w = words[2];
+                const on_word = tap(w.x + @divTrunc(w.w, 2), w.y + @divTrunc(w.h, 2));
+                const selected = try play_on(world, &.{ swipe(1), on_word });
+                const bubble = selected.placed[@backingInt(placed.What.delete)] orelse
+                    return error.DeleteNotPlaced;
+                const removed = try play_on(world, &.{ swipe(1), on_word, tap_on(bubble) });
+                try expect(removed.highlights == 0, "the highlight wasn't deleted");
+                // Its start handle, on the second page's first word, dragged on two words
+                const start = selection.start_handle(words[0..1]);
+                const dragged = try play_on(world, &.{
+                    swipe(1),              on_word,
+                    tap(start.x, start.y), drag_to(words[2]),
+                    lift,                  away_from_word,
+                });
+                try expect(dragged.highlights == 1, "the drag lost or added a highlight");
+                try expect(dragged.notes != selected.notes, "the start didn't move");
             }
         }.run,
     },

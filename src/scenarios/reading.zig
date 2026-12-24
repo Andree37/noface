@@ -11,6 +11,8 @@ const back_button_ui = @import("../screens/reader/back_button.zig");
 const more = @import("../screens/reader/more.zig");
 const reader = @import("../screens/reader.zig");
 const paginate = @import("../screens/reader/paginate.zig");
+const places = @import("../screens/places.zig");
+const made_book = @import("made_book.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
 const Scenario = harness.Scenario;
@@ -98,6 +100,12 @@ comptime {
     assert(read_page_ms + read_page_ms * 3 / 4 + glance_page_ms + read_page_ms / 2 <
         taps.wifi_pause_ms);
 }
+
+/// A minute, in seconds: what a reading time counted under a sheet or the quick panel
+/// would come to (`taps.a_minute`).
+const a_minute_s = std.time.s_per_min;
+/// The paragraphs before a made book's last, pages of them on any screen.
+const paragraphs_before_last = 40;
 
 pub const all = [_]Scenario{
     .{ .name = "three pages on and one back is two pages on", .run = struct {
@@ -414,6 +422,176 @@ pub const all = [_]Scenario{
                 try expect_laid_out(mid_page);
                 try expect(mid_page.breaks != 0, "no page breaks were saved");
                 try expect(mid_page.breaks == from_start.breaks, "the forced break was saved");
+            }
+        }.run,
+    },
+    .{
+        .name = "a lock in the middle of every reader action, then reading on",
+        .run = struct {
+            fn run() !void {
+                const a_word = try word_held(.{ .dictionary = true }, &.{forward});
+                const w = a_word.act.hold;
+                const middle = places.page.middle; // Below the word, near the page's top
+                const dragged_on: Step = .{ .act = .{ .drag = .{ .x = middle.x, .y = middle.y } } };
+                const interrupt = [_]Step{ lock_it, lock_shown, wake, settle };
+                const scrub = tap_on(toolbar.scrub_place(1, 2));
+                const cases = [_][]const Step{
+                    &.{ forward, a_word }, // A hold, the finger still down
+                    &.{ forward, a_word, dragged_on },
+                    &.{ forward, a_word, lift }, // The definition
+                    &.{ forward, top, scrub }, // The scrubber followed
+                    &.{ forward, top, tool(.text), taps.size_step(1) }, // A slider followed
+                    &.{ forward, top, tool(.more), tap_on(more.place(.go_to_page)) },
+                    &.{ forward, top, tool(.search) },
+                    &.{ forward, top, tool(.goto) },
+                    &.{ forward, top, tool(.more), tap_on(more.place(.details)) },
+                    &.{ forward, a_word, lift, taps.highlight_button, tap(w.x, w.y) }, // Selected
+                };
+                const after = [_]Step{
+                    page_middle, settle, forward, forward, top, page_middle, forward,
+                };
+                for (cases) |case| {
+                    var steps: std.ArrayList(Step) = .empty;
+                    defer steps.deinit(std.heap.smp_allocator);
+                    try steps.appendSlice(std.heap.smp_allocator, case);
+                    try steps.appendSlice(std.heap.smp_allocator, &interrupt);
+                    try steps.appendSlice(std.heap.smp_allocator, &after);
+                    _ = try play_on(.{ .dictionary = true }, steps.items);
+                }
+            }
+        }.run,
+    },
+    .{
+        .name = "a book of one page stays unread, opened, and marked read then unread",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.one_paragraph(arena.allocator());
+                const world: World = .{ .custom_epub = book };
+                const opened = try play_on(world, &.{settle});
+                try expect(!opened.finished[0], "opening it marked it finished");
+                try expect((opened.saved.percent orelse 0) < 99, "opening it saved it as read");
+                // Read, as the menu's last row says, then unread, as it says once it's read
+                const read_row = tap_on(more.place(.finished));
+                const twice = [_]Step{ top, tool(.more), read_row, tool(.more), read_row };
+                const r = try play_on(world, &twice);
+                try expect(!r.finished[0], "it's still marked finished");
+                try expect((r.saved.percent orelse 0) < 99, "it's saved as read by its percent");
+            }
+        }.run,
+    },
+    .{
+        .name = "the menu marks a book read after turning back from its last page",
+        .run = struct {
+            fn run() !void {
+                // The last page, saved as the jump there is; then pages turned back,
+                // fewer than turning saves after
+                const last_page = tap_on(toolbar.scrub_place(1, 1));
+                const turns_back: [reader.save_every - 1]Step = @splat(back);
+                const steps = [_]Step{ top, last_page, lift, page_middle } ++ turns_back ++
+                    [_]Step{ top, tool(.more), tap_on(more.place(.finished)) };
+                const r = try play(&steps);
+                try expect(r.finished[0], "the menu offered to mark it unread");
+            }
+        }.run,
+    },
+    .{
+        .name = "the toolbar's chapter skip goes to the next chapter of the contents, " ++
+            "in a book whose chapters share one file",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                // Three chapters in one file, each many pages long
+                var body: std.ArrayList(u8) = .empty;
+                for (0..3) |c| {
+                    try body.print(alloc, "<h2 id=\"ch{d}\">Chapter {d}</h2>", .{ c, c + 1 });
+                    for (0..40) |_| try body.appendSlice(alloc, made_book.long_paragraph);
+                }
+                const nav = "<li><a href=\"c0.xhtml#ch0\">Chapter 1</a></li>" ++
+                    "<li><a href=\"c0.xhtml#ch1\">Chapter 2</a></li>" ++
+                    "<li><a href=\"c0.xhtml#ch2\">Chapter 3</a></li>";
+                const book = try made_book.epub(alloc, &.{body.items}, nav);
+                const world: World = .{ .custom_epub = book };
+                // Chapter 2 from the contents
+                const contents = try play_on(world, &.{
+                    top, tool(.goto), tap_on(goto_ui.lines.place(.{ .row = 1 })),
+                });
+                const start = try play_on(world, &.{});
+                try expect(!same_place(contents.saved, start.saved), "the contents didn't move");
+                // Chapter 2 from the toolbar's skip, from the first page, and back
+                const skipped = try play_on(world, &.{ top, tool(.chapter_next), page_middle });
+                const to_two = same_place(skipped.saved, contents.saved);
+                try expect(to_two, "the skip didn't go to chapter 2");
+                const back_again = try play_on(world, &.{
+                    top, tool(.chapter_next), tool(.chapter_prev), page_middle,
+                });
+                const to_one = same_place(back_again.saved, start.saved);
+                try expect(to_one, "the skip back didn't go to chapter 1");
+            }
+        }.run,
+    },
+    .{
+        .name = "reading time doesn't count while the dictionary's sheet covers the page",
+        .run = struct {
+            fn run() !void {
+                const a_word = try word_held(.{ .dictionary = true }, &.{});
+                // The definition open for a minute, then closed above it
+                const looked = try play_on(.{ .dictionary = true }, &.{
+                    a_word, lift, a_minute, above_sheet, settle,
+                });
+                try expect(looked.looked_up, "the dictionary wasn't opened");
+                const counted = looked.saved.seconds >= a_minute_s / 2;
+                try expect(!counted, "the minute under the sheet counted");
+            }
+        }.run,
+    },
+    .{
+        .name = "reading time doesn't count while the quick panel covers the page",
+        .run = struct {
+            fn run() !void {
+                const plain = try play(&.{settle});
+                const open = try play(&.{ taps.pull_down, settle });
+                try expect(open.screen_hash != plain.screen_hash, "the panel didn't open");
+                const pulled = try play(&.{ taps.pull_down, a_minute, above_sheet, settle });
+                const counted = pulled.saved.seconds >= a_minute_s / 2;
+                try expect(!counted, "the minute under the panel counted");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book whose place was saved after its last word opens on a page " ++
+            "with words on it",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                // Pages of paragraphs, then a last one, its end where running once left
+                // the place at the book's end
+                const last = "The end.";
+                var body: std.ArrayList(u8) = .empty;
+                for (0..paragraphs_before_last) |_| {
+                    try body.appendSlice(alloc, made_book.long_paragraph);
+                }
+                try body.print(alloc, "<p>{s}</p>", .{last});
+                const book = try made_book.epub(alloc, &.{body.items}, made_book.one_entry);
+                const at_end: World = .{
+                    .custom_epub = book,
+                    .read_before = .{ .para = paragraphs_before_last, .byte = last.len },
+                    .pages_into = alloc,
+                };
+                const opened = try play_on(at_end, &.{settle});
+                const blank = harness.blank_page_shown(opened.shown);
+                try expect(!blank, "a page with no words was shown");
+                var last_shown = false;
+                for (opened.shown) |slot| {
+                    const one = slot orelse continue;
+                    for (one.words) |w| last_shown = last_shown or w.para == paragraphs_before_last;
+                }
+                try expect(last_shown, "the book's last words weren't shown");
             }
         }.run,
     },

@@ -208,6 +208,9 @@ pub const World = struct {
     books: []const []const u8 = &.{"book.epub"},
     /// What each of them is.
     book: TestBook = .scenario,
+    /// An EPUB's bytes written for each of the books instead of `book`'s: one the
+    /// scenario made itself (made_book.zig).
+    custom_epub: ?[]const u8 = null,
     /// Keeps every setting noface changed on the device, in this memory, for the
     /// outcome's `seen.sets`.
     sets_into: ?std.mem.Allocator = null,
@@ -985,7 +988,7 @@ pub fn play_on_folder(
     for (world.books, 0..) |name, i| {
         book_paths[i] = try path_in_allocated(alloc, dir, name);
         if (world.real_book == null) {
-            const bytes = try world.book.bytes(alloc);
+            const bytes = world.custom_epub orelse try world.book.bytes(alloc);
             if (!file.write_small(book_paths[i], bytes)) return error.CantWrite;
             try dated(book_paths[i]);
         }
@@ -1499,6 +1502,15 @@ pub fn adjacent_pages(shown: [3]?Shown) bool {
             assert(one.page != other.page); // A page is in one buffer at most
             if (one.page + 1 == other.page or other.page + 1 == one.page) return true;
         }
+    }
+    return false;
+}
+
+/// Whether any page drawn at the end has no words on it.
+pub fn blank_page_shown(shown: [3]?Shown) bool {
+    for (shown) |slot| {
+        const one = slot orelse continue;
+        if (one.words.len == 0) return true;
     }
     return false;
 }

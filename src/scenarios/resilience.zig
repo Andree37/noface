@@ -8,6 +8,7 @@ const toolbar = @import("../ui/toolbar.zig");
 const aa = @import("../ui/aa.zig");
 const paths = @import("../sys/paths.zig");
 const setup = @import("../setup.zig");
+const made_book = @import("made_book.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
 const ReadBefore = harness.ReadBefore;
@@ -288,4 +289,104 @@ pub const all = [_]Scenario{
             try expect(refused, "the app was given more than the device gives it");
         }
     }.run },
+    .{ .name = "a book of one short paragraph takes every control", .run = struct {
+        fn run() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+            defer arena.deinit();
+            const book = try made_book.one_paragraph(arena.allocator());
+            _ = try play_on(.{ .custom_epub = book }, &taps.every_control);
+        }
+    }.run },
+    .{
+        .name = "a book of only pictures takes every control",
+        .run = struct {
+            // Assertions: the run ending without noface stopping is what's checked
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const pic = made_book.picture;
+                const nav = made_book.one_entry ++ "<li><a href=\"c1.xhtml\">Two</a></li>" ++
+                    "<li><a href=\"c2.xhtml\">Three</a></li>";
+                const book = try made_book.epub(arena.allocator(), &.{ pic, pic, pic }, nav);
+                _ = try play_on(.{ .custom_epub = book }, &taps.every_control);
+            }
+        }.run,
+    },
+    .{
+        .name = "a word longer than a page, and contents nested deep or listed wide, " ++
+            "take every control",
+        .run = struct {
+            // Assertions: the run ending without noface stopping is what's checked
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                // A word with no break in it, of more letters than a page holds
+                const word = try alloc.alloc(u8, long_word_bytes);
+                @memset(word, 'a');
+                const long = try std.fmt.allocPrint(alloc, "<p>{s}</p><p>After.</p>", .{word});
+                const wordy = try made_book.epub(alloc, &.{long}, made_book.one_entry);
+                _ = try play_on(.{ .custom_epub = wordy }, &taps.every_control);
+                // Contents nested as deep as there are headings, then listed ten times as wide
+                var deep: std.ArrayList(u8) = .empty;
+                var body: std.ArrayList(u8) = .empty;
+                const heading = "<h3 id=\"d{d}\">D{d}</h3><p>Text {d}.</p>";
+                const deep_entry = "<li><a href=\"c0.xhtml#d{d}\">Deep {d}</a><ol>";
+                for (0..contents_headings) |i| {
+                    try body.print(alloc, heading, .{ i, i, i });
+                    try deep.print(alloc, deep_entry, .{ i, i });
+                }
+                for (0..contents_headings) |_| try deep.appendSlice(alloc, "</ol></li>");
+                const deep_book = try made_book.epub(alloc, &.{body.items}, deep.items);
+                _ = try play_on(.{ .custom_epub = deep_book }, &taps.every_control);
+                var wide: std.ArrayList(u8) = .empty;
+                const wide_entry = "<li><a href=\"c0.xhtml#d{d}\">Wide {d}</a></li>";
+                for (0..contents_wide) |i| {
+                    try wide.print(alloc, wide_entry, .{ i % contents_headings, i });
+                }
+                const wide_book = try made_book.epub(alloc, &.{body.items}, wide.items);
+                _ = try play_on(.{ .custom_epub = wide_book }, &taps.every_control);
+            }
+        }.run,
+    },
+    .{
+        .name = "a book with an empty body opens or is refused, never stops noface",
+        .run = struct {
+            // Assertions: the run ending without noface stopping is what's checked
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(arena.allocator(), &.{""}, made_book.one_entry);
+                _ = play_on(.{ .custom_epub = book }, &taps.every_control) catch |err| {
+                    if (err != error.BookFailed and err != error.EmptyBook) return err;
+                };
+            }
+        }.run,
+    },
+    .{
+        .name = "a book of empty paragraphs and spaces alone opens or is refused, " ++
+            "and runs",
+        .run = struct {
+            // Assertions: the run ending without noface stopping is what's checked
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const chapters = &.{ "<p> </p><p></p><div>   </div>", "<p>&#160;</p>" };
+                const book = try made_book.epub(arena.allocator(), chapters, made_book.one_entry);
+                _ = play_on(.{ .custom_epub = book }, &taps.every_control) catch |err| {
+                    if (err != error.BookFailed and err != error.EmptyBook) return err;
+                };
+                _ = play_on(.{ .custom_epub = book }, &taps.running_through) catch |err| {
+                    if (err != error.BookFailed and err != error.EmptyBook) return err;
+                };
+            }
+        }.run,
+    },
 };
+
+/// A word's letters, more than any screen's page holds on its lines.
+const long_word_bytes = 30_000;
+/// Headings in a book whose contents nest one in the next, and the entries of one
+/// whose contents list them side by side, over and over.
+const contents_headings = 2_000;
+const contents_wide = 10 * contents_headings;

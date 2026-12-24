@@ -113,8 +113,11 @@ pub const Progressive = struct {
         assert(step_pages >= first_pages);
     }
 
-    /// The first few pages from `anchor`, or null when the book ends there and there's
-    /// nothing to show from it.
+    /// The first few pages from `anchor`, or null when there's nothing to show from it:
+    /// the book ends there, or nothing after it puts ink on a page (past its last
+    /// word, as a place saved outside this layout may be), where a page from it would
+    /// be blank. The book is then laid out whole, and opens at the page holding it,
+    /// its last (`book`).
     pub fn start(
         a: *app.App,
         alloc: std.mem.Allocator,
@@ -122,6 +125,7 @@ pub const Progressive = struct {
         anchor: book_model.Pos,
     ) !?Progressive {
         assert(anchor.para <= book_text.paragraphs.len);
+        if (!book_model.inked_after(book_text.paragraphs, anchor)) return null;
         var p = Progressive{
             .alloc = alloc,
             .book_text = book_text,

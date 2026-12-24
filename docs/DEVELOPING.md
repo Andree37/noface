@@ -81,7 +81,9 @@ every model `zig build layouts` lays out, so a change that moves anything on any
 them is seen. The screens are the `Snapshot` list in `src/scenarios/harness.zig`:
 among them a page, the toolbar, Aa's tabs, running, the library, a note's panel and a
 picture shown whole. The last two are of `src/testdata/notes.epub`, a book with a
-footnote and a picture, which a scenario opens with `.book = .notes`. A book sent to
+footnote and a picture, which a scenario opens with `.book = .notes`. An odd book a
+scenario needs (one paragraph, only pictures, chapters sharing a file) it makes itself
+with `src/scenarios/made_book.zig` and opens with `.custom_epub`. A book sent to
 the Kindle, in Amazon's format with Amazon's positions, is written by
 `src/testing/kindle/kfx_book.zig` from words of its own (`.book = .sent`); with it the
 fake device answers the device's own places for it (`.device.reading_place`), so

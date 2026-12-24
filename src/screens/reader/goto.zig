@@ -10,6 +10,7 @@ const highlights = @import("../../model/highlights.zig");
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const sess = @import("session.zig");
+const chapters_mod = @import("chapters.zig");
 const screen = @import("../screen.zig");
 
 const excerpt_bytes = 160;
@@ -111,8 +112,8 @@ fn contents_rows(
     assert(s.paging.pages.len > 0);
     const out = try alloc.alloc(goto.Row, chapters.len);
     for (chapters, out) |c, *r| {
-        const page = book_model.page_containing(s.paging.pages, c.para, 0);
-        assert(page < s.paging.pages.len);
+        // Where the toolbar's chapter skip goes too (chapters.zig `skip`)
+        const page = chapters_mod.page_of(s.paging.pages, c);
         r.* = .{ .label = c.title, .page = page, .depth = c.depth };
     }
     return out;

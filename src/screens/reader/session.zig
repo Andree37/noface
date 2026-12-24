@@ -16,6 +16,7 @@ const settings_model = @import("../../model/settings.zig");
 const pagination = @import("pagination.zig");
 const shown_store = @import("shown_store.zig");
 const pace_mod = @import("pace.zig");
+const chapters = @import("chapters.zig");
 const bookmarks = @import("../../model/bookmarks.zig");
 const icons = @import("../../ui/icons.zig");
 const catalog = @import("../../model/catalog.zig");
@@ -378,13 +379,32 @@ pub const Session = struct {
     }
 
     /// How far into the book the reader's page is, in percent, or null while a first
-    /// open is still laid out and the page count isn't known.
+    /// open is still laid out and the page count isn't known: what's saved with the
+    /// place, so the library, Book details and the menu's mark say the same. From the
+    /// first page, 0, to the last, 100: the book is read once its last page is turned
+    /// to. A book of one page has none to turn to, so it's unread till it's marked.
     pub fn percent(s: *const Session) ?u32 {
         assert(s.current < s.paging.pages.len);
         if (s.layout_pending()) return null;
-        const through: u32 = @intCast((@as(u64, s.current) + 1) * 100 / s.paging.pages.len);
+        const last = s.paging.pages.len - 1;
+        if (last == 0) return 0;
+        const through: u32 = @intCast(@as(u64, s.current) * 100 / last);
         assert(through <= 100);
+        assert((through == 100) == (s.current == last));
         return through;
+    }
+
+    /// Where the toolbar's chapter skip goes from the page being read, on or back, or
+    /// null for nowhere (chapters.zig `skip`): asked once every page is laid out, so
+    /// each chapter's page is known.
+    pub fn chapter_skip(s: *const Session, forward: bool) ?u32 {
+        assert(!s.layout_pending());
+        const book: chapters.Book = .{
+            .pages = s.paging.pages,
+            .paragraphs = s.paragraphs,
+            .chapters = s.chapters,
+        };
+        return chapters.skip(book, s.current, forward);
     }
 
     /// Where a page ends: the next page's start, or null on the last page.
@@ -1019,15 +1039,21 @@ fn relayout_flowing(a: *app.App, s: *Session) !void {
         s.current = book_model.page_containing(s.paging.pages, s.anchor.para, s.anchor.byte);
         // Used now: kept over those used longer ago when the reader next stops
         if (!stored.?.latest) flowing.unsaved = .{ .key = pages_key, .breaks = .reused };
-    } else {
+    } else if (try paginate.Progressive.start(a, alloc, s.book_text(), s.anchor)) |started| {
         // The reader's page at once, laid out from its first word with the new
         // settings; the rest follows in idle moments, as on a first open
         const p = try alloc.create(paginate.Progressive);
-        // The anchor starts the page that was on screen, so a page is laid out from it
-        p.* = (try paginate.Progressive.start(a, alloc, s.book_text(), s.anchor)).?;
+        p.* = started;
         flowing.progress = p;
         s.paging.pages = p.pages();
         s.current = 0;
+    } else {
+        // Nothing to show from the place (past the book's last word): laid out whole,
+        // at the page holding it, saved once the reader stops, as on a first open
+        s.paging.pages = try paginate.book(a, alloc, s.book_text());
+        s.current = book_model.page_containing(s.paging.pages, s.anchor.para, s.anchor.byte);
+        assert(flowing.unsaved == null); // Saved above, before the pages were let go of
+        flowing.unsaved = .{ .key = pages_key, .breaks = .{ .laid_out = s.paging.pages } };
     }
     assert(s.paging.pages.len > 0);
     assert(s.current < s.paging.pages.len);

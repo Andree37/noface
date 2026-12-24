@@ -81,12 +81,8 @@ pub fn begin(
         .progress = progress,
         .background = try s.lend_current(),
     };
-    // Read or not as closing now would save it: the page now, not the place last
-    // saved, which a turn back since may have left (`sess.save_progress`)
-    var now = progress.*;
-    now.percent = s.percent().?; // Opened over the whole book laid out (`needs_all_pages`)
     // No Cancel: tapping above the sheet closes it
-    const read_option: Option = if (now.is_read()) .unread else .finished;
+    const read_option: Option = if (progress.is_read()) .unread else .finished;
     m.list = .{ .go_to_page, .beginning, .details, .refresh, read_option };
     // Where `place` says each option is
     for (m.list, 0..) |option, row| {
@@ -193,8 +189,7 @@ pub const More = struct {
                 const marked = book_actions.mark_read(m.a, m.entry, m.progress, true, open);
                 return .{ .done = if (marked) .stay else .not_marked };
             },
-            // Unread starts again from the beginning, so the place saved on closing
-            // isn't the last page, which would count it read again
+            // Unread starts again from the beginning (`book_actions.mark_read`)
             .unread => {
                 const open: book_actions.Place = .{ .open = m.s };
                 const marked = book_actions.mark_read(m.a, m.entry, m.progress, false, open);

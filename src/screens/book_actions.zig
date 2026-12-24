@@ -43,8 +43,9 @@ pub const Place = union(enum) { closed, open: *sess.Session };
 
 /// Marks a book read or unread, from its sheet here or the reader's menu. The device's
 /// store keeps this for the books it keeps the mark of; any other's is kept with its
-/// place. Marked unread, it starts again from the beginning: a book at its last page
-/// is read, marked or not. Whether it was marked: not when its place, needed for it,
+/// place. Marked unread, it starts again from the beginning, to be read again, and
+/// stays unread until it's marked read or turned on past its last page (`Progress`
+/// `finished`). Whether it was marked: not when its place, needed for it,
 /// can't be saved, and then nothing changes, its journal neither. `progress` is the
 /// book's, which it changes.
 pub fn mark_read(

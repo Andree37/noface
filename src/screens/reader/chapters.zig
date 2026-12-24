@@ -23,10 +23,12 @@ pub const Book = struct {
 /// Where the chapter skip goes from page `current`: on to the first chapter starting
 /// after it, or back to the last one starting before it, which is the start of the
 /// chapter being read until that's the page, then the one before. Null when there's
-/// none that way: at the first or the last chapter. The chapters are the contents',
-/// in whatever order it lists them. A book without contents has its sections' (a
-/// file of its own for each chapter), when it has more than one; one of a single
-/// section (a PDF without an outline, a book in one file) has none to skip between.
+/// none that way: at the first or the last chapter. The chapters are the contents'
+/// entries, every one at any depth, as Go To lists them (a part, its chapters and
+/// their sections each a stop), in whatever order it lists them. A book without
+/// contents has its sections' (a file of its own for each chapter), when it has more
+/// than one; one of a single section (a book in one file, and every PDF, whose
+/// outline noface doesn't read) has none to skip between.
 pub fn skip(book: Book, current: u32, forward: bool) ?u32 {
     assert(current < book.pages.len);
     assert(book.pages.len <= std.math.maxInt(u32));

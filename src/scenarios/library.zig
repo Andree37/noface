@@ -888,7 +888,7 @@ pub const all = [_]Scenario{
                     settle,
                     top,
                     tool(.more),
-                    tap_on(more.place(.finished)), // ⋮, Mark as finished
+                    tap_on(more.place(.finished)), // ⋮, Mark as read
                     tool(.home), // Home, where the next one is offered
                     card_row(1, 0), // Up next: Read it now
                     settle,
@@ -1042,7 +1042,7 @@ pub const all = [_]Scenario{
                     .read_before = .{},
                 }, &.{
                     tap_in(library_ui.hero_rect(width)), settle, // Continue the first
-                    top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as finished
+                    top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as read
                     tool(.home), // Home, on the toolbar left open, where the next one is offered
                     card_row(1, 0), // Up next: Read it now
                     settle, top, tool(.home), // Home
@@ -1232,7 +1232,7 @@ pub const all = [_]Scenario{
                 var starved = saga;
                 starved.app_bytes_spare = 0;
                 const r = try play_on(starved, &(opened ++ [_]Step{
-                    top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as finished
+                    top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as read
                     tool(.close), a_word, lift, // The book stops: said, and the next offered
                     settle, card_row(1, 0), // Up next: Read it now
                     settle, top, tool(.home), // Home, the next one closed as it should

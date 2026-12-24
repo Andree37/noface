@@ -93,6 +93,9 @@ pub const CoverState = enum(u2) {
 pub const Progress = struct {
     percent: u32,
     last: u64,
+    /// Read: the one mark of it (`is_read`). Set by a turn on past the book's last
+    /// page or by marking it read, here or on the device; cleared only by marking it
+    /// unread. Where the place is, its last page included, never sets it.
     finished: bool,
     seconds_read: u64,
     words_left: ?u64,
@@ -120,8 +123,9 @@ pub const Progress = struct {
         };
     }
 
+    /// Read, by its mark alone (`finished`): how far in it is says nothing of it.
     pub fn is_read(p: Progress) bool {
-        return p.finished or p.percent >= finished_percent;
+        return p.finished;
     }
 };
 
@@ -139,7 +143,7 @@ pub const Entry = struct {
     author: []const u8,
     percent: u32,
     last: u64,
-    finished: bool = false,
+    finished: bool = false, // Read: as `Progress.finished`
     seconds_read: u64 = 0, // Time spent reading it in noface
     /// Words from its place to its end, as noface last saved them with the place: null
     /// when not known, or when the place is now the stock reader's.
@@ -225,10 +229,10 @@ pub const Entry = struct {
         return if (e.was_opened()) e.last else 0;
     }
 
-    /// Started but not finished, which is what the hero leads with.
+    /// Started but not finished, which is what the hero leads with: opened, on any
+    /// page, the first too, and not read.
     pub fn in_progress(e: Entry) bool {
-        const going = !e.is_read() and e.percent > untouched_percent;
-        return going;
+        return !e.is_read() and e.was_opened();
     }
 
     /// How long is left to read, at the book's own speed: nothing to say for a book
@@ -281,13 +285,10 @@ pub const Filter = enum {
     }
 };
 
-const finished_percent = 99;
-
 const untouched_percent = 1; // Stock gives new books 1% without them being opened
 
 comptime {
-    assert(untouched_percent < finished_percent);
-    assert(finished_percent <= 100);
+    assert(untouched_percent < 100);
 }
 
 pub const Order = enum {
@@ -467,8 +468,8 @@ fn stage(e: Entry) u2 {
         return 0;
     }
     if (e.is_read()) return 2;
-    // Neither under way nor finished: at most stock's 1% of a new book
-    assert(e.percent <= untouched_percent);
+    // Neither under way nor finished: never opened
+    assert(!e.was_opened());
     return 1;
 }
 
@@ -1102,7 +1103,14 @@ test "authors sort by surname, whichever way the name is written" {
 
 test "progress puts books under way first, furthest along at the top" {
     var rows = [_]Entry{
-        .{ .path = "/a", .title = "Done", .author = "", .percent = 100, .last = 9 },
+        .{
+            .path = "/a",
+            .title = "Done",
+            .author = "",
+            .percent = 100,
+            .last = 9,
+            .finished = true,
+        },
         .{ .path = "/b", .title = "New", .author = "", .percent = 0, .last = 5 },
         .{ .path = "/c", .title = "Early", .author = "", .percent = 12, .last = 8 },
         .{ .path = "/d", .title = "Late", .author = "", .percent = 80, .last = 1 },
@@ -1252,7 +1260,14 @@ test "a series place that isn't a number sorts last and keeps the sort whole" {
 
 test "hero is the latest book in progress" {
     const rows = [_]Entry{
-        .{ .path = "/a", .title = "Done", .author = "", .percent = 99, .last = 3 },
+        .{
+            .path = "/a",
+            .title = "Done",
+            .author = "",
+            .percent = 99,
+            .last = 3,
+            .finished = true,
+        },
         .{ .path = "/b", .title = "Fresh", .author = "", .percent = 0, .last = 2 },
         .{ .path = "/c", .title = "Now", .author = "", .percent = 34, .last = 1 },
     };
@@ -1467,6 +1482,7 @@ test "next in a series skips what's read" {
             .author = "",
             .percent = 100,
             .last = 0,
+            .finished = true,
             .series = .{ .name = "S", .index = 1 },
         },
         .{
@@ -1483,6 +1499,7 @@ test "next in a series skips what's read" {
             .author = "",
             .percent = 100,
             .last = 0,
+            .finished = true,
             .series = .{ .name = "S", .index = 2 },
         },
         .{

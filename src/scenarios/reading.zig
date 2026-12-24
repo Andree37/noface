@@ -12,6 +12,7 @@ const more = @import("../screens/reader/more.zig");
 const reader = @import("../screens/reader.zig");
 const paginate = @import("../screens/reader/paginate.zig");
 const places = @import("../screens/places.zig");
+const placed = @import("../screens/placed.zig");
 const made_book = @import("made_book.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
@@ -28,6 +29,7 @@ const taps = @import("taps.zig");
 const above_sheet = taps.above_sheet;
 const back = taps.back;
 const forward = taps.forward;
+const hold = taps.hold;
 const height = taps.height;
 const lift = taps.lift;
 const lock_it = taps.lock_it;
@@ -104,6 +106,13 @@ comptime {
 /// A minute, in seconds: what a reading time counted under a sheet or the quick panel
 /// would come to (`taps.a_minute`).
 const a_minute_s = std.time.s_per_min;
+
+/// A minute with something over the page, then, once it's gone, a minute on the page
+/// (`covered_then_read`): read for the second and not the first, the reading time is
+/// one minute, under half of it past or short of that.
+fn counted_once(seconds: u64) bool {
+    return seconds >= a_minute_s / 2 and seconds < a_minute_s * 3 / 2;
+}
 /// The paragraphs before a made book's last, pages of them on any screen.
 const paragraphs_before_last = 40;
 
@@ -387,7 +396,6 @@ pub const all = [_]Scenario{
                 try expect(!r.finished[0], "it's still marked finished");
                 try expect(r.saved.para == 0, "it didn't start again");
                 try expect(r.saved.byte == 0, "it didn't start again");
-                try expect((r.saved.percent orelse 0) < 99, "it's saved as read by its percent");
             }
         }.run,
     },
@@ -471,28 +479,41 @@ pub const all = [_]Scenario{
                 const world: World = .{ .custom_epub = book };
                 const opened = try play_on(world, &.{settle});
                 try expect(!opened.finished[0], "opening it marked it finished");
-                try expect((opened.saved.percent orelse 0) < 99, "opening it saved it as read");
                 // Read, as the menu's last row says, then unread, as it says once it's read
                 const read_row = tap_on(more.place(.finished));
                 const twice = [_]Step{ top, tool(.more), read_row, tool(.more), read_row };
                 const r = try play_on(world, &twice);
                 try expect(!r.finished[0], "it's still marked finished");
-                try expect((r.saved.percent orelse 0) < 99, "it's saved as read by its percent");
             }
         }.run,
     },
     .{
-        .name = "the menu marks a book read after turning back from its last page",
+        .name = "a turn on past the last page marks a book read, being there doesn't, " ++
+            "and Mark as unread stays",
         .run = struct {
             fn run() !void {
-                // The last page, saved as the jump there is; then pages turned back,
-                // fewer than turning saves after
-                const last_page = tap_on(toolbar.scrub_place(1, 1));
-                const turns_back: [reader.save_every - 1]Step = @splat(back);
-                const steps = [_]Step{ top, last_page, lift, page_middle } ++ turns_back ++
-                    [_]Step{ top, tool(.more), tap_on(more.place(.finished)) };
-                const r = try play(&steps);
-                try expect(r.finished[0], "the menu offered to mark it unread");
+                const to_last = tap_on(toolbar.scrub_place(1, 1));
+                const last_page = [_]Step{ top, to_last, lift, page_middle };
+                const there = try play(&last_page);
+                try expect(!there.finished[0], "the last page alone marked it read");
+                const turned_on = try play(&(last_page ++ .{forward}));
+                try expect(turned_on.finished[0], "the turn on past the last page didn't mark it");
+                // Unread from the menu, which starts it again, then to the last page again
+                const unread = [_]Step{ top, tool(.more), tap_on(more.place(.unread)) };
+                const r = try play(&(last_page ++ .{forward} ++ unread ++ last_page));
+                try expect(!r.finished[0], "Mark as unread didn't stay");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book of one page is marked read by a turn on past it",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.one_paragraph(arena.allocator());
+                const r = try play_on(.{ .custom_epub = book }, &.{ settle, forward });
+                try expect(r.finished[0], "the turn on past its one page didn't mark it");
             }
         }.run,
     },
@@ -534,30 +555,65 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "reading time doesn't count while the dictionary's sheet covers the page",
+        .name = "reading time stops while the dictionary's sheet covers the page, and " ++
+            "counts again once it's closed",
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{ .dictionary = true }, &.{});
-                // The definition open for a minute, then closed above it
+                // The definition open for a minute, closed above it, then a minute read
                 const looked = try play_on(.{ .dictionary = true }, &.{
-                    a_word, lift, a_minute, above_sheet, settle,
+                    a_word, lift, a_minute, above_sheet, settle, a_minute,
                 });
                 try expect(looked.looked_up, "the dictionary wasn't opened");
-                const counted = looked.saved.seconds >= a_minute_s / 2;
-                try expect(!counted, "the minute under the sheet counted");
+                const once = counted_once(looked.saved.seconds);
+                try expect(once, "the minute under the sheet counted, or the one after didn't");
             }
         }.run,
     },
     .{
-        .name = "reading time doesn't count while the quick panel covers the page",
+        .name = "reading time stops while the quick panel covers the page, and counts " ++
+            "again once it's closed",
         .run = struct {
             fn run() !void {
                 const plain = try play(&.{settle});
                 const open = try play(&.{ taps.pull_down, settle });
                 try expect(open.screen_hash != plain.screen_hash, "the panel didn't open");
-                const pulled = try play(&.{ taps.pull_down, a_minute, above_sheet, settle });
-                const counted = pulled.saved.seconds >= a_minute_s / 2;
-                try expect(!counted, "the minute under the panel counted");
+                const closed = try play(&.{ taps.pull_down, settle, taps.panel_close, settle });
+                try expect(closed.screen_hash == plain.screen_hash, "the panel didn't close");
+                const pulled = try play(&.{
+                    taps.pull_down, a_minute, taps.panel_close, settle, a_minute,
+                });
+                const once = counted_once(pulled.saved.seconds);
+                try expect(once, "the minute under the panel counted, or the one after didn't");
+            }
+        }.run,
+    },
+    .{
+        .name = "reading time stops while the device is locked or a picture is shown whole, " ++
+            "and counts again once the page is back",
+        .run = struct {
+            fn run() !void {
+                const locked = try play(&.{
+                    lock_it, lock_shown, a_minute, wake, settle, a_minute,
+                });
+                const once_locked = counted_once(locked.saved.seconds);
+                try expect(once_locked, "the minute locked counted, or the one after didn't");
+                // The picture follows the note's mark on the first page, or is on the next
+                const first = try play_on(.{ .book = .notes }, &.{});
+                const picture_kind = @backingInt(placed.What.picture);
+                const on_first = first.placed[picture_kind] != null;
+                const next = if (on_first) first else try play_on(.{ .book = .notes }, &.{forward});
+                const picture = next.placed[picture_kind] orelse return error.PictureNotPlaced;
+                const close = tap_on(places.find("picture.close").?);
+                const shown_from_start = [_]Step{
+                    forward,  hold(picture.x, picture.y), lift, a_minute, close, lift, settle,
+                    a_minute,
+                };
+                const shown = shown_from_start[@intFromBool(on_first)..];
+                const pictured = try play_on(.{ .book = .notes }, shown);
+                const once_pictured = counted_once(pictured.saved.seconds);
+                const pictured_says = "the minute on the picture counted, or the one after didn't";
+                try expect(once_pictured, pictured_says);
             }
         }.run,
     },

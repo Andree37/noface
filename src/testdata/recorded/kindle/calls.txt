@@ -72,23 +72,40 @@
 ## a book of one page stays unread, opened, and marked read then unread
 -- run
 -- run
-## the menu marks a book read after turning back from its last page
+## a turn on past the last page marks a book read, being there doesn't, and Mark as unread stays
+-- run
+-- run
+-- run
+## a book of one page is marked read by a turn on past it
 -- run
 ## the toolbar's chapter skip goes to the next chapter of the contents, in a book whose chapters share one file
 -- run
 -- run
 -- run
 -- run
-## reading time doesn't count while the dictionary's sheet covers the page
+## reading time stops while the dictionary's sheet covers the page, and counts again once it's closed
 -- run
 -- run
-## reading time doesn't count while the quick panel covers the page
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## reading time stops while the quick panel covers the page, and counts again once it's closed
 -- run
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a book whose place was saved after its last word opens on a page with words on it
 -- run
 ## holding a word looks it up, and its Highlight button highlights it

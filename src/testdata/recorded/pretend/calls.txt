@@ -70,17 +70,26 @@
 ## a book of one page stays unread, opened, and marked read then unread
 -- run
 -- run
-## the menu marks a book read after turning back from its last page
+## a turn on past the last page marks a book read, being there doesn't, and Mark as unread stays
+-- run
+-- run
+-- run
+## a book of one page is marked read by a turn on past it
 -- run
 ## the toolbar's chapter skip goes to the next chapter of the contents, in a book whose chapters share one file
 -- run
 -- run
 -- run
 -- run
-## reading time doesn't count while the dictionary's sheet covers the page
+## reading time stops while the dictionary's sheet covers the page, and counts again once it's closed
 -- run
 -- run
-## reading time doesn't count while the quick panel covers the page
+## reading time stops while the quick panel covers the page, and counts again once it's closed
+-- run
+-- run
+-- run
+-- run
+## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
 -- run
 -- run
 -- run

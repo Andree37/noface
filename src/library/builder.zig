@@ -1553,6 +1553,29 @@ test "a saved place's words left are kept, unless the stock reader read the book
     try std.testing.expectEqual(@as(u64, 9000), r.words_left);
 }
 
+test "a book read by its percent before the mark alone said so shows read, once" {
+    const book: catalog.Entry = .{
+        .path = "/mnt/us/documents/Dune.epub",
+        .title = "Dune",
+        .author = "",
+        .percent = 0,
+        .last = 0,
+        .origin = .{ .walked = .epub },
+    };
+    const cases = [_]struct { file: []const u8, read: bool }{
+        .{ .file = "para 4\npercent 99\nopened 9\n", .read = true },
+        .{ .file = "para 4\npercent 100\nopened 9\n", .read = true },
+        .{ .file = "para 4\npercent 98\nopened 9\n", .read = false },
+        // Marked unread since the step: it says how it marks, and stays unread
+        .{ .file = "para 0\npercent 100\nopened 9\nfinished 0\nmarks 2\n", .read = false },
+    };
+    for (cases) |case| {
+        var r = index.record_of(&book, 0, 0);
+        merged(&r, state.parse(case.file));
+        try std.testing.expectEqual(case.read, r.flags.finished);
+    }
+}
+
 test "a place read on another device since shows how far in it is, by the book's end noface saved" {
     const book: catalog.Entry = .{
         .path = "/mnt/us/documents/Dune.kfx",

@@ -565,7 +565,19 @@ test "the page holding a place is the one a walk over every page finds" {
 }
 
 /// A word as laid out on a page: where it is on screen and where it came from.
-pub const Word = struct { x: i32, y: i32, w: i32, h: i32, para: u32, start: u32, end: u32 };
+pub const Word = struct {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    para: u32,
+    start: u32,
+    end: u32,
+    /// Its box is its line's whole height, every letter inside it, as a book noface
+    /// lays out sets it. False for a PDF's word, whose box is its font's size
+    /// (pdf/walk.zig `below_share`), which a letter's tail or accent may reach past.
+    box_is_line: bool = true,
+};
 
 /// Numbers `paragraphs`' characters the way Kindle books are, so highlights and
 /// bookmarks work the same way in every format. From 1, as noface always has, so the

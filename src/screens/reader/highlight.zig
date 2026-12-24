@@ -120,11 +120,11 @@ pub fn draw_delete_bubble(
         const word_box = word_rect(w);
         if (!word_box.overlaps(clear)) continue;
         // A glyph may reach a pixel or two past its word's box: cleared too, inside the
-        // space between words; and up and down its line's room, past its box
+        // space between words; and up and down as far as its letters may reach
         const left_wide = word_box.x -| glyph_overhang;
         const width_wide = word_box.w + (word_box.x - left_wide) + glyph_overhang;
-        const room = line_room(word_box, words);
-        screen_page.fill_rect(left_wide, room.top, width_wide, room.bottom - room.top, style.white);
+        const room = letters_room(w, words);
+        screen_page.fill_rect(left_wide, room.y, width_wide, room.h, style.white);
     }
     screen_page.fill_rect(clear.x, clear.y, clear.w, clear.h, style.white);
     draw.box(screen_page, left, top, bubble_width, bubble_height);
@@ -157,15 +157,17 @@ fn bubble_top(band: selection.Band, words: []const book_model.Word, screen_heigh
     return above;
 }
 
-/// The room a word's line has on the screen, `box` the word's: from the foot of the
-/// nearest line over it to the top of the nearest under it, in its column, at most
-/// its own height past its box either way; its box alone where there's no line. A
-/// word's box is its whole line as a book noface lays out sets it, its lines
-/// touching; a PDF's word's is its font's size (pdf/walk.zig `below_share`), which a
-/// letter's tail or accent may reach past, into the space between its lines: what's
-/// cleared under the Delete bubble, so no part of a letter is left there.
-fn line_room(box: style.Rect, words: []const book_model.Word) struct { top: u32, bottom: u32 } {
+/// The part of the screen word `word`'s letters may take, what the Delete bubble
+/// clears of it: its box, where that's its whole line (`Word.box_is_line`); else its
+/// box and its share of the space its line spacing leaves, half the gap to the line
+/// over it and half to the one under it, in its column, where a letter's tail or
+/// accent reaches. A line further than the word's own height isn't the next line of
+/// its text, as across a picture, a rule or a paragraph's gap: that side keeps to the
+/// box, so nothing but the text's own room is cleared.
+fn letters_room(word: book_model.Word, words: []const book_model.Word) style.Rect {
+    const box = word_rect(word);
     assert(box.h > 0);
+    if (word.box_is_line) return box;
     const bottom = box.y + box.h;
     var over: ?u32 = null; // Where the nearest line over it ends
     var under: ?u32 = null; // Where the nearest line under it starts
@@ -177,11 +179,14 @@ fn line_room(box: style.Rect, words: []const book_model.Word) struct { top: u32,
         if (other.y >= bottom) under = @min(under orelse other.y, other.y);
         if (other_bottom <= box.y) over = @max(over orelse other_bottom, other_bottom);
     }
-    const top_room = if (over) |foot| @max(foot, box.y -| box.h) else box.y;
-    const bottom_room = if (under) |top| @min(top, bottom + box.h) else bottom;
+    // The next line's within a line's height, else none is
+    const over_gap = if (over) |foot| box.y - foot else 0;
+    const under_gap = if (under) |top| top - bottom else 0;
+    const top_room = box.y - if (over_gap < box.h) over_gap / 2 else 0;
+    const bottom_room = bottom + if (under_gap < box.h) under_gap / 2 else 0;
     assert(top_room <= box.y);
     assert(bottom_room >= bottom);
-    return .{ .top = top_room, .bottom = bottom_room };
+    return .{ .x = box.x, .y = top_room, .w = box.w, .h = bottom_room - top_room };
 }
 
 /// Word `w`'s part of the screen, for what the Delete bubble clears.

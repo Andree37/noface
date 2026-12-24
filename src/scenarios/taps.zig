@@ -133,6 +133,8 @@ pub const wake: Step = .{ .act = .unlock };
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };
 pub const panel_home: ?Step = if (menu_ui.place(panel.over_book, .home)) |p| tap_on(p) else null;
+/// The quick panel over a book closed, below it, as every family's panel closes.
+pub const panel_close = tap_on(menu_ui.place(panel.over_book, .close).?);
 /// The Sources page, from the library's panel: the menu's corner, then its tile, each
 /// seen first.
 pub const open_sources = [_]Step{

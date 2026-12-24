@@ -265,7 +265,8 @@ test "options follow where the book is" {
     const cloud = entry(.cloud, 0);
     const cloud_options = options(&cloud, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .mark_read, .hide }, cloud_options);
-    const read = entry(.local, 100);
+    var read = entry(.local, 100);
+    read.finished = true; // Read by its mark: at 100% alone it isn't
     const read_options = options(&read, null, every, "/d", &out);
     const read_want = [_]Option{ .remove, .mark_unread, .series, .hide };
     try std.testing.expectEqualSlices(Option, &read_want, read_options);

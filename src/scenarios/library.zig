@@ -384,6 +384,12 @@ pub const all = [_]Scenario{
                 const woke = try play_on(world, &(sheet_open ++ at_once));
                 try expect(woke.screen_hash == every, "they showed past a wake");
                 try expect(woke.updates == before.updates + 1, "not drawn again once");
+                // Locked and woken at once, on a panel whose refreshes and driver's waits
+                // take their time: the library shown with no wait for the driver
+                var timed = world;
+                timed.panel_takes_time = true;
+                const quick = try play_on(timed, &[_]Step{ lock_it, wake, settle });
+                try expect(quick.woke_ms_max.? < taps.woke_shown_ms_max, "the wake waited");
             }
 
             fn run() !void {

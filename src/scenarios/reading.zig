@@ -287,14 +287,22 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
-    .{ .name = "locking and waking mid-book keeps the place and the screen", .run = struct {
-        fn run() !void {
-            const plain = try play(&.{ forward, forward });
-            const locked = try play(&.{ forward, lock_it, lock_shown, wake, forward });
-            try expect(same_place(plain.saved, locked.saved), "the place moved");
-            try expect(locked.updates > plain.updates, "the lock screen wasn't drawn");
-        }
-    }.run },
+    .{
+        .name = "locking and waking mid-book keeps the place and the screen",
+        .run = struct {
+            fn run() !void {
+                const plain = try play(&.{ forward, forward });
+                const locked = try play(&.{ forward, lock_it, lock_shown, wake, forward });
+                try expect(same_place(plain.saved, locked.saved), "the place moved");
+                try expect(locked.updates > plain.updates, "the lock screen wasn't drawn");
+                // Woken at once, on a panel whose refreshes and driver's waits take their
+                // time: the page shown with no wait for the driver, nothing drawn over it
+                const timed: World = .{ .panel_takes_time = true };
+                const woke = try play_on(timed, &.{ forward, lock_it, wake, taps.settle });
+                try expect(woke.woke_ms_max.? < taps.woke_shown_ms_max, "the wake waited");
+            }
+        }.run,
+    },
     .{
         .name = "after jumping to a chapter, Back returns to the page being read",
         .run = struct {

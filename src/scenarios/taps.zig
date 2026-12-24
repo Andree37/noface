@@ -21,6 +21,7 @@ const definition_ui = @import("../ui/definition.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const platform = @import("../platform.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
+const device = @import("../model/device.zig");
 
 const offers = platform.offers;
 
@@ -132,6 +133,10 @@ pub const wake: Step = .{ .act = .unlock };
 /// The device woken, heard in the same read as the lock just played: a lock and its
 /// wake told at once, as one whose lock went unheard is (kindle/events.zig `power_told`).
 pub const woken_at_once: Step = .{ .act_queued = .unlock };
+/// The longest a wake may take to be shown where nothing of the device's own was drawn
+/// over noface's screen: less than its longest full refresh, which a wait for the
+/// driver takes (harness.zig `panel_driver_us`), so no such wait comes before it.
+pub const woke_shown_ms_max = device.refreshes(device.target).full_ms_max;
 /// The quick panel pulled down from the top, and its way out to the device's own
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };

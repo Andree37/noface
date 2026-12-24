@@ -155,6 +155,10 @@ fn interrupts(action: Action) bool {
 /// would lose the taps of a reader who saw the screen and went on.
 pub const after_shown_us = 1000;
 
+/// What the log says once a wake has been handled and the screen it left is shown, with
+/// how long after the wake was read, in ms: a test run's measure of the wake's redraw.
+pub const woke_log = "woken, shown in ";
+
 /// The most screens open at once, each over the one before: the library, a book, a
 /// card over it, a list from the card, a list from that, the keyboard, and the lock
 /// screen over them all, with room to spare.
@@ -731,11 +735,15 @@ const Stack = struct {
     fn route(stack: *Stack, action: Action) !void {
         assert(stack.depth > 0);
         const changes_before = stack.changes;
+        const handed_us = os.now_us();
         try stack.hand(action);
         assert(stack.depth <= depth_max);
         // Another screen is in front, drawn: from now on taps are meant for it. A
         // failed hand-off leaves the loop, so nothing more is meant for any
         if (stack.changes != changes_before) try stack.mark_shown();
+        if (action != .unlock) return;
+        const took_ms = (os.now_us() - handed_us) / std.time.us_per_ms;
+        log.info(woke_log ++ "{d} ms", .{took_ms});
     }
 
     /// `route`'s hand-off, the screens it opens or ends drawn by its end.

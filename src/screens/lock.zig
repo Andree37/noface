@@ -79,6 +79,8 @@ pub const Lock = struct {
     redraws: u32 = 0,
     /// The screen from before is kept (`Kept.saved`), noface's own as the lock was heard.
     kept_own: bool = false,
+    /// The cover was sent (`show`): what another program drew over is told by it.
+    cover_shown: bool = false,
 
     /// Drawn once, as it opens; repainted on ticks after.
     pub fn draw(l: *Lock, part: screen.Part) !void {
@@ -88,20 +90,21 @@ pub const Lock = struct {
     }
 
     /// Keeps the screen from before, if it's to be put back and is noface's own, waits
-    /// out what the device's own software may be refreshing as it locks
-    /// (`settle_stock`), and shows the cover with a flash: none with its wake told
-    /// already, which comes next.
+    /// out the device's own refresh where it drew over noface's screen (`settle_stock`),
+    /// and shows the cover with a flash: none with its wake told already, which comes
+    /// next.
     fn show(l: *Lock) void {
         assert(l.redraws == 0);
         assert(!l.kept_own);
+        assert(!l.cover_shown);
         const a = l.a;
-        // Never the device's own pixels: a lock heard late, its screensaver drawn
-        if (l.options.restore and a.display.screen.shows_own()) {
-            @memcpy(a.lock_kept.saved, a.display.screen.pixels);
-            l.kept_own = true;
-        }
-        // Whatever the screen holds, nothing is sent before the driver is done
-        settle_stock(a) catch |err| log.info("lock: not settled: {s}", .{@errorName(err)});
+        // Never the device's own pixels: a lock heard late, its screensaver drawn, and
+        // its refresh, which may still run, done before noface sends anything. Noface's
+        // own screen still: nothing of another's to wait for, the lock shown at once
+        if (a.display.screen.shows_own()) {
+            if (l.options.restore) @memcpy(a.lock_kept.saved, a.display.screen.pixels);
+            l.kept_own = l.options.restore;
+        } else settle_stock(a);
         if (a.input.panel.wake_queued()) {
             l.redraws = l.repaints.count; // No cover, so none to draw again
             log.info("lock: woken already, no cover shown", .{});
@@ -112,6 +115,7 @@ pub const Lock = struct {
         a.display.present(a.lock_kept.cover, .flash) catch |err| {
             log.info("lock screen not shown: {s}", .{@errorName(err)});
         };
+        l.cover_shown = true; // In the framebuffer, whether or not it was refreshed
         // Its last drawing, with no repaint to come: the device may sleep (the
         // family's `Power.sleep`, which waits for the panel where it suspends it)
         if (l.repaints.count == 0) platform.power.sleep();
@@ -142,13 +146,9 @@ pub const Lock = struct {
         assert(l.redraws < l.repaints.count);
         l.redraws += 1;
         const a = l.a;
-        // Only when stock painted over it
-        if (a.display.screen.shows_own()) return;
+        if (!l.drawn_over()) return;
         log.info("lock cover repainted", .{});
-        settle_stock(a) catch |err| {
-            log.info("lock cover not repainted: {s}", .{@errorName(err)});
-            return;
-        };
+        settle_stock(a);
         a.display.present(a.lock_kept.cover, .screen) catch |err| {
             log.info("lock cover not repainted: {s}", .{@errorName(err)});
         };
@@ -169,12 +169,23 @@ pub const Lock = struct {
         if (l.kept_own) assert(l.options.restore);
         a.input.panel.touched_now();
         defer assert(a.input.panel.last_input > 0);
-        // The device's own software may be refreshing as it wakes: done first, whoever
-        // draws next, this or the screen under it, whatever the screen holds
-        settle_stock(a) catch |err| log.info("wake: not settled: {s}", .{@errorName(err)});
+        // Drawn over as it woke, as when it locked (`repaint`): its refresh done first,
+        // whoever draws next, this or the screen under it. Not drawn over: nothing of
+        // another's to wait for, and the wake drawn at once
+        if (l.drawn_over()) settle_stock(a);
         if (!l.kept_own) return false;
         put_back(a, l.options.page_clock);
         return true;
+    }
+
+    /// Whether another program (the device's own, locking or waking) has drawn over
+    /// what the lock left on the screen: the cover, compared whole, once it's sent;
+    /// before, noface's screen as it last sent it (`shows_own`).
+    fn drawn_over(l: *const Lock) bool {
+        const a = l.a;
+        assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
+        if (!l.cover_shown) return !a.display.screen.shows_own();
+        return !std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover);
     }
 
     pub fn on_tap(l: *Lock, _: screen.Tap) !screen.Step(bool) {
@@ -203,13 +214,20 @@ fn put_back(a: *app.App, page_clock: bool) void {
 
 /// Waits, bounded, for stock's own refresh of what it painted, which may still be
 /// running: sent over it, the two collide in the driver, which can wedge until a
-/// restart. Noface's own kept to show soon is sent only after (`settle_driver`).
-/// Every lock and wake waits so, whatever the framebuffer holds: whether it's noface's
-/// own (`shows_own`) decides only what's put back.
-fn settle_stock(a: *app.App) !void {
+/// restart. Noface's own kept to show soon is sent only after (`settle_driver`). Only
+/// where stock drew: the driver can't say it's idle, so the wait takes up to its
+/// longest full refresh (panels/kindle_hwtcon.zig `wait_idle`), too long to make every
+/// wake wait. How long it took is logged. A failure is logged, never fatal: the driver's
+/// wait has run whatever noface's own said.
+fn settle_stock(a: *app.App) void {
     assert(a.display.screen.pixels.len > 0);
-    try a.display.screen.settle_driver();
+    const started_us = os.now_us();
+    a.display.screen.settle_driver() catch |err| {
+        log.info("lock: noface's own refresh not waited for: {s}", .{@errorName(err)});
+    };
     assert(a.display.screen.in_flight == null);
+    const took_ms = (os.now_us() - started_us) / std.time.us_per_ms;
+    log.info("lock: waited {d} ms for the device's own refresh", .{took_ms});
 }
 
 /// Draws what the lock screen shows into `a.lock_kept.cover`, unless it's there already:

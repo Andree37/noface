@@ -358,6 +358,7 @@ pub fn Screen(comptime P: type) type {
         kept: Kept = .{}, // Drawn since it was sent, to show after it (`show_soon`)
         sent_us: u64 = 0, // When the update in flight was sent
         memory_refresh_us: u64 = 0, // In memory: each update's time on noface's clock
+        memory_driver_us: u64 = 0, // In memory: a wait for the driver's time (`settle_driver`)
         done_unread: u32 = 0, // Finished since the driver's were collected (`collect_done`)
         waiter: Waiter = .{}, // Its thread holds its address: the screen never moves
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
@@ -735,7 +736,8 @@ fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError
 /// still be refreshing (`Screen.settle_driver`), or flashing it as noface ends.
 fn wait_driver_idle(comptime P: type, comptime S: type, s: *S) void {
     assert(s.in_flight == null);
-    const fd = s.fd orelse return; // In memory: nothing to wait for
+    // In memory: nothing to wait for, but its time waited out on noface's clock
+    const fd = s.fd orelse return os.sleep_ms(s.memory_driver_us / std.time.us_per_ms);
     P.wait_idle(fd);
     s.done_unread = 0; // Every marker the driver kept was taken with it
 }
@@ -795,10 +797,14 @@ fn catch_up_kept(comptime P: type, comptime S: type, s: *S) ShowError!void {
 /// Noface's update in flight waited for, then the driver's, whoever sent it, and only
 /// then what's kept to show soon sent and waited for (`Screen.settle_driver`). The
 /// driver's wait has no error of its own, and runs whatever noface's own wait said.
+/// Once the driver is done, the panel shows the framebuffer as it is, another
+/// program's pixels among them: every row is printed so (`shows_own`), and one drawn
+/// over again after this is told apart.
 fn settle_driver_first(comptime P: type, comptime S: type, s: *S) ShowError!void {
     const own: WaitError!void = if (s.in_flight) |marker| wait_marker(P, S, s, marker) else {};
     assert(s.in_flight == null); // Let go of whatever the wait said
     wait_driver_idle(P, S, s);
+    print_rows(S, s, .{ .x = 0, .y = 0, .w = s.width, .h = s.height });
     try own;
     try settle_all(P, S, s);
     assert(s.kept.empty());

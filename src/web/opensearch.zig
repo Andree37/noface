@@ -19,21 +19,6 @@ pub const Template = struct {
     page_offset: u32 = 1,
 };
 
-/// The parameter a template's words go in (OpenSearch 1.1, "The "searchTerms"
-/// parameter"): a template without it is no search noface makes (`holds_terms`).
-const terms_name = "searchTerms";
-
-/// Whether template `address` holds the words' parameter, as required, "{searchTerms}",
-/// or optional, "{searchTerms?}" (OpenSearch 1.1, "OpenSearch URL template syntax":
-/// any parameter may be marked optional by a question mark after its name).
-pub fn holds_terms(address: []const u8) bool {
-    assert(terms_name.len > 0);
-    const required = "{" ++ terms_name ++ "}";
-    const optional = "{" ++ terms_name ++ "?}";
-    return std.mem.indexOf(u8, address, required) != null or
-        std.mem.indexOf(u8, address, optional) != null;
-}
-
 /// What's `typed` as a catalog's search template, into `buffer`: a web address as the
 /// library's search takes one (url.zig `typed_address`) that's a template noface
 /// searches by (`searchable`). Null for anything else.
@@ -51,7 +36,7 @@ pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]co
 pub fn searchable(address: []const u8) bool {
     if (address.len > url.address_bytes_max) return false;
     if (!url.fetchable(address)) return false;
-    if (!holds_terms(address)) return false;
+    if (!url.holds_terms(address)) return false;
     var room: [fill_bytes_max]u8 = undefined;
     const words = "words"; // Any word filled in, to see it makes an address
     const made = fill_into(&room, .{ .address = address }, words);
@@ -94,7 +79,7 @@ fn results_template(
     const given = xml.attribute(attributes, "template") orelse return null;
     const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
         return null;
-    if (!holds_terms(address)) return null;
+    if (!url.holds_terms(address)) return null;
     const found: Template = .{
         .address = address,
         .index_offset = offset_of(attributes, "indexOffset"),
@@ -168,7 +153,7 @@ fn fill(
     const name = std.mem.trimEnd(u8, given, "?");
     const optional = name.len < given.len;
     assert(name.len <= given.len);
-    if (std.mem.eql(u8, name, "searchTerms")) {
+    if (std.mem.eql(u8, name, url.terms_name)) {
         try percent_encoded(alloc, out, terms);
     } else if (std.mem.eql(u8, name, "startIndex")) {
         try out.print(alloc, "{d}", .{t.index_offset});

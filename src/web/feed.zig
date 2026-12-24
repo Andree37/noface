@@ -14,7 +14,6 @@ const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const encoding = @import("../text/encoding.zig");
 const url = @import("url.zig");
-const opensearch = @import("opensearch.zig");
 
 /// The largest list read, as fetched and as read into UTF-8: past any service's feed
 /// of saved links.
@@ -337,7 +336,7 @@ const Reading = struct {
             if (media_type_is(t, "application/opensearchdescription+xml")) {
                 r.search = .{ .description = address };
             } else if (media_type_is(t, atom_type)) {
-                if (opensearch.holds_terms(address)) {
+                if (url.holds_terms(address)) {
                     r.search = .{ .template = address };
                 }
             }

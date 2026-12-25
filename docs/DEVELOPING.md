@@ -400,7 +400,10 @@ it opens for either. The steps on the web need Wi-Fi and the sites up, as `web.e
 and `catalog.e2e` do.
 
 On this computer, the tools for the Kindle and for here, and the test folder (about
-50 MB), sent with tar so the books keep their dates:
+50 MB), sent with tar so the books keep their dates. Build them for the model that
+records, `-Dlayout=<model>` if it isn't the Paperwhite 12th gen: `tour gif` reads the
+status strip's height from the layout it was built for, and refuses a recording of
+another screen.
 
 ```sh
 zig build tools host-tools
@@ -431,7 +434,10 @@ cd /mnt/us/noface-e2e && nohup sh -c '
 
 `tour.log` says how each step went; every step must pass. The recording is
 `/mnt/us/noface-e2e/tour.fbrec`, and the marks of where each part starts, each with its
-caption, `/mnt/us/noface-e2e/tour/out/marks.txt`. Copy both here, then delete the
+caption, `/mnt/us/noface-e2e/tour/out/marks.txt`, with each touch and each timed tap.
+fbrec's own `tour.fbrec.touches` stays empty: it reads the touch panel's events, and
+`tools/e2e`'s touches, sent through touchsim, aren't among them, so the marks are where
+the touches are known. Copy the recording and the marks here, then delete the
 recording from the Kindle:
 
 ```sh
@@ -461,13 +467,15 @@ It's measured as the README's page turn is ([How the speed comparison was
 measured](#how-the-speed-comparison-was-measured)): from the finger down until the
 step's screen is complete. `drawn` times the first change, from the lift, and the tap's
 80 ms down is added (`touchsim.tap_ms`); that's when the screen is complete only for a
-step drawn once, so `tour gif` shows the time only for a tap whose screen the
-recording shows drawn once before the next touch. Changes in frames one after another
-are one draw, the recorder reading it as it was drawn, and changes confined to the
-status strip, its clock, are none (`style.status_height`, scaled as the recorder scaled
-the screen). A step drawn in stages, such as Bold word starts switching on before the
-page is laid out again, has no time shown; `tour gif` lists those it leaves out. From
-the tour's first mark, `tools/e2e` writes each touch's finger-down time and each timed
-tap's time to the marks file, on the recorder's clock. A hold's or a drag's finger
+step drawn once, so `tour gif` shows the time only where the recording confirms it: the
+screen drew once before the next touch, and its last change came within the time shown
+and one frame of the recording. Changes in frames one after another are one draw, the
+recorder reading it as it was drawn, and changes confined to the status strip, its
+clock, are none (`style.status_height`, scaled as the recorder scaled the screen). A step
+drawn in stages, such as Bold word starts switching on before the page is laid out
+again, or one that fills in over frames after its first, has no time shown; `tour gif`
+lists those it leaves out. From the tour's first mark, `tools/e2e` writes each touch's
+finger-down time, taken just as the finger goes down, and each timed tap's time to the
+marks file, on the recorder's clock, each written once the touch's timing is done. A hold's or a drag's finger
 stays down by design, so neither is timed. A part shown faster shows no time, as its
 screens' times there aren't the real ones.

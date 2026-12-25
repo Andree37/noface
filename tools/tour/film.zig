@@ -144,7 +144,7 @@ fn whole_times(
     const kept = try gpa.alloc(Time, notes.times.len);
     var count: u32 = 0;
     for (notes.times) |t| {
-        if (!drawn_once(changes, t.down_us, next_touch(notes.touches, t.down_us))) continue;
+        if (!complete_in_time(changes, t, next_touch(notes.touches, t.down_us))) continue;
         kept[count] = t;
         count += 1;
     }
@@ -156,30 +156,45 @@ fn whole_times(
 /// between two frames: the recorder's own frame time.
 const Changes = struct { at_us: []const u64, frame_us: u64 };
 
-/// Reads every frame of `frames`, noting each change below the status strip: the
-/// strip's height the layout's (`style.status_height`), scaled as the recorder scaled
-/// the screen.
+/// Reads every frame of `frames`, noting each change below the status strip
+/// (`strip_rows`). A recording of fewer than two frames, or of two at one time, is
+/// damaged: refused.
 fn screen_changes(gpa: std.mem.Allocator, frames: *recording.Frames) !Changes {
     const width = frames.width;
-    const strip_rows = (style.status_height * width + style.screen_width - 1) / style.screen_width;
-    assert(strip_rows < frames.height);
+    const below = try strip_rows(width, frames.height) * width;
     const before = try gpa.alloc(u8, width * frames.height);
     const after = try gpa.alloc(u8, width * frames.height);
     var at: std.ArrayList(u64) = .empty;
     var last_us = try frames.next(before) orelse return error.NoFrames;
-    var frame_us: u64 = std.math.maxInt(u64);
+    var frame_us: ?u64 = null;
     // Bounded by the recording's frames
     while (try frames.next(after)) |now_us| {
-        if (now_us < last_us) return error.FramesOutOfOrder;
-        frame_us = @min(frame_us, now_us - last_us);
-        const below = strip_rows * width;
+        if (now_us <= last_us) return error.FramesOutOfOrder;
+        frame_us = @min(frame_us orelse now_us - last_us, now_us - last_us);
         if (!std.mem.eql(u8, before[below..], after[below..])) try at.append(gpa, now_us);
         @memcpy(before, after);
         last_us = now_us;
     }
-    const changes: Changes = .{ .at_us = at.items, .frame_us = frame_us };
+    const changes: Changes = .{
+        .at_us = at.items,
+        .frame_us = frame_us orelse return error.TooFewFrames,
+    };
     assert(changes.frame_us > 0);
     return changes;
+}
+
+/// The rows of a recording `width` by `height` the status strip takes: the layout's
+/// (`style.status_height`), scaled as the recorder scaled the screen. A recording of
+/// another screen than this build's layout is refused: build `tour` for the model
+/// recorded (`-Dlayout`).
+fn strip_rows(width: u32, height: u32) !u32 {
+    assert(width > 0);
+    if (style.screen_width % width != 0) return error.OtherLayout;
+    const scale = style.screen_width / width;
+    if (style.screen_height / scale != height) return error.OtherLayout;
+    const rows = (style.status_height + scale - 1) / scale;
+    assert(rows < height);
+    return rows;
 }
 
 /// The first touch after `down_us`, or never.
@@ -190,14 +205,26 @@ fn next_touch(touches: []const u64, down_us: u64) u64 {
     return std.math.maxInt(u64);
 }
 
-/// Whether the screen changed in one draw between a tap at `down_us` and the next touch
-/// at `next_us`: changes in frames one after another are one draw, read by the recorder
-/// as it was being drawn; a change after a frame that showed none is another.
-fn drawn_once(changes: Changes, down_us: u64, next_us: u64) bool {
+/// Whether the recording confirms that `time`'s screen was complete by its time: the
+/// screen changed in one draw between the tap and the next touch at `next_us`, and that
+/// draw's last change came within the time shown and one frame of the finger down, the
+/// recording's own resolution.
+fn complete_in_time(changes: Changes, time: Time, next_us: u64) bool {
+    assert(changes.frame_us > 0);
+    const last_us = drawn_once(changes, time.down_us, next_us) orelse return false;
+    assert(last_us > time.down_us);
+    return last_us - time.down_us <= @as(u64, time.ms) * std.time.us_per_ms + changes.frame_us;
+}
+
+/// When the screen's one draw between a tap at `down_us` and the next touch at `next_us`
+/// ended, its last change; null for none, or more than one. Changes in frames one after
+/// another are one draw, read by the recorder as it was being drawn; a change after a
+/// frame that showed none is another.
+fn drawn_once(changes: Changes, down_us: u64, next_us: u64) ?u64 {
     assert(down_us < next_us);
     assert(changes.frame_us > 0);
     // A frame later than the next is another draw: half a frame's slack for its timing
-    const apart_us = changes.frame_us + changes.frame_us / 2;
+    const apart_us = changes.frame_us +| changes.frame_us / 2;
     var draws: u32 = 0;
     var last: ?u64 = null;
     for (changes.at_us) |at_us| {
@@ -206,7 +233,8 @@ fn drawn_once(changes: Changes, down_us: u64, next_us: u64) bool {
         if (last == null or at_us - last.? > apart_us) draws += 1;
         last = at_us;
     }
-    return draws == 1;
+    if (draws != 1) return null;
+    return last.?;
 }
 
 /// What `write` makes the GIF of.
@@ -600,13 +628,92 @@ test "a band's note gives a tap's time, a speed, and a wait cut" {
 test "a tap's screen drawn once keeps its time, one drawn in stages doesn't" {
     const changes: Changes = .{ .at_us = &.{ 100, 140, 600, 900, 2000, 2400 }, .frame_us = 40 };
     // One draw read in two frames one after another, then nothing till the next touch
-    try std.testing.expect(drawn_once(changes, 50, 500));
+    try std.testing.expectEqual(@as(?u64, 140), drawn_once(changes, 50, 500));
     // A first draw, then another after frames that showed none
-    try std.testing.expect(!drawn_once(changes, 50, 1000));
+    try std.testing.expectEqual(@as(?u64, null), drawn_once(changes, 50, 1000));
     // A tap whose screen never changed before the next touch has no time either
-    try std.testing.expect(!drawn_once(changes, 1000, 1900));
-    try std.testing.expect(drawn_once(changes, 1900, 2300));
+    try std.testing.expectEqual(@as(?u64, null), drawn_once(changes, 1000, 1900));
+    try std.testing.expectEqual(@as(?u64, 2000), drawn_once(changes, 1900, 2300));
     try std.testing.expectEqual(@as(u64, 600), next_touch(&.{ 50, 600 }, 100));
+}
+
+test "a time is kept only when the screen was complete within it and a frame" {
+    // A draw filling in over frames one after another, from 1 ms to 121 ms after the tap
+    const us = std.time.us_per_ms;
+    const at_us = [_]u64{ 1 * us, 41 * us, 81 * us, 121 * us };
+    const filling: Changes = .{ .at_us = &at_us, .frame_us = 40 * us };
+    const first: Time = .{ .down_us = 0, .ms = 1, .label = "" };
+    const late: Time = .{ .down_us = 0, .ms = 81, .label = "" };
+    // Timed to its first frame, which the last ends long after: no time
+    try std.testing.expect(!complete_in_time(filling, first, 1000 * us));
+    // Timed to within a frame of its last: kept
+    try std.testing.expect(complete_in_time(filling, late, 1000 * us));
+}
+
+/// An fbrec recording `width` by `height`, for the tests: `frames` frames 40 ms apart,
+/// white but for each row of `changes`, black from the frame it names on.
+fn test_recording(
+    gpa: std.mem.Allocator,
+    width: u32,
+    height: u32,
+    changes: []const struct { frame: u32, row: u32 },
+    frames: u32,
+) ![]u8 {
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.print(gpa, "FBREC {d} {d}\n", .{ width, height });
+    const pixels = try gpa.alloc(u8, width * height);
+    @memset(pixels, 0xff);
+    for (0..frames) |i| {
+        for (changes) |c| {
+            if (c.frame == i) @memset(pixels[c.row * width ..][0..width], 0);
+        }
+        var time: [8]u8 = undefined;
+        std.mem.writeInt(u64, &time, (i + 1) * 40_000, .little);
+        try bytes.appendSlice(gpa, &time);
+        try bytes.appendSlice(gpa, pixels);
+    }
+    return bytes.items;
+}
+
+test "a change in the status strip is none, one a row below it is one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const scale = 2;
+    const width = style.screen_width / scale;
+    const height = style.screen_height / scale;
+    const strip = try strip_rows(width, height);
+    // The strip's last row is none of its own; the row under it is
+    const bytes = try test_recording(gpa, width, height, &.{
+        .{ .frame = 1, .row = strip - 1 },
+        .{ .frame = 2, .row = strip },
+    }, 3);
+    var reader: std.Io.Reader = .fixed(bytes);
+    var frames = try recording.Frames.open(&reader);
+    const changes = try screen_changes(gpa, &frames);
+    try std.testing.expectEqualSlices(u64, &.{3 * 40_000}, changes.at_us);
+    try std.testing.expectEqual(@as(u64, 40_000), changes.frame_us);
+    // Another screen than this build's is refused
+    try std.testing.expectError(error.OtherLayout, strip_rows(width + 1, height));
+}
+
+test "a recording of one frame, or of two at one time, is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const width = style.screen_width / 2;
+    const height = style.screen_height / 2;
+    const one = try test_recording(gpa, width, height, &.{}, 1);
+    var reader: std.Io.Reader = .fixed(one);
+    var frames = try recording.Frames.open(&reader);
+    try std.testing.expectError(error.TooFewFrames, screen_changes(gpa, &frames));
+    const two = try test_recording(gpa, width, height, &.{}, 2);
+    // The second frame stamped as the first
+    const second_time = two.len - width * height - 8;
+    @memcpy(two[second_time..][0..8], two[std.mem.indexOfScalar(u8, two, '\n').? + 1 ..][0..8]);
+    var reader_two: std.Io.Reader = .fixed(two);
+    var frames_two = try recording.Frames.open(&reader_two);
+    try std.testing.expectError(error.FramesOutOfOrder, screen_changes(gpa, &frames_two));
 }
 
 test "only what changed is drawn again" {

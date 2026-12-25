@@ -245,6 +245,10 @@ const Run = struct {
     /// The screen just before the last touch, and when that touch lifted.
     before: ?u64 = null, // Null: not read, so whether it changed can't be told
     lifted_us: u64 = 0,
+    /// The last touch's finger-down time, still to write to the marks file: written once
+    /// its `drawn` is done, or as the next touch begins, never between a touch and its
+    /// timing, whose file write would delay it.
+    unwritten_down_us: ?u64 = null,
     /// Just before the last touch's finger was lifted, by the clock the panel stamps
     /// its events with: null for the power button, which lifts none.
     lifting_us: ?u64 = null,
@@ -640,6 +644,8 @@ fn play(script: []const u8, folder: Folder) bool {
         }
     }
     assert(passed <= line_number);
+    // The last touch's finger-down time, still to write after the script's last step
+    flush_touch(&run) catch |err| return step_failed(line_number, "the last touch", err);
     std.debug.print("e2e: {d} steps passed\n", .{passed});
     return true;
 }
@@ -996,30 +1002,39 @@ fn parse_touch(verb: []const u8, words: *Words) Failure!?Touch {
 /// Plays a touch, or the power button.
 fn touch(run: *Run, t: Touch) Failure!void {
     assert(!run.panel.finger_down);
+    try flush_touch(run); // The touch before's, written once its timing was done
     run.mark();
-    run.down_us = now_us();
     run.tapped = t == .tap;
-    if (run.marking) try write_marks_line(run, "{d} ^\n", .{run.down_us});
     switch (t) {
         .power => {
             run.pressed_us = now_us();
+            run.down_us = run.pressed_us.?;
             core.power.wake();
         },
         .tap => |to| {
             const at = try to.resolve(run);
+            run.down_us = now_us();
             try run.panel.down(at.x, at.y);
             sleep_ms(touchsim.tap_ms);
             try run.lift();
         },
         .hold => |h| {
             const at = try h.at.resolve(run);
+            run.down_us = now_us();
             try run.panel.down(at.x, at.y);
             sleep_ms(h.ms);
             try run.lift();
         },
-        .drag => |d| try drag(run, try d.from.resolve(run), try d.to.resolve(run), d.ms, d.hold_ms),
+        .drag => |d| {
+            const from = try d.from.resolve(run);
+            const to = try d.to.resolve(run);
+            run.down_us = now_us();
+            try drag(run, from, to, d.ms, d.hold_ms);
+        },
     }
     run.lifted();
+    // Written once its timing is done (`flush_touch`): a write now would delay `drawn`
+    if (run.marking) run.unwritten_down_us = run.down_us;
 }
 
 /// A finger moved in even steps, one each `drag_move_ms`, over `total_ms`, held still
@@ -1137,12 +1152,22 @@ fn write_mark(run: *Run, caption: []const u8) Failure!void {
 /// tap's time from its finger down until its screen changed, the lift's time and the
 /// tap's own down added, as docs/DEVELOPING.md measures a step, under the finger down's
 /// time. A hold's or a drag's finger is down by design, so neither is timed so.
-fn note_drawn(run: *const Run, took_ms: u32, label: []const u8) Failure!void {
-    assert(run.lifted_us > run.down_us);
+fn note_drawn(run: *Run, took_ms: u32, label: []const u8) Failure!void {
+    assert(run.lifted_us >= run.down_us);
     assert(label.len <= mark_caption_bytes_max);
+    try flush_touch(run);
     if (!run.marking or !run.tapped) return;
     const from_down_ms = took_ms + touchsim.tap_ms;
     try write_marks_line(run, "{d} ={d} {s}\n", .{ run.down_us, from_down_ms, label });
+}
+
+/// Writes the last touch's finger-down time to the marks file, "<time> ^", if it's still
+/// to write.
+fn flush_touch(run: *Run) Failure!void {
+    const down_us = run.unwritten_down_us orelse return;
+    assert(run.marking);
+    run.unwritten_down_us = null;
+    try write_marks_line(run, "{d} ^\n", .{down_us});
 }
 
 /// Adds a line made of `format` and `args` to `<out dir>/marks.txt`.

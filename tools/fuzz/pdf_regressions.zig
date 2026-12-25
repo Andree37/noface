@@ -52,6 +52,7 @@ pub const Whole = struct { make: Maker, text: []const u8 };
 pub const wholes = [_]Whole{
     .{ .make = to_unicode_object_unreadable, .text = "abc" },
     .{ .make = font_in_place_set_often, .text = "" },
+    .{ .make = forms_past_the_walk, .text = "" },
     .{ .make = operands_large, .text = "" },
 };
 
@@ -60,7 +61,7 @@ pub const wholes = [_]Whole{
 /// and drawn as far as its time goes (pdf/walk.zig `turn_work`), never lost whole, and
 /// `tail` after the part never reached, so its test (fuzz/pdf.zig) sees the walk end at
 /// the page's time.
-pub const past_time = [_]Maker{ content_large, forms_past_the_walk };
+pub const past_time = [_]Maker{content_large};
 
 /// What each of `wholes` and `past_time` draws after the part that lost its page: the
 /// page's lower half filled black, and `tail_text` written in a font of its own, `/Tail`.
@@ -122,16 +123,14 @@ fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
 
 /// Twelve forms of three megabytes each, drawn once each: each unpacked whole before
 /// it was found longer than the bytes of forms the page may still read, the page ran
-/// out of its memory. The first form, read whole, is longer than the page's time.
+/// out of its memory. Each form is white space, so the first is walked within the
+/// page's time and the second is reached, and refused.
 // Assertions: it writes a fixed input, the same each time, nothing of ours to check.
 fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const count = 12;
-    const saves = "q Q\n";
     const form_bytes = 3 << 20;
     const form_content = try alloc.alloc(u8, form_bytes);
-    for (0..form_bytes / saves.len) |i| {
-        @memcpy(form_content[i * saves.len ..][0..saves.len], saves);
-    }
+    @memset(form_content, ' ');
     const form = try stream(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 612 792] " ++
         "/Filter /FlateDecode", try flate(alloc, form_content));
     var content: std.ArrayList(u8) = .empty;

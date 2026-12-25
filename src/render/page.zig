@@ -711,14 +711,14 @@ const Drawing = struct {
 };
 
 /// The most a page's pattern cells' room (`Drawing.cell_room`, 8.7.3.2) holds: the
-/// bytes of forms a page's walk reads (pdf/walk.zig `forms_walked_max`), which a cell's
-/// content is charged to. Each cell's content is put on top of that of the cells drawing
-/// it and let go of as its tile is made, so a page of hundreds of cells holds at once
-/// only the content of those drawn inside each other; a cell whose content doesn't fit
-/// stands in as its pattern's gray. A form's and a Type 3 glyph's content is the walk's,
-/// kept for the page instead, as each is drawn again and again, where a cell is drawn
-/// once into its tile.
-const cell_room_bytes_most = walk.content_size_max / 8;
+/// bytes of cells and masks' groups a page's walk reads (pdf/walk.zig
+/// `drawn_walked_max`), which a cell's content is charged to. Each cell's content is
+/// put on top of that of the cells drawing it and let go of as its tile is made, so a
+/// page of hundreds of cells holds at once only the content of those drawn inside each
+/// other; a cell whose content doesn't fit stands in as its pattern's gray. A form's
+/// and a Type 3 glyph's content is the walk's, kept for the page instead, as each is
+/// drawn again and again, where a cell is drawn once into its tile.
+const cell_room_bytes_most = walk.drawn_walked_max;
 /// How often the cells' room is made again, each twice as large, from its least to most.
 const cell_room_growths_max =
     std.math.log2_int(u32, cell_room_bytes_most / page_work.Room.bytes_least) + 1;

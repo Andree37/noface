@@ -8,8 +8,11 @@
 # turn or a screen drawn whole first waits out the panel's refresh, which `still` can't
 # see and noface drops touches during; the GIF holds a still screen 1 s at most, so the
 # waits cost it nothing. A still screen is waited on for less than four seconds, the
-# least the GIF calls a wait cut, so a part's "waits cut" is only ever the web's. Every control is tapped by its name;
-# Gutenberg's lists change daily, so its rows are tapped by their places.
+# least the GIF calls a wait cut, so a part's "waits cut" is only ever the web's. Each
+# `drawn` after a tap names its step, which the GIF shows with the tap's time, from its
+# finger down until its screen is complete, where it was drawn in one go. Every control
+# is tapped by its name; Gutenberg's lists change daily, so its rows are tapped by their
+# places.
 # Start from a fresh test folder: noface on its library, nothing read but the journal's
 # weeks before today.
 
@@ -19,16 +22,16 @@ still
 mark Your books, with their covers
 wait 800
 tap library.filter
-drawn 150
+drawn 150 Filters
 log screen: FilterList opened
 still
 wait 1000
 tap library.list.sort
-drawn 150
+drawn 150 Orders
 still
 wait 1000
 tap library.sort.series
-drawn 150
+drawn 150 Series
 log library sort series
 still
 mark A series, kept together
@@ -37,14 +40,14 @@ wait 1800
 # Back to the order by what was read lately, out of the GIF
 mark -
 tap library.filter
-drawn 150
+drawn 150 Filters
 log screen: FilterList opened
 still
 tap library.list.sort
-drawn 150
+drawn 150 Orders
 still
 tap library.sort.recent
-drawn 150
+drawn 150 Recent
 log library sort recent
 still
 
@@ -65,7 +68,7 @@ tap key.e
 still
 mark Opening it
 tap library.found.0
-drawn 1500
+drawn 1500 Opening
 log screen: Reader opened
 still
 wait 1000
@@ -73,15 +76,15 @@ wait 1000
 # Its contents, from the toolbar, and its first chapter
 mark Its contents, and a chapter
 tap page.top
-drawn 200
+drawn 200 Toolbar
 still
 tap toolbar.goto
-drawn 300
+drawn 300 Contents
 log screen: GoTo opened
 still
 wait 1000
 tap goto.row.2 # CHAPTER I., after the book's two title pages
-drawn 500
+drawn 500 Chapter
 log screen: GoTo done
 still
 wait 1000
@@ -89,21 +92,21 @@ wait 1000
 # Page turns, each as fast as it was: on three, and back to the chapter's third page,
 # whose next paragraph after its first word starts a full line, which the highlight
 # below drags across
-mark Page turns, at their real speed
+mark Page turns
 tap page.forward
-drawn 500
+drawn 500 Page turn
 still
 wait 800
 tap page.forward
-drawn 500
+drawn 500 Page turn
 still
 wait 800
 tap page.forward
-drawn 500
+drawn 500 Page turn
 still
 wait 800
 tap page.back
-drawn 500
+drawn 500 Page turn
 still
 wait 1500
 
@@ -119,38 +122,38 @@ log words, saved true
 still
 wait 1000
 tap page.middle
-drawn 200
+drawn 200 Let go
 still
 wait 1000
 
 # Aa's Font tab, where it opens: the start of each word in bold, the page laid out again
 mark The start of each word in bold
 tap page.top
-drawn 200
+drawn 200 Toolbar
 still
 tap toolbar.text
-drawn 400
+drawn 400 Aa
 still
 wait 800
 tap aa.switch.bold_starts
-drawn 1500
+drawn 1500 Bold on
 still
 wait 800
 tap aa.close
-drawn 300
+drawn 300 Closed
 still
 wait 800
 
 # Running mode from Aa's Themes tab: its phrases at the pace
 mark Running mode, for a treadmill
 tap page.top
-drawn 200
+drawn 200 Toolbar
 still
 tap toolbar.text
-drawn 400
+drawn 400 Aa
 still
 tap aa.tab.themes
-drawn 400
+drawn 400 Themes
 still
 tap aa.running
 log running: on
@@ -168,28 +171,28 @@ tap card.3.2 # Stop running
 log running: off
 still
 tap page.top
-drawn 200
+drawn 200 Toolbar
 still
 tap toolbar.home
-drawn 300
+drawn 300 Home
 log screen: Reader done
 still
 
 # The stats: the book read, then the days read, each shaded by how long
 mark Reading stats
 tap library.stats
-drawn 150
+drawn 150 Stats
 log screen: Stats opened
 still
 wait 800
 tap stats.tab.reading
-drawn 150
+drawn 150 Calendar
 still
 mark The days read, by how long
 wait 1800
 mark -
 tap stats.back
-drawn 150
+drawn 150 Back
 log screen: Stats closed by tap
 still
 
@@ -208,20 +211,20 @@ tap key.c
 still
 mark A PDF, cropped to its margins
 tap library.found.0
-drawn 3000
+drawn 3000 Opening
 log screen: Reader opened
 still
 wait 1000
 tap page.forward
-drawn 3000
+drawn 3000 Page turn
 still
 wait 800
 mark -
 tap page.top
-drawn 300
+drawn 300 Toolbar
 still
 tap toolbar.home
-drawn 300
+drawn 300 Home
 log screen: Reader done
 still
 
@@ -450,11 +453,11 @@ still
 # Under Articles, the posts waiting, then got by its button, and one opened
 mark New posts wait under Articles
 tap library.filter
-drawn 150
+drawn 150 Filters
 log screen: FilterList opened
 still
 tap library.filter.articles
-drawn 150
+drawn 150 Articles
 still
 wait 800
 mark x16 Getting them
@@ -464,7 +467,7 @@ log_within 600000 lists got
 still
 mark A post, read as a book
 tap library.book.first
-drawn 1500
+drawn 1500 Opening
 log screen: Reader opened
 still
 wait 800
@@ -473,18 +476,18 @@ wait 800
 # the panel shows the Wi-Fi network's name
 mark -
 tap page.top
-drawn 200
+drawn 200 Toolbar
 still
 tap toolbar.home
-drawn 300
+drawn 300 Home
 log screen: Reader done
 still
 tap library.filter
-drawn 150
+drawn 150 Filters
 log screen: FilterList opened
 still
 tap library.filter.all
-drawn 150
+drawn 150 All
 log library filter all
 still
 tap library.menu

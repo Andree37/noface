@@ -34,7 +34,7 @@
 //!   power                           The power button, which locks or unlocks.
 //!   log <text>                      A line with <text> logged since the last touch, within
 //!                                   10 s.
-//!   drawn <ms>                      The screen changed within <ms> of the last touch's lift:
+//!   drawn <ms> [<label>]            The screen changed within <ms> of the last touch's lift:
 //!                                   a speed check, right after its touch. Times the
 //!                                   framebuffer, not the panel's own refresh after it.
 //!   still                           Waits for noface to have done all the last touch
@@ -46,7 +46,13 @@
 //!   mark <caption>                  The time now, on the clock tools/fbrec.zig stamps its
 //!                                   frames with, and <caption>, a line of
 //!                                   <out dir>/marks.txt: where a part of a recording
-//!                                   starts, and what tools/tour.zig names it.
+//!                                   starts, and what tools/tour.zig names it. From the
+//!                                   first mark on, each touch adds "<time> ^", when its
+//!                                   finger went down, and each tap timed by `drawn`
+//!                                   "<that time> =<ms> <label>": its time from the
+//!                                   finger down until the screen changed, the lift's
+//!                                   time and the tap's own down (touchsim.zig `tap_ms`),
+//!                                   as docs/DEVELOPING.md measures a step.
 //! Each step prints a line; the first that fails stops the run, which exits 1.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -244,6 +250,12 @@ const Run = struct {
     lifting_us: ?u64 = null,
     /// When the power button was pressed, if it was the last touch: null for any other.
     pressed_us: ?u64 = null,
+    /// Whether the touches and the taps' times go to the marks file: from the first mark.
+    marking: bool = false,
+    /// When the last touch's finger went down, and whether it was a tap: what a `drawn`
+    /// after it times from (`note_drawn`).
+    down_us: u64 = 0,
+    tapped: bool = false,
 
     /// Notes the log's length and the screen, just before a touch.
     fn mark(run: *Run) void {
@@ -852,7 +864,9 @@ fn script_reads(script: []const u8) bool {
 
 /// A step of a script, read whole from its line.
 const Step = union(enum) {
-    drawn: u32, // The budget, in ms, for the screen to change after the last touch
+    /// The budget, in ms, for the screen to change after the last touch, and what the
+    /// step is called where its time is shown (tools/tour.zig), or nothing.
+    drawn: struct { budget_ms: u32, label: []const u8 },
     log: []const u8, // Text to wait for in noface's log
     /// Text to wait for in noface's log longer than `log` does: a fetch from the web.
     log_within: struct { ms: u32, wanted: []const u8 },
@@ -874,7 +888,9 @@ fn parse_step(line: []const u8) Failure!Step {
     if (std.mem.eql(u8, verb, "drawn")) {
         const budget_ms = try number(&words);
         if (budget_ms == 0) return error.Usage; // No time at all: nothing could pass
-        return .{ .drawn = budget_ms };
+        const label = std.mem.trim(u8, words.rest(), " \t");
+        if (label.len > mark_caption_bytes_max) return error.Usage;
+        return .{ .drawn = .{ .budget_ms = budget_ms, .label = label } };
     }
     if (std.mem.eql(u8, verb, "log")) {
         const wanted = std.mem.trim(u8, line[verb.len..], " \t");
@@ -905,7 +921,11 @@ fn parse_step(line: []const u8) Failure!Step {
 fn step(run: *Run, parsed: Step) Failure!?u32 {
     assert(!run.panel.finger_down);
     switch (parsed) {
-        .drawn => |budget_ms| return try drawn(run, budget_ms),
+        .drawn => |d| {
+            const took_ms = try drawn(run, d.budget_ms);
+            try note_drawn(run, took_ms, d.label);
+            return took_ms;
+        },
         .log => |wanted| try wait_for_log(run, wanted, wait_ms_max),
         .log_within => |w| try wait_for_log(run, w.wanted, w.ms),
         .online => unreachable, // Played by `play`, which may end the script there
@@ -977,6 +997,9 @@ fn parse_touch(verb: []const u8, words: *Words) Failure!?Touch {
 fn touch(run: *Run, t: Touch) Failure!void {
     assert(!run.panel.finger_down);
     run.mark();
+    run.down_us = now_us();
+    run.tapped = t == .tap;
+    if (run.marking) try write_marks_line(run, "{d} ^\n", .{run.down_us});
     switch (t) {
         .power => {
             run.pressed_us = now_us();
@@ -1092,22 +1115,44 @@ fn shot(run: *const Run, name: []const u8) Failure!void {
 
 /// The longest caption a `mark` takes: a few words, as a recording's caption band holds.
 const mark_caption_bytes_max = 120;
-/// The file in the out dir the marks go to, one a line: "<time> <caption>".
+/// The file in the out dir the marks go to, one a line: "<time> <caption>", and from
+/// the first on the touches, "<time> ^", and the taps' times, "<time> =<ms> <label>".
 const marks_name = "marks.txt";
 /// A mark's line at its longest: the longest time, a space, the longest caption, its end.
-const mark_line_bytes_max =
-    std.fmt.count("{d} \n", .{std.math.maxInt(u64)}) + mark_caption_bytes_max;
+const mark_line_bytes_max = std.fmt.count("{d} ={d} \n", .{
+    std.math.maxInt(u64), std.math.maxInt(u32),
+}) + mark_caption_bytes_max;
 
 /// Adds a line to `<out dir>/marks.txt`: the time now, in microseconds on the
-/// monotonic clock tools/fbrec.zig stamps its frames with, and `caption`.
-fn write_mark(run: *const Run, caption: []const u8) Failure!void {
+/// monotonic clock tools/fbrec.zig stamps its frames with, and `caption`. From then on
+/// the touches and the taps' times go there too.
+fn write_mark(run: *Run, caption: []const u8) Failure!void {
     assert(caption.len > 0);
     assert(caption.len <= mark_caption_bytes_max);
+    try write_marks_line(run, "{d} {s}\n", .{ now_us(), caption });
+    run.marking = true;
+}
+
+/// After a `drawn` step that passed in `took_ms` from the lift: with marks on, the
+/// tap's time from its finger down until its screen changed, the lift's time and the
+/// tap's own down added, as docs/DEVELOPING.md measures a step, under the finger down's
+/// time. A hold's or a drag's finger is down by design, so neither is timed so.
+fn note_drawn(run: *const Run, took_ms: u32, label: []const u8) Failure!void {
+    assert(run.lifted_us > run.down_us);
+    assert(label.len <= mark_caption_bytes_max);
+    if (!run.marking or !run.tapped) return;
+    const from_down_ms = took_ms + touchsim.tap_ms;
+    try write_marks_line(run, "{d} ={d} {s}\n", .{ run.down_us, from_down_ms, label });
+}
+
+/// Adds a line made of `format` and `args` to `<out dir>/marks.txt`.
+fn write_marks_line(run: *const Run, comptime format: []const u8, args: anytype) Failure!void {
+    assert(run.out_dir.len > 0);
     var path: [std.fs.max_path_bytes]u8 = undefined;
     const full = core.path.path_in(&path, run.out_dir, marks_name) catch return error.Usage;
     var line_buffer: [mark_line_bytes_max]u8 = undefined;
-    const line = std.fmt.bufPrint(&line_buffer, "{d} {s}\n", .{ now_us(), caption }) catch
-        return error.Usage;
+    const line = std.fmt.bufPrint(&line_buffer, format, args) catch return error.Usage;
+    assert(line.len > 0);
     const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true };
     const rc = linux.open(full, flags, 0o644);
     if (core.os.failed(rc)) return error.CantSave;
@@ -1232,6 +1277,11 @@ test "every script reads, each place it names found" {
     try std.testing.expect(!script_reads("tap 10 20\nlog\n"));
     try std.testing.expect(!script_reads("shot\n"));
     try std.testing.expect(script_reads("tap 10 20\ndrawn 500\nstill\nshot a\nwait 100\n"));
+    // A timed step may name itself, for the tour's band
+    try std.testing.expect(script_reads("tap 10 20\ndrawn 500 Page turn\n"));
+    const named = try parse_step("drawn 500 Page turn");
+    try std.testing.expectEqualStrings("Page turn", named.drawn.label);
+    try std.testing.expectEqualStrings("", (try parse_step("drawn 500")).drawn.label);
     try std.testing.expect(script_reads("drag placed paragraph placed paragraph_end 400 700\n"));
 }
 

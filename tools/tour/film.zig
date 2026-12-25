@@ -4,13 +4,22 @@
 //! no longer than `hold_us_max`, or `last_hold_us_max` for the screen a part ends on,
 //! and a part marked to be shown faster. A part where a
 //! still screen was a wait for the web, cut short, says so in its band, as does one shown
-//! faster, so the GIF never passes off a wait or a speed as noface's.
+//! faster, so the GIF never passes off a wait or a speed as noface's. A tap the script
+//! timed shows its time on the band of every screen from the one it drew until the next
+//! touch: from its finger down until its screen was complete, as the README's speed is
+//! measured. So only a tap whose screen the recording shows drawn once has its time
+//! shown: one drawn in stages was timed to its first, not to when it was complete. A
+//! part shown faster shows none, as its screens' times there aren't real.
 const std = @import("std");
 const assert = std.debug.assert;
+const core = @import("core");
 const gif = @import("gif.zig");
 const recording = @import("recording.zig");
 const caption = @import("caption.zig");
 const Mark = recording.Mark;
+const Notes = recording.Notes;
+const Time = recording.Time;
+const style = core.style;
 
 /// The longest a still screen is shown: time to take it in, a part's caption staying
 /// over the several screens it shows, not the pauses between the script's taps.
@@ -50,14 +59,17 @@ pub fn run(
     assert(out_path.len > 0);
     const cwd = std.Io.Dir.cwd();
     const text = try cwd.readFileAlloc(io, marks_path, gpa, .limited(recording.marks_bytes_max));
-    var mark_list: [recording.marks_max]Mark = undefined;
-    const marks = try recording.read_marks(text, &mark_list);
+    const buffers = try gpa.create(Notes.Buffers);
+    const notes = try recording.read_notes(text, buffers);
     var cut: [recording.marks_max]bool = @splat(false);
-    try find_cuts(gpa, io, recording_path, marks, &cut);
+    try find_cuts(gpa, io, recording_path, notes.marks, &cut);
+    var shown_notes = notes;
+    shown_notes.times = try whole_times(gpa, io, recording_path, notes);
+    say_left_out(notes.times, shown_notes.times);
     const made = try write(gpa, io, .{
         .recording_path = recording_path,
         .out_path = out_path,
-        .marks = marks,
+        .notes = shown_notes,
         .cut = &cut,
     });
     const said = .{ out_path, made.frames, made.us / std.time.us_per_ms, made.bytes };
@@ -98,25 +110,129 @@ fn find_cuts(
     }
 }
 
+/// Says how many of the taps' times `all` are shown, `kept`, and names those left out.
+fn say_left_out(all: []const Time, kept: []const Time) void {
+    assert(kept.len <= all.len);
+    const said = .{ all.len, kept.len, all.len - kept.len };
+    std.debug.print("taps timed: {d}, shown: {d}, drawn in stages and left out: {d}\n", said);
+    var k: u32 = 0; // `kept` is `all` in order, some left out
+    for (all) |t| {
+        if (k < kept.len and kept[k].down_us == t.down_us) {
+            k += 1;
+        } else {
+            std.debug.print("  left out: {s} {d} ms\n", .{ t.label, t.ms });
+        }
+    }
+    assert(k == kept.len);
+}
+
+/// The taps' times of `notes` whose screens the recording shows drawn once, between the
+/// tap and the next touch: those drawn in stages were timed to their first, so they're
+/// left out. What changes only in the status strip, its clock, is no stage.
+fn whole_times(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    notes: Notes,
+) ![]const Time {
+    const buffer = try gpa.alloc(u8, read_buffer_bytes);
+    defer gpa.free(buffer);
+    var opened = try Opened.of(io, path, buffer);
+    defer opened.file.close(io);
+    var frames = try recording.Frames.open(&opened.reader.interface);
+    const changes = try screen_changes(gpa, &frames);
+    const kept = try gpa.alloc(Time, notes.times.len);
+    var count: u32 = 0;
+    for (notes.times) |t| {
+        if (!drawn_once(changes, t.down_us, next_touch(notes.touches, t.down_us))) continue;
+        kept[count] = t;
+        count += 1;
+    }
+    assert(count <= notes.times.len);
+    return kept[0..count];
+}
+
+/// When the recording's screen changed below the status strip, and the shortest time
+/// between two frames: the recorder's own frame time.
+const Changes = struct { at_us: []const u64, frame_us: u64 };
+
+/// Reads every frame of `frames`, noting each change below the status strip: the
+/// strip's height the layout's (`style.status_height`), scaled as the recorder scaled
+/// the screen.
+fn screen_changes(gpa: std.mem.Allocator, frames: *recording.Frames) !Changes {
+    const width = frames.width;
+    const strip_rows = (style.status_height * width + style.screen_width - 1) / style.screen_width;
+    assert(strip_rows < frames.height);
+    const before = try gpa.alloc(u8, width * frames.height);
+    const after = try gpa.alloc(u8, width * frames.height);
+    var at: std.ArrayList(u64) = .empty;
+    var last_us = try frames.next(before) orelse return error.NoFrames;
+    var frame_us: u64 = std.math.maxInt(u64);
+    // Bounded by the recording's frames
+    while (try frames.next(after)) |now_us| {
+        if (now_us < last_us) return error.FramesOutOfOrder;
+        frame_us = @min(frame_us, now_us - last_us);
+        const below = strip_rows * width;
+        if (!std.mem.eql(u8, before[below..], after[below..])) try at.append(gpa, now_us);
+        @memcpy(before, after);
+        last_us = now_us;
+    }
+    const changes: Changes = .{ .at_us = at.items, .frame_us = frame_us };
+    assert(changes.frame_us > 0);
+    return changes;
+}
+
+/// The first touch after `down_us`, or never.
+fn next_touch(touches: []const u64, down_us: u64) u64 {
+    for (touches) |t| {
+        if (t > down_us) return t;
+    }
+    return std.math.maxInt(u64);
+}
+
+/// Whether the screen changed in one draw between a tap at `down_us` and the next touch
+/// at `next_us`: changes in frames one after another are one draw, read by the recorder
+/// as it was being drawn; a change after a frame that showed none is another.
+fn drawn_once(changes: Changes, down_us: u64, next_us: u64) bool {
+    assert(down_us < next_us);
+    assert(changes.frame_us > 0);
+    // A frame later than the next is another draw: half a frame's slack for its timing
+    const apart_us = changes.frame_us + changes.frame_us / 2;
+    var draws: u32 = 0;
+    var last: ?u64 = null;
+    for (changes.at_us) |at_us| {
+        if (at_us <= down_us) continue;
+        if (at_us > next_us) break;
+        if (last == null or at_us - last.? > apart_us) draws += 1;
+        last = at_us;
+    }
+    return draws == 1;
+}
+
 /// What `write` makes the GIF of.
 const Plan = struct {
     recording_path: []const u8,
     out_path: []const u8,
-    marks: []const Mark,
+    notes: Notes,
     cut: *const [recording.marks_max]bool,
 };
 
 /// What the GIF came to.
 const Made = struct { frames: u32, us: u64, bytes: u64 };
 
+/// What a band shows: its part's caption and note, and the time of the tap whose screens
+/// it's under, as its index among the notes' times.
+const BandShown = struct { part: u32, time: ?u32 };
+
 /// Writes the GIF: each piece of the recording's parts, its frame and its part's band.
 fn write(gpa: std.mem.Allocator, io: std.Io, plan: Plan) !Made {
-    assert(plan.marks.len > 0);
+    const marks = plan.notes.marks;
+    assert(marks.len > 0);
     const buffer = try gpa.alloc(u8, read_buffer_bytes);
     defer gpa.free(buffer);
     var opened = try Opened.of(io, plan.recording_path, buffer);
     defer opened.file.close(io);
-    var pieces = try Pieces.init(gpa, &opened.reader.interface, plan.marks);
+    var pieces = try Pieces.init(gpa, &opened.reader.interface, marks);
     defer pieces.deinit(gpa);
     const width = pieces.frames.width;
     var band = try caption.Band.init(gpa, width);
@@ -129,19 +245,23 @@ fn write(gpa: std.mem.Allocator, io: std.Io, plan: Plan) !Made {
     try gif.begin(sequence.out, @intCast(width), @intCast(height));
     const canvas = try gpa.alloc(u8, width * height);
     const screen = canvas[0 .. width * pieces.frames.height];
-    var band_part: ?u32 = null;
+    var band_shown: ?BandShown = null;
     var frame_drawn: ?u32 = null;
     while (try pieces.next()) |piece| {
-        if (band_part != piece.part) {
-            try draw_band(&band, plan.marks[piece.part], plan.cut[piece.part]);
+        const real = marks[piece.part].speed == 1; // A part shown faster shows no time
+        const time = if (real) time_of(plan.notes, pieces.shown_at_us) else null;
+        const now: BandShown = .{ .part = piece.part, .time = time };
+        if (!std.meta.eql(band_shown, now)) {
+            const timed: ?Time = if (time) |t| plan.notes.times[t] else null;
+            try draw_band(&band, marks[piece.part], plan.cut[piece.part], timed);
             @memcpy(canvas[screen.len..], band.indices);
-            band_part = piece.part;
+            band_shown = now;
         }
         if (frame_drawn != pieces.frame_number) {
             for (pieces.shown, screen) |gray, *index| index.* = gif.index_of(gray);
             frame_drawn = pieces.frame_number;
         }
-        try sequence.add(canvas, shown(piece, plan.marks).us);
+        try sequence.add(canvas, shown(piece, marks).us);
     }
     try sequence.finish();
     try gif.end(sequence.out);
@@ -150,19 +270,51 @@ fn write(gpa: std.mem.Allocator, io: std.Io, plan: Plan) !Made {
     return .{ .frames = sequence.emitted, .us = sequence.now_us, .bytes = file_writer.pos };
 }
 
-/// Draws `mark`'s caption in the band, with a note of how its time was changed.
-fn draw_band(band: *caption.Band, mark: Mark, cut: bool) !void {
+/// Draws `mark`'s caption in the band, with a note of how its time was changed, or the
+/// time of the tap whose screen it's under: a part shown faster has none.
+fn draw_band(band: *caption.Band, mark: Mark, cut: bool, time: ?Time) !void {
     assert(!mark.left_out);
     assert(mark.speed >= 1);
-    var note_buffer: [64]u8 = undefined;
-    const faster = mark.speed > 1;
-    var note: []const u8 = if (cut) "waits cut" else "";
-    if (faster and cut) {
-        note = try std.fmt.bufPrint(&note_buffer, "{d}× speed, waits cut", .{mark.speed});
-    } else if (faster) {
-        note = try std.fmt.bufPrint(&note_buffer, "{d}× speed", .{mark.speed});
-    }
+    if (time != null) assert(mark.speed == 1);
+    var note_buffer: [note_bytes_max]u8 = undefined;
+    const note = try note_of(&note_buffer, mark.speed, cut, time);
     try band.draw(mark.caption, note);
+}
+
+/// A band's note at its longest: a label, a time and a cut.
+const note_bytes_max = recording.caption_bytes_max + 64;
+
+/// The note at a band's right: "Page turn · 94 ms" for a tap's time, "4× speed" for a
+/// part shown faster, and "waits cut" after either, or alone, for a wait cut short.
+fn note_of(buffer: *[note_bytes_max]u8, speed: u32, cut: bool, time: ?Time) ![]const u8 {
+    assert(speed >= 1);
+    var w: std.Io.Writer = .fixed(buffer);
+    if (time) |t| {
+        if (t.label.len > 0) try w.print("{s} · ", .{t.label});
+        try w.print("{d} ms", .{t.ms});
+    } else if (speed > 1) {
+        try w.print("{d}× speed", .{speed});
+    }
+    if (cut) try w.writeAll(if (w.buffered().len > 0) ", waits cut" else "waits cut");
+    return w.buffered();
+}
+
+/// The tap's time shown with a frame that began at `frame_us`, as its index among
+/// `notes.times`: the time of the latest touch before the frame, when it was a timed tap;
+/// none for another touch, or a frame from before any touch. So a time is shown from the
+/// first screen its tap drew until the next touch's.
+fn time_of(notes: Notes, frame_us: u64) ?u32 {
+    var touch: ?u64 = null;
+    for (notes.touches) |down_us| {
+        if (down_us >= frame_us) break;
+        touch = down_us;
+    }
+    const down_us = touch orelse return null;
+    assert(down_us < frame_us);
+    for (notes.times, 0..) |t, i| {
+        if (t.down_us == down_us) return @intCast(i);
+    }
+    return null;
 }
 
 /// How long a piece is shown: its time over its part's speed, held no longer than
@@ -190,6 +342,8 @@ const Pieces = struct {
     /// The frame on screen, its number in the recording, and the one after it.
     shown: []u8,
     frame_number: u32 = 0,
+    /// When the frame on screen began.
+    shown_at_us: u64,
     upcoming: []u8,
     upcoming_at: ?u64,
     /// Up to when the frame on screen was given out.
@@ -208,6 +362,7 @@ const Pieces = struct {
             .upcoming = upcoming,
             .upcoming_at = try frames.next(upcoming),
             .cursor_us = first_us,
+            .shown_at_us = first_us,
         };
         assert(pieces.shown.len == pieces.upcoming.len);
         return pieces;
@@ -225,6 +380,7 @@ const Pieces = struct {
             if (p.cursor_us >= until_us) {
                 std.mem.swap([]u8, &p.shown, &p.upcoming);
                 p.frame_number += 1;
+                p.shown_at_us = until_us;
                 p.upcoming_at = try p.frames.next(p.upcoming);
                 if (p.upcoming_at) |after_us| {
                     if (after_us < until_us) return error.FramesOutOfOrder;
@@ -417,6 +573,40 @@ test "the pieces split frames where parts start, and leave out what isn't shown"
     };
     for (expected) |want| try std.testing.expectEqual(want, (try pieces.next()).?);
     try std.testing.expectEqual(@as(?Piece, null), try pieces.next());
+}
+
+test "a tap's time is shown from the first screen it drew until the next touch" {
+    const times = [_]Time{.{ .down_us = 100, .ms = 94, .label = "Page turn" }};
+    const marks = [_]Mark{.{ .at_us = 0, .caption = "a" }};
+    const notes: Notes = .{ .marks = &marks, .touches = &.{ 100, 300 }, .times = &times };
+    try std.testing.expectEqual(@as(?u32, null), time_of(notes, 50)); // Before any touch
+    try std.testing.expectEqual(@as(?u32, null), time_of(notes, 100)); // Not yet drawn
+    try std.testing.expectEqual(@as(?u32, 0), time_of(notes, 190)); // The screen it drew
+    try std.testing.expectEqual(@as(?u32, 0), time_of(notes, 300)); // Drawn on, till the next
+    try std.testing.expectEqual(@as(?u32, null), time_of(notes, 390)); // An untimed touch's
+}
+
+test "a band's note gives a tap's time, a speed, and a wait cut" {
+    var buffer: [note_bytes_max]u8 = undefined;
+    const turn: Time = .{ .down_us = 1, .ms = 94, .label = "Page turn" };
+    try std.testing.expectEqualStrings("Page turn · 94 ms", try note_of(&buffer, 1, false, turn));
+    const bare: Time = .{ .down_us = 1, .ms = 120, .label = "" };
+    try std.testing.expectEqualStrings("120 ms, waits cut", try note_of(&buffer, 1, true, bare));
+    try std.testing.expectEqualStrings("4× speed", try note_of(&buffer, 4, false, null));
+    try std.testing.expectEqualStrings("waits cut", try note_of(&buffer, 1, true, null));
+    try std.testing.expectEqualStrings("", try note_of(&buffer, 1, false, null));
+}
+
+test "a tap's screen drawn once keeps its time, one drawn in stages doesn't" {
+    const changes: Changes = .{ .at_us = &.{ 100, 140, 600, 900, 2000, 2400 }, .frame_us = 40 };
+    // One draw read in two frames one after another, then nothing till the next touch
+    try std.testing.expect(drawn_once(changes, 50, 500));
+    // A first draw, then another after frames that showed none
+    try std.testing.expect(!drawn_once(changes, 50, 1000));
+    // A tap whose screen never changed before the next touch has no time either
+    try std.testing.expect(!drawn_once(changes, 1000, 1900));
+    try std.testing.expect(drawn_once(changes, 1900, 2300));
+    try std.testing.expectEqual(@as(u64, 600), next_touch(&.{ 50, 600 }, 100));
 }
 
 test "only what changed is drawn again" {

@@ -12,9 +12,11 @@
 //! library has two pages, and notes/, whose documents/ hold "Notes and
 //! Pictures.epub". It plays them all, says how each went, and exits 1 if any failed.
 //! Given a script instead, it plays that one on a test folder named after its shelf,
-//! such as one `all` made (<folder>/books). Each run makes documents/ (the books), data/
-//! (noface's) and out/ (the shots) in its test folder anew, so what a run saves into
-//! its documents, from the web or a catalog, never reaches the next script's library.
+//! such as one `all` made (<folder>/books), or tour/, whose documents/ and data/ are
+//! copied from its seed/ as they are: demo books and a reading history too large and
+//! not the project's to build in (tools/tour.zig `seed`). Each run makes documents/ (the
+//! books), data/ (noface's) and out/ (the shots) in its test folder anew, so what a run
+//! saves into its documents, from the web or a catalog, never reaches the next run.
 //!
 //! Each line of the script is a step; `#` starts a comment.
 //!   tap <target>                    A finger down and up.
@@ -41,6 +43,10 @@
 //!                                   before its screen is shown.
 //!   shot <name>                     The screen once still, saved as <out dir>/<name>.pgm.
 //!   wait <ms>                       A pause.
+//!   mark <caption>                  The time now, on the clock tools/fbrec.zig stamps its
+//!                                   frames with, and <caption>, a line of
+//!                                   <out dir>/marks.txt: where a part of a recording
+//!                                   starts, and what tools/tour.zig names it.
 //! Each step prints a line; the first that fails stops the run, which exits 1.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -315,16 +321,45 @@ const suite = [_]Script{
 };
 const Script = struct { name: []const u8, text: []const u8, shelf: Shelf };
 
-/// The test folders `all` makes, by their folder's name, each with the books it holds.
+/// The test folders, by their folder's name: those `all` makes, each holding a stock of
+/// the test books built in, and the tour's, filled from its own seed/.
 const Shelf = enum {
+    books,
+    notes,
+    pdf,
+    locked,
+    tour, // Demo books and a reading history, for recording the tour (tools/tour.zig)
+
+    /// What its documents/, and its data/ for a seed, are filled with as a run starts.
+    fn filling(shelf: Shelf) Filling {
+        const filled: Filling = switch (shelf) {
+            .books => .{ .stock = .books },
+            .notes => .{ .stock = .notes },
+            .pdf => .{ .stock = .pdf },
+            .locked => .{ .stock = .locked },
+            .tour => .seed,
+        };
+        // A stock is its shelf's, by name
+        if (filled == .stock) assert(std.mem.eql(u8, @tagName(filled.stock), @tagName(shelf)));
+        return filled;
+    }
+};
+
+/// A shelf's books: a stock of the test books built in, made afresh; or its seed/'s
+/// documents/ and data/ copied in as they are, the files' dates kept, which the library
+/// orders the books by.
+const Filling = union(enum) { stock: Stock, seed };
+
+/// The test books built in, each a shelf's: its book, and how many copies of it.
+const Stock = enum {
     books, // The scenario book and its copies: a library of two pages
     notes, // The book with a footnote and a picture
     pdf, // A PDF of three pages
     locked, // A PDF locked with a password: "user", or the author's "owner"
 
     /// How many copies of its book it holds: one, or enough to fill two library pages.
-    fn copies(shelf: Shelf) u32 {
-        const count: u32 = switch (shelf) {
+    fn copies(stock: Stock) u32 {
+        const count: u32 = switch (stock) {
             .books => scenario_copies,
             .notes, .pdf, .locked => 1,
         };
@@ -333,8 +368,8 @@ const Shelf = enum {
         return count;
     }
 
-    fn book(shelf: Shelf) []const u8 {
-        const bytes = switch (shelf) {
+    fn book(stock: Stock) []const u8 {
+        const bytes = switch (stock) {
             .books => core.test_books.scenario,
             .notes => core.test_books.notes,
             .pdf => core.test_books.pages,
@@ -342,21 +377,21 @@ const Shelf = enum {
         };
         assert(bytes.len > 0);
         // A book as its name ending says: an EPUB's zip, or a PDF
-        const pdf = std.mem.eql(u8, shelf.extension(), ".pdf");
+        const pdf = std.mem.eql(u8, stock.extension(), ".pdf");
         assert(std.mem.startsWith(u8, bytes, if (pdf) "%PDF-" else "PK"));
         return bytes;
     }
 
     /// Its book's file name ending, as its format's.
-    fn extension(shelf: Shelf) []const u8 {
-        return switch (shelf) {
+    fn extension(stock: Stock) []const u8 {
+        return switch (stock) {
             .books, .notes => ".epub",
             .pdf, .locked => ".pdf",
         };
     }
 
-    fn title(shelf: Shelf) []const u8 {
-        return switch (shelf) {
+    fn title(stock: Stock) []const u8 {
+        return switch (stock) {
             .books => "Scenario Book",
             .notes => "Notes and Pictures",
             .pdf => "Three Pages",
@@ -435,65 +470,102 @@ fn keep_log(root: []const u8, name: []const u8, folder: Folder) void {
     }
 }
 
-/// Puts `folder`'s books in its documents/, gone before: every copy of its shelf's
-/// book, each dated as the first, so the library's order by date added never hangs on
-/// a second ticking over as they're written: tied, they go by title, run after run.
+/// Puts `folder`'s books in its documents/, gone before, as its shelf is filled.
 fn shelve(folder: Folder) !void {
-    assert(folder.shelf.copies() > 0); // A shelf holds its book at least once
+    assert(core.file.presence(folder.documents) == .absent);
+    assert(core.file.presence(folder.data) == .absent);
+    switch (folder.shelf.filling()) {
+        .stock => |stock| try shelve_stock(folder, stock),
+        .seed => try shelve_seed(folder),
+    }
+}
+
+/// Writes every copy of `stock`'s book in `folder`'s documents/, each dated as the
+/// first, so the library's order by date added never hangs on a second ticking over
+/// as they're written: tied, they go by title, run after run.
+fn shelve_stock(folder: Folder, stock: Stock) !void {
+    assert(stock.copies() > 0); // A shelf holds its book at least once
     assert(core.file.presence(folder.documents) == .absent);
     for ([_][:0]const u8{ folder.root, folder.documents }) |made| {
         const rc = core.calls.mkdir(made, 0o755);
         if (core.os.failed(rc) and !core.file.exists(made)) return error.CantShelve;
     }
     var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-    const shelf = folder.shelf;
-    for (0..shelf.copies()) |i| {
-        const book = try book_path(&path_buffer, folder.root, shelf, @intCast(i));
-        if (!core.file.write_small(book, shelf.book())) return error.CantShelve;
+    for (0..stock.copies()) |i| {
+        const book = try book_path(&path_buffer, folder.root, stock, @intCast(i));
+        if (!core.file.write_small(book, stock.book())) return error.CantShelve;
     }
-    const first = try book_path(&path_buffer, folder.root, shelf, 0);
+    const first = try book_path(&path_buffer, folder.root, stock, 0);
     const written = core.calls.facts_at(first) orelse return error.CantShelve;
     const at: linux.timespec = .{ .sec = @intCast(written.modified_s), .nsec = 0 };
     const times = [2]linux.timespec{ at, at }; // Read, and changed
-    for (0..shelf.copies()) |i| {
-        const book = try book_path(&path_buffer, folder.root, shelf, @intCast(i));
+    for (0..stock.copies()) |i| {
+        const book = try book_path(&path_buffer, folder.root, stock, @intCast(i));
         const rc = linux.utimensat(linux.AT.FDCWD, book, &times, 0);
         if (core.os.failed(rc)) return error.CantShelve;
     }
 }
 
-/// Copy `i` of `shelf`'s book in `shelf_root`'s documents: the first by the book's
+/// The longest copying a seed's books in may take: tens of megabytes onto the user
+/// drive, far slower than its own reads, with time to spare.
+const seed_copy_ms_max = 300_000;
+
+/// Copies `folder`'s seed/documents and seed/data in as its documents/ and data/,
+/// each file's dates kept (`cp -p`): the library orders the books by them, and noface
+/// reads its reading history from the data.
+fn shelve_seed(folder: Folder) !void {
+    assert(folder.shelf.filling() == .seed);
+    assert(std.mem.startsWith(u8, folder.seed_documents, folder.root));
+    if (core.file.presence(folder.seed_documents) != .here) return error.NoSeed;
+    if (core.file.presence(folder.seed_data) != .here) return error.NoSeed;
+    const deadline = now_us() + seed_copy_ms_max * std.time.us_per_ms;
+    const copies = [_][2][:0]const u8{
+        .{ folder.seed_documents, folder.documents },
+        .{ folder.seed_data, folder.data },
+    };
+    for (copies) |copy| {
+        const argv = [_:null]?[*:0]const u8{ "/bin/cp", "-Rp", copy[0], copy[1] };
+        const child = core.process.spawn(&argv) orelse return error.CantShelve;
+        _ = linux.close(child.out); // Ignored: cp prints nothing on success, and it's unread
+        // Its exit status says whether it copied all: a cp failing part way, on a full
+        // drive or a file it can't read, leaves the folder made, and part of what's in it
+        const code = core.process.wait_until(child.pid, deadline) orelse return error.CantShelve;
+        if (code != 0) return error.CantShelve;
+    }
+}
+
+/// Copy `i` of `stock`'s book in `shelf_root`'s documents: the first by the book's
 /// title, the rest numbered from 02, as a reader's copies would be.
 fn book_path(
     buffer: *[core.file.own_path_bytes_max]u8,
     shelf_root: []const u8,
-    shelf: Shelf,
+    stock: Stock,
     i: u32,
 ) ![:0]const u8 {
-    assert(i < shelf.copies());
+    assert(i < stock.copies());
     assert(shelf_root.len > 0);
     if (i == 0) {
         var name_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-        const name = .{ shelf.title(), shelf.extension() };
+        const name = .{ stock.title(), stock.extension() };
         const in_documents = try std.fmt.bufPrint(&name_buffer, "documents/{s}{s}", name);
         return core.path.path_in(buffer, shelf_root, in_documents);
     }
     const copy_number = i + 1; // The first copy is the book's second
-    return copy_path(buffer, shelf_root, shelf, copy_number);
+    return copy_path(buffer, shelf_root, stock, copy_number);
 }
 
-/// The copy numbered `number` of `shelf`'s book, as a reader's would be named.
+/// The copy numbered `number` of `stock`'s book, as a reader's would be named.
 fn copy_path(
     buffer: *[core.file.own_path_bytes_max]u8,
     shelf_root: []const u8,
-    shelf: Shelf,
+    stock: Stock,
     copy_number: u32,
 ) ![:0]const u8 {
     assert(copy_number >= 2); // The first is named by its title alone
     assert(copy_number <= copy_number_max);
     var name_buffer: [core.file.own_path_bytes_max]u8 = undefined;
     const in_documents = try std.fmt.bufPrint(&name_buffer, "documents/{s} {d:0>2}{s}", .{
-        shelf.title(), copy_number, shelf.extension(),
+        stock.title(), copy_number, stock.extension(),
     });
     return core.path.path_in(buffer, shelf_root, in_documents);
 }
@@ -586,7 +658,8 @@ fn wifi_connects() bool {
 /// run makes in it, noface's data, made fresh for each run so noface starts on its
 /// library with nothing read, and the shots. Its documents/ are made anew for each run
 /// too, so the run owns all it saves there. The reader's own books, places and
-/// settings are elsewhere, never touched.
+/// settings are elsewhere, never touched. A shelf filled from a seed has its books and
+/// data in seed/, which a run only reads.
 const Folder = struct {
     root: [:0]const u8,
     shelf: Shelf,
@@ -594,8 +667,10 @@ const Folder = struct {
     data: [:0]const u8,
     log: [:0]const u8,
     out: [:0]const u8,
+    seed_documents: [:0]const u8,
+    seed_data: [:0]const u8,
 
-    const Buffers = [5][core.file.own_path_bytes_max]u8;
+    const Buffers = [7][core.file.own_path_bytes_max]u8;
 
     /// The test folder `root`, for `shelf`'s books. Refused unless `root` is a full path
     /// named after the shelf, as `all` makes them, and its documents/ are neither the
@@ -612,6 +687,8 @@ const Folder = struct {
             .data = data,
             .log = try core.path.path_in(&buffers[3], data, core.own_paths.data.log),
             .out = try core.path.path_in(&buffers[4], root, "out"),
+            .seed_documents = try core.path.path_in(&buffers[5], root, "seed/documents"),
+            .seed_data = try core.path.path_in(&buffers[6], root, "seed/data"),
         };
         if (inside_or_is(f.documents, core.storage.documents)) return error.NotTestFolder;
         // What's removed for a fresh run is inside the test folder, never above it
@@ -619,6 +696,9 @@ const Folder = struct {
         assert(f.documents.len > root.len);
         assert(std.mem.startsWith(u8, f.data, root));
         assert(std.mem.startsWith(u8, f.out, root));
+        // And never the seed it's filled from
+        assert(!inside_or_is(f.seed_documents, f.documents));
+        assert(!inside_or_is(f.seed_data, f.data));
         return f;
     }
 };
@@ -782,6 +862,7 @@ const Step = union(enum) {
     still,
     shot: []const u8, // The shot's name
     wait: u32, // In ms
+    mark: []const u8, // The caption of the part of a recording starting now
     touch: Touch,
 };
 
@@ -811,6 +892,11 @@ fn parse_step(line: []const u8) Failure!Step {
     if (std.mem.eql(u8, verb, "still")) return .still;
     if (std.mem.eql(u8, verb, "shot")) return .{ .shot = words.next() orelse return error.Usage };
     if (std.mem.eql(u8, verb, "wait")) return .{ .wait = try number(&words) };
+    if (std.mem.eql(u8, verb, "mark")) {
+        const caption = std.mem.trim(u8, line[verb.len..], " \t");
+        if (caption.len == 0 or caption.len > mark_caption_bytes_max) return error.Usage;
+        return .{ .mark = caption };
+    }
     // Anything else is a touch, or a word that isn't a step
     return .{ .touch = try parse_touch(verb, &words) orelse return error.Usage };
 }
@@ -826,6 +912,7 @@ fn step(run: *Run, parsed: Step) Failure!?u32 {
         .still => try settled(run),
         .shot => |name| try shot(run, name),
         .wait => |ms| sleep_ms(ms),
+        .mark => |caption| try write_mark(run, caption),
         .touch => |t| try touch(run, t),
     }
     return null;
@@ -1003,6 +1090,32 @@ fn shot(run: *const Run, name: []const u8) Failure!void {
     if (!run.screen.save(full)) return error.CantSave;
 }
 
+/// The longest caption a `mark` takes: a few words, as a recording's caption band holds.
+const mark_caption_bytes_max = 120;
+/// The file in the out dir the marks go to, one a line: "<time> <caption>".
+const marks_name = "marks.txt";
+/// A mark's line at its longest: the longest time, a space, the longest caption, its end.
+const mark_line_bytes_max =
+    std.fmt.count("{d} \n", .{std.math.maxInt(u64)}) + mark_caption_bytes_max;
+
+/// Adds a line to `<out dir>/marks.txt`: the time now, in microseconds on the
+/// monotonic clock tools/fbrec.zig stamps its frames with, and `caption`.
+fn write_mark(run: *const Run, caption: []const u8) Failure!void {
+    assert(caption.len > 0);
+    assert(caption.len <= mark_caption_bytes_max);
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const full = core.path.path_in(&path, run.out_dir, marks_name) catch return error.Usage;
+    var line_buffer: [mark_line_bytes_max]u8 = undefined;
+    const line = std.fmt.bufPrint(&line_buffer, "{d} {s}\n", .{ now_us(), caption }) catch
+        return error.Usage;
+    const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true };
+    const rc = linux.open(full, flags, 0o644);
+    if (core.os.failed(rc)) return error.CantSave;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd); // Ignored: the write says whether the mark was saved
+    if (!core.file.write_all(fd, line)) return error.CantSave;
+}
+
 /// Waits for a line with `wanted` in what the log gained since the last touch, and
 /// notes where it ends (`Run.answered_mark`).
 fn wait_for_log(run: *Run, wanted: []const u8, ms: u32) Failure!void {
@@ -1103,6 +1216,10 @@ fn number(words: *Words) Failure!u32 {
 
 test "every script reads, each place it names found" {
     for (suite) |script| try std.testing.expect(script_reads(script.text));
+    // The tour, played on its own folder rather than in `all`, and its marks
+    try std.testing.expect(script_reads(@embedFile("e2e/tour.e2e")));
+    try std.testing.expect(script_reads("mark Your books\nmark x4 Typing\nmark -\n"));
+    try std.testing.expect(!script_reads("mark\n"));
     try std.testing.expect(!script_reads("tap toolbar.nothing\n"));
     try std.testing.expect(script_reads("tap 10 20 # A word\ntap page.forward\n"));
     try std.testing.expect(script_reads("tap placed note\nhold placed picture 700\n"));

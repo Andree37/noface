@@ -18,12 +18,13 @@
   <a href="docs/DEVELOPING.md">Developing</a>
 </p>
 
-<p align="center"><a href="docs/speed.mp4"><img src="docs/speed.gif" width="720" alt="The stock reader and noface side by side doing the same things in the same book: four page turns, opening the toolbar, opening the contents, going to a chapter and two more page turns. Under each, the time each step took."></a></p>
+<p align="center"><img src="docs/tour.gif" width="636" alt="A tour of noface on a Kindle, recorded from its screen, a caption under each part: the library with its covers, its filters and a series kept together; a book found by its title, its contents, page turns at their real speed and a line highlighted; the start of each word set in bold; running mode; the reading stats and a calendar of the days read; a PDF cropped to its margins; a web page saved as a book from its address; a blog followed by its feed's address, its new posts waiting under Articles and then got, and one read; and Project Gutenberg's catalog browsed and a book downloaded from it. Typing and the waits on the web are shown faster, as each part's caption says."></p>
 
 noface replaces the home screen and the reader on an e-reader, and leaves the rest of
 the device's own software in place. A page turns in about 90 ms with noface and about
 300 ms with the stock reader on the same device, from finger down until the new page
-is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-was-measured)).
+is complete ([the two side by side](docs/speed.mp4),
+[how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-was-measured)).
 
 ## What it does
 

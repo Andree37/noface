@@ -41,7 +41,8 @@ Needs [Zig](https://ziglang.org) 0.17.
   everything is rebuilt as it's next needed.
 - `zig build host-tools`: the tools that run on this computer, in `zig-out/bin`: the
   dictionary builder, the snapshot converter, the packer, the release's table of
-  models, the symbol stripper and the CJK tables' maker.
+  models, the symbol stripper, the CJK tables' maker and the README tour's maker
+  ([How the tour was recorded](#how-the-tour-was-recorded)).
 - `zig build package -Dversion=1.2.3`: the release zips, one per shipped model
   ([Packaging and releases](#packaging-and-releases)).
 
@@ -136,6 +137,8 @@ as a fetch may take. Every control is tapped by its name (`screens/places.zig`);
 moves with the text, a footnote's mark, a picture, a highlight's Delete bubble, is
 tapped where noface's log says it drew it (`tap placed note`, `screens/placed.zig`);
 only words on a page are tapped where they are. So the scripts follow the layout.
+`tour.e2e` plays the README's tour, on a test folder of its own, outside `e2e all`
+([How the tour was recorded](#how-the-tour-was-recorded)).
 
 `e2e all <folder>` plays every script, built into the tool, each on the test folder it
 needs, which it makes in `<folder>` with the test books built in too
@@ -365,3 +368,89 @@ finger down until its screen is last drawn before the next tap: the stock reader
 some steps in stages (its chapter jump first closes the contents, then shows the
 chapter), and the time is to the last of them. The e‑ink panel's own refresh follows
 and takes the same time in both, so it's left out.
+
+## How the tour was recorded
+
+`docs/tour.gif`, the tour at the top of the README, is the real noface on a Kindle
+Paperwhite 12th gen, recorded from the screen's memory by `tools/fbrec` while
+`tools/e2e` played `tools/e2e/tour.e2e`: the library and a series, a book found and
+opened, its contents, page turns, a line highlighted, the start of each word in bold,
+running mode, the reading stats, a PDF, a web page saved from its address, a blog
+followed by its feed's address and its new posts got, and a book downloaded from
+Project Gutenberg's catalog.
+
+It plays on a test folder of its own, `tour/`, never the reader's books. `tour seed`
+(`tools/tour.zig`) makes it on this computer with `curl`: Project Gutenberg's EPUBs of
+books in the public domain in the United States, a series among them named as a shared
+library names its files, and Silvanus P. Thompson's *Calculus Made Easy* as Gutenberg's
+PDF, each under the Project Gutenberg License its file carries and none committed; a
+reading journal of the weeks before today, so the stats have days to shade; and the
+script. `tools/e2e` copies the folder's `seed/` in as the run starts, the files' dates
+kept, which order the library.
+
+Every word the tour shows is free to show. The web page it saves is NASA's history of
+Apollo 11 (`nasa.gov/history/apollo-11-mission-overview`), and the blog it follows is
+NASA's space station blog, by its feed (`nasa.gov/blogs/spacestation/feed`): NASA's
+own writing, a work of the United States government and so in the public domain there,
+which NASA's media usage guidelines let anyone use in a factual way that doesn't imply
+its endorsement, naming NASA as the source, as this does. The NASA insignia isn't
+public domain, and neither is the occasional picture NASA shows by a third party's
+leave, marked with its owner's name: before a tour GIF is committed, look at the post
+it opens for either. The steps on the web need Wi-Fi and the sites up, as `web.e2e`
+and `catalog.e2e` do.
+
+On this computer, the tools for the Kindle and for here, and the test folder (about
+50 MB), sent with tar so the books keep their dates:
+
+```sh
+zig build tools host-tools
+zig-out/bin/tour seed zig-out/tour
+for tool in e2e fbrec; do
+  cat zig-out/bin/$tool | ssh root@kindle "cat > /mnt/us/noface-e2e/$tool.new &&
+    chmod +x /mnt/us/noface-e2e/$tool.new && mv /mnt/us/noface-e2e/$tool.new /mnt/us/noface-e2e/$tool"
+done
+tar -C zig-out -cf - tour | ssh root@kindle 'tar -xf - -C /mnt/us/noface-e2e'
+```
+
+On the Kindle, on Wi-Fi, with the reader's noface stopped first and started again
+after, detached, so a dropped connection doesn't stop it halfway. `fbrec` keeps every
+second pixel of every second row, 25 frames a second, writing a frame only when the
+screen changed, for at most 20 minutes; the frames go to the user drive, as `/tmp` is a
+small RAM disk the Kindle needs. The tour takes about ten minutes, most of it the fetches
+from the web, and its recording a few hundred megabytes, so leave a gigabyte free:
+
+```sh
+df -h /mnt/us
+kill -TERM $(pidof noface)
+cd /mnt/us/noface-e2e && nohup sh -c '
+  ./fbrec 1200 25 2 /mnt/us/noface-e2e/tour.fbrec & recorder=$!
+  ./e2e /mnt/us/noface-e2e/tour/tour.e2e /mnt/us/noface-e2e/tour
+  kill $recorder
+  /mnt/us/noface/noface-launch now' > /mnt/us/noface-e2e/tour.log 2>&1 &
+```
+
+`tour.log` says how each step went; every step must pass. The recording is
+`/mnt/us/noface-e2e/tour.fbrec`, and the marks of where each part starts, each with its
+caption, `/mnt/us/noface-e2e/tour/out/marks.txt`. Copy both here, then delete the
+recording from the Kindle:
+
+```sh
+ssh root@kindle 'cat /mnt/us/noface-e2e/tour.fbrec' > zig-out/tour.fbrec
+ssh root@kindle 'cat /mnt/us/noface-e2e/tour/out/marks.txt' > zig-out/tour.marks
+ssh root@kindle 'rm /mnt/us/noface-e2e/tour.fbrec /mnt/us/noface-e2e/tour.fbrec.touches'
+zig-out/bin/tour gif zig-out/tour.fbrec zig-out/tour.marks docs/tour.gif
+```
+
+`tour gif` (`tools/tour/film.zig`) writes the GIF itself, the same from the same
+recording. Each part is shown under a band with its caption, in Liberation Sans Bold,
+the face noface carries for PDFs. Its pixels are the panel's 16 grays, each of the
+screen's grays put to the nearest of them, as the panel shows it, so no dithering is
+needed. Each frame lasts as long as the screen showed it, with these exceptions. A still
+screen is held 1 s at most, the screen a part ends on 1.8 s: the pauses between the
+script's taps are cut short, and each part's result stays long enough to read. A part
+with a still screen of over 4 s, longer than the script ever waits, so a wait for the
+web, says "waits cut" in its band. A part the script marks `x<n>`, typing or waiting on
+the web, plays n times faster and says "n× speed" in its band. And a part marked `-` is
+left out: the steps between the parts shown, and the quick panel, which shows the Wi-Fi
+network's name. Page turns, the reader's screens and everything else that moves in a
+part without a speed play at their recorded speed.

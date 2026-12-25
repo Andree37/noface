@@ -34,8 +34,9 @@ pub const ColourReading = enum {
     inverted,
 };
 
-/// The panel shows this many grays, black to white, evenly apart: steps of this.
-const panel_grays = 16;
+/// The panel shows this many grays, black to white, evenly apart: steps of this. Also
+/// the tour's GIF's palette (tools/tour/gif.zig), which shows what the panel showed.
+pub const panel_grays = 16;
 pub const panel_gray_step = std.math.maxInt(u8) / (panel_grays - 1);
 
 /// The gray of a picture's place, or of the part of one, that can't be shown: one of the

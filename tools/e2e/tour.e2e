@@ -4,9 +4,11 @@
 # up, and it's played once, while tools/fbrec.zig records the screen (docs/DEVELOPING.md,
 # How the tour was recorded). A caption "x<n> ..." shows its part n times faster: typing,
 # and the parts that wait on the web. "-" leaves its part out: steps between the parts
-# shown, and the quick panel, which shows the Wi-Fi network's name. A still screen is
-# waited on here for less than four seconds, the least the GIF calls a wait cut, so a
-# part's "waits cut" is only ever the web's. Every control is tapped by its name;
+# shown, and the quick panel, which shows the Wi-Fi network's name. A touch after a page
+# turn or a screen drawn whole first waits out the panel's refresh, which `still` can't
+# see and noface drops touches during; the GIF holds a still screen 1 s at most, so the
+# waits cost it nothing. A still screen is waited on for less than four seconds, the
+# least the GIF calls a wait cut, so a part's "waits cut" is only ever the web's. Every control is tapped by its name;
 # Gutenberg's lists change daily, so its rows are tapped by their places.
 # Start from a fresh test folder: noface on its library, nothing read but the journal's
 # weeks before today.
@@ -20,11 +22,11 @@ tap library.filter
 drawn 150
 log screen: FilterList opened
 still
-wait 500
+wait 1000
 tap library.list.sort
 drawn 150
 still
-wait 500
+wait 1000
 tap library.sort.series
 drawn 150
 log library sort series
@@ -66,7 +68,7 @@ tap library.found.0
 drawn 1500
 log screen: Reader opened
 still
-wait 500
+wait 1000
 
 # Its contents, from the toolbar, and its first chapter
 mark Its contents, and a chapter
@@ -77,27 +79,29 @@ tap toolbar.goto
 drawn 300
 log screen: GoTo opened
 still
-wait 500
+wait 1000
 tap goto.row.2 # CHAPTER I., after the book's two title pages
 drawn 500
 log screen: GoTo done
 still
-wait 500
+wait 1000
 
 # Page turns, each as fast as it was
 mark Page turns, at their real speed
 tap page.forward
 drawn 500
 still
-wait 300
+wait 800
 tap page.forward
 drawn 500
 still
-wait 300
+wait 800
 tap page.back
 drawn 500
 still
-wait 500
+# The turn back's refresh waited out, which noface takes no touch before and the screen's
+# memory doesn't show: a drag begun under it never lifts, and selects nothing
+wait 1500
 
 # A line highlighted: held on the next paragraph's first word and dragged to its line's
 # last, then let go by a tap away
@@ -107,11 +111,11 @@ drawn 500
 log screen: Drag opened
 log words, saved true
 still
-wait 500
+wait 1000
 tap page.middle
 drawn 200
 still
-wait 500
+wait 1000
 
 # Aa's Font tab, where it opens: the start of each word in bold, the page laid out again
 mark The start of each word in bold
@@ -121,11 +125,11 @@ still
 tap toolbar.text
 drawn 400
 still
-wait 300
+wait 800
 tap aa.switch.bold_starts
 drawn 1500
 still
-wait 300
+wait 800
 tap aa.close
 drawn 300
 still
@@ -153,6 +157,7 @@ mark -
 tap running.top
 log screen: Card opened
 still
+wait 800
 tap card.3.2 # Stop running
 log running: off
 still
@@ -200,7 +205,7 @@ tap library.found.0
 drawn 3000
 log screen: Reader opened
 still
-wait 500
+wait 1000
 tap page.forward
 drawn 3000
 still
@@ -419,16 +424,16 @@ still
 # Project Gutenberg, offered from the start, under the list followed: a section, a
 # book's editions, an edition's card with its cover, and Download
 mark x4 Project Gutenberg's catalog
-wait 500
+wait 1000
 tap goto.row.1 # The catalog, under the reading list
 log screen: Browsing opened
 log_within 60000 catalog page:
 still
-wait 500
+wait 1000
 tap catalog.row.1 # Its first section, under its search
 log_within 60000 catalog page:
 still
-wait 500
+wait 1000
 tap catalog.row.1 # The section's first book: its page of editions
 log_within 60000 catalog page:
 still
@@ -440,7 +445,7 @@ wait 1500
 tap card.2.0 # Download
 log_within 120000 catalog book: book
 still
-wait 500
+wait 1000
 
 # Back out to the library, a level at a time, out of the GIF
 mark -

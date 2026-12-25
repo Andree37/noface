@@ -459,8 +459,15 @@ Each tap the script times with `drawn` shows its time on the band's right, besid
 step's name, "Page turn · 94 ms", from the first screen it drew until the next touch.
 It's measured as the README's page turn is ([How the speed comparison was
 measured](#how-the-speed-comparison-was-measured)): from the finger down until the
-screen changed, `drawn`'s time from the lift with the tap's 80 ms down added
-(`touchsim.tap_ms`). From the tour's first mark, `tools/e2e` writes each touch's
-finger-down time and each timed tap's time to the marks file, on the recorder's clock.
-A hold's or a drag's finger stays down by design, so neither is timed. A part shown
-faster shows no time, as its screens' times there aren't the real ones.
+step's screen is complete. `drawn` times the first change, from the lift, and the tap's
+80 ms down is added (`touchsim.tap_ms`); that's when the screen is complete only for a
+step drawn once, so `tour gif` shows the time only for a tap whose screen the
+recording shows drawn once before the next touch. Changes in frames one after another
+are one draw, the recorder reading it as it was drawn, and changes confined to the
+status strip, its clock, are none (`style.status_height`, scaled as the recorder scaled
+the screen). A step drawn in stages, such as Bold word starts switching on before the
+page is laid out again, has no time shown; `tour gif` lists those it leaves out. From
+the tour's first mark, `tools/e2e` writes each touch's finger-down time and each timed
+tap's time to the marks file, on the recorder's clock. A hold's or a drag's finger
+stays down by design, so neither is timed. A part shown faster shows no time, as its
+screens' times there aren't the real ones.

@@ -10,8 +10,9 @@
 # waits cost it nothing. A still screen is waited on for less than four seconds, the
 # least the GIF calls a wait cut, so a part's "waits cut" is only ever the web's. Each
 # `drawn` after a tap names its step, which the GIF shows with the tap's time, from its
-# finger down until its screen changed. Every control is tapped by its name;
-# Gutenberg's lists change daily, so its rows are tapped by their places.
+# finger down until its screen is complete, where it was drawn in one go. Every control
+# is tapped by its name; Gutenberg's lists change daily, so its rows are tapped by their
+# places.
 # Start from a fresh test folder: noface on its library, nothing read but the journal's
 # weeks before today.
 

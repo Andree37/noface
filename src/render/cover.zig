@@ -69,7 +69,11 @@ const book_picture = @import("book_picture.zig");
 ///    (render/color.zig); content marked by an optional content group the document
 ///    doesn't hold shown (pdf/optional.zig); and curves cut and filter chains charged to
 ///    the page's time (render/path.zig, pdf/document.zig), so a page of them stops.
-pub const drawn_by: u32 = 2;
+/// 3: a PDF page's content walk charged to the page's time, each operator and glyph it
+///    reads and each byte of content (pdf/walk.zig `turn_work`, `byte_work`), and
+///    ended once it's spent: so a first page of more operators than its time pays for
+///    stops there on its cover, where it read on to its end.
+pub const drawn_by: u32 = 3;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
 pub const drawn_by_note: png_write.Note = .{ .kind = "nfDb", .data = &drawn_by_bytes };

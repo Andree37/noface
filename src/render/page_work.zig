@@ -16,11 +16,12 @@ const Shape = raster.Shape;
 
 /// The most work one page's drawing may do: how long a page may take on the device
 /// (`device.page_draw_ms_max`) at the work it does in a millisecond, measured on it
-/// (`device.draw_work_per_ms`). Each cell an edge steps through and each pixel a shape
-/// may cover is a piece (gfx/work_budget.zig `Budget`): past it, the rest of the page is passed
-/// over.
-pub const page_work_max: u64 =
-    @as(u64, device.page_draw_ms_max(device.target)) * device.draw_work_per_ms(device.target);
+/// (`device.draw_work_per_ms`), as `device.page_work_max` gives it. Each operator and
+/// glyph the page's walk reads, each byte of content it reads (pdf/walk.zig
+/// `turn_work`, `byte_work`), each cell an edge steps through and each pixel a shape may
+/// cover is a piece (gfx/work_budget.zig `Budget`): past it, the rest of the page is
+/// passed over, its walk ended there.
+pub const page_work_max: u64 = device.page_work_max(device.target);
 /// The memory one shape's edges take: a sixteenth of a page's work memory, sized
 /// against it though apart from it, made once beside the raster by whoever draws pages
 /// (painter.zig `Rooms`, which with its paths takes five sixteenths), so the page's

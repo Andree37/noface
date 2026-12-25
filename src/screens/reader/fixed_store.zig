@@ -171,7 +171,11 @@ const workspace = @import("../../gfx/workspace.zig");
 /// widths and its text read where they were lost. And a damaged file whose trailer is
 /// its cross-reference stream's dictionary keeping its `/Encrypt` (pdf/xref.zig
 /// `recover`), so its saved text is its text decrypted, where it was the encrypted
-/// bytes. The test PDFs' print moves with the header alone.
+/// bytes. Also in 15, as it didn't ship either: a page's content walk charged to the
+/// page's time (pdf/walk.zig `turn_work`, `byte_work`), its text read within as much
+/// (pdf/text.zig `text_work_max`) and its measure's drawing within the page's budget,
+/// so a page of more operators than its time pays for saves the text, and the ink
+/// measure, of what's read by then. The test PDFs' print moves with the header alone.
 const version: u32 = 15;
 
 /// A saved file's kind and version, keyed by `key`.

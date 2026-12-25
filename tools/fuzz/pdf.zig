@@ -309,8 +309,11 @@ fn draw_page(f: *Format, view: *pdf.view.View, index: u32) Outcome {
     const held = showing.held orelse return .read;
     f.drawn = .{ .held = held, .chars = chars };
     const drawn = showing.drawn.? catch |err| return of_error(err);
-    // The page's characters as it's drawn are its text's, to the bit (pdf/walk.zig)
-    assert(std.mem.eql(u8, std.mem.sliceAsBytes(drawn), std.mem.sliceAsBytes(chars)));
+    // The page's characters as it's drawn are the first of its text's, to the bit, all
+    // of them but where the drawing's work ran out first (pdf/walk.zig)
+    assert(drawn.len <= chars.len);
+    const read_first = std.mem.sliceAsBytes(chars[0..drawn.len]);
+    assert(std.mem.eql(u8, std.mem.sliceAsBytes(drawn), read_first));
     return .read;
 }
 
@@ -400,6 +403,22 @@ test "a page once lost whole to one part of it is drawn and read, the rest of it
         try std.testing.expect(std.mem.indexOf(u8, seen.text, regressions.tail_text) != null);
         // The lower half's ink, but for its anti-aliased edge, a row at most
         try std.testing.expect(seen.ink_share >= regressions.tail_ink_share - seen.row_share);
+    }
+}
+
+test "a page once lost whole to a part longer than its time is read as far as its time goes" {
+    // Each of these once failed its whole page for a part too large for its memory, as
+    // `regressions.past_time` says: now the page is read, and its walk ends at the
+    // page's time, inside that part, so what's after it isn't reached
+    var f: Format = undefined;
+    try f.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    for (regressions.past_time) |make| {
+        const seen = try first_page(&f, alloc, try make(alloc));
+        try std.testing.expectEqual(Outcome.read, seen.outcome);
+        try std.testing.expect(std.mem.indexOf(u8, seen.text, regressions.tail_text) == null);
     }
 }
 

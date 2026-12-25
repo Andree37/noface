@@ -209,6 +209,11 @@ pub const Operands = struct {
 pub const Reader = struct {
     lexer: Lexer,
     operands: [operands_max]Object = undefined,
+    /// Every byte the reader has read, each as many times as it read it: an operator
+    /// read again once its operands' room grew, and one too large to read, rewound and
+    /// passed over, count all they read. What its reading cost, for whoever pays for it
+    /// (walk.zig `operator_paid`).
+    bytes_read: u64 = 0,
 
     pub fn init(stream: []const u8) Reader {
         assert(stream.len <= lexer.file_size_max);
@@ -231,10 +236,15 @@ pub const Reader = struct {
     pub fn next(reader: *Reader, operands: *Operands) error{OutOfMemory}!?Op {
         assert(reader.lexer.at <= reader.lexer.data.len);
         const start = reader.lexer;
+        const read_before = reader.bytes_read;
+        defer assert(reader.bytes_read >= read_before);
         // Each turn reads the operator, or makes twice the room for it and reads it again
         for (0..operands_growths_max + 2) |_| {
             operands.fixed.reset();
-            if (reader.read(operands.fixed.allocator())) |op| {
+            const tried = reader.read(operands.fixed.allocator());
+            assert(reader.lexer.bytes_left() <= start.bytes_left()); // Read on, never back
+            reader.bytes_read += start.bytes_left() - reader.lexer.bytes_left();
+            if (tried) |op| {
                 return op;
             } else |err| switch (err) {
                 error.OutOfMemory => reader.lexer = start,
@@ -622,6 +632,11 @@ test "a stream's operands take the room of its largest operator, not of all of t
     var roomy: Operands = .{ .work = big_arena.allocator() };
     var too_large = Reader.init(huge);
     try std.testing.expect(try too_large.next(&roomy) == null);
+    // Every byte read is counted, each time it's read: the operators read again as
+    // their room grew, and the one too large, though it's rewound and read as none
+    try std.testing.expect(reader.bytes_read > stream.len);
+    try std.testing.expectEqual(@as(u64, huge.len), too_large.lexer.bytes_left());
+    try std.testing.expect(too_large.bytes_read > operands_bytes_max / @sizeOf(Object));
 }
 
 test "what a damaged stream can't read is passed over, the operators after it read" {

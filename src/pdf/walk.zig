@@ -33,6 +33,17 @@
 //!   `group_begun(sink, gs, group) !void`, `group_ended(sink, under) !void`: a form that
 //!     is a transparency group (11.6.6), its `/Group` dictionary `group`, begun, clipped
 //!     to its box, and ended, `under` the state that painted it.
+//!
+//! Every turn of the walk, an operator read or a glyph placed, and every byte of content
+//! it reads is charged to the page's work (`turn_work`, `byte_work`), its caller's
+//! budget: a page drawn charges its drawing to the same (render/page_work.zig
+//! `page_work_max`), its text read only this (text.zig `text_work_max`). Once it's
+//! spent, each content being read is left as though it ended there, so a page of
+//! millions of operators that draw nothing takes the device's time for a page at most,
+//! what it drew and the characters it placed by then kept: the characters a walk
+//! collects are always the first of those a walk with more to spend collects. Cells and
+//! masks' groups, which only drawing runs, are counted apart from forms
+//! (`drawn_walked_max`), so the drawing and the text read refuse the same forms.
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
@@ -44,6 +55,9 @@ const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const matrix = @import("matrix.zig");
 const optional = @import("optional.zig");
+const work_budget = @import("../gfx/work_budget.zig");
+const device = @import("../model/device.zig");
+const Budget = work_budget.Budget;
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -69,6 +83,44 @@ const forms_walked_max = content_size_max / 8;
 /// 6000 of 1.2 KB), so a page of text in a Type 3 font is drawn whole. Past it a glyph
 /// isn't drawn. Apart from the forms', so neither leaves the other none.
 const glyphs_walked_max = content_size_max / 2;
+/// The most bytes of tiling patterns' cells and soft masks' groups a page's walk reads,
+/// each counted each time it's run: as many as of forms, and apart from them, as only
+/// drawing runs them (a page's text is none of theirs), so the text read and the
+/// drawing have the same forms' bytes left at each `Do` and refuse the same forms.
+pub const drawn_walked_max = content_size_max / 8;
+/// The most bytes of any one kind a walk reads.
+const kinds_walked_most = @max(forms_walked_max, glyphs_walked_max, drawn_walked_max);
+
+/// What a walk reads content of, each its own bytes left (`Walk.left`): forms `Do`
+/// draws, Type 3 glyphs' descriptions, and cells and masks' groups, which only drawing
+/// runs.
+const Kind = enum { forms, glyphs, drawn };
+
+/// The most bytes of `kind` a page's walk reads.
+fn walked_max(kind: Kind) u64 {
+    return switch (kind) {
+        .forms => forms_walked_max,
+        .glyphs => glyphs_walked_max,
+        .drawn => drawn_walked_max,
+    };
+}
+/// The work one turn of the walk takes, an operator read and done or a glyph placed,
+/// beside the bytes it reads (`byte_work`) and what a sink draws of it, which it charges
+/// itself: measured on the Paperwhite (12th generation), where a piece is 62.5 ns
+/// (`device.draw_work_per_ms`), by tools/walk_bench.zig, built with the app's own
+/// safety checks. Pages of 256 KB each of one kind of operator that draws nothing
+/// (`q Q`, `BT ET`, `cm`, `w`, `g`, `m n`, `m l n` of decimals, a word no PDF names,
+/// thirty-two numbers before a `q`, invisible glyphs), the slower of drawing each and
+/// reading its text: 401 ns a turn of 1.2 bytes (glyphs) to 6807 ns one of 89 (the
+/// numbers), 679 ns a `q` or a `Q`. Fitted with `byte_work` as the least that covers
+/// every kind, a whole piece a byte: 7 pieces (437.5 ns) a turn, `q Q` within 2% of it,
+/// so the budget sees more than is done, never less.
+pub const turn_work = 7;
+/// The work reading one byte of content takes, its numbers and names parsed into
+/// operands: in the same fit, 2 pieces (125 ns), a least-squares fit over the kinds
+/// giving 71 ns past a turn of 538, which a piece a byte would leave a `cm`'s and the
+/// numbers' turns short of; a comment's or white space's bytes are charged as much.
+pub const byte_work = 2;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;
@@ -380,17 +432,24 @@ pub const Content = struct { bytes: []const u8, dict: Dict };
 /// (a form's or a Type 3 glyph's), a picture, or anything else, passed over.
 const XObject = union(enum) { content: Content, image: xref.Stream, other };
 
-/// The streams a page's walk has read to draw, by object number.
-const XObjects = std.AutoHashMapUnmanaged(u32, XObject);
+/// The streams a page's walk has read, by object number and the kind it read each as:
+/// one stream drawn as two kinds is read for each against that kind's bytes left, so
+/// what one kind read never decides another's.
+const XObjects = std.AutoHashMapUnmanaged(Kept, XObject);
+/// A stream read, by its object number and the kind it was read as.
+const Kept = struct { num: u32, kind: Kind };
 
 /// Walks the content `streams`, one after another as one (`page_contents`), with
 /// `resources` from state `gs`, forms inside it read in turn on a stack of fixed depth,
-/// through `sink`, each glyph's characters put in `collector` when given: all of them
-/// once it returns, some of them when it fails. What the walk reads, its XObjects and
-/// the room for an operator's operands, lives in `work`, the page's memory.
+/// through `sink`, each glyph's characters put in `collector` when given: all those it
+/// placed once it returns, some of them when it fails. Each turn and each byte it reads
+/// is paid from `budget` (`turn_work`, `byte_work`): once it can't pay, each content it
+/// reads is left as though it ended there. What the walk reads, its XObjects and the
+/// room for an operator's operands, lives in `work`, the page's memory.
 pub fn walk(
     doc: *Document,
     work: std.mem.Allocator,
+    budget: *Budget,
     sink: anytype,
     collector: ?*Collector,
     streams: []const []const u8,
@@ -427,27 +486,19 @@ pub fn walk(
     // Each turn reads an operator, a byte of the content's or a form's or a glyph's or
     // a cell's at least, or places a glyph, a byte of a string at least, or leaves a
     // frame, entered by one of them; a painting operator is read again at most twice,
-    // once for each ink, and a cell its ink needs is left at most twice
-    const bytes_most = reader.lexer.bytes_left() + forms_walked_max + glyphs_walked_max + 1;
+    // once for each ink, and a cell its ink needs is left at most twice. A turn not paid
+    // for only leaves a frame, or enters a cell again as its leaving asks
+    const kinds_most = forms_walked_max + glyphs_walked_max + drawn_walked_max;
+    const bytes_most = reader.lexer.bytes_left() + kinds_most + 1;
     const turns_max = 6 * bytes_most;
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;
-        const frame = &frames[depth - 1];
-        const entered = if (frame.show != null)
-            try shown_next(WalkFrame, &reading, frames[0..depth])
-        else entered: {
-            const deferred = frame.deferred;
-            frame.deferred = null;
-            const op = deferred orelse try frame.reader.next(&operands[depth - 1]) orelse {
-                const again = try frame_left(WalkFrame, &reading, frames[0..depth]);
-                depth -= 1;
-                break :entered again;
-            };
-            break :entered try operate(WalkFrame, &reading, frames[0..depth], op);
-        };
+        const operands_top = &operands[depth - 1];
+        const taken = try turn_taken(WalkFrame, &reading, frames[0..depth], operands_top, budget);
+        if (taken.left) depth -= 1;
         assert(depth <= forms_depth_max);
-        if (entered) |next| {
+        if (taken.next) |next| {
             assert(depth < forms_depth_max); // As `paid_to_enter` checks
             const into = &frames[depth];
             frame_entered(WalkFrame, &frames[depth - 1], into, next);
@@ -455,8 +506,55 @@ pub fn walk(
             try frame_begun(WalkFrame, doc, sink, into, next);
         }
     } else unreachable; // Each operator or glyph a byte, of the content or one it draws
-    assert(reading.forms_left <= forms_walked_max);
-    assert(reading.glyphs_left <= glyphs_walked_max);
+    for (std.enums.values(Kind)) |kind| assert(reading.left.get(kind) <= walked_max(kind));
+}
+
+/// What one turn of the walk did: whether it left the top frame, and the frame to enter
+/// next, a form or a glyph's description or a cell, from the frame then on top.
+const Turn = struct { left: bool, next: ?Next };
+
+/// One turn of the walk on `frames`, paid from `budget` (`turn_work`): a glyph of the
+/// top frame's text placed, or its next operator read and done, or, at its end or once
+/// the turn can't be paid for, the frame left.
+fn turn_taken(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    operands: *content.Operands,
+    budget: *Budget,
+) document.Error!Turn {
+    assert(frames.len > 0);
+    const frame = &frames[frames.len - 1];
+    const paid = budget.spend(turn_work);
+    assert(paid or budget.left == 0); // Once a turn can't be paid, none after can
+    if (paid and frame.show != null) {
+        return .{ .left = false, .next = try shown_next(WalkFrame, reading, frames) };
+    }
+    const deferred = frame.deferred;
+    frame.deferred = null;
+    const next_op = if (paid) deferred orelse
+        try operator_paid(&frame.reader, operands, budget) else null;
+    const op = next_op orelse {
+        return .{ .left = true, .next = try frame_left(WalkFrame, reading, frames) };
+    };
+    return .{ .left = false, .next = try operate(WalkFrame, reading, frames, op) };
+}
+
+/// The next operator `reader` reads, its operands in `operands`, every byte it read for
+/// it paid from `budget` (`byte_work`), those read again as its operands' room grew
+/// too (content.zig `Reader.bytes_read`): null at the content's end, where it can't be
+/// read on, or once the bytes can't be paid for, the content then left as ended.
+fn operator_paid(
+    reader: *content.Reader,
+    operands: *content.Operands,
+    budget: *Budget,
+) error{OutOfMemory}!?content.Op {
+    const before = reader.bytes_read;
+    const op = try reader.next(operands);
+    assert(reader.bytes_read >= before);
+    const paid = budget.spend((reader.bytes_read - before) * byte_work);
+    assert(paid or budget.left == 0);
+    return if (paid) op else null;
 }
 
 /// The top frame of `frames`, read to its end, left: a form's or a glyph's or a cell's
@@ -583,10 +681,12 @@ fn Walk(comptime SinkPointer: type) type {
         sink: SinkPointer,
         collector: ?*Collector,
         xobjects: *XObjects,
-        /// The bytes of forms the walk may still read (`forms_walked_max`).
-        forms_left: u64 = forms_walked_max,
-        /// The bytes of glyph descriptions it may still read (`glyphs_walked_max`).
-        glyphs_left: u64 = glyphs_walked_max,
+        /// The bytes of each kind of content the walk may still read (`walked_max`).
+        left: std.EnumArray(Kind, u64) = .init(.{
+            .forms = forms_walked_max,
+            .glyphs = glyphs_walked_max,
+            .drawn = drawn_walked_max,
+        }),
         /// Which optional content groups the document shows, read the first time content
         /// names one.
         groups: ?optional.Groups = null,
@@ -743,9 +843,9 @@ fn shown_next(
     }
     const description = try reading.sink.glyph(&frame.gs, placed) orelse return null;
     const ref = description.ref;
-    const read = try stream_read(reading, ref, .content, reading.glyphs_left) orelse return null;
+    const read = try stream_read(reading, ref, .content, .glyphs) orelse return null;
     if (read != .content) return null; // A picture's stream, as a form names it
-    const left = &reading.glyphs_left;
+    const left = reading.left.getPtr(.glyphs);
     if (!paid_to_enter(WalkFrame, frames, ref.num, read.content, left)) return null;
     return .{
         .num = ref.num,
@@ -793,10 +893,10 @@ fn xobject(
     op: content.Op,
 ) document.Error!?Next {
     assert(frames.len <= forms_depth_max);
-    assert(reading.forms_left <= forms_walked_max);
+    assert(reading.left.get(.forms) <= forms_walked_max);
     const frame = &frames[frames.len - 1];
     const ref = try xobject_named(reading.doc, frame.resources, op.operands) orelse return null;
-    const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
+    const read = try stream_read(reading, ref, .xobject, .forms) orelse return null;
     switch (read) {
         .image => |image| if (try shown(reading, frame, image.dict.get("OC"))) {
             // An image mask paints in the fill (8.9.6.2); any other picture in its own
@@ -807,7 +907,8 @@ fn xobject(
         },
         .content => |form| {
             if (!try shown(reading, frame, form.dict.get("OC"))) return null; // Nothing seen
-            if (!paid_to_enter(WalkFrame, frames, ref.num, form, &reading.forms_left)) return null;
+            const left = reading.left.getPtr(.forms);
+            if (!paid_to_enter(WalkFrame, frames, ref.num, form, left)) return null;
             if (reading.collector) |counting| counting.bytes_walked += form.bytes.len;
             return try form_next(reading.doc, frame.resources, ref.num, form);
         },
@@ -962,8 +1063,9 @@ fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
 }
 
 /// The frame of `cell`, handed back by the sink for the top frame of `frames`, its
-/// content charged to the forms' bytes on each run; null for one `paid_to_enter` refuses,
-/// inside itself, too deep or too long, which the sink never begins.
+/// content charged to the cells' and masks' bytes on each run; null for one
+/// `paid_to_enter` refuses, inside itself, too deep or too long, which the sink never
+/// begins.
 fn cell_next(
     comptime WalkFrame: type,
     reading: anytype,
@@ -971,10 +1073,11 @@ fn cell_next(
     cell: Cell,
 ) document.Error!?Next {
     assert(frames.len > 0);
-    assert(reading.forms_left <= forms_walked_max);
+    assert(reading.left.get(.drawn) <= drawn_walked_max);
     const frame = &frames[frames.len - 1];
     const num = cell.ref.num;
-    if (!paid_to_enter(WalkFrame, frames, num, cell.content, &reading.forms_left)) return null;
+    const left = reading.left.getPtr(.drawn);
+    if (!paid_to_enter(WalkFrame, frames, num, cell.content, left)) return null;
     return .{
         .num = num,
         .source = .pattern,
@@ -989,16 +1092,18 @@ fn cell_next(
 /// subtype, or as a Type 3 glyph's description, content whatever it says.
 const ReadAs = enum { xobject, content };
 
-/// Stream `ref`, as `reading` (a `*Walk`) has it, read once a page as `as` reads it,
-/// content unpacked to `left` bytes at most, what the walk may still read of its kind.
+/// Stream `ref`, as `reading` (a `*Walk`) has it, read once a page as `as` reads it for
+/// `kind`, content unpacked to the bytes of `kind` the walk may still read at most.
 fn stream_read(
     reading: anytype,
     ref: object.Ref,
     as: ReadAs,
-    left: u64,
+    kind: Kind,
 ) error{OutOfMemory}!?XObject {
-    assert(left <= @max(forms_walked_max, glyphs_walked_max));
-    const found = try reading.xobjects.getOrPut(reading.work, ref.num);
+    const left = reading.left.get(kind);
+    assert(left <= walked_max(kind));
+    const key: Kept = .{ .num = ref.num, .kind = kind };
+    const found = try reading.xobjects.getOrPut(reading.work, key);
     if (!found.found_existing) {
         // Nothing until it's read, so memory running out leaves none half read
         found.value_ptr.* = .other;
@@ -1008,14 +1113,14 @@ fn stream_read(
             .content => try content_read(doc, reading.work, ref, left),
         };
     }
-    assert(reading.xobjects.contains(ref.num));
+    assert(reading.xobjects.contains(key));
     return found.value_ptr.*;
 }
 
 /// Whether content `num` may be drawn from the top frame of `frames`, and if so its
 /// bytes paid from `left`, what the page's walk may still read of its kind: not one too
 /// deep, one already being read in `frames`, which would draw itself without end, or
-/// one longer than the bytes left (`forms_walked_max`, `glyphs_walked_max`).
+/// one longer than the bytes left (`walked_max`).
 fn paid_to_enter(
     comptime WalkFrame: type,
     frames: []const WalkFrame,
@@ -1024,7 +1129,7 @@ fn paid_to_enter(
     left: *u64,
 ) bool {
     assert(frames.len > 0);
-    assert(left.* <= @max(forms_walked_max, glyphs_walked_max));
+    assert(left.* <= kinds_walked_most);
     if (frames.len == forms_depth_max) return false; // Too deep: passed over
     for (frames) |under| {
         if (under.stream == num) return false; // Inside itself
@@ -1097,7 +1202,7 @@ fn content_read(
     ref: object.Ref,
     left: u64,
 ) error{OutOfMemory}!XObject {
-    assert(left <= @max(forms_walked_max, glyphs_walked_max));
+    assert(left <= kinds_walked_most);
     if (left == 0) return .other; // No content can be drawn any more
     const size_max: u32 = @intCast(@min(content_size_max, left));
     assert(size_max > 0); // Some of its kind left to read
@@ -1199,7 +1304,8 @@ fn state_font_set(
 
 /// The frame of the soft mask group form `ref` (11.6.5.2), handed back by the sink for
 /// `gs` in the top frame of `frames`: read as a form `Do` names is, its content charged
-/// to the forms' bytes; null for a stream that isn't a form, or one `paid_to_enter` refuses.
+/// to the cells' and masks' bytes; null for a stream that isn't a form, or one
+/// `paid_to_enter` refuses.
 fn mask_next(
     comptime WalkFrame: type,
     reading: anytype,
@@ -1207,11 +1313,12 @@ fn mask_next(
     ref: object.Ref,
 ) document.Error!?Next {
     assert(frames.len > 0);
-    assert(reading.forms_left <= forms_walked_max);
+    assert(reading.left.get(.drawn) <= drawn_walked_max);
     const frame = &frames[frames.len - 1];
-    const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
+    const read = try stream_read(reading, ref, .xobject, .drawn) orelse return null;
     if (read != .content) return null; // A picture, or no stream
-    if (!paid_to_enter(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
+    const left = reading.left.getPtr(.drawn);
+    if (!paid_to_enter(WalkFrame, frames, ref.num, read.content, left)) return null;
     var next = try form_next(reading.doc, frame.resources, ref.num, read.content);
     // A mask's group is begun as the mask, never as a group painted
     next.source = .mask;
@@ -1552,6 +1659,15 @@ fn repeated(comptime part: []const u8, comptime count: u32) []const u8 {
     return out;
 }
 
+/// `part` `count` times over, in `alloc`.
+fn repeated_in(alloc: std.mem.Allocator, part: []const u8, count: u32) ![]const u8 {
+    assert(part.len > 0);
+    const out = try alloc.alloc(u8, part.len * count);
+    for (0..count) |i| @memcpy(out[i * part.len ..][0..part.len], part);
+    assert(out.len == part.len * count);
+    return out;
+}
+
 /// A stream object's body holding `data`.
 fn stream_of(alloc: std.mem.Allocator, dict: []const u8, data: []const u8) ![]const u8 {
     return std.fmt.allocPrint(alloc, "<< {s} /Length {d} >>\nstream\n{s}\nendstream", .{
@@ -1583,7 +1699,8 @@ test "a form that draws itself is read once, not inside itself" {
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, null, contents, page.resources, gs);
     // The page draws the form thirty times, each move it makes once, its own thirty
     // `Do`s passed over inside it, each drawing saved, clipped to its box and restored
     const moves = comptime repeated("save rectangle clipping move_to restore ", 30);
@@ -1610,7 +1727,8 @@ test "a W clips the path its own content paints next, never the content that dre
     const page = doc.pages[0];
     const contents = try page_contents(&doc, work, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, work, &recorder, null, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, work, &budget, &recorder, null, contents, page.resources, gs);
     // The form's box its one clip; the page's own `W`, across its `q` and `Q`, the
     // clip of the path the page paints next, and of that one alone
     const commands = "save rectangle clipping save restore restore rectangle painting " ++
@@ -1722,7 +1840,8 @@ test "a graphics state's font sets the text font and size, as Tf does" {
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, null, contents, page.resources, gs);
     const seen = recorder.glyphs.items;
     try std.testing.expectEqual(2, seen.len);
     // Courier's every glyph 600 thousandths of an em, at the state's size
@@ -1759,7 +1878,8 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
     // The walk reads `cm`, `BT`, `Tf`, `Tj` and `Do` itself: the sink is handed the rest,
     // each as its command, `q` and `Q` and a form's bounds as saves and restores, a form
     // clipped to its box
@@ -1807,7 +1927,8 @@ test "a Type 3 glyph's description runs as it's shown, never inside itself, unco
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
     // Each glyph's drawing saved and put back, its colour passed over, the page's not
     try std.testing.expectEqualStrings("save move_to text_end restore " ++
         "save move_to text_end restore text_end color ", recorder.commands.items);
@@ -1850,7 +1971,8 @@ test "optional content not shown sets the state and paths but paints and reads n
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
     // The path made and ended unpainted, the hidden pictures and form not handed over
     try std.testing.expectEqualStrings("line_width move_to line_to painting text_end " ++
         "text_end image ", recorder.commands.items);
@@ -1890,7 +2012,8 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
     // Run twice as the text is shown, each begun, saved, clipped to its box, put back and
     // ended, its own text not waiting on the colour it sets after
     const run = "cell_begun save rectangle clipping text_end color restore cell_ended ";
@@ -1935,7 +2058,8 @@ test "text whose pattern's cell is refused is shown once, not read again" {
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
     // The cell run twice, its text shown once each run, then the page's once
     const seen = recorder.glyphs.items;
     try std.testing.expectEqual(3, seen.len);
@@ -1954,4 +2078,109 @@ test "each painting operator closes, fills and strokes as the spec says" {
     const none = painting_of(.n, .even_odd);
     try std.testing.expect(none.fill == null);
     try std.testing.expect(!none.stroke);
+}
+
+test "a page of more operators than its work pays for is walked to its budget, the rest left" {
+    // `q Q` over and over, on the page and in a form it draws, together past what a
+    // page's work pays for, the form as long as a page's forms may be and its work
+    // running out halfway through it: once, the walk read every operator however long
+    // that took, and only drawing was charged
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pair = "q Q ";
+    const pair_work = 2 * turn_work + pair.len * byte_work;
+    const page_work = device.page_work_max(device.target);
+    const form_pairs: u32 = forms_walked_max / pair.len;
+    const page_pairs: u32 = @intCast((page_work - form_pairs * pair_work / 2) / pair_work);
+    const pairs = page_pairs + form_pairs;
+    assert(pairs * pair_work > page_work); // Past what the page pays for
+    assert(page_pairs * pair_work < page_work); // Within it before the form
+    const form = try repeated_in(alloc, pair, form_pairs);
+    const head = "0 0 1 1 re f BT /F1 10 Tf (a) Tj ET ";
+    const draw = "/X Do ";
+    const page_content = try std.mem.concat(alloc, u8, &.{
+        head, try repeated_in(alloc, pair, page_pairs), draw, "BT /F1 10 Tf (b) Tj ET 0 0 1 1 re f",
+    });
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> /XObject << /X 6 0 R >> >> >>",
+        try stream_of(alloc, "", page_content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", form),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    var collector: Collector = .{ .alloc = alloc };
+    var budget: Budget = .{ .left = page_work };
+    try walk(&doc, alloc, &budget, &recorder, &collector, contents, page.resources, gs);
+    try std.testing.expectEqual(@as(u64, 0), budget.left);
+    // What came before is kept: the square filled, the `a` placed and collected
+    const commands = recorder.commands.items;
+    const first = "rectangle painting text_end save restore ";
+    try std.testing.expect(std.mem.startsWith(u8, commands, first));
+    try std.testing.expectEqual(1, recorder.glyphs.items.len);
+    try std.testing.expectEqual(@as(u21, 'a'), recorder.glyphs.items[0].code_point);
+    try std.testing.expectEqual(1, collector.list.items.len);
+    // The form left as though it ended where the work ran out, each of its saves
+    // restored, and nothing after it read: no `b`, no second square
+    const saves = std.mem.count(u8, commands, "save ");
+    try std.testing.expectEqual(saves, std.mem.count(u8, commands, "restore "));
+    try std.testing.expectEqual(1, std.mem.count(u8, commands, "painting "));
+    // Its `q Q`s walked as many as the work paid for, the page's own operators first
+    const walked: u64 = saves - 1; // But the form's own
+    try std.testing.expect(walked < pairs);
+    try std.testing.expect(walked * pair_work <= page_work);
+    const head_work_most = (head.len + draw.len) * (turn_work + byte_work);
+    try std.testing.expect((walked + 1) * pair_work + head_work_most >= page_work);
+    // With all the work there is, the page is walked whole
+    var whole: Recorder = .{ .doc = &doc, .work = alloc };
+    var unlimited: Budget = .unlimited;
+    try walk(&doc, alloc, &unlimited, &whole, null, contents, page.resources, gs);
+    try std.testing.expectEqual(2, whole.glyphs.items.len);
+    try std.testing.expectEqual(2, std.mem.count(u8, whole.commands.items, "painting "));
+}
+
+test "a soft mask's group run before a form leaves it the forms' bytes, drawn as it's read" {
+    // A mask's group, then a form of as many bytes as a page's forms may take: once the
+    // group was charged to the forms' bytes, so the drawing, which runs it, refused the
+    // form, where the text read, which never runs a mask, read its text
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const show = "BT /F1 10 Tf (f) Tj ET";
+    const form = try alloc.alloc(u8, forms_walked_max);
+    @memset(form, ' ');
+    @memcpy(form[0..show.len], show);
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " ++
+            "/XObject << /X 7 0 R >> /ExtGState << /G << /CA 1 >> >> >> >>",
+        try stream_of(alloc, "", "/G gs /X Do"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", "0 0 1 1 re f"),
+        try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", form),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    var collected: [2]Collector = @splat(.{ .alloc = alloc });
+    // As the drawing walks it, the mask's group run; as the text read does, never
+    for (&collected, [_]?object.Ref{ .{ .num = 6, .gen = 0 }, null }) |*collector, mask| {
+        var recorder: Recorder = .{ .doc = &doc, .work = alloc, .mask = mask };
+        var budget: Budget = .unlimited; // A test's: no page pays for it
+        try walk(&doc, alloc, &budget, &recorder, collector, contents, page.resources, gs);
+        const begun = std.mem.count(u8, recorder.commands.items, "mask_begun ");
+        try std.testing.expectEqual(@intFromBool(mask != null), begun);
+    }
+    try std.testing.expectEqual(1, collected[0].list.items.len);
+    const drawn = std.mem.sliceAsBytes(collected[0].list.items);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(collected[1].list.items), drawn);
 }

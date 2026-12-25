@@ -65,7 +65,8 @@ launcher is copied over the same way (`noface-launch`, while noface isn't runnin
 `/mnt/us/noface-data/noface.log` is what noface printed, and `launch.log` what the
 launcher did. `zig build tools` makes the development tools for the Kindle too: copy
 one over and run it there (for instance `fbcap` to capture the screen, `touchsim` to
-tap it). Keep their output out of `/tmp` when it's large: it's a small RAM disk the
+tap it, or `walk_bench_safe` to time a PDF page's content walk a turn and a byte at a
+time, which `turn_work` and `byte_work` in `src/pdf/walk.zig` are measured by). Keep their output out of `/tmp` when it's large: it's a small RAM disk the
 Kindle needs for itself.
 
 ## Tests

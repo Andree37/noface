@@ -196,7 +196,7 @@ fn draw_lent(
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
     const stream = try walk.page_contents(doc, work, page);
     const graphics: State = .{ .ctm = device, .paint = .{ .clip = whole } };
-    try walk.walk(doc, work, &drawing, collector, stream, page.resources, graphics);
+    try walk.walk(doc, work, lent.budget, &drawing, collector, stream, page.resources, graphics);
     assert(drawing.cells_drawn == 0); // Each cell begun ended with its frame
     assert(drawing.layers.count == 0); // Each group and mask begun ended with its frame
     assert(drawing.layers.room.used == 0);
@@ -711,14 +711,14 @@ const Drawing = struct {
 };
 
 /// The most a page's pattern cells' room (`Drawing.cell_room`, 8.7.3.2) holds: the
-/// bytes of forms a page's walk reads (pdf/walk.zig `forms_walked_max`), which a cell's
-/// content is charged to. Each cell's content is put on top of that of the cells drawing
-/// it and let go of as its tile is made, so a page of hundreds of cells holds at once
-/// only the content of those drawn inside each other; a cell whose content doesn't fit
-/// stands in as its pattern's gray. A form's and a Type 3 glyph's content is the walk's,
-/// kept for the page instead, as each is drawn again and again, where a cell is drawn
-/// once into its tile.
-const cell_room_bytes_most = walk.content_size_max / 8;
+/// bytes of cells and masks' groups a page's walk reads (pdf/walk.zig
+/// `drawn_walked_max`), which a cell's content is charged to. Each cell's content is
+/// put on top of that of the cells drawing it and let go of as its tile is made, so a
+/// page of hundreds of cells holds at once only the content of those drawn inside each
+/// other; a cell whose content doesn't fit stands in as its pattern's gray. A form's
+/// and a Type 3 glyph's content is the walk's, kept for the page instead, as each is
+/// drawn again and again, where a cell is drawn once into its tile.
+const cell_room_bytes_most = walk.drawn_walked_max;
 /// How often the cells' room is made again, each twice as large, from its least to most.
 const cell_room_growths_max =
     std.math.log2_int(u32, cell_room_bytes_most / page_work.Room.bytes_least) + 1;
@@ -2140,23 +2140,28 @@ fn coastline(alloc: std.mem.Allocator, segments: u32) ![]const u8 {
     return content.items;
 }
 
-test "a coastline of 320,000 segments draws whole in the page's time, as one of 250,000" {
+test "a coastline of twice the edges a shape holds draws whole in the page's time, as fewer" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     // More edges than a shape holds, drawn at two pixels a unit, as a screen shows a
     // page: once, the shape was made whole and charged for all its rows before it was
     // found too large, then again for half the page, which spent the page's time with
-    // half of it drawn
+    // half of it drawn. Twice as many as a shape holds, and a quarter fewer, each more
+    // than it holds: a coastline of 320,000 segments, as this once drew, takes longer
+    // than a page's time to read as well as draw (pdf/walk.zig `byte_work`)
+    const segments_more = 2 * page_work.shape_edges_max;
+    const segments_fewer = segments_more / 4 * 3;
+    comptime assert(segments_fewer > page_work.shape_edges_max);
     const sheet: Sheet = .{ .width = 612, .height = 792, .pixels_per_unit = 2 };
     const fewer = try drawn_in_page_memory(
         alloc,
-        try page_pdf(alloc, try coastline(alloc, 250_000), sheet.width, sheet.height, null),
+        try page_pdf(alloc, try coastline(alloc, segments_fewer), sheet.width, sheet.height, null),
         sheet,
     );
     const more = try drawn_in_page_memory(
         alloc,
-        try page_pdf(alloc, try coastline(alloc, 320_000), sheet.width, sheet.height, null),
+        try page_pdf(alloc, try coastline(alloc, segments_more), sheet.width, sheet.height, null),
         sheet,
     );
     try std.testing.expectEqual(@as(?Error, null), fewer.failed);

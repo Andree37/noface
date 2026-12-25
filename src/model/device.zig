@@ -172,6 +172,17 @@ pub fn draw_work_per_ms(model: Model) u32 {
     return work;
 }
 
+/// The most work one page of a PDF may take, drawn or its text read: the longest a page
+/// may take (`page_draw_ms_max`) at the work the processor does in a millisecond
+/// (`draw_work_per_ms`). Each walks the page's content through one walk, which charges
+/// what it reads to it (pdf/walk.zig), and drawing charges what it draws besides
+/// (render/page_work.zig `page_work_max`): past it, the rest of the page is passed over.
+pub fn page_work_max(model: Model) u64 {
+    const work = @as(u64, page_draw_ms_max(model)) * draw_work_per_ms(model);
+    assert(work >= page_draw_ms_max(model));
+    return work;
+}
+
 /// A model's touch panel and power button, as files, for when looking for them by
 /// what they report finds none.
 pub const InputFallback = struct { touch: [:0]const u8, power: [:0]const u8 };

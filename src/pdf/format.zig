@@ -233,15 +233,17 @@ test "a page too large for the page's memory is read as empty, the book opened" 
 test "a page of content most of the page's memory has its text read as the book opens" {
     // Six megabytes of content read in eight, the scratch the reader opens a book with:
     // once its streams were copied whole to join them, and its unpacking kept the room
-    // it had grown to, so a page past a third of the memory was read as empty
+    // it had grown to, so a page past a third of the memory was read as empty. Its text
+    // first, as six megabytes of `q Q` take longer than a page's text may to read
+    // (text.zig `text_work_max`): whether the page is read at all is what's asked
     var region = try memory.Region.reserve("pdf test", .bump, 8 << 20);
     defer region.release();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET\n");
     for (0..(6 << 20) / "q Q\n".len) |_| try content.appendSlice(alloc, "q Q\n");
-    try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET");
     const compressed = try test_files.flate(alloc, content.items);
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",

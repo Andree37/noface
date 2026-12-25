@@ -1,0 +1,466 @@
+# The README's tour (tools/e2e.zig plays it, tools/tour.zig makes the GIF): noface on
+# the demo books of `tour seed`, its parts marked with their captions for the GIF. Not
+# in `e2e all`: it needs the demo books, Wi-Fi, gutenberg.org and the blog it follows
+# up, and it's played once, while tools/fbrec.zig records the screen (docs/DEVELOPING.md,
+# How the tour was recorded). A caption "x<n> ..." shows its part n times faster, and
+# "-" leaves it out. A still screen is waited on here for less than the GIF holds one,
+# so a part's "waits cut" is only ever a fetch's. Every control is tapped by its name;
+# Gutenberg's lists change daily, so its rows are tapped by their places.
+# Start from a fresh test folder: noface on its library, nothing read but the journal's
+# weeks before today.
+
+still
+
+# The library: its covers, its filter's list and its orders, a series kept together
+mark Your books, with their covers
+wait 1500
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+mark Filters, and orders
+wait 800
+tap library.list.sort
+drawn 150
+still
+wait 800
+tap library.sort.series
+drawn 150
+log library sort series
+still
+mark A series, kept together
+wait 1500
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.list.sort
+drawn 150
+still
+tap library.sort.recent
+drawn 150
+log library sort recent
+still
+
+# A book found by its title, and opened at its start
+mark x2 Finding a book
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.p
+still
+tap key.r
+still
+tap key.i
+still
+tap key.d
+still
+tap key.e
+still
+mark Opening it
+wait 600
+tap library.found.0
+drawn 1500
+log screen: Reader opened
+still
+wait 1200
+
+# Its contents, from the toolbar, and its first chapter
+mark Its contents, and a chapter
+tap page.top
+drawn 200
+still
+tap toolbar.goto
+drawn 300
+log screen: GoTo opened
+still
+wait 1000
+tap goto.row.2 # CHAPTER I., after the book's two title pages
+drawn 500
+log screen: GoTo done
+still
+wait 800
+
+# Page turns, each as fast as it was
+mark Page turns, at their real speed
+tap page.forward
+drawn 500
+still
+wait 500
+tap page.forward
+drawn 500
+still
+wait 500
+tap page.forward
+drawn 500
+still
+wait 500
+tap page.back
+drawn 500
+still
+wait 800
+
+# A line highlighted: held on the next paragraph's first word and dragged to its line's
+# last, then let go by a tap away
+mark Highlighting a line
+drag placed paragraph placed paragraph_end 400 700
+drawn 500
+log screen: Drag opened
+log words, saved true
+still
+wait 800
+tap page.middle
+drawn 200
+still
+wait 800
+
+# Aa's Font tab, where it opens: the start of each word in bold, the page laid out again
+mark The start of each word in bold
+tap page.top
+drawn 200
+still
+tap toolbar.text
+drawn 400
+still
+wait 600
+tap aa.switch.bold_starts
+drawn 1500
+still
+wait 600
+tap aa.close
+drawn 300
+still
+wait 1500
+
+# Running mode from Aa's Themes tab: its phrases at the pace, then stopped from its card
+mark Running mode, for a treadmill
+tap page.top
+drawn 200
+still
+tap toolbar.text
+drawn 400
+still
+tap aa.tab.themes
+drawn 400
+still
+tap aa.running
+log running: on
+log running: phrases from
+still
+wait 5000
+tap running.top
+log screen: Card opened
+still
+wait 800
+tap card.3.2 # Stop running
+log running: off
+still
+
+# Home, and the stats: the book read, then the days read, each shaded by how long
+mark Reading stats
+tap page.top
+drawn 200
+still
+tap toolbar.home
+drawn 300
+log screen: Reader done
+still
+tap library.stats
+drawn 150
+log screen: Stats opened
+still
+wait 1500
+tap stats.tab.reading
+drawn 150
+still
+mark The days read, by how long
+wait 1500
+tap stats.back
+drawn 150
+log screen: Stats closed by tap
+still
+
+# A PDF found by its title, opened, its pages cropped to their margins, and turned
+mark x2 Finding a PDF
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.c
+still
+tap key.a
+still
+tap key.l
+still
+tap key.c
+still
+mark A PDF, cropped to its margins
+tap library.found.0
+drawn 3000
+log screen: Reader opened
+still
+wait 1200
+tap page.forward
+drawn 3000
+still
+wait 800
+tap page.forward
+drawn 3000
+still
+wait 800
+tap page.top
+drawn 300
+still
+tap toolbar.home
+drawn 300
+log screen: Reader done
+still
+
+# The web from here: Wi-Fi back, as noface turns it off for reading, waited for out of
+# the GIF. Without it, the rest is passed over
+mark -
+online
+still
+
+# A web page saved as a book, from its address typed into the library's search
+mark x8 Saving a web page
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.w
+still
+tap key.i
+still
+tap key.t
+still
+tap key.h
+still
+tap key.o
+still
+tap key.u
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.dot
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.o
+still
+tap key.a
+still
+tap key.t
+still
+tap key.s
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.l
+still
+tap key.o
+still
+tap key.g
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.w
+still
+tap key.h
+still
+tap key.y
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.a
+still
+tap key.s
+still
+tap key.y
+still
+tap key.n
+still
+tap key.c
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.r
+still
+tap key.u
+still
+tap key.s
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.slash
+still
+mark Saved as a book
+wait 600
+tap library.found.0 # Save article
+log screen: Saving opened
+log_within 120000 article: saved
+still
+wait 1500
+
+# A blog followed from its site's name: its feed found and its newest posts shown, then
+# followed, its newest posts noted
+mark x4 Following a blog by its name
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.w
+still
+tap key.i
+still
+tap key.t
+still
+tap key.h
+still
+tap key.o
+still
+tap key.u
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.dot
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.o
+still
+tap key.a
+still
+tap key.t
+still
+tap key.s
+still
+mark Its feed, and its newest posts
+tap library.found.1 # Follow as reading list
+log screen: Following opened
+log_within 60000 follow found
+still
+wait 1500
+tap card.6.4 # Follow, under the newest four posts
+log follow: followed
+still
+log_within 60000 list: 10 new
+still
+
+# Under Articles, the posts waiting, then got by its button
+mark New posts wait under Articles
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.articles
+drawn 150
+still
+wait 1500
+mark x8 Getting them
+tap library.heading_button
+log library tap heading_button
+log_within 600000 lists got
+still
+mark A post, read as a book
+wait 800
+tap library.book.first
+drawn 1500
+log screen: Reader opened
+still
+wait 1500
+tap page.forward
+drawn 500
+still
+wait 1200
+tap page.top
+drawn 200
+still
+tap toolbar.home
+drawn 300
+log screen: Reader done
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.all
+drawn 150
+log library filter all
+still
+
+# Project Gutenberg, offered from the start, from Sources below the list followed: a
+# section, a book's editions, an edition's card with its cover, and Download
+mark Project Gutenberg's catalog
+tap library.menu
+log screen: Panel opened
+still
+tap panel.sources
+log screen: Sources opened
+still
+wait 800
+tap goto.row.1 # The catalog, under the reading list
+log screen: Browsing opened
+log_within 60000 catalog page:
+still
+wait 1200
+tap catalog.row.1 # Its first section, under its search
+log_within 60000 catalog page:
+still
+wait 1200
+tap catalog.row.1 # The section's first book: its page of editions
+log_within 60000 catalog page:
+still
+wait 800
+mark A book's card, and Download
+tap catalog.row.1 # Its first edition's card
+log screen: CoverCard opened
+still
+wait 1500
+tap card.2.0 # Download
+log_within 120000 catalog book: book
+still
+wait 800
+
+# Back out to the library, a level at a time, the book downloaded in it
+tap goto.close
+log_within 60000 catalog page:
+still
+tap goto.close
+log_within 60000 catalog page:
+still
+tap goto.close
+log screen: Browsing done
+log screen: Sources opened
+still
+tap goto.close
+log screen: Sources closed
+still
+mark Downloaded, in the library
+wait 1800
+mark -

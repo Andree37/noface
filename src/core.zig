@@ -84,6 +84,8 @@ pub const quick_panel = @import("screens/panel.zig");
 pub const idle = @import("input/idle.zig");
 pub const inputs = @import("sys/inputs.zig");
 pub const dictionary = @import("model/dictionary.zig");
+/// The reading journal's days and its file, for the tour's demo history (tools/tour/seed.zig).
+pub const journal = @import("model/journal.zig");
 pub const setup = @import("setup.zig");
 pub const evdev = @import("sys/evdev.zig");
 /// The test books, which the device tests' runner puts in its test folders.

@@ -240,4 +240,6 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   and archive code, which is written for the Kindle's needs, not for building test
   books. Both are opt-in (`zig build conformance -- fetch`, `-- run`), never part of
   the gates or of a build that ships, and no file in the repository is a script: the
-  check has nothing of theirs to count.
+  check has nothing of theirs to count. The README tour's demo books are downloaded
+  the same way, by `curl` from `tour seed` (`tools/tour/seed.zig`), run by hand before
+  the tour is recorded.

@@ -5,10 +5,13 @@
 //! isn't read whole, and reads them as tools/e2e.zig does: at the driver's stride.
 //! Usage: fbrec <seconds> <frames-per-second> <scale> <out-file>
 //! Output: "FBREC <width> <height>\n", then per frame an 8-byte little-endian
-//! timestamp and width*height gray bytes. Touches on the screen, from anyone or
-//! anything, go to "<out-file>.touches", one "<down|up> <time>" line each, on the
-//! same clock: the panel's events are read alongside without taking them from the
-//! app on screen.
+//! timestamp and width*height gray bytes. A frame the same as the one written before it
+//! isn't written again, so a frame's time is when the screen first showed it, and an
+//! e-ink screen, still most of the time, takes little room; the last frame taken is
+//! written whatever it holds, so the recording says when it ended. Touches on the
+//! screen, from anyone or anything, go to "<out-file>.touches", one "<down|up> <time>"
+//! line each, on the same clock: the panel's events are read alongside without taking
+//! them from the app on screen.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -100,32 +103,53 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .wall_to_monotonic_us = @as(i64, @intCast(now_us())) - wall_us,
     };
 
-    const frame = try std.heap.page_allocator.alloc(u8, frame_header_size + width_out * height_out);
-    const frames = record(&recording, frame, seconds, frames_per_second);
-    std.debug.print("fbrec: {d} frames of {d}x{d}\n", .{ frames, width_out, height_out });
+    const pixels = width_out * height_out;
+    const frame = try std.heap.page_allocator.alloc(u8, frame_header_size + pixels);
+    const written = try std.heap.page_allocator.alloc(u8, pixels);
+    const frames = record(&recording, frame, written, seconds, frames_per_second);
+    const said = .{ frames.taken, frames.written, width_out, height_out };
+    std.debug.print("fbrec: {d} frames taken, {d} written, of {d}x{d}\n", said);
 }
 
-/// Takes frames for `seconds`, `frames_per_second` of them a second, and returns how many.
-fn record(recording: *const Recording, frame: []u8, seconds: u32, frames_per_second: u32) u32 {
+/// How many frames a recording took, and how many of them it wrote: the others were the
+/// same as the one written before them.
+const Frames = struct { taken: u32 = 0, written: u32 = 0 };
+
+/// Takes frames for `seconds`, `frames_per_second` of them a second, and writes each that
+/// differs from the one written before it, kept in `written`, and the last.
+fn record(
+    recording: *const Recording,
+    frame: []u8,
+    written: []u8,
+    seconds: u32,
+    frames_per_second: u32,
+) Frames {
     assert(frames_per_second > 0);
-    assert(frame.len == frame_header_size + recording.width_out * recording.height_out);
+    assert(frame.len == frame_header_size + written.len);
     var row: [row_size_max]u8 = undefined;
     const step_us: u64 = 1_000_000 / frames_per_second;
     const end_us = now_us() + @as(u64, seconds) * 1_000_000;
     var next_us = now_us();
-    var frames: u32 = 0;
+    var frames: Frames = .{};
+    var unwritten = false; // The last frame taken was the same as the one written before
     var touches_logged = true; // Until a line of them can't be written
     while (now_us() < end_us) {
         if (!record_frame(recording, frame, &row, now_us())) {
             std.debug.print("fbrec: stopped, the screen couldn't be read\n", .{});
+            unwritten = false; // What was read of it is no frame
             break;
         }
+        frames.taken += 1;
+        unwritten = frames.written > 0 and std.mem.eql(u8, frame[frame_header_size..], written);
         // A frame not written whole (a full drive): the recording ends with the last one
-        if (!core.file.write_all(recording.out, frame)) {
-            std.debug.print("fbrec: stopped, the frame wasn't written\n", .{});
-            break;
+        if (!unwritten) {
+            if (!core.file.write_all(recording.out, frame)) {
+                std.debug.print("fbrec: stopped, the frame wasn't written\n", .{});
+                break;
+            }
+            @memcpy(written, frame[frame_header_size..]);
+            frames.written += 1;
         }
-        frames += 1;
         if (touches_logged and recording.touch >= 0 and recording.touches_out >= 0) {
             const wall = recording.wall_to_monotonic_us;
             touches_logged = log_touches(recording.touch, recording.touches_out, wall);
@@ -135,6 +159,9 @@ fn record(recording: *const Recording, frame: []u8, seconds: u32, frames_per_sec
         const now = now_us();
         if (next_us > now) core.os.sleep_ms((next_us - now) / 1000);
     }
+    // The last frame taken, the same as the one before, written for its time: the end
+    if (unwritten and core.file.write_all(recording.out, frame)) frames.written += 1;
+    assert(frames.written <= frames.taken);
     return frames;
 }
 

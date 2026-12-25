@@ -34,6 +34,7 @@ const host_tool_names = [_][]const u8{
     "cjk_tables",
     "line_break_table",
     "web_article",
+    "tour",
 };
 
 comptime {
@@ -522,6 +523,10 @@ const HostTools = struct {
         // So tools/zip_table.zig can check docs/DEVICES.md's table of the models shipped
         host.tool("zip_table").root_module.addAnonymousImport("devices_md", .{
             .root_source_file = b.path("docs/DEVICES.md"),
+        });
+        // The tour's captions, in the sans face noface carries for PDFs (tools/tour/caption.zig)
+        host.tool("tour").root_module.addAnonymousImport("caption_face", .{
+            .root_source_file = b.path("src/render/stand_in/StandInSans-Bold.ttf"),
         });
         return host;
     }

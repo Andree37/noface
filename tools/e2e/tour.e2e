@@ -86,8 +86,14 @@ log screen: GoTo done
 still
 wait 1000
 
-# Page turns, each as fast as it was
+# Page turns, each as fast as it was: on three, and back to the chapter's third page,
+# whose next paragraph after its first word starts a full line, which the highlight
+# below drags across
 mark Page turns, at their real speed
+tap page.forward
+drawn 500
+still
+wait 800
 tap page.forward
 drawn 500
 still
@@ -99,12 +105,12 @@ wait 800
 tap page.back
 drawn 500
 still
-# The turn back's refresh waited out, which noface takes no touch before and the screen's
-# memory doesn't show: a drag begun under it never lifts, and selects nothing
 wait 1500
 
 # A line highlighted: held on the next paragraph's first word and dragged to its line's
-# last, then let go by a tap away
+# last, then let go by a tap away. The paragraph's first line must be long: on a
+# one-word line ("Bingley.", the page before) the drag goes nowhere, a hold, and opens
+# the dictionary's card instead
 mark Highlighting a line
 drag placed paragraph placed paragraph_end 400 700
 drawn 500

@@ -454,3 +454,13 @@ the web, plays n times faster and says "n× speed" in its band. And a part marke
 left out: the steps between the parts shown, and the quick panel, which shows the Wi-Fi
 network's name. Page turns, the reader's screens and everything else that moves in a
 part without a speed play at their recorded speed.
+
+Each tap the script times with `drawn` shows its time on the band's right, beside the
+step's name, "Page turn · 94 ms", from the first screen it drew until the next touch.
+It's measured as the README's page turn is ([How the speed comparison was
+measured](#how-the-speed-comparison-was-measured)): from the finger down until the
+screen changed, `drawn`'s time from the lift with the tap's 80 ms down added
+(`touchsim.tap_ms`). From the tour's first mark, `tools/e2e` writes each touch's
+finger-down time and each timed tap's time to the marks file, on the recorder's clock.
+A hold's or a drag's finger stays down by design, so neither is timed. A part shown
+faster shows no time, as its screens' times there aren't the real ones.

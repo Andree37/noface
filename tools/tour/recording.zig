@@ -7,7 +7,9 @@
 //! A mark is a line "<time> <caption>": the part of the recording from its time to the
 //! next mark's is shown under its caption. A caption "-" leaves its part out, and one
 //! starting "x<n> " shows its part n times faster, so long typing or fetching takes less
-//! of the tour, which its band says.
+//! of the tour, which its band says. Among the marks, "<time> ^" is a touch, its finger
+//! down at that time, and "<time> =<ms> <label>" the time the tap whose finger went down
+//! then took until its screen changed (tools/e2e.zig `note_drawn`), shown on its band.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -17,9 +19,12 @@ const side_max = 4096;
 pub const marks_max = 256;
 /// The most a part is sped up, and the longest caption read.
 pub const speed_max = 64;
-const caption_bytes_max = 240;
+pub const caption_bytes_max = 240;
+/// The most touches and taps' times read: far more than a tour of a minute makes.
+pub const touches_max = 4096;
+pub const times_max = 1024;
 /// The marks file at its largest: a line each, at most this long.
-pub const marks_bytes_max = marks_max * (caption_bytes_max + 32);
+pub const marks_bytes_max = (marks_max + touches_max + times_max) * (caption_bytes_max + 32);
 
 pub const Frames = struct {
     reader: *std.Io.Reader,
@@ -74,31 +79,89 @@ pub const Mark = struct {
     left_out: bool = false,
 };
 
-/// The marks in `text`, a line each, in the order of their times. Their captions are
-/// `text`'s own.
-pub fn read_marks(text: []const u8, marks: *[marks_max]Mark) ![]Mark {
+/// A tap's time: from its finger down, at `down_us`, until its screen changed, and what
+/// the script calls the step, or nothing.
+pub const Time = struct { down_us: u64, ms: u32, label: []const u8 };
+
+/// What the marks file says: the parts, the touches' finger-down times, and the taps'
+/// times, each in the order of its times. The captions and labels are the file's own.
+pub const Notes = struct {
+    marks: []const Mark,
+    touches: []const u64,
+    times: []const Time,
+
+    /// Room for what's read.
+    pub const Buffers = struct {
+        marks: [marks_max]Mark,
+        touches: [touches_max]u64,
+        times: [times_max]Time,
+    };
+};
+
+/// The notes in `text`, a line each, read into `buffers`.
+pub fn read_notes(text: []const u8, buffers: *Notes.Buffers) !Notes {
     if (text.len > marks_bytes_max) return error.TooManyMarks;
-    var count: u32 = 0;
+    var filled: [3]Filled = @splat(.{}); // Marks, touches, times
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        if (count == marks_max) return error.TooManyMarks;
-        const mark = try read_mark(line);
-        if (count > 0 and mark.at_us < marks[count - 1].at_us) return error.MarksOutOfOrder;
-        marks[count] = mark;
-        count += 1;
+        switch (try read_line(line)) {
+            .mark => |mark| try append(Mark, &buffers.marks, &filled[0], mark, mark.at_us),
+            .touch => |at_us| try append(u64, &buffers.touches, &filled[1], at_us, at_us),
+            .time => |time| try append(Time, &buffers.times, &filled[2], time, time.down_us),
+        }
     }
-    if (count == 0) return error.NoMarks;
-    assert(count <= marks_max);
-    assert(marks[0].at_us <= marks[count - 1].at_us); // In order, as each was read
-    return marks[0..count];
+    if (filled[0].count == 0) return error.NoMarks;
+    const notes: Notes = .{
+        .marks = buffers.marks[0..filled[0].count],
+        .touches = buffers.touches[0..filled[1].count],
+        .times = buffers.times[0..filled[2].count],
+    };
+    // In order, as each was read
+    assert(notes.marks[0].at_us <= notes.marks[notes.marks.len - 1].at_us);
+    if (notes.touches.len > 0) assert(notes.touches[0] <= notes.touches[notes.touches.len - 1]);
+    return notes;
 }
 
-/// One mark's line: "<time> <caption>", the caption "-" or with "x<n> " before it.
-fn read_mark(line: []const u8) !Mark {
+/// How much of a list is filled, and the time of the last put in it.
+const Filled = struct { count: u32 = 0, last_us: u64 = 0 };
+
+/// Puts `item`, at `at_us`, after what's in `list`: refused past its room, or before
+/// the one put last.
+fn append(comptime T: type, list: []T, filled: *Filled, item: T, at_us: u64) !void {
+    assert(filled.count <= list.len);
+    if (filled.count == list.len) return error.TooManyMarks;
+    if (filled.count > 0 and at_us < filled.last_us) return error.MarksOutOfOrder;
+    list[filled.count] = item;
+    filled.count += 1;
+    filled.last_us = at_us;
+    assert(filled.count <= list.len);
+}
+
+/// One line of the marks file.
+const Line = union(enum) { mark: Mark, touch: u64, time: Time };
+
+/// One line: "<time> ^", "<time> =<ms> <label>", or a mark, "<time> <caption>", the
+/// caption "-" or with "x<n> " before it.
+// Assertions: it reads a line of the marks file, outside data; a mark's are read_mark's.
+fn read_line(line: []const u8) !Line {
     const space = std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadMark;
     const at_us = std.fmt.parseInt(u64, line[0..space], 10) catch return error.BadMark;
     const caption = std.mem.trim(u8, line[space + 1 ..], " \t\r");
     if (caption.len == 0 or caption.len > caption_bytes_max) return error.BadMark;
+    if (std.mem.eql(u8, caption, "^")) return .{ .touch = at_us };
+    if (caption[0] == '=') {
+        const gap = std.mem.indexOfScalar(u8, caption, ' ') orelse caption.len;
+        const ms = std.fmt.parseInt(u32, caption[1..gap], 10) catch return error.BadMark;
+        const label = std.mem.trim(u8, caption[gap..], " ");
+        return .{ .time = .{ .down_us = at_us, .ms = ms, .label = label } };
+    }
+    return .{ .mark = try read_mark(at_us, caption) };
+}
+
+/// A mark's caption, at `at_us`: "-", or with "x<n> " before it, or as it is.
+fn read_mark(at_us: u64, caption: []const u8) !Mark {
+    assert(caption.len > 0);
+    assert(caption.len <= caption_bytes_max);
     if (std.mem.eql(u8, caption, "-")) {
         return .{ .at_us = at_us, .caption = caption, .left_out = true };
     }
@@ -119,18 +182,34 @@ fn read_mark(line: []const u8) !Mark {
 }
 
 test "marks are read with their speeds, a part left out, and bad ones refused" {
-    var marks: [marks_max]Mark = undefined;
-    const read = try read_marks("10 Your books\n20 x4 Typing\n30 -\n40 xylophones\n", &marks);
+    var buffers: Notes.Buffers = undefined;
+    const text = "10 Your books\n20 x4 Typing\n30 -\n40 xylophones\n";
+    const read = (try read_notes(text, &buffers)).marks;
     try std.testing.expectEqual(@as(usize, 4), read.len);
     try std.testing.expectEqualStrings("Your books", read[0].caption);
     try std.testing.expectEqual(@as(u32, 4), read[1].speed);
     try std.testing.expectEqualStrings("Typing", read[1].caption);
     try std.testing.expect(read[2].left_out);
     try std.testing.expectEqualStrings("xylophones", read[3].caption);
-    try std.testing.expectError(error.MarksOutOfOrder, read_marks("20 a\n10 b\n", &marks));
-    try std.testing.expectError(error.BadMark, read_marks("10 x1 Too slow\n", &marks));
-    try std.testing.expectError(error.BadMark, read_marks("ten a\n", &marks));
-    try std.testing.expectError(error.NoMarks, read_marks("\n", &marks));
+    try std.testing.expectError(error.MarksOutOfOrder, read_notes("20 a\n10 b\n", &buffers));
+    try std.testing.expectError(error.BadMark, read_notes("10 x1 Too slow\n", &buffers));
+    try std.testing.expectError(error.BadMark, read_notes("ten a\n", &buffers));
+    try std.testing.expectError(error.NoMarks, read_notes("\n", &buffers));
+}
+
+test "touches and taps' times are read beside the marks, each in its own order" {
+    var buffers: Notes.Buffers = undefined;
+    const text = "10 Pages\n15 ^\n15 =94 Page turn\n30 ^\n40 ^\n40 =120\n";
+    const notes = try read_notes(text, &buffers);
+    try std.testing.expectEqual(@as(usize, 1), notes.marks.len);
+    try std.testing.expectEqualSlices(u64, &.{ 15, 30, 40 }, notes.touches);
+    try std.testing.expectEqual(@as(usize, 2), notes.times.len);
+    try std.testing.expectEqual(@as(u32, 94), notes.times[0].ms);
+    try std.testing.expectEqualStrings("Page turn", notes.times[0].label);
+    try std.testing.expectEqual(@as(u64, 40), notes.times[1].down_us);
+    try std.testing.expectEqualStrings("", notes.times[1].label);
+    try std.testing.expectError(error.BadMark, read_notes("10 a\n15 =fast\n", &buffers));
+    try std.testing.expectError(error.MarksOutOfOrder, read_notes("10 a\n20 ^\n15 ^\n", &buffers));
 }
 
 test "a recording's frames are read in turn, and one cut short is the end" {

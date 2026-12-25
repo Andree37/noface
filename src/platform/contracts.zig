@@ -370,7 +370,6 @@ pub fn ReadingPlace(comptime M: type) type {
         pub const look = fn (*const catalog.Entry, []const book_model.Paragraph) M.Found;
         pub const position = fn ([]const book_model.Paragraph, book_model.Pos) ?u32;
         pub const keep = fn (*const M.Book, u32, u64) bool;
-        pub const send = fn () void;
         pub const start_over = fn (*const catalog.Entry, u64) bool;
         pub const end = fn ([]const book_model.Paragraph) ?u32;
     };

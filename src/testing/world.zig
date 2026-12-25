@@ -7,6 +7,7 @@
 //! format, as its database gives it: a scenario setting one is its family's (today the
 //! Kindle's, under scenarios/kindle/).
 const std = @import("std");
+const wifi_pause = @import("../model/wifi_pause.zig");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
 const offers = @import("../model/offers.zig");
@@ -37,8 +38,21 @@ pub const Device = struct {
 };
 
 /// Its radio: off, as in airplane mode, whether it goes unanswered for a while once
-/// switched, as a radio going down can, and whether Wi-Fi is connected.
-pub const RadioStart = struct { off: bool = false, slow: bool = false, online: bool = false };
+/// switched, as a radio going down can, whether Wi-Fi is connected, and how soon it
+/// connects once the radio is turned back on.
+pub const RadioStart = struct {
+    off: bool = false,
+    slow: bool = false,
+    online: bool = false,
+    connects: Connects = .at_once,
+};
+
+/// How soon Wi-Fi connects once the radio is turned back on: at once, after a while (as
+/// a network takes to be found), or never (none in reach).
+pub const Connects = enum { at_once, after_a_while, never };
+
+/// The while Wi-Fi takes to connect `after_a_while`: well within what noface gives it.
+pub const connect_lag_us: u64 = wifi_pause.connect_us_max / 2;
 
 /// Bluetooth on.
 pub const BluetoothStart = struct { on: bool = false };

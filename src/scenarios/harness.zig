@@ -7,6 +7,8 @@ const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
 const path_in_allocated = @import("../base/path.zig").path_in_allocated;
 const file = @import("../sys/file.zig");
+const dry_run = @import("../sys/dry_run.zig");
+const own_paths = @import("../sys/paths.zig");
 const font_files = @import("../font_files.zig");
 
 const test_paths = @import("../sys/test_paths.zig");
@@ -220,6 +222,9 @@ pub const World = struct {
     sets_into: ?std.mem.Allocator = null,
     /// Starts in the library instead of the first book.
     library: bool = false,
+    /// Runs as a device test does (`noface-launch e2e`): the device tests' switch on,
+    /// nothing written into the device's own records nor any sync asked (sys/dry_run.zig).
+    device_tests: bool = false,
     /// Typefaces of the reader's own offered after the device's, as from its fonts
     /// folder: each the test font under its own name ("Own 1", "Own 2", ...).
     own_typefaces: u32 = 0,
@@ -713,6 +718,11 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     fake.install();
     defer fake.release();
     defer calls_keep(&fake);
+    // The device tests' switch in this folder, on as the world says
+    var switch_buf: [file.own_path_bytes_max]u8 = undefined;
+    dry_run.at = try path_in(&switch_buf, dir, "noface-dry-run");
+    defer dry_run.at = own_paths.dry_run;
+    if (!dry_run.set(world.device_tests)) return error.CantWrite;
 
     // The first book's saved reading, if it's laid out by its file, looked for as the
     // steps run out

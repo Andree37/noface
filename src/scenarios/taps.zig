@@ -111,6 +111,12 @@ pub const past_wifi_pause_ms = wifi_pause_ms + wifi_answer_ms + settle_ms;
 pub const quick_look = wait(wifi_pause_ms / 2);
 pub const wifi_pause_ms = wifi_pause.after_us / std.time.us_per_ms;
 const wifi_answer_ms = platform.wifi_saver.check_us / std.time.us_per_ms;
+/// Past when noface pauses Wi-Fi again in a book after a sync asked on waking: the time
+/// its downloads are given (`wifi_pause.download_watch_us`), a pause's retry
+/// (`wifi_pause.retry_us`), the device's answer looked at, and the screen settled.
+pub const past_sync_downloads = wait(sync_downloads_ms + retry_ms + wifi_answer_ms + settle_ms);
+const sync_downloads_ms = wifi_pause.download_watch_us / std.time.us_per_ms;
+const retry_ms = wifi_pause.retry_us / std.time.us_per_ms;
 
 comptime {
     assert(lock_repaints_ms < std.time.ms_per_min); // A lock screen's paints are seconds

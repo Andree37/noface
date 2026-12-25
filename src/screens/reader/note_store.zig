@@ -1,8 +1,9 @@
 //! Where an open book's highlights and bookmarks are kept, chosen once as it opens:
 //! the device's own, for a book its notes name (src/platform.zig `notes`, which sends
 //! them on), a file of noface's beside the book's state for one they don't, or nowhere
-//! while device tests switch writes off (sys/dry_run.zig). A file that's there but
-//! can't be read switches notes off for that opening, so it's never written over.
+//! for one they name while device tests switch writes off (sys/dry_run.zig). A file
+//! that's there but can't be read switches notes off for that opening, so it's never
+//! written over.
 //!
 //! The file has a line per note: "<kind> <id> <start> <end>", its kind the word
 //! `notes_model.Kind.file_word` gives ("highlight" or "bookmark"), its id as the
@@ -58,7 +59,8 @@ pub const NoteStore = union(enum) {
     device: device_notes.Book,
     /// The file noface keeps beside the book's state, at this path.
     own_file: [:0]const u8,
-    /// Nowhere: writes are switched off (sys/dry_run.zig), and nothing is read.
+    /// Nowhere: a book the device's notes name, while device tests switch writes to the
+    /// device's records off (sys/dry_run.zig), and nothing is read.
     off,
     /// The own file is there but couldn't be read (a drive failing a read): the book
     /// opens without notes, and none is saved or removed, as a file written now would
@@ -73,8 +75,10 @@ pub const NoteStore = union(enum) {
     ) !NoteStore {
         assert(book_files.state_path.len > 0);
         assert(entry.path.len > 0);
-        if (dry_run.on()) return .off;
-        if (device_notes.name(entry)) |book| return .{ .device = book };
+        if (device_notes.name(entry)) |book| {
+            // The device's own records: device tests write none (sys/dry_run.zig)
+            return if (dry_run.on()) .off else .{ .device = book };
+        }
         return own(alloc, book_files);
     }
 

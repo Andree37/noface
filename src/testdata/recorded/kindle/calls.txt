@@ -39,7 +39,12 @@
 ## locking and waking mid-book keeps the place and the screen
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## after jumping to a chapter, Back returns to the page being read
 -- run
 -- run
@@ -61,15 +66,45 @@
 ## a lock in the middle of every reader action, then reading on
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## a book of one page stays unread, opened, and marked read then unread
 -- run
 -- run
@@ -113,6 +148,7 @@
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
@@ -224,20 +260,43 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 -- run
--- run
--- run
--- run
--- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 ## every key typed in the library's search shows, a space at the end too
 -- run
@@ -479,6 +538,8 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -568,23 +629,34 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## locking while the pause card is up leaves running paused, and the device free to sleep under the lock
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## locking while running lets the device sleep, and it's held awake again once unlocked
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## the card's Resume carries on after the pause button stopped, and a tap back with nothing before leaves the pace
@@ -626,9 +698,13 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a text size drag cut short by the lock leaves the size as it was
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a book opens and pages through whatever highlights a sync leaves it
 -- run
 -- run
@@ -656,16 +732,28 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 ## the app has the device's memory and no more
 ## a book of one short paragraph takes every control
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a book of only pictures takes every control
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a word longer than a page, and contents nested deep or listed wide, take every control
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a book with an empty body opens or is refused, never stops noface
 -- run
 ## a book of empty paragraphs and spaces alone opens or is refused, and runs
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 ## a locked PDF asks for its password, again after a wrong one, and opens with the right one
 -- run
@@ -676,6 +764,8 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 ## a PDF's pages read and measured are saved as the device locks, never as its first page shows, which no tap then waits on
 -- run
 -- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a word held on a PDF's page is looked up, and highlighted by its button
 -- run
 -- run
@@ -1713,6 +1803,44 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## waking in a book, Wi-Fi noface turned off comes back, a sync is asked once it's connected, and Wi-Fi goes off again once the sync's downloads have had their time
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## locked again soon after waking in a book, Wi-Fi goes off under the lock
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## waking in a book where Wi-Fi never connects asks no sync, and Wi-Fi goes off again at its time
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## a device test's wake asks no sync of Amazon, and puts back only the Wi-Fi noface turned off
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## waking in the library asks a sync, Wi-Fi on already; airplane mode the reader turned on is left on, and no sync asked
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
 ## a quick look into a book leaves Wi-Fi alone
 -- run
 ## airplane mode the reader turned on stays on
@@ -1767,6 +1895,28 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{ kppCdeKey = "KEYREAD", kppCdeType = "PDOC", kppMAR = "actionRead" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppMarkAsReadAction
 -- run
 -- run
+## a sent book closed back to the library asks a sync at once with Wi-Fi connected, else once it has connected
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## a sent book opens at the place the stock reader left later on this Kindle, without asking
 -- run
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end

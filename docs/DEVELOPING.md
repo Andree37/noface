@@ -113,7 +113,10 @@ done
 
 `noface-launch e2e <folder>` (a full path) runs noface on the EPUBs in
 `<folder>/documents`, keeping everything it writes, its log too, in `<folder>/data`, so
-a test never touches the reader's own books, places or settings.
+a test never touches the reader's own books, places or settings. It also switches the
+device's own records off for the run (`sys/dry_run.zig`): no note or place written into
+them, and no sync asked of Amazon, a wake's included. The next start on the reader's
+own books switches them back on.
 
 `tools/e2e` plays a script of touches against it and checks what noface logs and how
 soon it draws. Each script in `tools/e2e/` covers one part of noface, with time budgets

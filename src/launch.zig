@@ -40,6 +40,8 @@ const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const linux = @import("sys/calls.zig");
 const file = @import("sys/file.zig");
+const dry_run = @import("sys/dry_run.zig");
+const test_paths = @import("sys/test_paths.zig");
 const logging = @import("logging.zig");
 const calendar = @import("base/calendar.zig");
 
@@ -111,16 +113,19 @@ pub const panic = std.debug.FullPanic(struct {
 }.crash);
 
 /// The device's own screens back, if they're paused, then the radio noface turned off,
-/// if it did: however noface ended, the launcher's own crash too.
+/// if it did, and the device tests' switch off: however noface ended, the launcher's own
+/// crash too.
 fn put_back() void {
     const note: ?*const NotePath = if (run_note) |*n| n else null;
     put_back_once(home, wifi_saver, &putting_back, platform.Screen.flash_whole, note);
 }
 
-/// Puts `Home`'s screens back, then `Saver`'s radio if `note` is given: once, however
-/// often it's reached, `begun` remembering. The screens come first on purpose: they're
-/// what makes the device usable again, so a fault putting the radio back finds them
-/// back already.
+/// Puts `Home`'s screens back, then `Saver`'s radio if `note` is given, then switches
+/// the device tests' switch off (sys/dry_run.zig), which `start` set for a test's run: a
+/// test never leaves it for the reader's own noface, whichever launcher starts that.
+/// Once, however often it's reached, `begun` remembering. The screens come first on
+/// purpose: they're what makes the device usable again, so a fault putting the radio
+/// back finds them back already.
 fn put_back_once(
     comptime Home: type,
     comptime Saver: type,
@@ -134,6 +139,7 @@ fn put_back_once(
     assert(!Home.paused()); // The first pass, run to its end
     // In case noface couldn't turn it back on itself
     if (note) |n| Saver.restore(n);
+    if (!dry_run.set(false)) log.info("launch: the device tests' switch left on", .{});
     assert(begun.*);
 }
 
@@ -265,6 +271,10 @@ fn start(envp: [*:null]const ?[*:0]const u8, folders: own_paths.Folders) noretur
     // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so a radio
     // a test's noface left off is put back
     run_note = NotePath.in(folders.data) catch unreachable; // Ignored: fits, as asserted
+    // A test's books: nothing written into the device's own records, and no sync asked
+    // of the device's maker (sys/dry_run.zig); the reader's own: all as ever
+    const tests = folders.documents != null;
+    if (!dry_run.set(tests)) log.info("launch: the device tests' switch not set", .{});
     launch.before_start();
     platform.catalog.export_now();
     const code = supervisor.run(
@@ -351,7 +361,16 @@ fn put_back_counted() void {
 
 test "a crash while putting back returns at once, and each is put back once" {
     counted_note = try NotePath.in("/data");
+    // The device tests' switch, in a folder of the test's own, on as a test's run sets it
+    var folder_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&folder_buffer, "launch-switch");
+    defer test_paths.remove_folder(dir);
+    var switch_buffer: [96]u8 = undefined;
+    dry_run.at = try path_in(&switch_buffer, dir, "noface-dry-run");
+    defer dry_run.at = own_paths.dry_run;
+    try std.testing.expect(dry_run.set(true));
     put_back_counted();
+    try std.testing.expect(!dry_run.on()); // Switched off as the run ended
     try std.testing.expectEqual(@as(u32, 1), CrashingHome.restores);
     try std.testing.expectEqual(@as(u32, 1), CrashingHome.flashes);
     try std.testing.expectEqual(@as(u32, 1), CountedSaver.restores);

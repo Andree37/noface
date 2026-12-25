@@ -181,12 +181,14 @@ log screen: PinEntry done by tap
 still
 
 # Locking puts them behind the PIN too: woken, the library shows every book, and the
-# hidden ones ask for it again, which Cancel leaves for now
+# hidden ones ask for it again, which Cancel leaves for now. The wake wants the
+# Kindle's sync, which a device test never asks (sys/dry_run.zig)
 power
 log screen: Lock opened
 power
 drawn 500
 log screen: Lock done by unlock
+log sync: not asked, device tests' switch on
 still
 tap library.filter
 drawn 150

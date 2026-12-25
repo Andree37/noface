@@ -25,6 +25,8 @@ const radio_key = "com.lab126.cmd wirelessEnable";
 const wifi_state_key = "com.lab126.wifid cmState";
 const wifi_state_radio_off = "NA";
 const wifi_state_connected = "CONNECTED";
+/// What wifid says while the radio is on but no network has been joined yet.
+const wifi_state_connecting = "CONNECTING";
 const bluetooth_key = "com.lab126.btfd BTstate";
 const awake_key = "com.lab126.powerd preventScreenSaver";
 const sync_call = "com.lab126.quickactions syncAndCheck 1";
@@ -48,6 +50,10 @@ const minutes_per_hour = std.time.s_per_hour / std.time.s_per_min;
 const minutes_per_day = std.time.s_per_day / std.time.s_per_min;
 
 pub const FakeKindle = struct {
+    /// How a book in the scenario's own folder is named in the device's list
+    /// (`World.Device.catalog`): this, then its file's name.
+    pub const run_book = "$RUN/";
+
     alloc: std.mem.Allocator,
     props: std.ArrayList(Prop) = .empty,
     /// Every "service prop value" set, in order.
@@ -58,6 +64,10 @@ pub const FakeKindle = struct {
     /// takes the radio down: reads time out, though the set went through.
     busy_after_set: ?[]const u8 = null,
     busy: bool = false,
+    /// How soon Wi-Fi connects once the radio is turned back on, and when it was, on the
+    /// test clock: null while it hasn't been since the start.
+    connects: world.Connects = .at_once,
+    radio_on_us: ?u64 = null,
     /// The annotation database's answers for the book opened, as "id|start|end" lines
     /// (annotation_db.read_lines): none unless a test gives some.
     highlights: []const u8 = "",
@@ -177,6 +187,18 @@ pub const FakeKindle = struct {
         assert(!k.busy);
     }
 
+    /// Whether Wi-Fi has joined its network, the radio on: as `connects` says, since the
+    /// radio was turned back on; on since the start, joined all along.
+    // Assertions: it reads the test clock against what the scenario's world set.
+    fn joined(k: *const FakeKindle) bool {
+        const on_us = k.radio_on_us orelse return k.connects != .never;
+        return switch (k.connects) {
+            .at_once => true,
+            .after_a_while => os.now_us() >= on_us + world.connect_lag_us,
+            .never => false,
+        };
+    }
+
     /// Whether noface asked for the radio off.
     pub fn radio_asked_off(k: *const FakeKindle) bool {
         return k.was_set(radio_key ++ " 0");
@@ -206,6 +228,7 @@ pub const FakeKindle = struct {
         if (device.radio.off) try k.start_in_airplane_mode();
         if (device.bluetooth.on) try k.start_with_bluetooth();
         if (device.radio.slow) k.radio_slow();
+        k.connects = device.radio.connects;
         if (device.radio.online) try k.put(wifi_state_key, wifi_state_connected);
         k.places = device.reading_place.places;
         k.archive_stopped = device.cloud_sync.stopped;
@@ -228,7 +251,7 @@ pub const FakeKindle = struct {
     ) world.StartError!void {
         assert(run_dir.len > 0);
         var rows: std.ArrayList(u8) = .empty;
-        for (books) |*b| try list_row(k.alloc, &rows, b);
+        for (books) |*b| try list_row(k.alloc, &rows, b, run_dir);
         if (rows.items.len == 0) try rows.append(k.alloc, '\n'); // None: the folder's alone
         assert(rows.items.len > 0); // Never an empty file, which isn't written
         const name = own_paths.data.library;
@@ -266,6 +289,27 @@ pub const FakeKindle = struct {
             if (std.mem.eql(u8, set, sync_call)) return true;
         }
         return false;
+    }
+
+    /// What noface asked of Wi-Fi and of the sync, in order, among `sets`: the radio
+    /// off (airplane mode on) or on again, and a sync.
+    pub const WifiStep = enum { radio_off, radio_on, sync };
+
+    pub fn wifi_steps_in(alloc: std.mem.Allocator, sets: []const []const u8) ![]const WifiStep {
+        const asked = [_]struct { []const u8, WifiStep }{
+            .{ radio_key ++ " 0", .radio_off },
+            .{ radio_key ++ " 1", .radio_on },
+            .{ sync_call, .sync },
+        };
+        assert(asked.len == std.enums.values(WifiStep).len); // Each step, by its call
+        var steps: std.ArrayList(WifiStep) = .empty;
+        for (sets) |set| {
+            for (asked) |call| {
+                if (std.mem.eql(u8, set, call[0])) try steps.append(alloc, call[1]);
+            }
+        }
+        assert(steps.items.len <= sets.len); // One a set at most
+        return steps.items;
     }
 
     /// The values light `level` (brightness, warmth) was set to, in order, among `sets`.
@@ -434,6 +478,9 @@ pub const FakeKindle = struct {
         if (std.mem.eql(u8, key, wifi_state_key) and k.radio_off()) {
             return answer_copy(wifi_state_radio_off, out);
         }
+        if (std.mem.eql(u8, key, wifi_state_key) and !k.joined()) {
+            return answer_copy(wifi_state_connecting, out);
+        }
         const value = k.get(key);
         if (value.len == 0) return null; // An unknown property: lipc fails
         return answer_copy(value, out);
@@ -446,6 +493,9 @@ pub const FakeKindle = struct {
         const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ args[0], args[1] }) catch return null;
         assert(key.len == args[0].len + 1 + args[1].len); // "service prop"
         k.put(key, args[2]) catch return null;
+        if (std.mem.eql(u8, key, radio_key) and std.mem.eql(u8, args[2], "1")) {
+            k.radio_on_us = os.now_us();
+        }
         if (k.busy_after_set) |b| {
             if (std.mem.eql(u8, b, key)) k.busy = true;
         }
@@ -669,8 +719,15 @@ fn list_row(
     alloc: std.mem.Allocator,
     rows: *std.ArrayList(u8),
     b: *const catalog.Entry,
+    run_dir: []const u8,
 ) error{OutOfMemory}!void {
     assert(b.percent <= 100);
+    assert(run_dir.len > 0);
+    // A book in the scenario's own folder, whose name differs every run, is given as
+    // `run_book` and its name: written where it is
+    const in_run = std.mem.startsWith(u8, b.path, FakeKindle.run_book);
+    if (in_run) try rows.appendSlice(alloc, run_dir);
+    const path = if (in_run) b.path[FakeKindle.run_book.len - 1 ..] else b.path;
     const read_mark: u32 = if (b.finished) 2 else 0;
     const where: u32 = switch (b.availability) {
         .local => 0,
@@ -678,7 +735,7 @@ fn list_row(
         .downloading => 2,
     };
     try rows.print(alloc, "{s}\t{s}\t{s}\t{d}\t{d}\t{d}\t{s}\t{d}\t{d}\t{s}\t{s}\t{s}\t{d}\t", .{
-        b.path,                     b.title, b.author,
+        path,                       b.title, b.author,
         b.percent,                  b.last,  read_mark,
         b.thumbnail orelse "",      b.added, where,
         b.key,                      b.kind,  b.guid,

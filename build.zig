@@ -222,6 +222,7 @@ pub fn build(b: *std.Build) void {
     const tools = build_tools(b, target);
     tools.dependOn(build_bench(b, target, pdf_bench));
     tools.dependOn(build_bench(b, target, picture_bench));
+    tools.dependOn(build_bench(b, target, walk_bench));
     // Its run is opt-in (it downloads the suites and runs for minutes); its build and its
     // own tests are a gate, so a change to the code it reads can't break it unseen
     const conformance = build_conformance(b);
@@ -742,6 +743,14 @@ const pdf_bench: Bench = .{
     .step = "pdf-bench",
     .description = "Build the PDF benchmark for this computer and the device",
     .name = "pdf_bench",
+};
+
+/// `zig build walk-bench`: tools/walk_bench.zig, which times a PDF page's content walk
+/// a turn at a time, for the work it charges a page.
+const walk_bench: Bench = .{
+    .step = "walk-bench",
+    .description = "Build the PDF content walk benchmark for this computer and the device",
+    .name = "walk_bench",
 };
 
 /// `zig build picture-bench`: tools/picture_bench.zig, which times decoding pictures

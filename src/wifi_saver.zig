@@ -1,8 +1,9 @@
 //! Wi-Fi off while reading. The radio is the biggest drain a reader has besides the
 //! screen, and an open book needs no network. A couple of minutes into a book the
 //! device goes into airplane mode, and comes out of it on leaving the book, so the
-//! library can sync and download. Where airplane mode cuts Bluetooth too
-//! (`cuts_bluetooth`), it's left alone while Bluetooth is on.
+//! library can sync and download, and on every wake, so the device's sync brings down
+//! what was sent to it (screens/online.zig `look_to_sync`). Where airplane mode cuts
+//! Bluetooth too (`cuts_bluetooth`), it's left alone while Bluetooth is on.
 //!
 //! Only a radio noface turned off is turned back on, which a note in its data folder
 //! remembers (sys/wifi_note.zig). That way it's put back even after a crash or a

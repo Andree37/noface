@@ -70,6 +70,7 @@ const input_mod = @import("../input/input.zig");
 const Wakes = input_mod.Wakes;
 const Worker = @import("../sys/worker.zig").Worker;
 const platform = @import("../platform.zig");
+const online = @import("online.zig");
 const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
 const device = @import("../model/device.zig");
@@ -584,6 +585,9 @@ pub fn Ending(comptime Result: type) type {
 /// action but those a screen under it takes (`Takes`).
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
+    /// What every screen shares: the sync waiting for Wi-Fi among it, which the stack
+    /// looks at on ticks of its own (`sync_took`).
+    a: *app.App,
     input: *platform.Input,
     /// The screen they're drawn on, whose refreshes a screen put up waits for before
     /// it's counted shown (`mark_shown`).
@@ -610,8 +614,24 @@ const Stack = struct {
     }
 
     /// The input as the screen in front wants it, with the ticks of a status strip it
-    /// leaves showing, if it does (`strip_shown`): the sooner of the two.
+    /// leaves showing (`strip_shown`) and of a sync waiting for Wi-Fi while the device
+    /// is awake (`sync_took`), if there are: the soonest.
     fn scope(stack: *const Stack) input_modes.Scope {
+        var result = stack.shown_scope();
+        // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
+        if (result.locked) return result;
+        const sync_us = stack.a.sync_wait.wait_us(os.now_us()) orelse return result;
+        // As the strip's: a tick early to the front, when the sync had nothing due,
+        // is taken as any other
+        result.tick_us = if (result.tick_us) |own| @min(own, sync_us) else sync_us;
+        assert(result.tick_us.? > 0);
+        assert(result.tick_us.? <= sync_us);
+        return result;
+    }
+
+    /// The input as the screen in front wants it, with the ticks of a status strip it
+    /// leaves showing, if it does (`strip_shown`): the sooner of the two.
+    fn shown_scope(stack: *const Stack) input_modes.Scope {
         var result = stack.front_scope();
         const shown = stack.strip_shown() orelse return result;
         // Each tick is then the strip's or the front's, by which has a step due
@@ -672,6 +692,21 @@ const Stack = struct {
             .tap, .hold, .pull, .drag, .swipe, .page_key, .drag_end => false,
             .lock, .unlock, .computer, .stop => false,
         };
+    }
+
+    /// Whether the sync waiting for Wi-Fi takes `action`: a tick, while the device is
+    /// awake, when Wi-Fi is due to be looked at (screens/online.zig `look_to_sync`). No
+    /// screen's, it changes nothing of the stack or the screen.
+    fn sync_took(stack: *Stack, action: Action) bool {
+        assert(stack.depth > 0);
+        if (action != .tick) return false;
+        if (stack.input.panel.locked) return false; // Asleep: see `scope`
+        const now = os.now_us();
+        if (!stack.a.sync_wait.due(now)) return false;
+        const sent_before = stack.eink.sent();
+        online.look_to_sync(stack.a, now);
+        assert(stack.eink.sent() == sent_before); // Nothing drawn
+        return true;
     }
 
     /// Opens `f` in front, and draws it whole.
@@ -779,10 +814,10 @@ const Stack = struct {
             => {},
         }
         // Exactly one screen gets it: the one in front, and only once, but for a tick the
-        // strip shown under it takes, which changes nothing of the stack (the charger is
-        // told to that strip too, and is still the front's)
+        // sync waiting for Wi-Fi or the strip shown under it takes, which changes nothing
+        // of the stack (the charger is told to that strip too, and is still the front's)
         const sent_before = stack.eink.sent();
-        const took = try stack.strip_took(action);
+        const took = stack.sync_took(action) or try stack.strip_took(action);
         const turn: Turn = if (took) .stay else turn: {
             break :turn try f.kind.call(f.screen, f.ending, .{ .act = action });
         };
@@ -903,7 +938,7 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
         assert(!@hasDecl(@TypeOf(root.*), "leaves_strip"));
     }
     var ending: ?Ending(R) = null;
-    var stack = Stack{ .input = a.input, .eink = a.display.screen, .work = a.work };
+    var stack = Stack{ .a = a, .input = a.input, .eink = a.display.screen, .work = a.work };
     // However the loop ends, the last refresh is waited for, after every screen has
     // ended (deferred first, so run last): one left running as noface exits would be
     // under the launcher's flash, and two at once can wedge the panel's driver

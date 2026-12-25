@@ -197,7 +197,7 @@ family, never shipped.
 | notes | Highlights and bookmarks kept and sent by the device's own software | `Notes` | `src/platform/absent/notes.zig` | yes | none |
 | catalog | The device's own list of its books, read beside the EPUBs found | `Catalog` | `src/platform/absent/catalog.zig` | yes | none |
 | store | A store's cloud books: download, remove a download, mark read | `Store` | `src/platform/absent/store.zig` | yes | none |
-| cloud_sync | The device's own sync, from the quick panel's Sync tile | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
+| cloud_sync | The device's own sync: the quick panel's Sync tile, on waking and as a book closes | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
 | radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
 | bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
 | warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
@@ -245,7 +245,13 @@ the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without
 radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
 is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
 launcher, which puts the radio back after the device's own screens, on every exit and
-crash.
+crash. Every wake (`screens/lock.zig` `wake`) and every book closed back to the library
+(`screens/reader.zig` `Leaving`) wants the family's `cloud_sync`, which waits for Wi-Fi
+to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks on
+ticks of its own while the device is awake (`screens/screen.zig` `Stack.sync_took`),
+putting back a radio noface turned off, and asks the sync once Wi-Fi is connected
+(`screens/online.zig` `look_to_sync`). A sync asked keeps Wi-Fi on for its downloads
+(`download_watch_us`), and a wake puts the pause in a book a couple of minutes off.
 
 ### Adding a family
 

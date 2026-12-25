@@ -103,7 +103,7 @@ const cloud_sync_part: FeaturePart = .{
     .contract = contracts.CloudSync,
     .invariants = contracts.cloud_sync_invariants,
     .absent = absent_cloud_sync,
-    .what = "The device's own sync, from the quick panel's Sync tile",
+    .what = "The device's own sync: the quick panel's Sync tile, on waking and as a book closes",
     .warmth_only = false,
 };
 
@@ -371,6 +371,8 @@ comptime {
         if (p.features.catalog) |C| {
             if (C.lists_cloud) assert(p.features.store != null);
         }
+        // A place kept by the device is sent by its own sync (screens/reader.zig `Leaving`)
+        if (p.features.reading_place != null) assert(p.features.cloud_sync != null);
         // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
         if (p.features.radio) |R| {
             if (R.cuts_bluetooth) assert(p.features.bluetooth != null);

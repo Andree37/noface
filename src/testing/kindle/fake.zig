@@ -268,6 +268,26 @@ pub const FakeKindle = struct {
         return false;
     }
 
+    /// What noface asked of Wi-Fi and of the sync, in order, among `sets`: the radio
+    /// off (airplane mode on) or on again, and a sync.
+    pub const WifiStep = enum { radio_off, radio_on, sync };
+
+    pub fn wifi_steps_in(alloc: std.mem.Allocator, sets: []const []const u8) ![]const WifiStep {
+        const asked = [_]struct { []const u8, WifiStep }{
+            .{ radio_key ++ " 0", .radio_off },
+            .{ radio_key ++ " 1", .radio_on },
+            .{ sync_call, .sync },
+        };
+        var steps: std.ArrayList(WifiStep) = .empty;
+        for (sets) |set| {
+            for (asked) |call| {
+                if (std.mem.eql(u8, set, call[0])) try steps.append(alloc, call[1]);
+            }
+        }
+        assert(steps.items.len <= sets.len); // One a set at most
+        return steps.items;
+    }
+
     /// The values light `level` (brightness, warmth) was set to, in order, among `sets`.
     pub fn light_levels_set(
         alloc: std.mem.Allocator,

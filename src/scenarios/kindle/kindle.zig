@@ -13,7 +13,8 @@ const harness = @import("../harness.zig");
 const library_ui = @import("../../ui/library.zig");
 const Scenario = harness.Scenario;
 const expect = harness.expect;
-const levels_set = @import("../../testing/kindle/fake.zig").FakeKindle.light_levels_set;
+const FakeKindle = @import("../../testing/kindle/fake.zig").FakeKindle;
+const levels_set = FakeKindle.light_levels_set;
 const play = harness.play;
 const play_on = harness.play_on;
 const World = harness.World;
@@ -26,7 +27,11 @@ const pull_down = taps.pull_down;
 const tap_on = taps.tap_on;
 const settle = taps.settle;
 const past_wifi_pause = taps.past_wifi_pause;
+const past_sync_downloads = taps.past_sync_downloads;
 const quick_look = taps.quick_look;
+const lock_it = taps.lock_it;
+const lock_shown = taps.lock_shown;
+const wake = taps.wake;
 
 /// A tap on the control `h` of the panel showing `set`, one the scenario's family offers
 /// (its `needs`).
@@ -103,6 +108,61 @@ pub const all = [_]Scenario{
             }
         }.run,
         .needs = needs(&.{.radio}),
+    },
+    .{
+        .name = "waking in a book, Wi-Fi noface turned off comes back, a sync is asked once " ++
+            "it's connected, and Wi-Fi goes off again once the sync's downloads have had " ++
+            "their time",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                // Wi-Fi connected once the radio is back on, as the fake Kindle says
+                const world: World = .{ .sets_into = alloc };
+                const woken = [_]Step{ past_wifi_pause, lock_it, lock_shown, wake, settle };
+                const r = try play_on(world, &woken);
+                const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                const back: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
+                try expect(std.mem.eql(FakeKindle.WifiStep, steps, back), "not off, on, sync");
+                // Past when the book would pause it again: on still, for the downloads
+                const reading = try play_on(world, &(woken ++ [_]Step{ past_wifi_pause, forward }));
+                const kept = try FakeKindle.wifi_steps_in(alloc, reading.seen.sets);
+                try expect(std.mem.eql(FakeKindle.WifiStep, kept, back), "a download was cut");
+                // Their time over: off again, and back on as the book closes at the end
+                const downloaded = woken ++ [_]Step{ past_sync_downloads, forward };
+                const later = try play_on(world, &downloaded);
+                const again = try FakeKindle.wifi_steps_in(alloc, later.seen.sets);
+                const paused_again = back ++ [_]FakeKindle.WifiStep{ .radio_off, .radio_on };
+                try expect(std.mem.eql(FakeKindle.WifiStep, again, paused_again), "not off again");
+                try expect(!later.wifi_note_left, "the note was left behind");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "waking in the library asks a sync, Wi-Fi on already; airplane mode the " ++
+            "reader turned on is left on, and no sync asked",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const woken = [_]Step{ lock_it, lock_shown, wake, settle };
+                const library: World = .{ .library = true, .sets_into = alloc };
+                const r = try play_on(library, &woken);
+                const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                const synced: []const FakeKindle.WifiStep = &.{.sync};
+                try expect(std.mem.eql(FakeKindle.WifiStep, steps, synced), "no sync alone");
+                var theirs = library;
+                theirs.device.radio.off = true;
+                const left = try play_on(theirs, &woken);
+                const none = try FakeKindle.wifi_steps_in(alloc, left.seen.sets);
+                try expect(none.len == 0, "the reader's airplane mode was touched, or synced");
+                try expect(left.seen.radio.off_at_end, "the reader's airplane mode was turned off");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
     },
     .{ .name = "a quick look into a book leaves Wi-Fi alone", .run = struct {
         fn run() !void {

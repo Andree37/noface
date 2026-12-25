@@ -108,6 +108,9 @@ pub const App = struct {
     dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
     /// When Wi-Fi goes off while a book is read (src/wifi_saver.zig).
     wifi_pause: wifi_pause_policy.Pause = .{},
+    /// The device's sync, wanted on waking and as a book closes, waiting for Wi-Fi to
+    /// connect: looked at by the screen loop (screens/online.zig `look_to_sync`).
+    sync_wait: wifi_pause_policy.SyncWait = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

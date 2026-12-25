@@ -162,13 +162,19 @@ pub const Lock = struct {
         return .{ .done = l.wake() };
     }
 
-    /// Whether the screen from before was put back.
+    /// Whether the screen from before was put back. Every wake comes here: the device's
+    /// sync is wanted, so what was sent to the device comes down, once the screen is
+    /// shown and Wi-Fi has connected (screens/online.zig `look_to_sync`), and in a book
+    /// Wi-Fi goes off again a couple of minutes from now (model/wifi_pause.zig).
     fn wake(l: *Lock) bool {
         const a = l.a;
         assert(a.input.panel.locked);
         if (l.kept_own) assert(l.options.restore);
         a.input.panel.touched_now();
         defer assert(a.input.panel.last_input > 0);
+        const woke_us = now_us();
+        a.wifi_pause.woke(woke_us);
+        a.sync_wait.want(woke_us);
         // Drawn over as it woke, as when it locked (`repaint`): its refresh done first,
         // whoever draws next, this or the screen under it. Not drawn over: nothing of
         // another's to wait for, and the wake drawn at once

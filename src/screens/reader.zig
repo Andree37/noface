@@ -59,9 +59,6 @@ const save_every = 10;
 
 const clock_check_us = 10 * std.time.us_per_s;
 
-/// Wi-Fi that couldn't go off yet (a download, Bluetooth) is tried again this often.
-const wifi_retry_us = 60 * std.time.us_per_s;
-
 /// While a first open is laid out in idle moments, the loop ticks this often.
 pub const layout_tick_us = std.time.us_per_ms;
 
@@ -69,24 +66,37 @@ comptime {
     assert(save_every > 1);
     // Laying out ticks far more often than the clock, so the book is ready soon
     assert(layout_tick_us < clock_check_us);
-    assert(clock_check_us < wifi_retry_us);
+    assert(clock_check_us < wifi_pause.retry_us);
 }
 
 /// What's left of closing a book once the library is back: its place kept outside
-/// noface, Wi-Fi back on, and the sync asked for, in that order. Done just after the
-/// library is shown, or at once when noface leaves, so the library never waits for it.
-/// It borrows nothing of the book's, whose memory has been let go of by then.
+/// noface, Wi-Fi back on, and the device's sync asked for, which sends the place, in
+/// that order. Done just after the library is shown, or at once when noface leaves, so
+/// the library never waits for it. It borrows nothing of the book's, whose memory has
+/// been let go of by then.
 pub const Leaving = struct {
     place: ?outside_place.Kept = null,
     restores_wifi: bool = false, // Read in: Wi-Fi may have been paused meanwhile
     sends: bool = false, // The device's own place was asked for, so it's told of noface's
 
-    /// Done, Wi-Fi put back by the note at `wifi_note`, the app's.
-    pub fn finish(l: *const Leaving, wifi_note: *const NotePath) void {
+    /// Done, noface going on: the sync asked for once Wi-Fi has connected, which it
+    /// takes a while to after coming back (`App.sync_wait`, looked at by the screen loop).
+    pub fn finish(l: *const Leaving, a: *app.App) void {
+        l.keep(&a.wifi_note);
+        if (l.sends) a.sync_wait.want(now_us());
+    }
+
+    /// Done as noface leaves, Wi-Fi put back by the note at `wifi_note`, the app's: with
+    /// no screen loop after it to wait for Wi-Fi, the sync is asked for at once.
+    pub fn finish_leaving(l: *const Leaving, wifi_note: *const NotePath) void {
+        l.keep(wifi_note);
+        if (l.sends) platform.cloud_sync.sync_now();
+    }
+
+    /// The place kept outside noface, and Wi-Fi back on, leaving the book.
+    fn keep(l: *const Leaving, wifi_note: *const NotePath) void {
         if (l.place) |*kept| kept.keep();
-        // Leaving the book, Wi-Fi comes back
         if (l.restores_wifi) platform.wifi_saver.restore(wifi_note);
-        if (l.sends) outside_place.send(); // With Wi-Fi back
     }
 };
 
@@ -100,7 +110,7 @@ pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
     var r: Reader = undefined;
     try open(&r, a, entry, "");
     const ending = try screen.run_root(a, &r);
-    r.leaving.finish(&r.a.wifi_note); // No library to come back to: at once
+    r.leaving.finish_leaving(&r.a.wifi_note); // No library to come back to: at once
     // A book takes the lock and leaving, so it only ever ends itself
     assert(ending == .done);
     assert(a.regions.book.empty()); // Closing, it let go of its memory
@@ -916,7 +926,7 @@ pub const Reader = struct {
         const downloading = policy.due(now_us()) orelse return;
         const waits: wifi_pause.Waits = .{
             .check_us = platform.wifi_saver.check_us,
-            .retry_us = wifi_retry_us,
+            .retry_us = wifi_pause.retry_us,
         };
         const outcome = platform.wifi_saver.pause(&r.a.wifi_note, downloading);
         policy.settle(outcome, now_us(), waits);

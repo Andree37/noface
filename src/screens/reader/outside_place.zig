@@ -51,12 +51,8 @@ pub fn start_over(entry: *const catalog.Entry, marked_at: u64) bool {
 }
 
 /// A place to keep outside noface: made while the book is open, from its text, and
-/// kept then or after it has closed, as it borrows nothing of the book's.
-/// Asks the device to send what was kept, as the book closes.
-pub fn send() void {
-    reading_place.send();
-}
-
+/// kept then or after it has closed, as it borrows nothing of the book's. The device's
+/// own sync sends it (platform.zig checks a family keeping places has one).
 pub const Kept = struct {
     book: reading_place.Book,
     short: u32, // In the device's own numbering (`reading_place.position`)

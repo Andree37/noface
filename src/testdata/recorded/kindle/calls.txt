@@ -40,6 +40,7 @@
 -- run
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## after jumping to a chapter, Back returns to the page being read
 -- run
 -- run
@@ -61,15 +62,25 @@
 ## a lock in the middle of every reader action, then reading on
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## a book of one page stays unread, opened, and marked read then unread
 -- run
 -- run
@@ -111,8 +122,7 @@
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
 -- run
-/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
-/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
@@ -224,18 +234,27 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 -- run
 -- run
@@ -568,6 +587,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## locking while the pause card is up leaves running paused, and the device free to sleep under the lock
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -578,6 +598,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## locking while running lets the device sleep, and it's held awake again once unlocked
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -585,6 +606,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## the card's Resume carries on after the pause button stopped, and a tap back with nothing before leaves the pace
@@ -1713,6 +1735,27 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## waking in a book, Wi-Fi noface turned off comes back, a sync is asked once it's connected, and Wi-Fi goes off again once the sync's downloads have had their time
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## waking in the library asks a sync, Wi-Fi on already; airplane mode the reader turned on is left on, and no sync asked
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
 ## a quick look into a book leaves Wi-Fi alone
 -- run
 ## airplane mode the reader turned on stays on

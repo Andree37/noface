@@ -33,6 +33,7 @@ const article_download = @import("../article_download.zig");
 const saved_name = @import("../model/saved_name.zig");
 const article_save = @import("article_save.zig");
 const online = @import("online.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 const list_follow = @import("list_follow.zig");
 const opds_browse = @import("opds_browse.zig");
 const opds_catalogs = @import("../opds_catalogs.zig");
@@ -66,11 +67,10 @@ const status_watch_us = 40 * std.time.us_per_s;
 const status_poll_us = 10 * std.time.us_per_s;
 /// The library's tick while nothing else is going on: its clock and battery.
 pub const idle_tick_us = 60 * std.time.us_per_s;
-const download_watch_us = 3 * std.time.us_per_min;
 
 comptime {
     // A watch reads more than once before it runs out, and more often than when idle
-    assert(download_poll_us < download_watch_us);
+    assert(download_poll_us < wifi_pause.download_watch_us);
     assert(status_poll_us < status_watch_us);
     assert(download_poll_us < idle_tick_us);
     assert(status_poll_us < idle_tick_us);
@@ -965,7 +965,7 @@ const Browser = struct {
                 try b.show_everything(whole.notice, now);
                 // Shown: what's left of a book just closed, which the drawing didn't
                 // wait for
-                whole.leaving.finish(&b.a.wifi_note);
+                whole.leaving.finish(b.a);
                 break :blk .stay;
             },
             .leave => .{ .done = {} },
@@ -1381,7 +1381,7 @@ const Browser = struct {
     /// A download started, or a sync asked for at `now`: the library is looked at again
     /// every few seconds for a while, and Wi-Fi stays on for it, even while reading.
     fn watch(b: *Browser, now: u64) void {
-        const until = now + download_watch_us;
+        const until = now + wifi_pause.download_watch_us;
         b.watch_until = until;
         b.next_look_us = @min(b.next_look_us, now + download_poll_us);
         b.a.wifi_pause.download_until(until);
@@ -1574,7 +1574,7 @@ const Browser = struct {
         assert(b.over == .none); // The library in front, drawn whole
         // A book still coming down keeps Wi-Fi on, even once a book is open
         if (b.lib.downloading_count() > 0) {
-            a.wifi_pause.download_until(now_us() + download_watch_us);
+            a.wifi_pause.download_until(now_us() + wifi_pause.download_watch_us);
         }
         const t0 = now_us();
         const made = try b.ready_shown(notice, now);
@@ -2001,7 +2001,7 @@ const Browser = struct {
         // page kept one there is, as a card over the library ends back to it (`on_resume`)
         b.keep_page();
         if (outcome == .quit) {
-            closed.leaving.finish(&a.wifi_note); // No library shown: before noface goes
+            closed.leaving.finish_leaving(&a.wifi_note); // No library shown: before noface goes
             say_at_once(a, said);
             return .leave;
         }
@@ -2014,7 +2014,7 @@ const Browser = struct {
         // The next is one not read yet, so never the book just finished
         assert(!next.entry.is_read());
         assert(next.id != id);
-        closed.leaving.finish(&a.wifi_note); // The card may open the next book straight away
+        closed.leaving.finish(a); // The card may open the next book straight away
         b.over = .{ .up_next = .{ .offer = .{}, .next = next } };
         const offer = actions.up_next(a, next.entry, &b.over.up_next.offer) orelse {
             b.over = .none;

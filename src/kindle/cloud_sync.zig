@@ -1,6 +1,6 @@
 //! The Kindle's own Sync, with Amazon: the stock panel's Sync button, and whether one is
 //! under way. Conforms to platform/contracts.zig `CloudSync`. Places and notes are sent
-//! by it too (reading_place.zig, notes.zig).
+//! by it too (screens/reader.zig `Leaving`, notes.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const lipc = @import("lipc.zig");

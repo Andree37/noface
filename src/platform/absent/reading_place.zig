@@ -38,9 +38,6 @@ pub fn keep(book: *const Book, short: u32, when_s: u64) bool {
     return false;
 }
 
-/// Nothing is kept, so nothing is sent.
-pub fn send() void {}
-
 /// No place outside noface, so there's nothing to start over: done.
 pub fn start_over(entry: *const catalog.Entry, when_s: u64) bool {
     assert(entry.path.len > 0);

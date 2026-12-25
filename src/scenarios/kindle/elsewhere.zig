@@ -15,6 +15,10 @@ const play_on = harness.play_on;
 const taps = @import("../taps.zig");
 const card_row = taps.card_row;
 const settle = taps.settle;
+const library_ui = @import("../../ui/library.zig");
+const catalog = @import("../../model/catalog.zig");
+const device_book = @import("device_book.zig");
+const world_model = @import("../../testing/world.zig");
 
 /// The sent book, as the scenarios name it.
 const sent = [_][]const u8{"book.kfx"};
@@ -46,7 +50,56 @@ fn sent_with(places: []const u8) harness.World {
     };
 }
 
+/// The sent book as the Kindle's own list names it, in the scenario's folder, so the
+/// library lists it as the device's, with the name its places are kept by.
+const sent_listed = [_]catalog.Entry{.{
+    .path = FakeKindle.run_book ++ sent[0],
+    .title = "Sent",
+    .author = "Sender",
+    .percent = 0,
+    .last = 0,
+    .key = device_book.key,
+    .kind = device_book.kind,
+    .guid = device_book.guid,
+}};
+
+/// The library with the sent book in it, Wi-Fi connecting as `connects` says.
+fn library_with_sent(alloc: std.mem.Allocator, connects: world_model.Connects) harness.World {
+    return .{
+        .library = true,
+        .books = &sent,
+        .book = .device_own,
+        .device = .{ .catalog = .{ .books = &sent_listed }, .radio = .{ .connects = connects } },
+        .sets_into = alloc,
+    };
+}
+
 pub const all = [_]Scenario{
+    .{
+        .name = "a sent book closed back to the library asks a sync at once with Wi-Fi " ++
+            "connected, else once it has connected",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const open = [_]taps.Step{ taps.tap_in(library_ui.hero_rect(taps.width)), settle };
+                const close = [_]taps.Step{ taps.top, taps.tool(.home), settle };
+                const at_once = try play_on(library_with_sent(alloc, .at_once), &(open ++ close));
+                try expect(at_once.seen.writes > 0, "the sent book's place wasn't kept");
+                try expect(FakeKindle.sync_asked_in(at_once.seen.sets), "no sync at once");
+                // Read past the Wi-Fi pause: closed, Wi-Fi back on but not connected yet
+                const slow = library_with_sent(alloc, .after_a_while);
+                const paused = open ++ [_]taps.Step{taps.past_wifi_pause} ++ close;
+                const closed = try play_on(slow, &paused);
+                try expect(closed.seen.radio.asked_off, "Wi-Fi wasn't paused in the book");
+                try expect(!FakeKindle.sync_asked_in(closed.seen.sets), "asked unconnected");
+                const lag_ms = world_model.connect_lag_us / std.time.us_per_ms;
+                const connected = try play_on(slow, &(paused ++ [_]taps.Step{taps.wait(lag_ms)}));
+                try expect(FakeKindle.sync_asked_in(connected.seen.sets), "never asked");
+            }
+        }.run,
+    },
     .{
         .name = "a sent book opens at the place the stock reader left later on this Kindle, " ++
             "without asking",

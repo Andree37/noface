@@ -245,13 +245,18 @@ the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without
 radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
 is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
 launcher, which puts the radio back after the device's own screens, on every exit and
-crash. Every wake (`screens/lock.zig` `wake`) and every book closed back to the library
-(`screens/reader.zig` `Leaving`) wants the family's `cloud_sync`, which waits for Wi-Fi
-to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks on
-ticks of its own while the device is awake (`screens/screen.zig` `Stack.sync_took`),
-putting back a radio noface turned off, and asks the sync once Wi-Fi is connected
-(`screens/online.zig` `look_to_sync`). A sync asked keeps Wi-Fi on for its downloads
-(`download_watch_us`), and a wake puts the pause in a book a couple of minutes off.
+crash. On a family with a `cloud_sync` (`screens/online.zig` `syncs`), every wake
+(`screens/lock.zig` `wake`) and every book closed back to the library
+(`screens/reader.zig` `Leaving`, which looks at once) wants the sync, which waits for
+Wi-Fi to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks
+on ticks of its own while the device is awake (`screens/screen.zig` `Stack.sync_took`),
+as often as the device answers, putting back a radio noface turned off, and asks the
+sync once Wi-Fi is connected (`screens/online.zig` `look_to_sync`), giving up after
+`connect_us_max`. A sync asked keeps Wi-Fi on for its downloads (`download_watch_us`);
+a wake puts the pause in a book a couple of minutes off, and a lock in a book makes a
+pause still to come at once (`Pause.locked`). Device tests ask no sync: the launcher
+switches the device's records off for a test's books (`sys/dry_run.zig`), and the
+Kindle's `sync_now` refuses while it's on.
 
 ### Adding a family
 

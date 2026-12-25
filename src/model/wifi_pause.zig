@@ -18,12 +18,6 @@ comptime {
 /// radio coming back from it) before a wait for it gives up.
 pub const connect_us_max: u64 = 30 * std.time.us_per_s;
 
-/// How many times Wi-Fi is looked at while a sync waits for it to connect, each a
-/// question to the device: often enough that a sync is asked soon after it connects.
-const sync_looks_max = 10;
-/// How long between looks at Wi-Fi while a sync waits for it (`SyncWait`).
-pub const sync_look_us: u64 = connect_us_max / sync_looks_max;
-
 /// How long a download started, or a sync asked for, is given to bring its books down:
 /// Wi-Fi stays on that long for it, even in a book (`Pause.download_until`), and the
 /// library looks for what it brought meanwhile.
@@ -34,8 +28,6 @@ pub const download_watch_us: u64 = 3 * std.time.us_per_min;
 pub const retry_us: u64 = 60 * std.time.us_per_s;
 
 comptime {
-    assert(sync_look_us > 0);
-    assert(sync_look_us < connect_us_max); // Looked at more than once before giving up
     // A sync is asked well within the time its downloads are given
     assert(connect_us_max < download_watch_us);
     assert(retry_us < after_us);
@@ -91,6 +83,18 @@ pub const Pause = struct {
         assert(p.off_at.? > now_us);
     }
 
+    /// The device locked in a book: a pause still to come is due now, as the lock may
+    /// last long past it, and nothing under it looks again, so the radio would stay on
+    /// through it. A download's time ends with it too: the device sleeps under the lock,
+    /// and the next wake asks the sync again, which brings down what's still to come.
+    /// The reader's charge of airplane mode decides as ever (`due`).
+    pub fn locked(p: *Pause, now_us: u64) void {
+        const at = p.off_at orelse return;
+        p.off_at = @min(at, now_us);
+        p.downloads_until = @min(p.downloads_until, now_us);
+        assert(p.off_at.? <= now_us);
+    }
+
     /// Off again as soon as the reader is back on the page: after noface's pause was
     /// lifted for a moment (a dictionary's download).
     pub fn resume_soon(p: *Pause, now_us: u64) void {
@@ -126,15 +130,15 @@ pub const Pause = struct {
 /// What looking at Wi-Fi for a sync waiting on it came to (`SyncWait.looked`).
 pub const Look = enum {
     ask, // Connected: the sync is asked for now
-    wait, // Not yet: looked at again `sync_look_us` later
+    wait, // Not yet: looked at again a look's time later
     given_up, // Not connected in `connect_us_max`: a sync then would do nothing
 };
 
 /// A sync with the device's maker, asked for once Wi-Fi has connected: asked before,
 /// it may do nothing. Wanted as the device wakes, and as a book closes; Wi-Fi is looked
-/// at every `sync_look_us`, for `connect_us_max` at most. Its verbs touch nothing of
-/// the device's: the screen loop asks `due`, looks at Wi-Fi, then says what it saw with
-/// `looked`.
+/// at as often as the device answers (`looked`'s `look_us`), for `connect_us_max` at
+/// most. Its verbs touch nothing of the device's: the screen loop asks `due`, looks at
+/// Wi-Fi, then says what it saw with `looked`.
 pub const SyncWait = struct {
     until_us: ?u64 = null, // Given up on then, on the monotonic clock; null when not wanted
     look_at_us: u64 = 0, // When Wi-Fi is next looked at
@@ -163,16 +167,19 @@ pub const SyncWait = struct {
     }
 
     /// What Wi-Fi seen `connected`, or not, at `now_us` comes to: asked for or given up
-    /// on, the sync is no longer wanted; else looked at again later, never past giving up.
-    pub fn looked(w: *SyncWait, connected: bool, now_us: u64) Look {
+    /// on, the sync is no longer wanted; else looked at again `look_us` later, the time
+    /// the device takes to answer, as each look asks it; never past giving up.
+    pub fn looked(w: *SyncWait, connected: bool, now_us: u64, look_us: u64) Look {
         assert(w.due(now_us));
+        assert(look_us > 0);
+        assert(look_us < connect_us_max); // Looked at more than once before giving up
         const until = w.until_us.?;
         if (connected or now_us >= until) {
             w.* = .{};
             assert(!w.due(now_us));
             return if (connected) .ask else .given_up;
         }
-        w.look_at_us = @min(now_us + sync_look_us, until);
+        w.look_at_us = @min(now_us + look_us, until);
         assert(w.look_at_us > now_us);
         return .wait;
     }
@@ -212,21 +219,21 @@ test "a sync waits for Wi-Fi to connect, looked at now and then, and is given up
     // Wanted: looked at at once, not connected yet, then again a look's time later
     w.want(1);
     try std.testing.expectEqual(@as(?u64, 1), w.wait_us(1));
-    try std.testing.expectEqual(Look.wait, w.looked(false, 1));
-    try std.testing.expectEqual(@as(?u64, sync_look_us), w.wait_us(1));
-    try std.testing.expect(!w.due(sync_look_us));
+    try std.testing.expectEqual(Look.wait, w.looked(false, 1, check_us));
+    try std.testing.expectEqual(@as(?u64, check_us), w.wait_us(1));
+    try std.testing.expect(!w.due(check_us));
     // Connected: asked, and no longer wanted
-    try std.testing.expectEqual(Look.ask, w.looked(true, 1 + sync_look_us));
-    try std.testing.expectEqual(@as(?u64, null), w.wait_us(1 + sync_look_us));
+    try std.testing.expectEqual(Look.ask, w.looked(true, 1 + check_us, check_us));
+    try std.testing.expectEqual(@as(?u64, null), w.wait_us(1 + check_us));
     // Never connected: the last look is at the deadline, which gives it up
     w.want(0);
     var now: u64 = 0;
-    for (0..sync_looks_max) |_| {
-        try std.testing.expectEqual(Look.wait, w.looked(false, now));
+    for (0..connect_us_max / check_us) |_| {
+        try std.testing.expectEqual(Look.wait, w.looked(false, now, check_us));
         now = w.look_at_us;
     }
     try std.testing.expectEqual(connect_us_max, now);
-    try std.testing.expectEqual(Look.given_up, w.looked(false, now));
+    try std.testing.expectEqual(Look.given_up, w.looked(false, now, check_us));
     try std.testing.expect(!w.due(now));
 }
 
@@ -242,5 +249,16 @@ test "waking puts the pause a couple of minutes off, the reader's charge kept" {
     p.reader_took_charge();
     p.woke(after_us * 12);
     try std.testing.expectEqual(@as(?bool, null), p.due(after_us * 13));
+    try std.testing.expectEqual(@as(?u64, null), p.off_at);
+}
+
+test "a lock in a book makes a pause still to come due at once, and leaves a settled one" {
+    var p: Pause = .{};
+    p.book_opened(0);
+    p.download_until(after_us); // A sync's downloads: ended by the lock
+    p.locked(1);
+    try std.testing.expectEqual(@as(?bool, false), p.due(1));
+    p.settle(.paused, 1, .{ .check_us = check_us, .retry_us = retry_us });
+    p.locked(2);
     try std.testing.expectEqual(@as(?u64, null), p.off_at);
 }

@@ -40,6 +40,7 @@ const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const linux = @import("sys/calls.zig");
 const file = @import("sys/file.zig");
+const dry_run = @import("sys/dry_run.zig");
 const logging = @import("logging.zig");
 const calendar = @import("base/calendar.zig");
 
@@ -265,6 +266,10 @@ fn start(envp: [*:null]const ?[*:0]const u8, folders: own_paths.Folders) noretur
     // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so a radio
     // a test's noface left off is put back
     run_note = NotePath.in(folders.data) catch unreachable; // Ignored: fits, as asserted
+    // A test's books: nothing written into the device's own records, and no sync asked
+    // of the device's maker (sys/dry_run.zig); the reader's own: all as ever
+    const tests = folders.documents != null;
+    if (!dry_run.set(tests)) log.info("launch: the device tests' switch not set", .{});
     launch.before_start();
     platform.catalog.export_now();
     const code = supervisor.run(

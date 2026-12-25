@@ -6,6 +6,9 @@ const assert = std.debug.assert;
 const lipc = @import("lipc.zig");
 const process = @import("../sys/process.zig");
 const archive = @import("archive.zig");
+const dry_run = @import("../sys/dry_run.zig");
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.cloud_sync);
 
 /// The service behind the stock panel's buttons.
 const quickactions = "com.lab126.quickactions";
@@ -15,9 +18,14 @@ comptime {
 }
 
 /// Same as the Sync button in the stock panel, with the service that lists new books
-/// started again first if it had stopped (archive.zig).
+/// started again first if it had stopped (archive.zig). Device tests ask none: Amazon's
+/// own sync would bring the reader's books into a test (sys/dry_run.zig).
 // Assertions: it asks the device, whose answer says nothing of the sync, outside data.
 pub fn sync_now() void {
+    if (dry_run.on()) {
+        log.info("sync: not asked, device tests' switch on", .{});
+        return;
+    }
     archive.ensure_running();
     const argv = [_:null]?[*:0]const u8{
         lipc.set_program,

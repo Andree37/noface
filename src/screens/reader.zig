@@ -36,6 +36,7 @@ const search = @import("reader/search.zig");
 const bookmark = @import("reader/bookmark.zig");
 const panel = @import("panel.zig");
 const lock = @import("lock.zig");
+const online = @import("online.zig");
 const pin_screen = @import("pin.zig");
 const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
@@ -79,11 +80,18 @@ pub const Leaving = struct {
     restores_wifi: bool = false, // Read in: Wi-Fi may have been paused meanwhile
     sends: bool = false, // The device's own place was asked for, so it's told of noface's
 
-    /// Done, noface going on: the sync asked for once Wi-Fi has connected, which it
-    /// takes a while to after coming back (`App.sync_wait`, looked at by the screen loop).
+    /// Done, noface going on: the sync asked for at once with Wi-Fi connected, else
+    /// once it has, which it takes a while to after coming back (`App.sync_wait`, looked
+    /// at by the screen loop). Not connected in time, the place goes out with the
+    /// device's own next sync.
     pub fn finish(l: *const Leaving, a: *app.App) void {
         l.keep(&a.wifi_note);
-        if (l.sends) a.sync_wait.want(now_us());
+        if (l.sends) {
+            assert(online.syncs); // A family keeping places has a sync (platform.zig)
+            const now = now_us();
+            a.sync_wait.want(now);
+            online.look_to_sync(a, now);
+        }
     }
 
     /// Done as noface leaves, Wi-Fi put back by the note at `wifi_note`, the app's: with
@@ -872,6 +880,10 @@ pub const Reader = struct {
         r.s.save_derived(r.scratch);
         assert(r.since_save == 0);
         if (r.place_saved) r.outside.keep(r.s);
+        // Wi-Fi off under the lock, which may last long past its time, unless the reader
+        // took charge or a download is coming (model/wifi_pause.zig `locked`)
+        r.a.wifi_pause.locked(now_us());
+        r.pause_wifi();
         // The page's clock is drawn afresh as it's put back, in the same refresh; a
         // hidden book's is put back only once its PIN is typed (`resumed`)
         const options: lock.Options = .{
@@ -918,10 +930,11 @@ pub const Reader = struct {
     }
 
     /// A couple of minutes into the book, and again after a dictionary's download,
-    /// Wi-Fi goes off (src/wifi_saver.zig).
+    /// Wi-Fi goes off (src/wifi_saver.zig): looked at while the page alone is up, and as
+    /// the device locks.
     fn pause_wifi(r: *Reader) void {
-        // Wi-Fi goes off only while the page alone is up
-        assert(r.reading());
+        assert(r.reading_started);
+        assert(r.a.wifi_note.len > 0);
         const policy = &r.a.wifi_pause;
         const downloading = policy.due(now_us()) orelse return;
         const waits: wifi_pause.Waits = .{

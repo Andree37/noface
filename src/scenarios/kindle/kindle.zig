@@ -141,6 +141,70 @@ pub const all = [_]Scenario{
         .needs = needs(&.{ .radio, .cloud_sync }),
     },
     .{
+        .name = "locked again soon after waking in a book, Wi-Fi goes off under the lock",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const r = try play_on(.{ .sets_into = alloc }, &.{
+                    past_wifi_pause, lock_it, lock_shown, wake, settle, lock_it, lock_shown,
+                });
+                const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                // Off, back on and synced on waking, off again under the second lock, and
+                // back on as the book closes at the end
+                const expected: []const FakeKindle.WifiStep =
+                    &.{ .radio_off, .radio_on, .sync, .radio_off, .radio_on };
+                try expect(std.mem.eql(FakeKindle.WifiStep, steps, expected), "on under the lock");
+                try expect(!r.wifi_note_left, "the note was left behind");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "waking in a book where Wi-Fi never connects asks no sync, and Wi-Fi goes " ++
+            "off again at its time",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const nowhere: World = .{
+                    .device = .{ .radio = .{ .connects = .never } },
+                    .sets_into = alloc,
+                };
+                const r = try play_on(nowhere, &.{
+                    past_wifi_pause, lock_it, lock_shown, wake, past_wifi_pause, forward,
+                });
+                const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                // Given up on: no sync, nor its downloads' time, so off again at the pause's
+                const expected: []const FakeKindle.WifiStep =
+                    &.{ .radio_off, .radio_on, .radio_off, .radio_on };
+                try expect(std.mem.eql(FakeKindle.WifiStep, steps, expected), "not given up");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "a device test's wake asks no sync of Amazon, and puts back only the Wi-Fi " ++
+            "noface turned off",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const testing: World = .{ .device_tests = true, .sets_into = alloc };
+                const r = try play_on(testing, &.{
+                    past_wifi_pause, lock_it, lock_shown, wake, settle,
+                });
+                const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                const expected: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on };
+                try expect(std.mem.eql(FakeKindle.WifiStep, steps, expected), "a sync was asked");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
         .name = "waking in the library asks a sync, Wi-Fi on already; airplane mode the " ++
             "reader turned on is left on, and no sync asked",
         .run = struct {

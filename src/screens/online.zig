@@ -56,18 +56,25 @@ pub fn likely_on(a: *const app.App) bool {
 /// one (model/offers.zig). The one rule for a fetch noface starts and a card's.
 const radio_read = platform.offers.has.contains(.radio);
 
-/// The sync waiting for Wi-Fi (`App.sync_wait`), looked at `now` as it's due, by the
-/// screen loop (screens/screen.zig `Stack.sync_took`): Wi-Fi put back first where noface
-/// turned it off (its note says so; a radio the reader turned off is never touched), then
-/// the sync asked once Wi-Fi is connected. Asked, Wi-Fi stays on for what it brings down,
-/// even in a book (`wifi_pause.download_watch_us`), and the library lists the books as
-/// they land in the device's catalog. A family whose radio noface can't read is taken
-/// as connected, as for a fetch (`radio_read`).
+/// Whether the family has a sync of its own (model/offers.zig): only then is one wanted,
+/// on waking or as a book closes, and Wi-Fi waited for it (`look_to_sync`).
+pub const syncs = platform.offers.has.contains(.cloud_sync);
+
+/// The sync waiting for Wi-Fi (`App.sync_wait`), looked at `now` as it's due: by the
+/// screen loop (screens/screen.zig `Stack.sync_took`), and at once as a book closes, so
+/// Wi-Fi connected then has it asked straight away (screens/reader.zig `Leaving`). Wi-Fi
+/// put back first where noface turned it off (its note says so; a radio the reader
+/// turned off is never touched), then the sync asked once Wi-Fi is connected, looked at
+/// as often as the device answers (`wifi_saver.check_us`). Asked, Wi-Fi stays on for
+/// what it brings down, even in a book (`wifi_pause.download_watch_us`), and the
+/// library lists the books as they land in the device's catalog. A family whose radio
+/// noface can't read is taken as connected, as for a fetch (`radio_read`).
 pub fn look_to_sync(a: *app.App, now: u64) void {
+    assert(syncs); // Wanted only where there's a sync to ask
     assert(a.sync_wait.due(now));
     wifi_saver.restore(&a.wifi_note);
     const connected = platform.status.wifi_connected() orelse !radio_read;
-    switch (a.sync_wait.looked(connected, now)) {
+    switch (a.sync_wait.looked(connected, now, wifi_saver.check_us)) {
         .ask => {
             platform.cloud_sync.sync_now();
             a.wifi_pause.download_until(now + wifi_pause.download_watch_us);

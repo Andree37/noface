@@ -1,12 +1,14 @@
 //! The sync of a device family that has none of its own: conforms to
-//! platform/contracts.zig `CloudSync`, and is neutral. `syncing` is asked only while the
-//! panel's Sync tile shows one under way, and says it can't tell. `sync_now` is reached
-//! on every device as it wakes and as a book closes (screens/online.zig
-//! `look_to_sync`), as well as from that tile, which isn't offered: there's nothing to
-//! ask.
+//! platform/contracts.zig `CloudSync`. `syncing` is asked only while the panel's Sync
+//! tile shows one under way, and says it can't tell: neutral. `sync_now` is reached only
+//! from that tile, which isn't offered, and from a sync wanted on waking or as a book
+//! closes, which a family without one never wants (screens/online.zig `syncs`): it
+//! panics, never reached.
 
-/// Nothing to sync with.
-pub fn sync_now() void {}
+/// Never reached: the Sync tile isn't offered, and no sync is wanted.
+pub fn sync_now() void {
+    @panic("cloud_sync not offered");
+}
 
 /// No sync to ask about.
 pub fn syncing() ?bool {

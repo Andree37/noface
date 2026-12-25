@@ -14,6 +14,9 @@ const text_state = @import("text_state.zig");
 const walk = @import("walk.zig");
 const matrix = @import("matrix.zig");
 const unicode = @import("../text/unicode.zig");
+const work_budget = @import("../gfx/work_budget.zig");
+const device = @import("../model/device.zig");
+const Budget = work_budget.Budget;
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -23,6 +26,13 @@ const Dict = object.Dict;
 const space_gap = 0.25;
 /// A baseline moved by more than this share of the font size starts a new line.
 const line_gap = 0.5;
+/// The most work reading one page's text may do: as much as drawing it may
+/// (`device.page_work_max`). The walk charges reading the text what it charges drawing
+/// for the same operators (walk.zig `turn_work`, `byte_work`), and drawing also pays for
+/// what it draws and the patterns and masks it runs: so a page drawn whole has its text
+/// read whole, and a page's characters as it's drawn are the first of its text's. Past
+/// it, the rest of the page's text is left out.
+pub const text_work_max: u64 = device.page_work_max(device.target);
 
 pub const Matrix = matrix.Matrix;
 pub const Char = walk.Char;
@@ -30,7 +40,8 @@ pub const Char = walk.Char;
 /// it draws the page, each through the one walk (walk.zig), so the two agree to the bit.
 pub const Collector = walk.Collector;
 
-/// The page's characters in the order the content stream draws them, read in `work`.
+/// The page's characters in the order the content stream draws them, read in `work`,
+/// those its reading reaches within `text_work_max`.
 pub fn chars(
     doc: *Document,
     work: std.mem.Allocator,
@@ -44,9 +55,10 @@ pub fn chars(
 }
 
 /// The page's characters put in `collector`, as `chars` reads them: all of them once it
-/// returns, some of them when it fails, and the bytes walked for them counted either
-/// way. Its fonts found in `kept` when they're there, and kept there when there's room,
-/// for a book's pages read one after another (format.zig); null reads each in `work`.
+/// returns, but those past `text_work_max`, some of them when it fails, and the bytes
+/// walked for them counted either way. Its fonts found in `kept` when they're there,
+/// and kept there when there's room, for a book's pages read one after another
+/// (format.zig); null reads each in `work`.
 pub fn collect(
     doc: *Document,
     work: std.mem.Allocator,
@@ -57,8 +69,11 @@ pub fn collect(
     assert(doc.pages.len > 0);
     assert(collector.list.items.len == 0);
     var reading: Reading = .{ .doc = doc, .work = work, .kept = kept };
+    var budget: Budget = .{ .left = text_work_max };
     const contents = try walk.page_contents(doc, work, page);
-    try walk.walk(doc, work, &reading, collector, contents, page.resources, Reading.start);
+    const start = Reading.start;
+    try walk.walk(doc, work, &budget, &reading, collector, contents, page.resources, start);
+    assert(budget.left <= text_work_max);
 }
 
 /// The fonts a book's pages are read in, kept from page to page while they're read one
@@ -549,4 +564,43 @@ test "a ligature's glyph is one character of the text, which search folds to its
     try std.testing.expectEqualStrings("\u{FB01}bc", try text_in_font(alloc, font, "null"));
     const folded = unicode.fold(0xFB01);
     try std.testing.expectEqualSlices(u21, &.{ 'f', 'i' }, folded.slice());
+}
+
+/// The text of a page of `pairs` `q Q`s between an `a` and a `b`, each shown in Courier.
+fn text_around_saves(alloc: std.mem.Allocator, pairs: u32) ![]const u8 {
+    const pair = "q Q ";
+    const first = "BT /F1 12 Tf (a) Tj ET ";
+    const last = "BT /F1 12 Tf (b) Tj ET";
+    assert(pairs * pair.len <= walk.content_size_max); // A content stream's
+    const content = try alloc.alloc(u8, @intCast(first.len + pairs * pair.len + last.len));
+    @memcpy(content[0..first.len], first);
+    for (0..pairs) |i| @memcpy(content[first.len + i * pair.len ..][0..pair.len], pair);
+    @memcpy(content[content.len - last.len ..], last);
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
+            content.len, content,
+        }),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const text = try page_text(alloc, try chars(&doc, alloc, doc.pages[0]));
+    assert(text.len <= first.len + last.len); // No more than its two words
+    return text;
+}
+
+test "a page's text is read as far as its work pays for, the rest left out" {
+    // `q Q`s between two words, more than a page's work pays for: once the text read had
+    // no budget, and read every operator however long that took, as the book opened
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pair_work = 2 * walk.turn_work + "q Q ".len * walk.byte_work;
+    const pairs_paid = text_work_max / pair_work;
+    try std.testing.expectEqualStrings("a", try text_around_saves(alloc, pairs_paid + 1));
+    // Half as many are read past, to the word after them
+    const both = try text_around_saves(alloc, pairs_paid / 2);
+    try std.testing.expectEqualStrings("ab", both);
 }

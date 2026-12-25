@@ -37,7 +37,9 @@
 //!           be drawn.
 //!   pdf     PDF documents: their objects, streams and pages, read into our model.
 //!           Imports pdf and model, and of gfx only gfx/mq.zig (`lent`), the MQ
-//!           arithmetic decoder its JBIG2 pictures share with JPEG 2000's.
+//!           arithmetic decoder its JBIG2 pictures share with JPEG 2000's, and
+//!           gfx/work_budget.zig (`lent`), the work a page may still do, which its
+//!           content's walk charges as the drawing does.
 //!   render  A PDF page, or an SVG picture, drawn into pixels: its paths, text and
 //!           pictures, and a book's picture made gray whatever it is. Imports render,
 //!           pdf, gfx and model.
@@ -133,10 +135,12 @@ const Lent = struct {
 /// The files lent, each to the folders that read through it alone: a picture's size
 /// from its header, for laying out a book's pictures and checking a saved cover's; and
 /// the MQ arithmetic decoder JPEG 2000 and JBIG2 share (T.800 Annex C, T.88 Annex E),
-/// for a PDF's JBIG2 pictures.
+/// for a PDF's JBIG2 pictures; and the work a page may still do, which a PDF page's
+/// walk charges what it reads to, drawn or its text read.
 const lent = [_]Lent{
     .{ .file = "gfx/picture_header.zig", .to = &.{ "epub", "library" } },
     .{ .file = "gfx/mq.zig", .to = &.{"pdf"} },
+    .{ .file = "gfx/work_budget.zig", .to = &.{"pdf"} },
 };
 
 /// The most files a lent file reaches, itself among them: far more than one does.

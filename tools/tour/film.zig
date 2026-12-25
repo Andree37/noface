@@ -2,8 +2,8 @@
 //! script wrote (recording.zig): each part of the recording under its caption's band, in
 //! the panel's 16 grays, at the speed it was recorded at, but for a still screen, shown
 //! no longer than `hold_us_max`, and a part marked to be shown faster. A part where a
-//! still screen was cut by more than half says so in its band, as does one shown faster,
-//! so the GIF never passes off a wait or a speed as noface's.
+//! still screen was a wait for the web, cut short, says so in its band, as does one shown
+//! faster, so the GIF never passes off a wait or a speed as noface's.
 const std = @import("std");
 const assert = std.debug.assert;
 const gif = @import("gif.zig");
@@ -11,11 +11,12 @@ const recording = @import("recording.zig");
 const caption = @import("caption.zig");
 const Mark = recording.Mark;
 
-/// The longest a still screen is shown: time to read its caption and take it in, not
-/// the wait for a page from the web.
-const hold_us_max = 1_800 * std.time.us_per_ms;
-/// A still screen longer than this many holds is a wait cut short, which its band says.
-const cut_holds = 2;
+/// The longest a still screen is shown: time to take it in, a part's caption staying
+/// over the several screens it shows, not the pauses between the script's taps.
+const hold_us_max = 1_000 * std.time.us_per_ms;
+/// A still screen longer than this is a wait for the web, cut short, which its band says:
+/// tools/e2e/tour.e2e waits on a still screen for less.
+const waited_us_min = 4_000 * std.time.us_per_ms;
 /// The shortest a frame is shown: browsers show a GIF frame of under two hundredths of a
 /// second for a tenth, so a shorter one gives its place to the next.
 const frame_us_min = 20 * std.time.us_per_ms;
@@ -27,6 +28,7 @@ const write_buffer_bytes = 1 << 20;
 comptime {
     assert(hold_us_max / us_per_cs <= std.math.maxInt(u16)); // A hold fits a frame's delay
     assert(frame_us_min >= 2 * us_per_cs);
+    assert(waited_us_min > hold_us_max);
 }
 
 /// Makes the GIF at `out_path` from the recording at `recording_path` and the marks at
@@ -68,7 +70,7 @@ const Opened = struct {
     }
 };
 
-/// Notes in `cut` each part with a still screen in it cut by more than half: a first
+/// Notes in `cut` each part with a wait for the web in it, cut short: a first
 /// pass over the recording, as each part's band says so from its first frame.
 fn find_cuts(
     gpa: std.mem.Allocator,
@@ -158,13 +160,13 @@ fn draw_band(band: *caption.Band, mark: Mark, cut: bool) !void {
 }
 
 /// How long a piece is shown: its time over its part's speed, held no longer than
-/// `hold_us_max`, and whether that cut it by more than half.
+/// `hold_us_max`, and whether it was a wait for the web, cut short.
 fn shown(piece: Piece, marks: []const Mark) struct { us: u64, cut: bool } {
     assert(piece.real_us > 0);
     const speed = marks[piece.part].speed;
     assert(speed >= 1);
     const fast_us = piece.real_us / speed;
-    return .{ .us = @min(fast_us, hold_us_max), .cut = fast_us > cut_holds * hold_us_max };
+    return .{ .us = @min(fast_us, hold_us_max), .cut = fast_us > waited_us_min };
 }
 
 /// A stretch of the recording: one frame on screen, within one part shown.
@@ -368,8 +370,8 @@ test "a piece is shown for its time over its part's speed, a long still one held
     const wait = shown(.{ .part = 0, .real_us = 30 * std.time.us_per_s }, &marks);
     try std.testing.expectEqual(@as(u64, hold_us_max), wait.us);
     try std.testing.expect(wait.cut);
-    // A hold cut by less than half isn't said to be
-    try std.testing.expect(!shown(.{ .part = 0, .real_us = hold_us_max + 1 }, &marks).cut);
+    // A pause between taps held shorter isn't said to be a wait cut
+    try std.testing.expect(!shown(.{ .part = 0, .real_us = waited_us_min }, &marks).cut);
     const typing = shown(.{ .part = 1, .real_us = 400_000 }, &marks);
     try std.testing.expectEqual(@as(u64, 100_000), typing.us);
 }

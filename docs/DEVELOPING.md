@@ -432,8 +432,11 @@ zig-out/bin/tour gif zig-out/tour.fbrec zig-out/tour.marks docs/tour.gif
 recording. Each part is shown under a band with its caption, in Liberation Sans Bold,
 the face noface carries for PDFs. Its pixels are the panel's 16 grays, each of the
 screen's grays put to the nearest of them, as the panel shows it, so no dithering is
-needed. Each frame lasts as long as the screen showed it, with two exceptions, both said
-in the band: a still screen is held 1.8 s at most, and a part whose still screen was
-over twice that, a fetch from the web, says "waits cut"; and a part the script marks
-`x<n>`, typing an address or getting a list's posts, plays n times faster and says
-"n× speed". Page turns and everything else that moves play at their recorded speed.
+needed. Each frame lasts as long as the screen showed it, with these exceptions. A still
+screen is held 1 s at most: the pauses between the script's taps are cut short. A part
+with a still screen of over 4 s, longer than the script ever waits, so a wait for the
+web, says "waits cut" in its band. A part the script marks `x<n>`, typing or waiting on
+the web, plays n times faster and says "n× speed" in its band. And a part marked `-` is
+left out: the steps between the parts shown, and the quick panel, which shows the Wi-Fi
+network's name. Page turns, the reader's screens and everything else that moves in a
+part without a speed play at their recorded speed.

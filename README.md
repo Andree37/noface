@@ -18,7 +18,7 @@
   <a href="docs/DEVELOPING.md">Developing</a>
 </p>
 
-<p align="center"><img src="docs/tour.gif" width="636" alt="A tour of noface on a Kindle, recorded from its screen, a caption under each part: the library with its covers, its filters and a series kept together; a book found by its title, its contents, page turns at their real speed and a line highlighted; the start of each word set in bold; running mode; the reading stats and a calendar of the days read; a PDF cropped to its margins; a web page saved as a book from its address; a blog followed by its name, its new posts waiting under Articles and then got, and one read; and Project Gutenberg's catalog browsed and a book downloaded from it. Typing and the waits on the web are shown faster, as each part's caption says."></p>
+<p align="center"><img src="docs/tour.gif" width="636" alt="A tour of noface on a Kindle, recorded from its screen, a caption under each part: the library with its covers, its filters and a series kept together; a book found by its title, its contents, page turns at their real speed and a line highlighted; the start of each word set in bold; running mode; the reading stats and a calendar of the days read; a PDF cropped to its margins; a web page saved as a book from its address; a blog followed by its feed's address, its new posts waiting under Articles and then got, and one read; and Project Gutenberg's catalog browsed and a book downloaded from it. Typing and the waits on the web are shown faster, as each part's caption says."></p>
 
 noface replaces the home screen and the reader on an e-reader, and leaves the rest of
 the device's own software in place. A page turns in about 90 ms with noface and about

@@ -1,7 +1,8 @@
 //! The tour's GIF made from a recording of the Kindle's screen and the marks the tour's
 //! script wrote (recording.zig): each part of the recording under its caption's band, in
 //! the panel's 16 grays, at the speed it was recorded at, but for a still screen, shown
-//! no longer than `hold_us_max`, and a part marked to be shown faster. A part where a
+//! no longer than `hold_us_max`, or `last_hold_us_max` for the screen a part ends on,
+//! and a part marked to be shown faster. A part where a
 //! still screen was a wait for the web, cut short, says so in its band, as does one shown
 //! faster, so the GIF never passes off a wait or a speed as noface's.
 const std = @import("std");
@@ -14,6 +15,9 @@ const Mark = recording.Mark;
 /// The longest a still screen is shown: time to take it in, a part's caption staying
 /// over the several screens it shows, not the pauses between the script's taps.
 const hold_us_max = 1_000 * std.time.us_per_ms;
+/// The longest the still screen a part ends on is shown: its result, held long enough to
+/// read with its caption before the next part's.
+const last_hold_us_max = 1_800 * std.time.us_per_ms;
 /// A still screen longer than this is a wait for the web, cut short, which its band says:
 /// tools/e2e/tour.e2e waits on a still screen for less.
 const waited_us_min = 4_000 * std.time.us_per_ms;
@@ -28,7 +32,9 @@ const write_buffer_bytes = 1 << 20;
 comptime {
     assert(hold_us_max / us_per_cs <= std.math.maxInt(u16)); // A hold fits a frame's delay
     assert(frame_us_min >= 2 * us_per_cs);
-    assert(waited_us_min > hold_us_max);
+    assert(last_hold_us_max > hold_us_max);
+    assert(waited_us_min > last_hold_us_max);
+    assert(last_hold_us_max / us_per_cs <= std.math.maxInt(u16));
 }
 
 /// Makes the GIF at `out_path` from the recording at `recording_path` and the marks at
@@ -160,18 +166,21 @@ fn draw_band(band: *caption.Band, mark: Mark, cut: bool) !void {
 }
 
 /// How long a piece is shown: its time over its part's speed, held no longer than
-/// `hold_us_max`, and whether it was a wait for the web, cut short: told by its real
+/// `hold_us_max`, or `last_hold_us_max` when it ends its part, and whether it was a wait
+/// for the web, cut short: told by its real
 /// time, as the script's waits are, never by its time sped up, which would hide one.
 fn shown(piece: Piece, marks: []const Mark) struct { us: u64, cut: bool } {
     assert(piece.real_us > 0);
     const speed = marks[piece.part].speed;
     assert(speed >= 1);
     const fast_us = piece.real_us / speed;
-    return .{ .us = @min(fast_us, hold_us_max), .cut = piece.real_us > waited_us_min };
+    const hold_us: u64 = if (piece.last) last_hold_us_max else hold_us_max;
+    return .{ .us = @min(fast_us, hold_us), .cut = piece.real_us > waited_us_min };
 }
 
 /// A stretch of the recording: one frame on screen, within one part shown.
-const Piece = struct { part: u32, real_us: u64 };
+/// `last` when it runs to where its part ends: the screen the part ends on.
+const Piece = struct { part: u32, real_us: u64, last: bool };
 
 /// The recording's pieces in order: each frame's time on screen, split where a part
 /// starts, the parts before the first mark and those left out passed over.
@@ -230,7 +239,7 @@ const Pieces = struct {
             p.cursor_us = end_us;
             const shown_part = part orelse continue; // Before the first mark
             if (p.marks[shown_part].left_out) continue;
-            return .{ .part = shown_part, .real_us = piece_us };
+            return .{ .part = shown_part, .real_us = piece_us, .last = end_us == part_end_us };
         }
         return null;
     }
@@ -365,19 +374,25 @@ test "a piece is shown for its time over its part's speed, a long still one held
         .{ .at_us = 0, .caption = "a" },
         .{ .at_us = 10, .caption = "b", .speed = 4 },
     };
-    const turn = shown(.{ .part = 0, .real_us = 90_000 }, &marks);
+    const turn = shown(.{ .part = 0, .real_us = 90_000, .last = false }, &marks);
     try std.testing.expectEqual(@as(u64, 90_000), turn.us);
     try std.testing.expect(!turn.cut);
-    const wait = shown(.{ .part = 0, .real_us = 30 * std.time.us_per_s }, &marks);
+    const wait = shown(.{ .part = 0, .real_us = 30 * std.time.us_per_s, .last = false }, &marks);
     try std.testing.expectEqual(@as(u64, hold_us_max), wait.us);
+    // The screen a part ends on is held longer, still no longer than its own time
+    const result = shown(.{ .part = 0, .real_us = 30 * std.time.us_per_s, .last = true }, &marks);
+    try std.testing.expectEqual(@as(u64, last_hold_us_max), result.us);
+    const brief = shown(.{ .part = 0, .real_us = 300_000, .last = true }, &marks);
+    try std.testing.expectEqual(@as(u64, 300_000), brief.us);
     try std.testing.expect(wait.cut);
     // A pause between taps held shorter isn't said to be a wait cut
-    try std.testing.expect(!shown(.{ .part = 0, .real_us = waited_us_min }, &marks).cut);
-    const typing = shown(.{ .part = 1, .real_us = 400_000 }, &marks);
+    const pause = shown(.{ .part = 0, .real_us = waited_us_min, .last = true }, &marks);
+    try std.testing.expect(!pause.cut);
+    const typing = shown(.{ .part = 1, .real_us = 400_000, .last = false }, &marks);
     try std.testing.expectEqual(@as(u64, 100_000), typing.us);
     try std.testing.expect(!typing.cut);
     // A wait for the web in a part shown faster is still said to be cut
-    const fetch = shown(.{ .part = 1, .real_us = 3 * waited_us_min }, &marks);
+    const fetch = shown(.{ .part = 1, .real_us = 3 * waited_us_min, .last = false }, &marks);
     try std.testing.expect(fetch.cut);
     try std.testing.expectEqual(@as(u64, hold_us_max), fetch.us);
 }
@@ -396,9 +411,9 @@ test "the pieces split frames where parts start, and leave out what isn't shown"
     var reader: std.Io.Reader = .fixed(bytes);
     var pieces = try Pieces.init(arena.allocator(), &reader, &marks);
     const expected = [_]Piece{
-        .{ .part = 0, .real_us = 50 }, // The first frame, from the first mark
-        .{ .part = 0, .real_us = 50 }, // The second, to where the part left out starts
-        .{ .part = 2, .real_us = 50 }, // And from where the last starts to the end
+        .{ .part = 0, .real_us = 50, .last = false }, // The first frame, from the first mark
+        .{ .part = 0, .real_us = 50, .last = true }, // The second, to the part left out
+        .{ .part = 2, .real_us = 50, .last = false }, // From where the last starts to the end
     };
     for (expected) |want| try std.testing.expectEqual(want, (try pieces.next()).?);
     try std.testing.expectEqual(@as(?Piece, null), try pieces.next());

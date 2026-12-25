@@ -535,6 +535,23 @@ kaikki.org (<https://kaikki.org>), and are licensed CC BY-SA 4.0
 (<https://creativecommons.org/licenses/by-sa/4.0/>), not under noface's license. Any
 copy of them must keep that license and credit Wiktionary's contributors.
 
+## The README's tour (docs/tour.gif)
+
+The tour GIF in `docs/` is not part of any build that ships. It shows noface on the
+Kindle with text from these sources, each in the public domain in the United States:
+
+- Project Gutenberg's editions of books in the public domain there, under the Project
+  Gutenberg License their files carry (<https://www.gutenberg.org/policy/license.html>).
+  The books themselves are not in this repository.
+- NASA's own web pages: its history of Apollo 11 and its space station blog. Source:
+  NASA (<https://www.nasa.gov>). As works of the United States government they are in
+  the public domain there, and NASA's media usage guidelines
+  (<https://www.nasa.gov/nasa-brand-center/images-and-media/>) allow their factual use
+  with NASA named as the source, implying no endorsement by NASA.
+
+Its captions are drawn in Liberation Sans Bold, listed above among the PDF stand-in
+faces.
+
 ## Not included
 
 noface does not include any of Amazon's software, fonts or other files. On the Kindle

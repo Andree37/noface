@@ -32,7 +32,7 @@ drawn 150
 log library sort series
 still
 mark A series, kept together
-wait 800
+wait 1800
 
 # Back to the order by what was read lately, out of the GIF
 mark -
@@ -186,7 +186,7 @@ tap stats.tab.reading
 drawn 150
 still
 mark The days read, by how long
-wait 800
+wait 1800
 mark -
 tap stats.back
 drawn 150
@@ -230,24 +230,19 @@ still
 online
 still
 
-# A web page saved as a book, from its address typed into the library's search
+# A web page saved as a book, from its address typed into the library's search: NASA's
+# history of Apollo 11, a work of the United States government, in the public domain
 mark x12 Saving a web page
 tap library.search
 log screen: LibrarySearch opened
 still
-tap key.w
+tap key.n
 still
-tap key.i
+tap key.a
 still
-tap key.t
+tap key.s
 still
-tap key.h
-still
-tap key.o
-still
-tap key.u
-still
-tap key.t
+tap key.a
 still
 tap key.123
 still
@@ -255,15 +250,130 @@ tap key.123.dot
 still
 tap key.abc
 still
-tap key.b
+tap key.g
 still
 tap key.o
 still
-tap key.a
+tap key.v
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.h
+still
+tap key.i
+still
+tap key.s
 still
 tap key.t
 still
+tap key.o
+still
+tap key.r
+still
+tap key.y
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.a
+still
+tap key.p
+still
+tap key.o
+still
+tap key.l
+still
+tap key.l
+still
+tap key.o
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.123.1
+still
+tap key.123.1
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.m
+still
+tap key.i
+still
 tap key.s
+still
+tap key.s
+still
+tap key.i
+still
+tap key.o
+still
+tap key.n
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.o
+still
+tap key.v
+still
+tap key.e
+still
+tap key.r
+still
+tap key.v
+still
+tap key.i
+still
+tap key.e
+still
+tap key.w
+still
+mark x4 Saved as a book
+tap library.found.0 # Save article
+log screen: Saving opened
+log_within 120000 article: saved
+still
+wait 800
+
+# A blog followed by its feed's address: NASA's space station blog, the agency's own
+# writing, in the public domain. Its newest posts shown, then followed and noted
+mark x6 Following a blog by its feed
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.n
+still
+tap key.a
+still
+tap key.s
+still
+tap key.a
+still
+tap key.123
+still
+tap key.123.dot
+still
+tap key.abc
+still
+tap key.g
+still
+tap key.o
+still
+tap key.v
 still
 tap key.123
 still
@@ -279,94 +389,51 @@ tap key.o
 still
 tap key.g
 still
+tap key.s
+still
 tap key.123
 still
 tap key.123.slash
 still
 tap key.abc
 still
-tap key.w
-still
-tap key.h
-still
-tap key.y
-still
-tap key.123
-still
-tap key.123.dash
-still
-tap key.abc
-still
-tap key.a
-still
 tap key.s
 still
-tap key.y
+tap key.p
 still
-tap key.n
+tap key.a
 still
 tap key.c
 still
-tap key.123
-still
-tap key.123.dash
-still
-tap key.abc
-still
-tap key.r
-still
-tap key.u
+tap key.e
 still
 tap key.s
 still
 tap key.t
-still
-tap key.123
-still
-tap key.123.slash
-still
-mark x4 Saved as a book
-tap library.found.0 # Save article
-log screen: Saving opened
-log_within 120000 article: saved
-still
-wait 800
-
-# A blog followed from its site's name: its feed found and its newest posts shown, then
-# followed, its newest posts noted
-mark x6 Following a blog by its name
-tap library.search
-log screen: LibrarySearch opened
-still
-tap key.w
-still
-tap key.i
-still
-tap key.t
-still
-tap key.h
-still
-tap key.o
-still
-tap key.u
-still
-tap key.t
-still
-tap key.123
-still
-tap key.123.dot
-still
-tap key.abc
-still
-tap key.b
-still
-tap key.o
 still
 tap key.a
 still
 tap key.t
 still
-tap key.s
+tap key.i
+still
+tap key.o
+still
+tap key.n
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.f
+still
+tap key.e
+still
+tap key.e
+still
+tap key.d
 still
 mark x4 Its feed, and its newest posts
 tap library.found.1 # Follow as reading list

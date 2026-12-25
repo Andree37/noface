@@ -372,8 +372,8 @@ Paperwhite 12th gen, recorded from the screen's memory by `tools/fbrec` while
 `tools/e2e` played `tools/e2e/tour.e2e`: the library and a series, a book found and
 opened, its contents, page turns, a line highlighted, the start of each word in bold,
 running mode, the reading stats, a PDF, a web page saved from its address, a blog
-followed from its name and its new posts got, and a book downloaded from Project
-Gutenberg's catalog.
+followed by its feed's address and its new posts got, and a book downloaded from
+Project Gutenberg's catalog.
 
 It plays on a test folder of its own, `tour/`, never the reader's books. `tour seed`
 (`tools/tour.zig`) makes it on this computer with `curl`: Project Gutenberg's EPUBs of
@@ -382,9 +382,18 @@ library names its files, and Silvanus P. Thompson's *Calculus Made Easy* as Gute
 PDF, each under the Project Gutenberg License its file carries and none committed; a
 reading journal of the weeks before today, so the stats have days to shade; and the
 script. `tools/e2e` copies the folder's `seed/` in as the run starts, the files' dates
-kept, which order the library. The blog it follows is the public one `web.e2e`
-follows, and the steps on the web need Wi-Fi and the sites up, as `web.e2e` and
-`catalog.e2e` do.
+kept, which order the library.
+
+Every word the tour shows is free to show. The web page it saves is NASA's history of
+Apollo 11 (`nasa.gov/history/apollo-11-mission-overview`), and the blog it follows is
+NASA's space station blog, by its feed (`nasa.gov/blogs/spacestation/feed`): NASA's
+own writing, a work of the United States government and so in the public domain there,
+which NASA's media usage guidelines let anyone use in a factual way that doesn't imply
+its endorsement, naming NASA as the source, as this does. The NASA insignia isn't
+public domain, and neither is the occasional picture NASA shows by a third party's
+leave, marked with its owner's name: before a tour GIF is committed, look at the post
+it opens for either. The steps on the web need Wi-Fi and the sites up, as `web.e2e`
+and `catalog.e2e` do.
 
 On this computer, the tools for the Kindle and for here, and the test folder (about
 50 MB), sent with tar so the books keep their dates:
@@ -433,7 +442,8 @@ recording. Each part is shown under a band with its caption, in Liberation Sans 
 the face noface carries for PDFs. Its pixels are the panel's 16 grays, each of the
 screen's grays put to the nearest of them, as the panel shows it, so no dithering is
 needed. Each frame lasts as long as the screen showed it, with these exceptions. A still
-screen is held 1 s at most: the pauses between the script's taps are cut short. A part
+screen is held 1 s at most, the screen a part ends on 1.8 s: the pauses between the
+script's taps are cut short, and each part's result stays long enough to read. A part
 with a still screen of over 4 s, longer than the script ever waits, so a wait for the
 web, says "waits cut" in its band. A part the script marks `x<n>`, typing or waiting on
 the web, plays n times faster and says "n× speed" in its band. And a part marked `-` is

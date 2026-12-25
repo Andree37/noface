@@ -2056,14 +2056,8 @@ const Drawn = struct { pixels: []u8, failed: ?Error, left: u64 };
 const Sheet = struct { width: u32, height: u32, pixels_per_unit: u32 = 1 };
 
 /// The one page of `pdf`, its size `sheet`, drawn as `sheet` says in as much memory as a
-/// page is given (`page_work.page_work_bytes`), with the work `given` to spend: the
-/// page's whole budget, or all there is for a test of its memory alone.
-fn drawn_in_page_memory(
-    alloc: std.mem.Allocator,
-    pdf: []const u8,
-    sheet: Sheet,
-    given: Budget,
-) !Drawn {
+/// page is given (`page_work.page_work_bytes`), with the page's whole budget.
+fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet) !Drawn {
     assert(sheet.pixels_per_unit > 0);
     var doc = try Document.open(alloc, pdf, "");
     assert(doc.pages.len == 1);
@@ -2075,7 +2069,7 @@ fn drawn_in_page_memory(
     var fixed = std.heap.FixedBufferAllocator.init(memory);
     var fonts = try Fonts.init(alloc, null);
     var shape_raster = try Raster.init(alloc, width, raster_rows);
-    var budget = given;
+    var budget: Budget = .{ .left = page_work_max };
     var pictures: Kept = .none;
     const lent: Lent = .{
         .fonts = &fonts,
@@ -2089,7 +2083,7 @@ fn drawn_in_page_memory(
     draw_lent(picture.draw, &doc, fixed.allocator(), 0, target, device, lent, null) catch |err| {
         return .{ .pixels = pixels, .failed = err, .left = budget.left };
     };
-    assert(budget.left <= given.left);
+    assert(budget.left <= page_work_max);
     return .{ .pixels = pixels, .failed = null, .left = budget.left };
 }
 
@@ -2100,9 +2094,7 @@ test "a fill of 120,000 triangles draws in a page's memory, as their fills in pa
     // Each triangle in its own 2 by 2 cell, so filled at once or in parts each pixel is
     // covered by one alone. Once, a shape's edges and a path's points and contours were
     // grown by doubling in the page's memory, every outgrown copy left there: a fill of
-    // a hundred thousand triangles ran out of it, and the page was lost. Drawn with all
-    // the work there is, as its half a million operators take longer than a page's time
-    // to read (pdf/walk.zig `turn_work`): its memory is what's asked
+    // a hundred thousand triangles ran out of it, and the page was lost
     const columns = 300;
     const triangles = 120_000;
     const width = 2 * columns;
@@ -2121,8 +2113,8 @@ test "a fill of 120,000 triangles draws in a page's memory, as their fills in pa
     const at_once = try page_pdf(alloc, whole.items, width, height, null);
     const in_parts = try page_pdf(alloc, parts.items, width, height, null);
     const sheet: Sheet = .{ .width = width, .height = height };
-    const drawn_whole = try drawn_in_page_memory(alloc, at_once, sheet, .unlimited);
-    const drawn_parts = try drawn_in_page_memory(alloc, in_parts, sheet, .unlimited);
+    const drawn_whole = try drawn_in_page_memory(alloc, at_once, sheet);
+    const drawn_parts = try drawn_in_page_memory(alloc, in_parts, sheet);
     try std.testing.expectEqual(@as(?Error, null), drawn_parts.failed);
     try std.testing.expectEqual(@as(?Error, null), drawn_whole.failed);
     try std.testing.expect(ink(drawn_whole.pixels) >= triangles);
@@ -2162,18 +2154,15 @@ test "a coastline of twice the edges a shape holds draws whole in the page's tim
     const segments_fewer = segments_more / 4 * 3;
     comptime assert(segments_fewer > page_work.shape_edges_max);
     const sheet: Sheet = .{ .width = 612, .height = 792, .pixels_per_unit = 2 };
-    const page_budget: Budget = .{ .left = page_work_max };
     const fewer = try drawn_in_page_memory(
         alloc,
         try page_pdf(alloc, try coastline(alloc, segments_fewer), sheet.width, sheet.height, null),
         sheet,
-        page_budget,
     );
     const more = try drawn_in_page_memory(
         alloc,
         try page_pdf(alloc, try coastline(alloc, segments_more), sheet.width, sheet.height, null),
         sheet,
-        page_budget,
     );
     try std.testing.expectEqual(@as(?Error, null), fewer.failed);
     try std.testing.expectEqual(@as(?Error, null), more.failed);
@@ -2202,8 +2191,7 @@ test "a row of more edges than a shape holds is drawn, and the shape around it" 
         for (0..curves) |_| try content.appendSlice(alloc, curve);
         try content.appendSlice(alloc, "0 0 m 612 0 l 612 700 l 0 700 l h f");
         const pdf = try page_pdf(alloc, content.items, width, height, null);
-        const sheet: Sheet = .{ .width = width, .height = height };
-        drawn_page.* = try drawn_in_page_memory(alloc, pdf, sheet, .{ .left = page_work_max });
+        drawn_page.* = try drawn_in_page_memory(alloc, pdf, .{ .width = width, .height = height });
         try std.testing.expectEqual(@as(?Error, null), drawn_page.failed);
         try std.testing.expect(drawn_page.left > 0); // Within the page's time
     }
@@ -2238,9 +2226,8 @@ test "a font of huge damaged glyphs takes none of a page's memory, its text afte
     const damaged = try page_pdf(alloc, content.items, width, height, program);
     const alone = try page_pdf(alloc, text, width, height, program);
     const sheet: Sheet = .{ .width = width, .height = height };
-    const page_budget: Budget = .{ .left = page_work_max };
-    const drawn_damaged = try drawn_in_page_memory(alloc, damaged, sheet, page_budget);
-    const drawn_alone = try drawn_in_page_memory(alloc, alone, sheet, page_budget);
+    const drawn_damaged = try drawn_in_page_memory(alloc, damaged, sheet);
+    const drawn_alone = try drawn_in_page_memory(alloc, alone, sheet);
     try std.testing.expectEqual(@as(?Error, null), drawn_damaged.failed);
     try std.testing.expect(ink(drawn_alone.pixels) > 0);
     try std.testing.expectEqualSlices(u8, drawn_alone.pixels, drawn_damaged.pixels);

@@ -106,19 +106,21 @@ fn walked_max(kind: Kind) u64 {
 }
 /// The work one turn of the walk takes, an operator read and done or a glyph placed,
 /// beside the bytes it reads (`byte_work`) and what a sink draws of it, which it charges
-/// itself: measured against a piece's 1.74 ns (gfx/jpx.zig `pass_samples_per_work`),
-/// built with the app's own safety checks, as pages of two million operators each of one
-/// kind that draws nothing (`q Q`, `BT ET`, `cm`, `w`, `g`, `m n`, a word no PDF names,
-/// thirty-two numbers before a `q`, invisible glyphs) are drawn, the slower of drawing and
-/// reading their text: 31 to 76 ns an operator, 31 a glyph, fitted with `byte_work` to
-/// 24 pieces (41.8 ns) a turn, rounded up so the budget sees more than is done, never
-/// less.
-pub const turn_work = 24;
+/// itself: measured on the Paperwhite (12th generation), where a piece is 62.5 ns
+/// (`device.draw_work_per_ms`), by tools/walk_bench.zig, built with the app's own
+/// safety checks. Pages of 256 KB each of one kind of operator that draws nothing
+/// (`q Q`, `BT ET`, `cm`, `w`, `g`, `m n`, `m l n` of decimals, a word no PDF names,
+/// thirty-two numbers before a `q`, invisible glyphs), the slower of drawing each and
+/// reading its text: 401 ns a turn of 1.2 bytes (glyphs) to 6807 ns one of 89 (the
+/// numbers), 679 ns a `q` or a `Q`. Fitted with `byte_work` as the least that covers
+/// every kind, a whole piece a byte: 7 pieces (437.5 ns) a turn, `q Q` within 2% of it,
+/// so the budget sees more than is done, never less.
+pub const turn_work = 7;
 /// The work reading one byte of content takes, its numbers and names parsed into
-/// operands: in the same fit, 5.4 to 6.6 ns a byte past the turn's own (thirty-two
-/// numbers, a `cm`'s six, a `g`'s one), 4 pieces (7.0 ns), rounded up; a comment's or
-/// white space's bytes, 0.7 ns, are charged as much.
-pub const byte_work = 4;
+/// operands: in the same fit, 2 pieces (125 ns), a least-squares fit over the kinds
+/// giving 71 ns past a turn of 538, which a piece a byte would leave a `cm`'s and the
+/// numbers' turns short of; a comment's or white space's bytes are charged as much.
+pub const byte_work = 2;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;
@@ -1657,6 +1659,15 @@ fn repeated(comptime part: []const u8, comptime count: u32) []const u8 {
     return out;
 }
 
+/// `part` `count` times over, in `alloc`.
+fn repeated_in(alloc: std.mem.Allocator, part: []const u8, count: u32) ![]const u8 {
+    assert(part.len > 0);
+    const out = try alloc.alloc(u8, part.len * count);
+    for (0..count) |i| @memcpy(out[i * part.len ..][0..part.len], part);
+    assert(out.len == part.len * count);
+    return out;
+}
+
 /// A stream object's body holding `data`.
 fn stream_of(alloc: std.mem.Allocator, dict: []const u8, data: []const u8) ![]const u8 {
     return std.fmt.allocPrint(alloc, "<< {s} /Length {d} >>\nstream\n{s}\nendstream", .{
@@ -2070,24 +2081,33 @@ test "each painting operator closes, fills and strokes as the spec says" {
 }
 
 test "a page of more operators than its work pays for is walked to its budget, the rest left" {
-    // A form of `q Q` over and over, past what a page's work pays for: once, the walk
-    // read every operator however long that took, and only drawing was charged
+    // `q Q` over and over, on the page and in a form it draws, together past what a
+    // page's work pays for, the form as long as a page's forms may be and its work
+    // running out halfway through it: once, the walk read every operator however long
+    // that took, and only drawing was charged
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const pair = "q Q ";
     const pair_work = 2 * turn_work + pair.len * byte_work;
     const page_work = device.page_work_max(device.target);
-    const pairs: u32 = @intCast(page_work / pair_work + 1);
-    const form = try alloc.alloc(u8, @intCast(pairs * pair.len));
-    for (0..pairs) |i| @memcpy(form[i * pair.len ..][0..pair.len], pair);
-    const head = "0 0 1 1 re f BT /F1 10 Tf (a) Tj ET /X Do ";
+    const form_pairs: u32 = forms_walked_max / pair.len;
+    const page_pairs: u32 = @intCast((page_work - form_pairs * pair_work / 2) / pair_work);
+    const pairs = page_pairs + form_pairs;
+    assert(pairs * pair_work > page_work); // Past what the page pays for
+    assert(page_pairs * pair_work < page_work); // Within it before the form
+    const form = try repeated_in(alloc, pair, form_pairs);
+    const head = "0 0 1 1 re f BT /F1 10 Tf (a) Tj ET ";
+    const draw = "/X Do ";
+    const page_content = try std.mem.concat(alloc, u8, &.{
+        head, try repeated_in(alloc, pair, page_pairs), draw, "BT /F1 10 Tf (b) Tj ET 0 0 1 1 re f",
+    });
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
             "/Resources << /Font << /F1 5 0 R >> /XObject << /X 6 0 R >> >> >>",
-        try stream_of(alloc, "", head ++ "BT /F1 10 Tf (b) Tj ET 0 0 1 1 re f"),
+        try stream_of(alloc, "", page_content),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
         try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", form),
     });
@@ -2102,7 +2122,7 @@ test "a page of more operators than its work pays for is walked to its budget, t
     try std.testing.expectEqual(@as(u64, 0), budget.left);
     // What came before is kept: the square filled, the `a` placed and collected
     const commands = recorder.commands.items;
-    const first = "rectangle painting text_end save rectangle clipping save restore ";
+    const first = "rectangle painting text_end save restore ";
     try std.testing.expect(std.mem.startsWith(u8, commands, first));
     try std.testing.expectEqual(1, recorder.glyphs.items.len);
     try std.testing.expectEqual(@as(u21, 'a'), recorder.glyphs.items[0].code_point);
@@ -2116,7 +2136,7 @@ test "a page of more operators than its work pays for is walked to its budget, t
     const walked: u64 = saves - 1; // But the form's own
     try std.testing.expect(walked < pairs);
     try std.testing.expect(walked * pair_work <= page_work);
-    const head_work_most = head.len * (turn_work + byte_work);
+    const head_work_most = (head.len + draw.len) * (turn_work + byte_work);
     try std.testing.expect((walked + 1) * pair_work + head_work_most >= page_work);
     // With all the work there is, the page is walked whole
     var whole: Recorder = .{ .doc = &doc, .work = alloc };

@@ -160,13 +160,14 @@ fn draw_band(band: *caption.Band, mark: Mark, cut: bool) !void {
 }
 
 /// How long a piece is shown: its time over its part's speed, held no longer than
-/// `hold_us_max`, and whether it was a wait for the web, cut short.
+/// `hold_us_max`, and whether it was a wait for the web, cut short: told by its real
+/// time, as the script's waits are, never by its time sped up, which would hide one.
 fn shown(piece: Piece, marks: []const Mark) struct { us: u64, cut: bool } {
     assert(piece.real_us > 0);
     const speed = marks[piece.part].speed;
     assert(speed >= 1);
     const fast_us = piece.real_us / speed;
-    return .{ .us = @min(fast_us, hold_us_max), .cut = fast_us > waited_us_min };
+    return .{ .us = @min(fast_us, hold_us_max), .cut = piece.real_us > waited_us_min };
 }
 
 /// A stretch of the recording: one frame on screen, within one part shown.
@@ -374,6 +375,11 @@ test "a piece is shown for its time over its part's speed, a long still one held
     try std.testing.expect(!shown(.{ .part = 0, .real_us = waited_us_min }, &marks).cut);
     const typing = shown(.{ .part = 1, .real_us = 400_000 }, &marks);
     try std.testing.expectEqual(@as(u64, 100_000), typing.us);
+    try std.testing.expect(!typing.cut);
+    // A wait for the web in a part shown faster is still said to be cut
+    const fetch = shown(.{ .part = 1, .real_us = 3 * waited_us_min }, &marks);
+    try std.testing.expect(fetch.cut);
+    try std.testing.expectEqual(@as(u64, hold_us_max), fetch.us);
 }
 
 test "the pieces split frames where parts start, and leave out what isn't shown" {

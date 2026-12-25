@@ -28,8 +28,9 @@ pub const Frames = struct {
 
     /// Reads the recording's header from `reader`, which the frames follow.
     pub fn open(reader: *std.Io.Reader) !Frames {
-        const line = reader.takeDelimiterExclusive('\n') catch return error.NotRecording;
-        reader.toss(1); // The line's end
+        // A header cut off before its line's end (a recorder stopped at once) is none
+        const whole = reader.takeDelimiterInclusive('\n') catch return error.NotRecording;
+        const line = whole[0 .. whole.len - 1];
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const tag = words.next() orelse return error.NotRecording;
         if (!std.mem.eql(u8, tag, "FBREC")) return error.NotRecording;
@@ -143,4 +144,6 @@ test "a recording's frames are read in turn, and one cut short is the end" {
     try std.testing.expectEqual(@as(?u64, null), try frames.next(&pixels));
     var not_one: std.Io.Reader = .fixed("P5\n2 1\n255\n");
     try std.testing.expectError(error.NotRecording, Frames.open(&not_one));
+    var cut_off: std.Io.Reader = .fixed("FBREC 2 1");
+    try std.testing.expectError(error.NotRecording, Frames.open(&cut_off));
 }

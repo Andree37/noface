@@ -1,16 +1,19 @@
 //! A GIF file written a frame at a time, as GIF89a has it
 //! (https://www.w3.org/Graphics/GIF/spec-gif89a.txt): the header and the logical screen
-//! (sections 17 and 18), a global table of 16 grays (19), the NETSCAPE2.0 application
-//! extension (26) that has viewers loop it, and for each frame a graphic control
+//! (sections 17 and 18), a global table of the panel's grays (19), the NETSCAPE2.0
+//! application extension (26) that has viewers loop it, and for each frame a graphic control
 //! extension giving its delay (23), an image descriptor for the rectangle it changes
 //! (20) and that rectangle's pixels as variable-length LZW codes (22, appendix F), in
 //! data sub-blocks (15); then the trailer (27).
 const std = @import("std");
 const assert = std.debug.assert;
+const core = @import("core");
 
-/// Bits a pixel: 16 grays, as many as the e-ink panel shows.
-pub const depth = 4;
-pub const colors = 1 << depth;
+/// The palette: the e-ink panel's grays, evenly apart (gfx/decoded.zig), each a bit
+/// pattern of `depth` bits.
+pub const colors = core.decoded.panel_grays;
+const gray_step = core.decoded.panel_gray_step;
+pub const depth: comptime_int = std.math.log2_int(u32, colors);
 /// The code table holds codes up to 12 bits wide (appendix F).
 const code_bits_max = 12;
 const codes_max = 1 << code_bits_max;
@@ -22,6 +25,8 @@ const first_free_code = colors + 2;
 const block_bytes_max = 255;
 
 comptime {
+    assert(std.math.isPowerOfTwo(colors)); // Every pattern of `depth` bits a gray
+    assert(gray_step * (colors - 1) == std.math.maxInt(u8)); // Black and white both
     assert(colors <= first_free_code);
     assert(first_free_code < codes_max);
 }
@@ -60,15 +65,15 @@ pub fn begin(out: *std.Io.Writer, width: u16, height: u16) !void {
 /// The gray of palette entry `index`: even steps from black to white.
 pub fn gray_of(index: u8) u8 {
     assert(index < colors);
-    const step = 255 / (colors - 1);
-    comptime assert(step * (colors - 1) == 255); // Black and white both on the table
-    return index * step;
+    const gray = index * gray_step;
+    assert(gray % gray_step == 0);
+    return gray;
 }
 
-/// The palette entry nearest `gray`.
+/// The palette entry nearest `gray`: rounded to the panel's grays as pictures are
+/// (gfx/image.zig).
 pub fn index_of(gray: u8) u8 {
-    const steps: u32 = colors - 1;
-    const index: u8 = @intCast((@as(u32, gray) * steps + 127) / 255);
+    const index: u8 = @intCast((@as(u32, gray) + gray_step / 2) / gray_step);
     assert(index < colors);
     return index;
 }

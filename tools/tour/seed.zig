@@ -52,6 +52,10 @@ const day_seconds_max = 75 * std.time.s_per_min;
 const days_read_per_ten = 8;
 /// A day's pages, from its time: a page about every minute and a half.
 const seconds_per_page = 90;
+/// The days just before today all read, so the stats' streak runs to yesterday.
+const streak_days = 3;
+/// A book finished every this many days of the history.
+const days_per_finished_book = 15;
 /// The history is the same at each seed: from a fixed start, not today's.
 const history_seed = 2026;
 
@@ -140,12 +144,13 @@ fn history_journal(today: i32) journal.Journal {
     for (0..history_days) |back| {
         const day = today - history_days + @as(i32, @intCast(back));
         // The days just before today all read, so the streak runs to yesterday
-        const lately = back + 3 >= history_days;
+        const lately = back + streak_days >= history_days;
         const read = lately or random.uintLessThan(u32, 10) < days_read_per_ten;
         if (!read) continue;
         const seconds = journal.streak_seconds + random.uintLessThan(u32, day_seconds_max);
         j.add(day, seconds, seconds / seconds_per_page);
-        if (back % 15 == 14) j.finish(day); // A book finished now and then
+        // A book finished now and then
+        if (back % days_per_finished_book == days_per_finished_book - 1) j.finish(day);
     }
     assert(j.len > 0);
     assert(j.len <= history_days);
@@ -158,6 +163,6 @@ test "the history reads back as noface reads its journal, with a streak to yeste
     var buffer: [journal.max_format_bytes]u8 = undefined;
     const read = journal.parse(journal.format(&buffer, &history));
     try std.testing.expectEqual(history.len, read.len);
-    try std.testing.expect(read.streak(today) >= 3);
+    try std.testing.expect(read.streak(today) >= streak_days);
     try std.testing.expect(read.seconds_over(today, history_days) > 0);
 }

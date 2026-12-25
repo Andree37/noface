@@ -132,13 +132,15 @@ fn record(
     var next_us = now_us();
     var frames: Frames = .{};
     var unwritten = false; // The last frame taken was the same as the one written before
+    var taken_us: u64 = 0; // When it was taken
     var touches_logged = true; // Until a line of them can't be written
     while (now_us() < end_us) {
-        if (!record_frame(recording, frame, &row, now_us())) {
+        const taking_us = now_us();
+        if (!record_frame(recording, frame, &row, taking_us)) {
             std.debug.print("fbrec: stopped, the screen couldn't be read\n", .{});
-            unwritten = false; // What was read of it is no frame
             break;
         }
+        taken_us = taking_us;
         frames.taken += 1;
         unwritten = frames.written > 0 and std.mem.eql(u8, frame[frame_header_size..], written);
         // A frame not written whole (a full drive): the recording ends with the last one
@@ -159,10 +161,22 @@ fn record(
         const now = now_us();
         if (next_us > now) core.os.sleep_ms((next_us - now) / 1000);
     }
-    // The last frame taken, the same as the one before, written for its time: the end
-    if (unwritten and core.file.write_all(recording.out, frame)) frames.written += 1;
+    // The last frame taken, the same as the one written before it, written again for its
+    // time, the recording's end: from `written`, as a read that failed after it leaves
+    // `frame` holding only what it got of the screen
+    if (unwritten and write_again(recording.out, taken_us, written)) frames.written += 1;
     assert(frames.written <= frames.taken);
     return frames;
+}
+
+/// Writes a frame of `pixels` taken at `time_us`, as `record` writes one: whether it was
+/// written whole.
+fn write_again(out: i32, time_us: u64, pixels: []const u8) bool {
+    assert(time_us > 0);
+    assert(pixels.len > 0);
+    var header: [frame_header_size]u8 = undefined;
+    std.mem.writeInt(u64, &header, time_us, .little);
+    return core.file.write_all(out, &header) and core.file.write_all(out, pixels);
 }
 
 /// Fills `frame` with the time and every `scale`-th pixel of every `scale`-th row.

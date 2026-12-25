@@ -518,7 +518,6 @@ fn shelve_seed(folder: Folder) !void {
     assert(std.mem.startsWith(u8, folder.seed_documents, folder.root));
     if (core.file.presence(folder.seed_documents) != .here) return error.NoSeed;
     if (core.file.presence(folder.seed_data) != .here) return error.NoSeed;
-    var out: [64]u8 = undefined;
     const deadline = now_us() + seed_copy_ms_max * std.time.us_per_ms;
     const copies = [_][2][:0]const u8{
         .{ folder.seed_documents, folder.documents },
@@ -526,9 +525,12 @@ fn shelve_seed(folder: Folder) !void {
     };
     for (copies) |copy| {
         const argv = [_:null]?[*:0]const u8{ "/bin/cp", "-Rp", copy[0], copy[1] };
-        _ = core.process.run_until(&argv, &out, deadline) orelse return error.CantShelve;
-        // Its output says nothing of how it went: the folder copied does
-        if (core.file.presence(copy[1]) != .here) return error.CantShelve;
+        const child = core.process.spawn(&argv) orelse return error.CantShelve;
+        _ = linux.close(child.out); // Ignored: cp prints nothing on success, and it's unread
+        // Its exit status says whether it copied all: a cp failing part way, on a full
+        // drive or a file it can't read, leaves the folder made, and part of what's in it
+        const code = core.process.wait_until(child.pid, deadline) orelse return error.CantShelve;
+        if (code != 0) return error.CantShelve;
     }
 }
 

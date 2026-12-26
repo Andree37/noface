@@ -19,6 +19,7 @@ const book_series = taps.book_series;
 const card_row = taps.card_row;
 const hold_in = taps.hold_in;
 const lift = taps.lift;
+const above_sheet = taps.above_sheet;
 const list_back_to_library = taps.list_back_to_library;
 const page_middle = taps.page_middle;
 const tap_in = taps.tap_in;
@@ -246,23 +247,27 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "Not now on the card a tap on a book in the cloud opens leaves it in the " ++
-            "cloud, the library as it was",
+        .name = "Not now on the card a tap on a book in the cloud opens, a tap above it, " ++
+            "or a lock and wake, each leaves the book in the cloud, the library as it was",
         .needs = cloud_needs,
         .run = struct {
             fn run() !void {
                 const shown: World = .{ .library = true, .device = cloud };
                 const before = try play_on(shown, &.{settle});
-                const r = try play_on(shown, &.{
+                const asked = [_]Step{
                     settle,
                     tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
                     settle,
-                    card_row(card.download_rows.len, 1), // Not now
-                    settle,
-                });
-                try expect(r.seen.store.downloads_asked == 0, "Not now asked for the book");
-                try expect(r.screen_hash == before.screen_hash, "the library wasn't as it was");
-                try expect(!r.opened[0], "a book not here was opened");
+                };
+                const not_now = [_]Step{ card_row(card.download_rows.len, 1), settle };
+                const above = [_]Step{ above_sheet, settle };
+                const locked = [_]Step{ lock_it, lock_shown, wake, settle };
+                inline for (.{ not_now, above, locked }) |way_out| {
+                    const r = try play_on(shown, &(asked ++ way_out));
+                    try expect(r.seen.store.downloads_asked == 0, "the book was asked for");
+                    try expect(r.screen_hash == before.screen_hash, "the library wasn't as it was");
+                    try expect(!r.opened[0], "a book not here was opened");
+                }
             }
         }.run,
     },

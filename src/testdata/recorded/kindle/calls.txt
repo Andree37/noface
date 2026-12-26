@@ -232,9 +232,13 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
-## Not now on the card a tap on a book in the cloud opens leaves it in the cloud, the library as it was
+## Not now on the card a tap on a book in the cloud opens, a tap above it, or a lock and wake, each leaves the book in the cloud, the library as it was
 -- run
 -- run
+-- run
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
 ## a book coming down is badged as downloading where it was, its title under it, and a tap on it opens its card, which says it's downloading and asks nothing
 -- run
 -- run

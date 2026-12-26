@@ -51,6 +51,14 @@ const radio_slow: World.Device = .{ .radio = .{ .slow = true } };
 const bluetooth_on: World.Device = .{ .bluetooth = .{ .on = true } };
 /// The job a sync needs stopped, as after the device restarted it.
 const sync_stopped: World.Device = .{ .cloud_sync = .{ .stopped = true } };
+/// The same, with what that job runs on stopped too.
+const sync_base_stopped: World.Device = .{
+    .cloud_sync = .{ .stopped = true, .base_stopped = true },
+};
+/// The same, and the device refuses to start the job.
+const sync_start_refused: World.Device = .{
+    .cloud_sync = .{ .stopped = true, .start_refused = true },
+};
 
 pub const all = [_]Scenario{
     .{
@@ -68,6 +76,39 @@ pub const all = [_]Scenario{
                 try expect(restarted.seen.sets.len > 0, "no sync was asked for");
                 const running = try play_on(.{}, &sync);
                 try expect(!running.seen.cloud_sync.restarted, "archive was started though it ran");
+            }
+        }.run,
+        .needs = needs(&.{.cloud_sync}),
+    },
+    .{
+        .name = "Sync leaves the Kindle's archive service stopped while dpmd is, and still asks " ++
+            "the sync",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const sync = [_]Step{ pull_down, settle, on_panel(panel.over_book, .sync) };
+                const alloc = arena.allocator();
+                const world: World = .{ .device = sync_base_stopped, .sets_into = alloc };
+                const r = try play_on(world, &sync);
+                try expect(!r.seen.cloud_sync.restarted, "archive was started without dpmd");
+                try expect(FakeKindle.sync_asked_in(r.seen.sets), "no sync was asked for");
+            }
+        }.run,
+        .needs = needs(&.{.cloud_sync}),
+    },
+    .{
+        .name = "Sync is still asked when the Kindle refuses to start its archive service",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const sync = [_]Step{ pull_down, settle, on_panel(panel.over_book, .sync) };
+                const alloc = arena.allocator();
+                const world: World = .{ .device = sync_start_refused, .sets_into = alloc };
+                const r = try play_on(world, &sync);
+                try expect(!r.seen.cloud_sync.restarted, "a refused start started archive");
+                try expect(FakeKindle.sync_asked_in(r.seen.sets), "no sync was asked for");
             }
         }.run,
         .needs = needs(&.{.cloud_sync}),

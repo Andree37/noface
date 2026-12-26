@@ -13,20 +13,15 @@ const assert = std.debug.assert;
 const log = std.log.scoped(.archive);
 const process = @import("../sys/process.zig");
 const os = @import("../sys/os.zig");
+const jobs = @import("jobs.zig");
 
-const initctl = "/sbin/initctl";
 const lipc_probe = "/usr/bin/lipc-probe";
 const job = "archive";
-/// What upstart says of a job stopped and not on its way anywhere: one being stopped
-/// (stop/stopping, stop/killed, stop/post-stop) is left to finish.
-const stopped_line = job ++ " stop/waiting";
 /// Its service, and the property the delivery service sends it the sync by: there once
 /// it has started.
 const service = "com.lab126.archive";
 const sync_property = "handleToDoItem";
 
-/// How long upstart takes to say how a job is, with room to spare (about 10 ms).
-const status_ms_max = 1000;
 /// How long a start may take, from asking to its service answering: about 130 ms on a
 /// Paperwhite 12, the delivery service asking for it about 1.2 s into a sync.
 const start_ms_max = 1000;
@@ -34,8 +29,7 @@ const answer_check_ms = 20;
 const answer_checks_max = start_ms_max / answer_check_ms;
 
 comptime {
-    assert(initctl[0] == '/'); // Never found through a search path
-    assert(lipc_probe[0] == '/');
+    assert(lipc_probe[0] == '/'); // Never found through a search path
     assert(answer_checks_max * answer_check_ms <= start_ms_max);
 }
 
@@ -43,40 +37,20 @@ comptime {
 /// and waits until it answers; else does nothing. Logged when it had to, so a Kindle
 /// that keeps losing it is seen.
 pub fn ensure_running() void {
-    var out: [128]u8 = undefined;
-    const archive = status_of(job, &out) orelse return; // Upstart can't say: left alone
-    if (!std.mem.eql(u8, archive, stopped_line)) return;
+    if (jobs.state_of(job) != .stopped) return; // Or upstart can't say: left alone
     // As its job starts it: never without dpmd, which a later dpmd start wouldn't fix
-    const dpmd = status_of("dpmd", &out) orelse "";
-    if (!std.mem.startsWith(u8, dpmd, "dpmd start/running")) {
+    if (jobs.state_of("dpmd") != .running) {
         log.info("archive: stopped, left so while dpmd isn't running", .{});
         return;
     }
     const deadline = os.now_us() + start_ms_max * std.time.us_per_ms;
-    const start = [_:null]?[*:0]const u8{ initctl, "start", job };
-    // Started, upstart prints its new status; refused, it says why on stderr only
-    const printed = process.run_until(&start, &out, deadline) orelse 0;
-    assert(printed <= out.len);
-    const said = std.mem.trim(u8, out[0..printed], " \n");
-    if (!std.mem.startsWith(u8, said, job ++ " start/")) {
+    if (!jobs.start(job, deadline)) {
         log.info("archive: was stopped, not started", .{});
         return;
     }
     const answers = answers_by(deadline);
     const how = if (answers) "" else ", not answering";
     log.info("archive: was stopped, started{s}", .{how});
-}
-
-/// What upstart says of `name`, its status line trimmed, in `out`; null if it can't say.
-fn status_of(comptime name: [:0]const u8, out: *[128]u8) ?[]const u8 {
-    const deadline = os.now_us() + status_ms_max * std.time.us_per_ms;
-    const status = [_:null]?[*:0]const u8{ initctl, "status", name ++ "" };
-    const printed = process.run_until(&status, out, deadline) orelse return null;
-    assert(printed <= out.len);
-    const line = std.mem.trim(u8, out[0..printed], " \n");
-    if (line.len == 0) return null; // Refused: an unknown job, said on stderr
-    assert(line.len <= printed);
-    return line;
 }
 
 /// Whether archive's service answers by `deadline`: its sync property listed.

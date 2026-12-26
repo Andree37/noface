@@ -12,6 +12,7 @@ test {
     _ = @import("status.zig");
     _ = @import("power.zig");
     _ = @import("archive.zig");
+    _ = @import("jobs.zig");
     _ = @import("paths.zig");
     _ = @import("devices.zig");
     _ = @import("kfx_format.zig");

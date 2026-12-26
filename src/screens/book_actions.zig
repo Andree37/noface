@@ -1,5 +1,6 @@
 //! What can be done to a book from the library: its sheet of actions (download,
-//! remove, mark read), and the card offering the next of a series.
+//! remove, mark read), the card a tap on a book in the cloud opens asking whether to
+//! download it, and the card offering the next of a series.
 const std = @import("std");
 const assert = std.debug.assert;
 const Size = @import("../gfx/rows.zig").Size;

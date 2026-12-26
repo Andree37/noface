@@ -225,7 +225,12 @@ device, `model/hidden.zig`), and a book's read mark is the store's where it
 otherwise. A store needs the catalog, the one way a book in its cloud is listed, and
 a catalog that lists books in the cloud (`lists_cloud`) needs a store; a store needs
 `home` too, the device's own screens, where a hidden book is deleted from the store
-(`ui/book_actions.zig` `hide_note`). All three are checked in `platform.zig`.
+(`ui/book_actions.zig` `hide_note`). All three are checked in `platform.zig`. A tap
+on a book in the cloud opens a card asking whether to download it, its subtitle naming
+the store's `library_name` (`screens/book_actions.zig` `download_ask`); its Download
+does what the sheet's Download does. A tap on a book coming down opens its sheet, which
+has no actions, only how its download is getting on, worded in one place
+(`ui/book_actions.zig` `transfer_note`).
 `cloud_sync` is `src/kindle/cloud_sync.zig`, the
 stock Sync, which the Kindle's places and notes are sent by too; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the

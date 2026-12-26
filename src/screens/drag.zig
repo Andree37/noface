@@ -47,13 +47,14 @@ pub fn Drag(comptime Follow: type) type {
         }
 
         /// A tap while a finger is followed: nothing to do.
-        pub fn on_tap(d: *D, _: screen.Tap) !screen.Step(void) {
-            assert(d.a.input.panel.tick_us == null); // It never ticks
+        pub fn on_tap(_: *D, _: screen.Tap) !screen.Step(void) {
             return .stay;
         }
 
+        /// The finger moved or lifted. The screen loop may tick meanwhile, looking at a
+        /// sync or downloads (screens/screen.zig `Stack.scope`): none of those come here.
         pub fn on_action(d: *D, action: input_mod.Action) !screen.Step(void) {
-            assert(d.a.input.panel.tick_us == null); // It never ticks
+            assert(d.a.display.overlay.len == d.a.display.screen.pixels.len);
             switch (action) {
                 .drag => |first| {
                     const display = &d.a.display;

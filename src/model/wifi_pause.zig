@@ -5,6 +5,7 @@
 //! the sync asked by the screen loop (screens/online.zig `look_to_sync`).
 const std = @import("std");
 const assert = std.debug.assert;
+const Looks = @import("looks.zig").Looks;
 
 /// How long into a book before the radio goes off: a quick look in doesn't toggle it.
 pub const after_us: u64 = 2 * 60 * 1000 * 1000;
@@ -140,47 +141,28 @@ pub const Look = enum {
 /// most. Its verbs touch nothing of the device's: the screen loop asks `due`, looks at
 /// Wi-Fi, then says what it saw with `looked`.
 pub const SyncWait = struct {
-    until_us: ?u64 = null, // Given up on then, on the monotonic clock; null when not wanted
-    look_at_us: u64 = 0, // When Wi-Fi is next looked at
+    /// When Wi-Fi is looked at: none while no sync is wanted.
+    looks: Looks = .{},
 
     /// A sync wanted, from `now_us`: Wi-Fi looked at at once, and for `connect_us_max`.
     /// One wanted already waits as long again.
     pub fn want(w: *SyncWait, now_us: u64) void {
-        w.until_us = now_us + connect_us_max;
-        w.look_at_us = now_us;
-        assert(w.due(now_us));
-    }
-
-    /// How long from `now_us` until Wi-Fi is next looked at, a tick's least when it's
-    /// due; null when no sync is wanted.
-    pub fn wait_us(w: *const SyncWait, now_us: u64) ?u64 {
-        _ = w.until_us orelse return null;
-        const result = if (now_us < w.look_at_us) w.look_at_us - now_us else 1;
-        assert(result > 0); // A tick, when there is one, takes time
-        return result;
-    }
-
-    /// Whether Wi-Fi is to be looked at now.
-    pub fn due(w: *const SyncWait, now_us: u64) bool {
-        _ = w.until_us orelse return false;
-        return now_us >= w.look_at_us;
+        w.looks.start(now_us, connect_us_max);
+        assert(w.looks.due(now_us));
     }
 
     /// What Wi-Fi seen `connected`, or not, at `now_us` comes to: asked for or given up
     /// on, the sync is no longer wanted; else looked at again `look_us` later, the time
     /// the device takes to answer, as each look asks it; never past giving up.
     pub fn looked(w: *SyncWait, connected: bool, now_us: u64, look_us: u64) Look {
-        assert(w.due(now_us));
-        assert(look_us > 0);
+        assert(w.looks.due(now_us));
         assert(look_us < connect_us_max); // Looked at more than once before giving up
-        const until = w.until_us.?;
-        if (connected or now_us >= until) {
+        if (connected or w.looks.last(now_us)) {
             w.* = .{};
-            assert(!w.due(now_us));
+            assert(!w.looks.due(now_us));
             return if (connected) .ask else .given_up;
         }
-        w.look_at_us = @min(now_us + look_us, until);
-        assert(w.look_at_us > now_us);
+        w.looks.next(now_us, look_us);
         return .wait;
     }
 };
@@ -214,27 +196,27 @@ test "the radio goes off a couple of minutes into a book, unless the reader took
 
 test "a sync waits for Wi-Fi to connect, looked at now and then, and is given up on after a while" {
     var w: SyncWait = .{};
-    try std.testing.expectEqual(@as(?u64, null), w.wait_us(0));
-    try std.testing.expect(!w.due(0));
+    try std.testing.expectEqual(@as(?u64, null), w.looks.wait_us(0));
+    try std.testing.expect(!w.looks.due(0));
     // Wanted: looked at at once, not connected yet, then again a look's time later
     w.want(1);
-    try std.testing.expectEqual(@as(?u64, 1), w.wait_us(1));
+    try std.testing.expectEqual(@as(?u64, 1), w.looks.wait_us(1));
     try std.testing.expectEqual(Look.wait, w.looked(false, 1, check_us));
-    try std.testing.expectEqual(@as(?u64, check_us), w.wait_us(1));
-    try std.testing.expect(!w.due(check_us));
+    try std.testing.expectEqual(@as(?u64, check_us), w.looks.wait_us(1));
+    try std.testing.expect(!w.looks.due(check_us));
     // Connected: asked, and no longer wanted
     try std.testing.expectEqual(Look.ask, w.looked(true, 1 + check_us, check_us));
-    try std.testing.expectEqual(@as(?u64, null), w.wait_us(1 + check_us));
+    try std.testing.expectEqual(@as(?u64, null), w.looks.wait_us(1 + check_us));
     // Never connected: the last look is at the deadline, which gives it up
     w.want(0);
     var now: u64 = 0;
     for (0..connect_us_max / check_us) |_| {
         try std.testing.expectEqual(Look.wait, w.looked(false, now, check_us));
-        now = w.look_at_us;
+        now = w.looks.at_us;
     }
     try std.testing.expectEqual(connect_us_max, now);
     try std.testing.expectEqual(Look.given_up, w.looked(false, now, check_us));
-    try std.testing.expect(!w.due(now));
+    try std.testing.expect(!w.looks.due(now));
 }
 
 test "waking puts the pause a couple of minutes off, the reader's charge kept" {

@@ -118,7 +118,7 @@ written for two families and every stand-in is used.
   fetches a file and unpacks a zip, as two shell functions a download's script
   calls), `device_word`,
   `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
-  `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
+  `cloud_sync`, `sync_health`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
   and `wifi_saver`. It is the only place a feature's `null` is looked at:
   `feature_of` holds each feature's stand-in in `platform/absent/` and its line in
   the table below, and a feature is resolved to the family's module or that
@@ -198,6 +198,7 @@ family, never shipped.
 | catalog | The device's own list of its books, read beside the EPUBs found | `Catalog` | `src/platform/absent/catalog.zig` | yes | none |
 | store | A store's cloud books: download, remove a download, mark read | `Store` | `src/platform/absent/store.zig` | yes | none |
 | cloud_sync | The device's own sync: the quick panel's Sync tile, on waking and as a book closes | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
+| sync_health | How the device's own downloads and syncs are doing, as its software says | `SyncHealth` | `src/platform/absent/sync_health.zig` | yes | none |
 | radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
 | bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
 | warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
@@ -232,7 +233,10 @@ does what the sheet's Download does. A tap on a book coming down opens its sheet
 has no actions, only how its download is getting on, worded in one place
 (`ui/book_actions.zig` `transfer_note`).
 `cloud_sync` is `src/kindle/cloud_sync.zig`, the
-stock Sync, which the Kindle's places and notes are sent by too; `radio` is
+stock Sync, which the Kindle's places and notes are sent by too; `sync_health` is
+`src/kindle/sync_health.zig`, what the Kindle's services say of downloads and syncs in
+its system log (below), so a family with it has a store and a sync, checked in
+`platform.zig`; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
 family must have `bluetooth`, `src/kindle/bluetooth.zig`), with how long its
 connection manager takes at boot (`ready_ms`) before the launcher puts back a radio
@@ -262,6 +266,21 @@ a wake puts the pause in a book a couple of minutes off, and a lock in a book ma
 pause still to come at once (`Pause.locked`). Device tests ask no sync: the launcher
 switches the device's records off for a test's books (`sys/dry_run.zig`), and the
 Kindle's `sync_now` refuses while it's on.
+
+How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`, the
+App's, kept in memory only) is looked at on ticks of the screen loop's own too
+(`screens/screen.zig` `Stack.health_took`), only while downloads asked for are given
+their time (`screens/online.zig` `watch_downloads`), as often as the family's reader
+says (`look_us`), and once at the end. The reader gives what the device said as events,
+each with the time it was said, and reads on from where the last look ended
+(`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
+more (`behind_us`); so what was said between watches counts in the next. The model keeps
+each book's transfer by the device's number for it, so a result is matched to its book
+long after the line that named it, and forgets one it no longer hears of. A network
+failure counts only for a transfer tried on a network, and downloads are stuck only when
+one still fails once the first to fail could be tried again, so one moment without Wi-Fi
+is never that. `Health.problem` is settled each time all of it is read; noface's log
+says when it changes.
 
 ### Adding a family
 

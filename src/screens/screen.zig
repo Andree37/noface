@@ -71,6 +71,7 @@ const Wakes = input_mod.Wakes;
 const Worker = @import("../sys/worker.zig").Worker;
 const platform = @import("../platform.zig");
 const online = @import("online.zig");
+const Looks = @import("../model/looks.zig").Looks;
 const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
 const device = @import("../model/device.zig");
@@ -586,7 +587,8 @@ pub fn Ending(comptime Result: type) type {
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
     /// What every screen shares: the sync waiting for Wi-Fi among it, which the stack
-    /// looks at on ticks of its own (`sync_took`).
+    /// looks at on ticks of its own (`sync_took`), and the downloads watched, likewise
+    /// (`health_took`).
     a: *app.App,
     input: *platform.Input,
     /// The screen they're drawn on, whose refreshes a screen put up waits for before
@@ -614,18 +616,22 @@ const Stack = struct {
     }
 
     /// The input as the screen in front wants it, with the ticks of a status strip it
-    /// leaves showing (`strip_shown`) and of a sync waiting for Wi-Fi while the device
-    /// is awake (`sync_took`), if there are: the soonest.
+    /// leaves showing (`strip_shown`), and while the device is awake of a sync waiting
+    /// for Wi-Fi (`sync_took`) and of downloads watched (`health_took`), if there are:
+    /// the soonest.
     fn scope(stack: *const Stack) input_modes.Scope {
         var result = stack.shown_scope();
         // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
         if (result.locked) return result;
-        const sync_us = stack.a.sync_wait.wait_us(os.now_us()) orelse return result;
-        // As the strip's: a tick early to the front, when the sync had nothing due,
-        // is taken as any other
-        result.tick_us = if (result.tick_us) |own| @min(own, sync_us) else sync_us;
-        assert(result.tick_us.? > 0);
-        assert(result.tick_us.? <= sync_us);
+        const now = os.now_us();
+        for ([_]*const Looks{ &stack.a.sync_wait.looks, &stack.a.health_watch }) |looks| {
+            const look_us = looks.wait_us(now) orelse continue;
+            // As the strip's: a tick early to the front, when neither had a look due, is
+            // taken as any other
+            result.tick_us = if (result.tick_us) |own| @min(own, look_us) else look_us;
+            assert(result.tick_us.? > 0);
+            assert(result.tick_us.? <= look_us);
+        }
         return result;
     }
 
@@ -702,9 +708,24 @@ const Stack = struct {
         if (action != .tick) return false;
         if (stack.input.panel.locked) return false; // Asleep: see `scope`
         const now = os.now_us();
-        if (!stack.a.sync_wait.due(now)) return false;
+        if (!stack.a.sync_wait.looks.due(now)) return false;
         const sent_before = stack.eink.sent();
         online.look_to_sync(stack.a, now);
+        assert(stack.eink.sent() == sent_before); // Nothing drawn
+        return true;
+    }
+
+    /// Whether the downloads being watched take `action`: a tick, while the device is
+    /// awake, when how they're doing is due to be looked at (screens/online.zig
+    /// `look_at_downloads`). No screen's, as `sync_took`'s.
+    fn health_took(stack: *Stack, action: Action) bool {
+        assert(stack.depth > 0);
+        if (action != .tick) return false;
+        if (stack.input.panel.locked) return false; // Asleep: see `scope`
+        const now = os.now_us();
+        if (!stack.a.health_watch.due(now)) return false;
+        const sent_before = stack.eink.sent();
+        online.look_at_downloads(stack.a, now);
         assert(stack.eink.sent() == sent_before); // Nothing drawn
         return true;
     }
@@ -814,10 +835,12 @@ const Stack = struct {
             => {},
         }
         // Exactly one screen gets it: the one in front, and only once, but for a tick the
-        // sync waiting for Wi-Fi or the strip shown under it takes, which changes nothing
-        // of the stack (the charger is told to that strip too, and is still the front's)
+        // sync waiting for Wi-Fi, the downloads watched or the strip shown under it
+        // takes, which changes nothing of the stack (the charger is told to that strip
+        // too, and is still the front's)
         const sent_before = stack.eink.sent();
-        const took = stack.sync_took(action) or try stack.strip_took(action);
+        const took = stack.sync_took(action) or stack.health_took(action) or
+            try stack.strip_took(action);
         const turn: Turn = if (took) .stay else turn: {
             break :turn try f.kind.call(f.screen, f.ending, .{ .act = action });
         };

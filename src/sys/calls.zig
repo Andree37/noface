@@ -178,13 +178,14 @@ fn facts_at_linux(path: [*:0]const u8) ?Facts {
 /// 4.11 and later; the Kindle runs 5.15), so nothing here depends on which one.
 fn statx_facts(fd: i32, path: [*:0]const u8, flags: u32) ?Facts {
     var st: linux.Statx = undefined;
-    const mask: linux.STATX = .{ .SIZE = true, .MTIME = true };
+    const mask: linux.STATX = .{ .SIZE = true, .MTIME = true, .INO = true };
     const rc = linux.statx(fd, path, flags, mask, &st);
     if (failed(rc)) return null;
     const result: Facts = .{
         .size = st.size,
         .modified_s = st.mtime.sec,
         .modified_ns = st.mtime.nsec,
+        .inode = st.ino,
     };
     assert(result.size == st.size);
     return result;

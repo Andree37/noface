@@ -16,6 +16,7 @@ const catalog = @import("../../model/catalog.zig");
 const own_paths = @import("../../sys/paths.zig");
 const file = @import("../../sys/file.zig");
 const os = @import("../../sys/os.zig");
+const linux = @import("../../sys/calls.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -89,6 +90,13 @@ pub const FakeKindle = struct {
     /// archive.
     dpmd_stopped: bool = false,
     archive_start_refused: bool = false,
+    /// What its services say in its system log after a sync is asked for, and when, on the
+    /// test clock, the first was: null till then.
+    said: []const world.SyncHealthStart.Said = &.{},
+    sync_asked_us: ?u64 = null,
+    /// How many of them are written in its log, which is at `log_path`.
+    said_count: u32 = 0,
+    log_path: [:0]const u8 = "",
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -240,11 +248,13 @@ pub const FakeKindle = struct {
         k.archive_start_refused = device.cloud_sync.start_refused;
         // Upstart stops archive with dpmd, and only a stopped job's start is refused here
         assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
+        k.said = device.sync_health.said;
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
         k.notes_absent = device.notes.absent;
         k.run_dir = run_dir;
+        k.log_path = try std.fmt.allocPrintSentinel(k.alloc, "{s}/messages", .{run_dir}, 0);
         k.web = web;
         k.started_unix = os.unix_time();
         try k.write_list(device.catalog.books, run_dir);
@@ -346,6 +356,7 @@ pub const FakeKindle = struct {
             .ctx = k,
             .answer = answer,
             .read = read_file,
+            .file = device_file,
             .list = list_dir,
             .spawned = spawned,
         };
@@ -511,6 +522,9 @@ pub const FakeKindle = struct {
         const call = std.fmt.allocPrint(k.alloc, "{s} {s}", .{ key, args[2] }) catch return null;
         const sets_before = k.sets.items.len;
         k.sets.append(k.alloc, call) catch return null;
+        if (std.mem.eql(u8, call, sync_call) and k.sync_asked_us == null) {
+            k.sync_asked_us = os.now_us();
+        }
         assert(k.sets.items.len == sets_before + 1);
         return 0;
     }
@@ -649,6 +663,24 @@ pub const FakeKindle = struct {
         assert(dir[0] == '/'); // sysfs.zig asks for no relative folder
         if (!std.mem.eql(u8, dir, supplies_dir)) return &.{};
         return &supplies;
+    }
+
+    /// The Kindle's file at `path` as a scenario has it: its system log alone, in the
+    /// scenario's folder, with what its services have said since a sync was asked for,
+    /// each written as it falls due.
+    fn device_file(ctx: *anyopaque, path: []const u8) ?[:0]const u8 {
+        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(path.len > 0);
+        if (!std.mem.eql(u8, path, paths.system_log)) return null;
+        const asked_us = k.sync_asked_us orelse return null;
+        assert(k.said_count <= k.said.len);
+        for (k.said[k.said_count..]) |said| {
+            if (os.now_us() < asked_us + said.after_sync_us) break; // In order
+            if (said.log_afresh) _ = linux.unlink(k.log_path); // Ignored: none is as fresh
+            file.append_file(k.log_path, said.lines);
+            k.said_count += 1;
+        }
+        return k.log_path;
     }
 
     /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the

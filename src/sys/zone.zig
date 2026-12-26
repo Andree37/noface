@@ -338,7 +338,7 @@ fn days_in_month(year: i64, month: u32) i64 {
 
 /// Days since 1970 of a date of the proleptic Gregorian calendar, by Howard Hinnant's
 /// method: years counted from March, so the leap day ends one.
-fn days_from_civil(year: i64, month: u32, day: u32) i64 {
+pub fn days_from_civil(year: i64, month: u32, day: u32) i64 {
     assert(month >= 1);
     assert(month <= 12);
     assert(day >= 1);

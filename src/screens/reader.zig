@@ -58,7 +58,8 @@ const BookPanel = panel.Panel(.book);
 /// Pages turned between saves of the place, so a turn seldom waits on the drive.
 const save_every = 10;
 
-const clock_check_us = 10 * std.time.us_per_s;
+/// How often a book looks at what the time makes due: its clock, and the Wi-Fi pause.
+pub const clock_check_us = 10 * std.time.us_per_s;
 
 /// While a first open is laid out in idle moments, the loop ticks this often.
 pub const layout_tick_us = std.time.us_per_ms;

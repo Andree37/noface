@@ -254,8 +254,8 @@ crash. On a family with a `cloud_sync` (`screens/online.zig` `syncs`), every wak
 (`screens/lock.zig` `wake`) and every book closed back to the library
 (`screens/reader.zig` `Leaving`, which looks at once) wants the sync, which waits for
 Wi-Fi to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks
-on ticks of its own while the device is awake (`screens/screen.zig` `Stack.sync_took`),
-as often as the device answers, putting back a radio noface turned off, and asks the
+by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a
+tick of the screen in front's, as often as the device answers, putting back a radio noface turned off, and asks the
 sync once Wi-Fi is connected (`screens/online.zig` `look_to_sync`), giving up after
 `connect_us_max`. A sync asked keeps Wi-Fi on for its downloads (`download_watch_us`);
 a wake puts the pause in a book a couple of minutes off, and a lock in a book makes a
@@ -349,8 +349,9 @@ library's search, its filters' list, its stats, the battery's bubble, the PIN's 
 locked book's password); while it's in front, the strip's own screen (the library,
 with `strip_setting`, `on_strip_tick` and `on_strip_charger`) gets the ticks its strip
 asks for, and the charger coming or going, and reads and draws the strip as it does in
-front. Each tick still goes to one screen: the strip's when it has a step due, else
-the one in front; the charger goes to the strip's.
+front. Each keeps times of its own: the screen in front is ticked only as it asked,
+never because the strip, or a sync waiting for Wi-Fi, had something due. The charger
+goes to both, as both may show it.
 
 A screen is a struct that says only what makes it different:
 

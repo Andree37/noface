@@ -541,12 +541,10 @@ pub const all = [_]Scenario{
                 const one_by_one = try play_on(slow, &(.{search_books} ++ apart));
                 const at_once = try play_on(slow, &(.{search_books} ++ burst ++ .{settle}));
                 try expect(at_once.screen_hash == one_by_one.screen_hash, "a key typed was lost");
-                // The first key's refresh, and none of their own for the rest: a wait on
-                // the test's clock turns no loop to send them, so they're still kept as
-                // the run ends, and shown by the library's whole refresh then, which
-                // covers them (epd/screen.zig `show_region`)
+                // The first key's refresh, and one for all the rest, sent as the event
+                // loop goes round once the first is done
                 const saved = one_by_one.updates - at_once.updates;
-                try expect(saved == word.len - 1, "the keys kept were sent on their own");
+                try expect(saved == word.len - 2, "the keys kept weren't sent as one");
             }
         }.run,
     },

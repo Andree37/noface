@@ -844,13 +844,12 @@ const Browser = struct {
 
     /// A tick while a screen over the library leaves its status strip showing: a step
     /// of reading the status (`step_status`), the strip drawn again if it moved on, when
-    /// it's due; false, the tick not taken, when it isn't.
-    pub fn on_strip_tick(b: *Browser) !bool {
+    /// it's due; nothing when it isn't.
+    pub fn on_strip_tick(b: *Browser) !void {
         b.invariants();
         assert(b.over != .none); // A screen over it, in front
-        if (!b.strip_due(.read())) return false;
+        if (!b.strip_due(.read())) return;
         try b.step_status();
-        return true;
     }
 
     /// Whether the page shown, as drawn, isn't what it would be drawn from now, once its

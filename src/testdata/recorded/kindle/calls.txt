@@ -1859,6 +1859,34 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 -- run
 /mnt/us/noface/noface-launch export
+## the quick panel left open after a wake, over the library or a book, stays as it is while the sync waits for Wi-Fi and is given up on
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## a slider touched, held and lifted after a wake, while the sync waits for Wi-Fi, sets the light as ever
+-- run
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
+-- run
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 24
+## a highlight dragged after a wake, while the sync waits for Wi-Fi, is the one dragged with Wi-Fi connected
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## a quick look into a book leaves Wi-Fi alone
 -- run
 ## airplane mode the reader turned on stays on

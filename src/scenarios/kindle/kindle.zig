@@ -8,6 +8,7 @@ const catalog = @import("../../model/catalog.zig");
 const input_mod = @import("../../input/action.zig");
 const menu_ui = @import("../../ui/menu.zig");
 const panel = @import("../../screens/panel.zig");
+const wifi_pause = @import("../../model/wifi_pause.zig");
 const Feature = @import("../../model/offers.zig").Feature;
 const harness = @import("../harness.zig");
 const library_ui = @import("../../ui/library.zig");
@@ -48,6 +49,14 @@ fn needs(comptime features: []const Feature) std.EnumSet(Feature) {
 const radio_off: World.Device = .{ .radio = .{ .off = true } };
 /// The radio unanswered for a while once switched, as it can be going down.
 const radio_slow: World.Device = .{ .radio = .{ .slow = true } };
+/// No network in reach: a sync asked for on waking waits for Wi-Fi till it's given up on.
+const unconnected: World.Device = .{ .radio = .{ .connects = .never } };
+/// Locked and woken: a sync is wanted, once Wi-Fi is connected.
+const locked_and_woken = [_]Step{ lock_it, lock_shown, wake, settle };
+/// The sync's looks at Wi-Fi, a few of them, with Wi-Fi given its time to connect still.
+const sync_looked_at = taps.wait(wifi_pause.connect_us_max / 2 / std.time.us_per_ms);
+/// Past when a sync waiting for Wi-Fi is given up on.
+const sync_given_up = taps.wait(wifi_pause.connect_us_max / std.time.us_per_ms);
 const bluetooth_on: World.Device = .{ .bluetooth = .{ .on = true } };
 /// The job a sync needs stopped, as after the device restarted it.
 const sync_stopped: World.Device = .{ .cloud_sync = .{ .stopped = true } };
@@ -265,6 +274,79 @@ pub const all = [_]Scenario{
                 const none = try FakeKindle.wifi_steps_in(alloc, left.seen.sets);
                 try expect(none.len == 0, "the reader's airplane mode was touched, or synced");
                 try expect(left.seen.radio.off_at_end, "the reader's airplane mode was turned off");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "the quick panel left open after a wake, over the library or a book, stays as " ++
+            "it is while the sync waits for Wi-Fi and is given up on",
+        .run = struct {
+            fn run() !void {
+                const opened = locked_and_woken ++ [_]Step{ pull_down, settle };
+                for ([_]bool{ true, false }) |library| {
+                    const world: World = .{ .library = library, .device = unconnected };
+                    const at_first = try play_on(world, &opened);
+                    const left = try play_on(world, &(opened ++ [_]Step{sync_given_up}));
+                    try expect(left.updates == at_first.updates, "drawn again with nothing new");
+                    try expect(left.screen_hash == at_first.screen_hash, "the panel changed");
+                }
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "a slider touched, held and lifted after a wake, while the sync waits for " ++
+            "Wi-Fi, sets the light as ever",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const row = menu_ui.brightness_row;
+                const start = tap_on(menu_ui.level_place(panel.over_library, row, 0));
+                const end = menu_ui.level_place(panel.over_library, row, row.max);
+                const along: Step = .{ .act = .{ .drag = .{ .x = end.x, .y = end.y } } };
+                const opened = locked_and_woken ++ [_]Step{ pull_down, settle };
+                const world: World = .{
+                    .library = true,
+                    .device = unconnected,
+                    .sets_into = arena.allocator(),
+                };
+                const cases = [_]struct { steps: []const Step, level: u32 }{
+                    .{ .steps = &(opened ++ [_]Step{ start, lift }), .level = 0 },
+                    .{
+                        .steps = &(opened ++ [_]Step{ start, sync_looked_at, along, lift }),
+                        .level = row.max,
+                    },
+                };
+                for (cases) |case| {
+                    const r = try play_on(world, case.steps);
+                    const levels = try levels_set(arena.allocator(), r.seen.sets, "flIntensity");
+                    try expect(levels.len > 0, "the slider set no level");
+                    try expect(levels[levels.len - 1] == case.level, "not where it was lifted");
+                }
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .cloud_sync }),
+    },
+    .{
+        .name = "a highlight dragged after a wake, while the sync waits for Wi-Fi, is the one " ++
+            "dragged with Wi-Fi connected",
+        .run = struct {
+            fn run() !void {
+                const a_word = try harness.word_held(.{}, &.{});
+                const middle = taps.page_middle.act.tap;
+                const along: Step = .{ .act = .{ .drag = .{ .x = middle.x, .y = middle.y } } };
+                const dragged = [_]Step{ a_word, sync_looked_at, along, lift, settle };
+                const steps = locked_and_woken ++ dragged;
+                const connected = try play_on(.{}, &steps);
+                const waiting = try play_on(.{ .device = unconnected }, &steps);
+                try expect(connected.highlights == 1, "the words weren't highlighted");
+                try expect(waiting.highlights == 1, "the words weren't highlighted, unconnected");
+                try expect(waiting.notes == connected.notes, "other words were highlighted");
+                const same = waiting.screen_hash == connected.screen_hash;
+                try expect(same, "the page looks different");
+                try expect(waiting.updates == connected.updates, "drawn again as it was dragged");
             }
         }.run,
         .needs = needs(&.{ .radio, .cloud_sync }),

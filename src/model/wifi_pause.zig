@@ -151,13 +151,11 @@ pub const SyncWait = struct {
         assert(w.due(now_us));
     }
 
-    /// How long from `now_us` until Wi-Fi is next looked at, a tick's least when it's
-    /// due; null when no sync is wanted.
-    pub fn wait_us(w: *const SyncWait, now_us: u64) ?u64 {
-        _ = w.until_us orelse return null;
-        const result = if (now_us < w.look_at_us) w.look_at_us - now_us else 1;
-        assert(result > 0); // A tick, when there is one, takes time
-        return result;
+    /// When Wi-Fi is next looked at; null when no sync is wanted.
+    pub fn next_look_us(w: *const SyncWait) ?u64 {
+        const until = w.until_us orelse return null;
+        assert(w.look_at_us <= until); // The last look is where it's given up on
+        return w.look_at_us;
     }
 
     /// Whether Wi-Fi is to be looked at now.
@@ -214,17 +212,17 @@ test "the radio goes off a couple of minutes into a book, unless the reader took
 
 test "a sync waits for Wi-Fi to connect, looked at now and then, and is given up on after a while" {
     var w: SyncWait = .{};
-    try std.testing.expectEqual(@as(?u64, null), w.wait_us(0));
+    try std.testing.expectEqual(@as(?u64, null), w.next_look_us());
     try std.testing.expect(!w.due(0));
     // Wanted: looked at at once, not connected yet, then again a look's time later
     w.want(1);
-    try std.testing.expectEqual(@as(?u64, 1), w.wait_us(1));
+    try std.testing.expectEqual(@as(?u64, 1), w.next_look_us());
     try std.testing.expectEqual(Look.wait, w.looked(false, 1, check_us));
-    try std.testing.expectEqual(@as(?u64, check_us), w.wait_us(1));
+    try std.testing.expectEqual(@as(?u64, 1 + check_us), w.next_look_us());
     try std.testing.expect(!w.due(check_us));
     // Connected: asked, and no longer wanted
     try std.testing.expectEqual(Look.ask, w.looked(true, 1 + check_us, check_us));
-    try std.testing.expectEqual(@as(?u64, null), w.wait_us(1 + check_us));
+    try std.testing.expectEqual(@as(?u64, null), w.next_look_us());
     // Never connected: the last look is at the deadline, which gives it up
     w.want(0);
     var now: u64 = 0;

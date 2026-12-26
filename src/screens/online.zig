@@ -61,7 +61,7 @@ const radio_read = platform.offers.has.contains(.radio);
 pub const syncs = platform.offers.has.contains(.cloud_sync);
 
 /// The sync waiting for Wi-Fi (`App.sync_wait`), looked at `now` as it's due: by the
-/// screen loop (screens/screen.zig `Stack.sync_took`), and at once as a book closes, so
+/// screen loop (screens/screen.zig `Stack.look`), and at once as a book closes, so
 /// Wi-Fi connected then has it asked straight away (screens/reader.zig `Leaving`). Wi-Fi
 /// put back first where noface turned it off (its note says so; a radio the reader
 /// turned off is never touched), then the sync asked once Wi-Fi is connected, looked at

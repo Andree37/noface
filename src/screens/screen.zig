@@ -36,12 +36,11 @@
 //!     no strip (a hidden book's page under its PIN), the band is cleared to white as
 //!     it opens, and shown by the same refresh as the front's own drawing (the page's
 //!     kind, joined into its area), so nothing of what was there before stays.
-//!   - `pub fn strip_setting(s) u64`, `fn on_strip_tick(s) !bool` and
+//!   - `pub fn strip_setting(s) u64`, `fn on_strip_tick(s) !void` and
 //!     `fn on_strip_charger(s) void`, for a screen with a strip a screen over it may
 //!     leave showing (the library): how soon its strip next wants a tick, a tick for
-//!     it, taken (true) only if its strip had a step due, and the charger come or gone,
-//!     which its strip shows. While the screen in front leaves the strip showing, it
-//!     goes on so.
+//!     it, which does its step if one is due, and the charger come or gone, which its
+//!     strip shows. While the screen in front leaves the strip showing, it goes on so.
 //!   - `pub const host = true;` for a screen that only leads to others (a book's
 //!     actions, setting a series): never in front, as its `on_open` and its
 //!     `on_resume` each open another or end it, so it has neither `draw` nor `on_tap`,
@@ -56,10 +55,11 @@
 //! locks or noface is told to leave, the screens in front of the one that takes it end
 //! `interrupted`, each one under them resuming in turn (to put back what a card
 //! covered, say), and the one that takes it gets the action. Touches and the tick are
-//! the screen in front's, set before each wait; while it leaves a status strip under
-//! it showing (`leaves_strip`), the strip's ticks too, each tick either the strip's
-//! or the front's, never both; the charger is heard by the strip and by the front, as
-//! both may show it (`Stack.strip_took`).
+//! the screen in front's, set before each wait: a tick comes to it only as it asked. What
+//! the loop does by itself, reading a status strip the front leaves showing
+//! (`leaves_strip`) and looking at Wi-Fi for a sync waiting on it, has times of its own
+//! and is never a tick of the front's (`Stack.look`). The charger is heard by the strip
+//! and by the front, as both may show it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Which screen opened, which ended and what ended it: noface.log on the device, quiet
@@ -202,11 +202,11 @@ pub const Frame = struct {
     };
 
     /// What `run_root` asks of a screen whose status strip shows under the one in
-    /// front: how soon its strip next wants a tick, a tick for it, taken only if its
-    /// strip had a step due, and the charger come or gone.
+    /// front: how soon its strip next wants a tick, a tick for it, which does its step
+    /// if one is due, and the charger come or gone.
     const Strip = struct {
         setting: *const fn (screen: *anyopaque) u64,
-        tick: *const fn (screen: *anyopaque) anyerror!bool,
+        tick: *const fn (screen: *anyopaque) anyerror!void,
         charger: *const fn (screen: *anyopaque) void,
     };
 
@@ -327,7 +327,7 @@ fn StripKinds(comptime S: type) type {
             return tick_us;
         }
 
-        fn tick(screen: *anyopaque) anyerror!bool {
+        fn tick(screen: *anyopaque) anyerror!void {
             const s: *S = @ptrCast(@alignCast(screen));
             return s.on_strip_tick();
         }
@@ -586,7 +586,7 @@ pub fn Ending(comptime Result: type) type {
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
     /// What every screen shares: the sync waiting for Wi-Fi among it, which the stack
-    /// looks at on ticks of its own (`sync_took`).
+    /// looks at by itself (`look`).
     a: *app.App,
     input: *platform.Input,
     /// The screen they're drawn on, whose refreshes a screen put up waits for before
@@ -613,39 +613,9 @@ const Stack = struct {
         return &stack.frames[stack.depth - 1];
     }
 
-    /// The input as the screen in front wants it, with the ticks of a status strip it
-    /// leaves showing (`strip_shown`) and of a sync waiting for Wi-Fi while the device
-    /// is awake (`sync_took`), if there are: the soonest.
+    /// The input as the screen in front wants it, its ticks its own alone: what the loop
+    /// does by itself (`look`) wakes it apart (`next_look_us`).
     fn scope(stack: *const Stack) input_modes.Scope {
-        var result = stack.shown_scope();
-        // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
-        if (result.locked) return result;
-        const sync_us = stack.a.sync_wait.wait_us(os.now_us()) orelse return result;
-        // As the strip's: a tick early to the front, when the sync had nothing due,
-        // is taken as any other
-        result.tick_us = if (result.tick_us) |own| @min(own, sync_us) else sync_us;
-        assert(result.tick_us.? > 0);
-        assert(result.tick_us.? <= sync_us);
-        return result;
-    }
-
-    /// The input as the screen in front wants it, with the ticks of a status strip it
-    /// leaves showing, if it does (`strip_shown`): the sooner of the two.
-    fn shown_scope(stack: *const Stack) input_modes.Scope {
-        var result = stack.front_scope();
-        const shown = stack.strip_shown() orelse return result;
-        // Each tick is then the strip's or the front's, by which has a step due
-        // (`strip_took`): one asked for sooner than the front asked comes early to it only
-        // when the strip had nothing due, which a screen's tick takes as any other
-        const strip_us = shown.kind.strip.?.setting(shown.screen);
-        result.tick_us = if (result.tick_us) |own| @min(own, strip_us) else strip_us;
-        assert(result.tick_us.? > 0);
-        assert(result.tick_us.? <= strip_us);
-        return result;
-    }
-
-    /// The input as the screen in front itself wants it.
-    fn front_scope(stack: *const Stack) input_modes.Scope {
         const f = stack.top();
         if (f.kind.setting) |setting| return setting(f.screen);
         // Without touches of its own, a screen keeps those it opened over, kept as it
@@ -673,40 +643,35 @@ const Stack = struct {
         unreachable; // The root leaves nothing showing, with nothing under it (`run_root`)
     }
 
-    /// Whether the strip shown under the front (`strip_shown`) takes `action`: a tick
-    /// its strip had a step due for, that step done. The charger come or gone is told
-    /// to the strip, which shows it, and is the front's still, which may show it too (a
-    /// battery's bubble). Any other action, and a tick the strip had nothing due for, is
-    /// the front's.
-    fn strip_took(stack: *Stack, action: Action) !bool {
+    /// When the stack next has something of its own to do (`look`), on the monotonic
+    /// clock: the sync waiting for Wi-Fi looked at, or the strip shown under the front
+    /// (`strip_shown`) read, the sooner; null for neither.
+    fn next_look_us(stack: *const Stack) ?u64 {
         assert(stack.depth > 0);
-        const shown = stack.strip_shown() orelse return false;
+        // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
+        if (stack.input.panel.locked) return null;
+        const sync_at = stack.a.sync_wait.next_look_us();
+        const shown = stack.strip_shown() orelse return sync_at;
         assert(shown != stack.top()); // Under the front, never it
-        const strip = shown.kind.strip.?;
-        return switch (action) {
-            .tick => strip.tick(shown.screen),
-            .charger => told: {
-                strip.charger(shown.screen);
-                break :told false;
-            },
-            .tap, .hold, .pull, .drag, .swipe, .page_key, .drag_end => false,
-            .lock, .unlock, .computer, .stop => false,
-        };
+        const strip_at = os.now_us() + shown.kind.strip.?.setting(shown.screen);
+        return @min(strip_at, sync_at orelse strip_at);
     }
 
-    /// Whether the sync waiting for Wi-Fi takes `action`: a tick, while the device is
-    /// awake, when Wi-Fi is due to be looked at (screens/online.zig `look_to_sync`). No
-    /// screen's, it changes nothing of the stack or the screen.
-    fn sync_took(stack: *Stack, action: Action) bool {
+    /// What the stack does by itself while the loop has nothing to hand on, as it falls
+    /// due (`next_look_us`): Wi-Fi looked at for the sync waiting on it
+    /// (screens/online.zig `look_to_sync`), and a step of reading the strip shown under
+    /// the front. Never a tick of the front's, which hears nothing of it.
+    fn look(stack: *Stack) !void {
         assert(stack.depth > 0);
-        if (action != .tick) return false;
-        if (stack.input.panel.locked) return false; // Asleep: see `scope`
-        const now = os.now_us();
-        if (!stack.a.sync_wait.due(now)) return false;
+        if (stack.input.panel.locked) return; // Asleep: see `next_look_us`
         const sent_before = stack.eink.sent();
-        online.look_to_sync(stack.a, now);
-        assert(stack.eink.sent() == sent_before); // Nothing drawn
-        return true;
+        const now = os.now_us();
+        if (stack.a.sync_wait.due(now)) online.look_to_sync(stack.a, now);
+        assert(stack.eink.sent() == sent_before); // The sync is no screen's: nothing drawn
+        const shown = stack.strip_shown() orelse return;
+        try shown.kind.strip.?.tick(shown.screen);
+        // Shown with no touch asking: a refresh a test run waits on as on a touch's
+        if (stack.eink.sent() != sent_before) stack.input.tick_drew();
     }
 
     /// Opens `f` in front, and draws it whole.
@@ -813,14 +778,14 @@ const Stack = struct {
             .stop,
             => {},
         }
-        // Exactly one screen gets it: the one in front, and only once, but for a tick the
-        // sync waiting for Wi-Fi or the strip shown under it takes, which changes nothing
-        // of the stack (the charger is told to that strip too, and is still the front's)
+        // The charger come or gone is told to the strip shown under the front, which
+        // shows it, and is the front's still, which may show it too (a battery's bubble)
+        if (action == .charger) {
+            if (stack.strip_shown()) |shown| shown.kind.strip.?.charger(shown.screen);
+        }
+        // Exactly one screen gets it: the one in front, and only once
         const sent_before = stack.eink.sent();
-        const took = stack.sync_took(action) or try stack.strip_took(action);
-        const turn: Turn = if (took) .stay else turn: {
-            break :turn try f.kind.call(f.screen, f.ending, .{ .act = action });
-        };
+        const turn = try f.kind.call(f.screen, f.ending, .{ .act = action });
         // Drawn anew, no touch asking (a list read again, say), by the screen itself or
         // whole on a tick: a tap touched before was meant for the screen as it was,
         // whose places may have moved
@@ -951,15 +916,23 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
     // The event loop, noface's only one, which runs for as long as the reader reads:
     // each turn sends a refresh kept to show soon if the panel is free, waits once for
     // something to happen (the panel freed among them, while one is kept), and hands
-    // what happened, if anything, to the screen that takes it. The root can end as it
-    // opens (a book whose first page fails), leaving nothing to wait for
+    // what happened to the screen that takes it, or with nothing to hand on does what's
+    // due of its own (`Stack.look`). The root can end as it opens (a book whose first
+    // page fails), leaving nothing to wait for
     while (stack.depth > 0) {
         try stack.eink.catch_up();
         stack.work.catch_up();
         stack.input.apply(stack.scope(), false);
-        const wakes: Wakes = .{ .screen = stack.eink.wake_fd(), .work = stack.work.wake_fd() };
-        const action = stack.input.poll(wakes) orelse continue;
-        try stack.route(action);
+        const wakes: Wakes = .{
+            .screen = stack.eink.wake_fd(),
+            .work = stack.work.wake_fd(),
+            .loop_at_us = stack.next_look_us(),
+        };
+        if (stack.input.poll(wakes)) |action| {
+            try stack.route(action);
+        } else {
+            try stack.look();
+        }
     }
     assert(stack.depth == 0);
     return ending.?;
@@ -1066,6 +1039,7 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1173,6 +1147,7 @@ test "a root that ends as it opens ends the loop, with no touch waited for" {
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1195,6 +1170,7 @@ test "an error out of the loop still ends every screen, as leaving does" {
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1255,6 +1231,7 @@ fn StripRoot(comptime Over: type) type {
         child: Over = .{},
         child_ending: ?Ending(void) = null,
         chargers: u32 = 0,
+        strip_ticks: u32 = 0,
 
         pub fn draw(_: *@This(), _: Part) !void {}
 
@@ -1280,8 +1257,8 @@ fn StripRoot(comptime Over: type) type {
             return after_shown_us;
         }
 
-        pub fn on_strip_tick(_: *@This()) !bool {
-            return false; // Nothing due: every tick the front's
+        pub fn on_strip_tick(r: *@This()) !void {
+            r.strip_ticks += 1;
         }
 
         pub fn on_strip_charger(r: *@This()) void {
@@ -1290,11 +1267,10 @@ fn StripRoot(comptime Over: type) type {
     };
 }
 
-test "the charger come or gone is told to the strip a screen over it leaves showing" {
+/// Runs `root`, a `StripRoot`, on a screen in memory, `steps` played.
+fn run_strip(root: anytype, steps: []const input_mod.Step) !void {
     defer os.fake_us = null; // Scripted touches move the test clock
-    const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
-    var steps = [_]input_mod.Step{ .{ .act = .charger }, middle };
-    var script = input_mod.Script{ .steps = &steps };
+    var script = input_mod.Script{ .steps = steps };
     var input = platform.Input.scripted(.{
         .touch = -1,
         .width = test_screen.width_px,
@@ -1307,38 +1283,66 @@ test "the charger come or gone is told to the strip a screen over it leaves show
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
+    assert(steps.len > 0);
+    _ = try run_root(&a, root);
+    assert(script.at == steps.len); // Every one played
+}
+
+/// A screen leaving the strip under it showing, which counts its own ticks and holds
+/// each to the time it asked for.
+const TicksOverStrip = struct {
+    pub const Result = void;
+    pub const touches = input_modes.Modes.sheet;
+    pub const leaves_strip = true;
+    pub const tick_us: u64 = 10 * after_shown_us;
+    ticks: u32 = 0,
+    ticked_us: ?u64 = null, // Its last, or when it was drawn
+
+    pub fn draw(t: *TicksOverStrip, _: Part) !void {
+        assert(t.ticked_us == null); // Drawn once
+        t.ticked_us = os.now_us();
+    }
+
+    pub fn on_tap(_: *TicksOverStrip, _: Tap) !Step(void) {
+        return .{ .done = {} };
+    }
+
+    pub fn on_tick(t: *TicksOverStrip) !Step(void) {
+        try std.testing.expectEqual(tick_us, os.now_us() - t.ticked_us.?);
+        t.ticked_us = os.now_us();
+        t.ticks += 1;
+        return .stay;
+    }
+};
+
+test "a screen is ticked only as often as it asked, however often the strip under it is" {
+    os.fake_us = std.time.us_per_s; // The clock moved by the script alone
+    const ticks = 5;
+    // The last falls due with one of the strip's, which goes first: a moment more for it
+    const wait_us = ticks * TicksOverStrip.tick_us + after_shown_us;
+    const wait_ms = wait_us / std.time.us_per_ms;
+    var root = StripRoot(TicksOverStrip){};
+    try run_strip(&root, &.{ .{ .wait_ms = wait_ms }, .{ .act = .{ .tap = test_middle } } });
+    try std.testing.expectEqual(@as(u32, ticks), root.child.ticks);
+    // The strip's own meanwhile, sooner than the front's, are its alone
+    try std.testing.expect(root.strip_ticks > root.child.ticks);
+}
+
+test "the charger come or gone is told to the strip a screen over it leaves showing" {
     var root = StripRoot(LeavesStrip){};
-    _ = try run_root(&a, &root);
+    try run_strip(&root, &.{ .{ .act = .charger }, .{ .act = .{ .tap = test_middle } } });
     try std.testing.expectEqual(@as(u32, 1), root.chargers); // The strip reads it again
     try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // And the front hears it
     try std.testing.expect(root.child_ending.? == .done); // The tap was the front's
 }
 
 test "the charger come or gone is the covering front's alone, the strip under it hidden" {
-    defer os.fake_us = null; // Scripted touches move the test clock
-    const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
-    var steps = [_]input_mod.Step{ .{ .act = .charger }, middle };
-    var script = input_mod.Script{ .steps = &steps };
-    var input = platform.Input.scripted(.{
-        .touch = -1,
-        .width = test_screen.width_px,
-        .height = test_screen.height_px,
-        .x_max = test_screen.width_px,
-        .y_max = test_screen.height_px,
-        .script = &script,
-    });
-    var a: app.App = undefined;
-    a.input = &input;
-    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
-    a.work = &work;
-    var eink = try test_eink();
-    defer std.testing.allocator.free(eink.map);
-    a.display.screen = &eink;
     var root = StripRoot(CoversStrip){};
-    _ = try run_root(&a, &root);
+    try run_strip(&root, &.{ .{ .act = .charger }, .{ .act = .{ .tap = test_middle } } });
     try std.testing.expectEqual(@as(u32, 0), root.chargers); // Its strip unseen, untold
     try std.testing.expectEqual(@as(u32, 1), root.child.chargers); // The front's, in front
 }
@@ -1428,6 +1432,7 @@ fn band_after_run(root: anytype) !BandRun {
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1507,6 +1512,7 @@ fn taps_after_tick(said: Step(void)) !u32 {
     a.input = &input;
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
+    a.sync_wait = .{}; // No sync wanted
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;

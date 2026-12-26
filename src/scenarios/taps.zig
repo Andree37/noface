@@ -14,6 +14,7 @@ const aa = @import("../ui/aa.zig");
 const book_model = @import("../model/book.zig");
 const goto_ui = @import("../ui/goto.zig");
 const run_mode = @import("../screens/reader/run.zig");
+const reader = @import("../screens/reader.zig");
 const places = @import("../screens/places.zig");
 const panel = @import("../screens/panel.zig");
 const run_view = @import("../screens/reader/run_view.zig");
@@ -103,18 +104,23 @@ const lock_repaints_ms = platform.Input.lock_repaints.count *
 /// A minute: reading time counted, a page looked at that long.
 pub const a_minute = wait(std.time.ms_per_min);
 
-/// Past when noface pauses Wi-Fi in a book (`wifi_pause.after_us`), the device's answer
-/// to its ask looked at (`wifi_saver.check_us`), and the screen settled.
+/// Past when noface pauses Wi-Fi in a book (`wifi_pause.after_us`), at the book's next
+/// look at it, the device's answer to its ask looked at (`wifi_saver.check_us`), and the
+/// screen settled.
 pub const past_wifi_pause = wait(past_wifi_pause_ms);
-pub const past_wifi_pause_ms = wifi_pause_ms + wifi_answer_ms + settle_ms;
+pub const past_wifi_pause_ms = wifi_pause_ms + book_look_ms + wifi_answer_ms + settle_ms;
+/// The longest till a book next looks at the pause (screens/reader.zig `clock_check_us`).
+const book_look_ms = reader.clock_check_us / std.time.us_per_ms;
 /// A quick look into a book: half the time before noface pauses Wi-Fi.
 pub const quick_look = wait(wifi_pause_ms / 2);
 pub const wifi_pause_ms = wifi_pause.after_us / std.time.us_per_ms;
 const wifi_answer_ms = platform.wifi_saver.check_us / std.time.us_per_ms;
 /// Past when noface pauses Wi-Fi again in a book after a sync asked on waking: the time
 /// its downloads are given (`wifi_pause.download_watch_us`), a pause's retry
-/// (`wifi_pause.retry_us`), the device's answer looked at, and the screen settled.
-pub const past_sync_downloads = wait(sync_downloads_ms + retry_ms + wifi_answer_ms + settle_ms);
+/// (`wifi_pause.retry_us`), the book's next look, the device's answer looked at, and the
+/// screen settled.
+pub const past_sync_downloads = wait(sync_downloads_ms + retry_ms + book_look_ms +
+    wifi_answer_ms + settle_ms);
 const sync_downloads_ms = wifi_pause.download_watch_us / std.time.us_per_ms;
 const retry_ms = wifi_pause.retry_us / std.time.us_per_ms;
 

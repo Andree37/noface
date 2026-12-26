@@ -41,6 +41,7 @@ pub const FakePretend = struct {
             .ctx = p,
             .answer = answer,
             .read = read_file,
+            .file = no_file,
             .list = list_dir,
             .spawned = spawned,
         };
@@ -161,6 +162,13 @@ pub const FakePretend = struct {
         assert(path.len > 0);
         assert(out.len > 0);
         _ = ctx;
+        return null;
+    }
+
+    /// No device files of its own.
+    fn no_file(ctx: *anyopaque, path: []const u8) ?[:0]const u8 {
+        assert(path.len > 0);
+        assert(@intFromPtr(ctx) != 0);
         return null;
     }
 

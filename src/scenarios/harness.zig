@@ -45,6 +45,8 @@ const setup = @import("../setup.zig");
 const linux = @import("../sys/calls.zig");
 const book_model = @import("../model/book.zig");
 const placed = @import("../screens/placed.zig");
+const online = @import("../screens/online.zig");
+const sync_health = @import("../model/sync_health.zig");
 const test_books = @import("../testdata/books.zig");
 const device = @import("../model/device.zig");
 /// How far a pixel's gray may stray from its reference snapshot's, as fonts render a
@@ -174,6 +176,9 @@ pub const Outcome = struct {
     /// The longest a wake took to be shown, on the test clock, as the log said each
     /// (screens/screen.zig `woke_log`): null with none.
     woke_ms_max: ?u64,
+    /// How often the log the app wrote said each of what may be wrong with the device's
+    /// downloads and syncs (screens/online.zig `health_log`).
+    health_said: HealthSaid,
     /// What the fake device saw noface do, by feature; its `sets` copied as
     /// `World.sets_into` asks, none otherwise.
     seen: World.Seen,
@@ -1346,6 +1351,27 @@ pub fn library_notices_logged(dir: []const u8) !LibraryNotices {
     return notices;
 }
 
+/// How often each of what may be wrong with the device's downloads and syncs was said.
+pub const HealthSaid = std.EnumArray(sync_health.Problem, u32);
+
+/// What the log the app wrote in the scenario's folder `dir` says of the device's
+/// downloads and syncs (screens/online.zig `health_log`).
+pub fn health_logged(dir: []const u8) !HealthSaid {
+    assert(dir.len > 0);
+    var said: HealthSaid = .initFill(0);
+    const text = (try app_log_mapped(dir)) orelse return said;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        inline for (comptime std.enums.values(sync_health.Problem)) |problem| {
+            const start = @field(online.health_log, @tagName(problem));
+            if (std.mem.startsWith(u8, line, start)) said.getPtr(problem).* += 1;
+        }
+    }
+    return said;
+}
+
 /// Where the app last placed what moves with the page, by `placed.What`, as the log it
 /// wrote in the scenario's folder `dir` says.
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
@@ -1408,6 +1434,7 @@ pub fn play_on_outcome(
         .library_turns = try library_turns_logged(ran.dir),
         .library_notices = try library_notices_logged(ran.dir),
         .woke_ms_max = try woke_ms_logged(ran.dir),
+        .health_said = try health_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
         .screen_hash = std.hash.Wyhash.hash(0, ran.last_screen),

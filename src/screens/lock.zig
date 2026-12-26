@@ -178,6 +178,8 @@ pub const Lock = struct {
             const woke_us = now_us();
             a.wifi_pause.woke(woke_us);
             a.sync_wait.want(woke_us);
+            // Downloads watched before are over: they slept too, and Wi-Fi with them
+            a.health_watch = .{};
         }
         // Drawn over as it woke, as when it locked (`repaint`): its refresh done first,
         // whoever draws next, this or the screen under it. Not drawn over: nothing of

@@ -171,6 +171,9 @@ const Counted = struct {
     fn read(_: *anyopaque, _: []const u8, _: []u8) ?u32 {
         return null;
     }
+    fn file(_: *anyopaque, _: []const u8) ?[:0]const u8 {
+        return null;
+    }
     fn list(_: *anyopaque, _: []const u8) []const []const u8 {
         return &.{};
     }
@@ -191,6 +194,7 @@ fn restore_counted() u32 {
         .ctx = &context,
         .answer = Counted.answer,
         .read = Counted.read,
+        .file = Counted.file,
         .list = Counted.list,
         .spawned = Counted.spawned,
     };

@@ -80,6 +80,9 @@ pub const annotations_dir = drive ++ "/system/ksdk/.annotations";
 pub const annotations_name = "ksdk_annotation_v1.db";
 pub const annotations_copy = "/tmp/kf-notes.db";
 
+/// The log every service of the Kindle's writes in, moved aside when it's full.
+pub const system_log: [:0]const u8 = "/var/log/messages";
+
 /// Scratch: the SQL handed to sqlite3, and a picture handed to jxr2pgm.
 pub const annotation_sql = "/tmp/noface-annotation.sql";
 pub const jxr_input = "/tmp/noface-picture.jxr";

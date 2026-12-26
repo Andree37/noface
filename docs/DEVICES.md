@@ -85,6 +85,10 @@ and number.
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi
   goes off again a few minutes later, or as soon as it locks. Airplane mode you turned
   on yourself is left on.
+- noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
+  system log, only for the few minutes after it asks for one, and notes in `noface.log`
+  when a sync fails or downloads are stuck, naming no book. It changes nothing on the
+  Kindle for it.
 - The warm light can follow the Kindle's own schedule.
 - The Kindle's own screens are paused while noface runs and come back however it ends.
 - Books with DRM open in the Kindle's own reader.

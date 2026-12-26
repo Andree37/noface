@@ -276,9 +276,10 @@ pub fn mkdir(path: [*:0]const u8, mode: u32) usize { // usize: Linux's syscall A
     assert(mode <= 0o7777);
     return linux_result(c.mkdir(path, @intCast(mode)));
 }
-/// What noface reads of an open file: its size and when it last changed (calls.zig).
+/// What noface reads of a file: its size, when it last changed and which it is (calls.zig).
 /// `modified_ns` within its second: two writes in one second still differ.
-pub const Facts = struct { size: u64, modified_s: i64, modified_ns: u32 = 0 };
+/// `inode` says which file it is: another put in its place at the same path has its own.
+pub const Facts = struct { size: u64, modified_s: i64, modified_ns: u32 = 0, inode: u64 = 0 };
 
 /// The size and change time of the file open on `fd`, or null if it can't be read.
 pub fn facts(fd: i32) ?Facts {
@@ -291,6 +292,7 @@ pub fn facts(fd: i32) ?Facts {
         .size = @intCast(st.size),
         .modified_s = mtime.sec,
         .modified_ns = @intCast(mtime.nsec),
+        .inode = @intCast(st.ino),
     };
     assert(result.size == st.size);
     return result;
@@ -307,6 +309,7 @@ pub fn facts_at(path: [*:0]const u8) ?Facts {
         .size = @intCast(st.size),
         .modified_s = mtime.sec,
         .modified_ns = @intCast(mtime.nsec),
+        .inode = @intCast(st.ino),
     };
     assert(result.size == st.size);
     return result;

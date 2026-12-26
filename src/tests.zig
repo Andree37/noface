@@ -194,8 +194,11 @@ test {
     _ = @import("sys/inputs.zig");
     _ = @import("sys/power_supply.zig");
     _ = @import("sys/sysfs.zig");
+    _ = @import("sys/log_reader.zig");
     _ = @import("sys/paths.zig");
     _ = @import("model/wifi_pause.zig");
+    _ = @import("model/looks.zig");
+    _ = @import("model/sync_health.zig");
     _ = @import("sys/wifi_note.zig");
     _ = @import("wifi_saver.zig");
     _ = @import("platform/absent/wifi_saver.zig");

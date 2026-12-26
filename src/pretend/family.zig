@@ -38,6 +38,7 @@ pub const parts: contracts.Parts = .{
         .catalog = null,
         .store = null,
         .cloud_sync = null,
+        .sync_health = null,
         .radio = null,
         .bluetooth = null,
         .warmth_schedule = null,

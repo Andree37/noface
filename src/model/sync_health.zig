@@ -290,11 +290,14 @@ pub const Health = struct {
     }
 
     /// The device's transfer service heard in `run`: in another than before, it has been
-    /// started again, and the numbers it gave are no longer its transfers'.
+    /// started again, so the numbers it gave are no longer its transfers', and what it
+    /// failed at before says nothing of it now.
     fn heard_run(h: *Health, run: u32) void {
         assert(h.count <= transfers_max);
         if (h.run == run) return;
         h.run = run;
+        h.failing_since_s = null;
+        h.stuck = null;
         var i = h.count;
         while (i > 0) { // From the last, as in `caught_up`
             i -= 1;
@@ -654,6 +657,29 @@ test "the device's service started again gives numbers anew: the old ones match 
     try testing.expectEqual(@as(?State, null), state_of(&h, "A"));
     try testing.expectEqual(@as(?State, null), state_of(&h, "B"));
     try testing.expect(state_of(&h, "C") != null); // Known by its book, not a number
+}
+
+test "what the device's service failed at before it was started again isn't held against it" {
+    const alone: End = .{ .put_off = .{ .why = timed_out, .retry = null } };
+    const again: Event = .{ .ended = .{
+        .id = .{ .run = 2, .number = 1 },
+        .end = alone,
+        .on_network = true,
+    } };
+    // Stuck before: the new run's first failure is one alone
+    var h: Health = .{};
+    hear_all(&h, 0, &.{put_off(1, timed_out, 5 * minute)});
+    try testing.expectEqual(Problem.downloads_stuck, h.problem);
+    hear_all(&h, retry_s_min, &.{again});
+    try testing.expectEqual(Problem.none, h.problem);
+    // And stuck by its own second
+    hear_all(&h, 2 * retry_s_min, &.{again});
+    try testing.expectEqual(Problem.downloads_stuck, h.problem);
+    // A first failure before isn't the new run's first
+    var first: Health = .{};
+    hear_all(&first, 0, &.{put_off(1, timed_out, minute)});
+    hear_all(&first, retry_s_min, &.{again});
+    try testing.expectEqual(Problem.none, first.problem);
 }
 
 test "more transfers than are kept: the newest are, and the rest are less known" {

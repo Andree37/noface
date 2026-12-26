@@ -85,15 +85,13 @@ pub const Script = struct {
     /// for the harness: a panic, which says why, is that line.
     const stops_given_max = 8;
 
-    /// The next action; or, in a wait, null once the event loop is to go round again, as
-    /// on the device: at a tick, given as one, at the longest a wait lasts there
-    /// (`wait_ms_max`), and at the script's own wait's end.
+    /// The next action, or null in a wait of the script's (`wait_on`).
     fn next(script: *Script, in: *Touch) ?Action {
         assert(script.at <= script.steps.len);
         // Each pass that doesn't return takes a step, and one with none left returns
         const passes_max = script.steps.len - script.at + 1;
         for (0..passes_max) |_| {
-            if (script.waiting_us > 0) return script.wait_on(in);
+            if (script.waiting_us > 0) return null;
             if (script.at >= script.steps.len) {
                 if (script.stops_given == 0) {
                     if (script.at_end) |at_end| at_end.call(at_end.ctx);
@@ -166,21 +164,20 @@ pub const Script = struct {
         return touched;
     }
 
-    /// Moves the virtual clock on through the current wait, no further than one wait for
-    /// input lasts on the device: to the next tick, given, or to where the event loop goes
-    /// round again, null.
-    fn wait_on(script: *Script, in: *Touch) ?Action {
+    /// The wait for input, as the device's: the virtual clock moved on through the
+    /// script's own wait to what's next due (`Touch.due_at`), the longest a wait lasts
+    /// (`wait_ms_max`), or its end. The tick due then, or null for the event loop to go
+    /// round again.
+    fn wait_on(script: *Script, in: *Touch, loop_at_us: ?u64) ?Action {
         assert(script.waiting_us > 0);
         const now = now_us();
-        const tick_at = if (in.tick_us) |every| in.last_tick + every else std.math.maxInt(u64);
         const turn_us = @min(script.waiting_us, wait_ms_max * std.time.us_per_ms);
-        const step = @min(turn_us, tick_at -| now);
-        assert(step <= script.waiting_us);
+        const due_us = if (in.due_at(loop_at_us)) |at| at -| now else turn_us;
+        const step = @min(turn_us, due_us);
         os.fake_us = now + step;
         script.waiting_us -= step;
-        if (tick_at > now + step) return null;
-        in.last_tick = now_us();
-        return .tick;
+        assert(now_us() >= now);
+        return in.take_due(loop_at_us);
     }
 };
 
@@ -209,8 +206,11 @@ pub const Touch = struct {
     grips: bool = true, // Off while controls sit where a thumb usually rests
     edge_zones: bool = true, // Off while handles can sit at the screen edges
     rolls_over: bool = false, // Typing: each finger's press is a key (`Modes.rolls_over`)
-    tick_us: ?u64 = null, // How often `poll` returns .tick, or null for never
-    last_tick: u64 = 0,
+    /// How often `poll` returns .tick, or null for never: the screen in front's own, as
+    /// it asked (`Scope.tick_us`). What the event loop does by itself never comes as one
+    /// (`Wakes.loop_at_us`).
+    tick_us: ?u64 = null,
+    last_tick: u64 = 0, // When it last did, or when its ticks began to count
     drag_slot: ?u32 = null,
     last_input: u64 = 0,
     stashed: ?Action = null,
@@ -304,15 +304,26 @@ pub const Touch = struct {
 
     pub const ignores = gestures.ignores;
 
-    /// How long to wait for input with a tick due: no longer than until the tick, so a
-    /// short one (a double tap's window) isn't stretched, and no longer than a second.
-    fn wait_ms_for_tick(in: *const Touch, now: u64) i32 {
-        const every = in.tick_us orelse return wait_ms_max;
-        const until_tick_ms = (in.last_tick + every -| now) / 1000;
-        const wait_ms_tick: i32 = @intCast(@max(1, @min(wait_ms_max, until_tick_ms)));
-        assert(wait_ms_tick >= 1);
-        assert(wait_ms_tick <= wait_ms_max);
-        return wait_ms_tick;
+    /// When a wait is next to end by itself: the front's next tick, or the event loop's
+    /// own next work (`Wakes.loop_at_us`), the sooner; null with neither.
+    fn due_at(in: *const Touch, loop_at_us: ?u64) ?u64 {
+        const every = in.tick_us orelse return loop_at_us;
+        assert(every > 0); // `apply` takes none that's no time at all
+        const tick_at = in.last_tick + every;
+        const result = @min(tick_at, loop_at_us orelse tick_at);
+        assert(result <= tick_at);
+        return result;
+    }
+
+    /// The front's tick, if it's due; null when it isn't, or when the event loop's own
+    /// work is due too: that first, so a front whose ticks are always due never holds
+    /// it off, and the tick, due still, the next time.
+    fn take_due(in: *Touch, loop_at_us: ?u64) ?Action {
+        if (loop_at_us) |at| {
+            if (now_us() >= at) return null;
+        }
+        if (!in.tick_due()) return null;
+        return in.take_tick();
     }
 
     /// The most reads of the panel one call takes in: each holds up to 64 events, so
@@ -544,13 +555,16 @@ pub const Touch = struct {
     }
 
     /// How long a wait may last: short while a press may become a hold, `locked_ms`
-    /// (the device's own, -1 for until something comes) while locked with nothing to
-    /// tick, and otherwise no longer than until the next tick.
-    pub fn wait_ms(in: *const Touch, locked_ms: i32) i32 {
+    /// (the device's own, -1 for until something comes) while locked with nothing due,
+    /// and otherwise no longer than until what's next due (`due_at`), so a short tick (a
+    /// double tap's window) isn't stretched, nor than a second.
+    pub fn wait_ms(in: *const Touch, locked_ms: i32, loop_at_us: ?u64) i32 {
         if (in.top != null) return hold_poll_ms; // A press that may become a hold
-        if (in.locked and in.tick_us == null) return locked_ms;
-        const wait = in.wait_ms_for_tick(now_us());
+        const at = in.due_at(loop_at_us) orelse return if (in.locked) locked_ms else wait_ms_max;
+        const until_ms = (at -| now_us()) / std.time.us_per_ms;
+        const wait: i32 = @intCast(@max(1, @min(wait_ms_max, until_ms)));
         assert(wait >= 1);
+        assert(wait <= wait_ms_max);
         return wait;
     }
 
@@ -638,8 +652,8 @@ pub fn Input(comptime E: type) type {
 
         /// The next action, if one comes: a touch, the device locking or waking, a
         /// computer, a tick, or a stop. Waits once, till something happens, the next
-        /// tick is due or one of `wakes` has something to read, and returns null for
-        /// nothing to act on: one turn of noface's event loop (screens/screen.zig).
+        /// tick is due or one of `wakes` ends it, and returns null for nothing to act on:
+        /// one turn of noface's event loop (screens/screen.zig).
         pub fn poll(in: *I, wakes: Wakes) ?Action {
             const action = next_action(E, I, in, wakes) orelse return null;
             in.panel.handed(action);
@@ -697,25 +711,32 @@ pub fn Input(comptime E: type) type {
 
 /// What ends a wait besides a touch and the device's own news, each null while it has
 /// nothing coming: the screen's, its refresh in flight finished with another kept to
-/// send (epd/screen.zig `wake_fd`); and the worker's, a job done beside the event loop
-/// (sys/worker.zig `wake_fd`).
+/// send (epd/screen.zig `wake_fd`); the worker's, a job done beside the event loop
+/// (sys/worker.zig `wake_fd`); and when the event loop next has something of its own to
+/// do, on the monotonic clock (screens/screen.zig `Stack.look`), which is no tick: the
+/// front's ticks are those it asked for, and no others.
 pub const Wakes = struct {
     screen: ?i32,
     work: ?i32,
+    loop_at_us: ?u64,
 
-    pub const none: Wakes = .{ .screen = null, .work = null };
+    pub const none: Wakes = .{ .screen = null, .work = null, .loop_at_us = null };
 };
 
 /// The next action, as `Input.poll` says. Before it waits, every action handed out
-/// before has been handled: the event loop asks for the next only then. A tick due
-/// waits for the device's news already in: with short ticks (a book laid out in idle
-/// moments) it would otherwise go unread for seconds.
+/// before has been handled: the event loop asks for the next only then. A tick due, or
+/// the loop's own work, waits for the device's news already in: with short ticks (a book
+/// laid out in idle moments) it would otherwise go unread for seconds.
 fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action {
     in.panel.invariants();
     if (in.panel.ready()) |action| return action;
-    if (in.panel.script != null) return null; // Its wait moved the clock on: none to make
+    if (in.panel.script) |script| return script.wait_on(&in.panel, wakes.loop_at_us);
     if (take_told(I, in)) |action| return action;
-    if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
+    if (in.panel.due_at(wakes.loop_at_us)) |at| {
+        if (now_us() >= at and !E.news_waiting(&in.sources)) {
+            return in.panel.take_due(wakes.loop_at_us);
+        }
+    }
     // Idle only once the panel's refresh and the work beside are done too: while
     // either runs, its wake ends the wait as it finishes, and the next turn says it
     if (wakes.screen == null and wakes.work == null) in.panel.say_idle();
@@ -745,8 +766,9 @@ fn beat_awake(comptime I: type, in: *I) void {
     heartbeat.beat_to(heartbeat.path);
 }
 
-/// Sleeps until a touch, one of `wakes` or one of the device's sources has something, or the
-/// next tick is due. Locked, with nothing to tick, it sleeps as long as the device says.
+/// Sleeps until a touch, one of `wakes` or one of the device's sources has something, or
+/// something is next due (`Touch.due_at`). Locked, with nothing due, it sleeps as
+/// long as the device says.
 fn wait_for_events(comptime E: type, comptime I: type, in: *I, wakes: Wakes) void {
     if (wakes.screen) |fd| assert(fd >= 0);
     if (wakes.work) |fd| assert(fd >= 0);
@@ -756,7 +778,7 @@ fn wait_for_events(comptime E: type, comptime I: type, in: *I, wakes: Wakes) voi
     fds[1] = .{ .fd = wakes.screen orelse -1, .events = linux.POLL.IN, .revents = 0 };
     fds[2] = .{ .fd = wakes.work orelse -1, .events = linux.POLL.IN, .revents = 0 };
     E.poll_fds(&in.sources, in.panel.moment(), fds[3..]);
-    const timeout = in.panel.wait_ms(E.locked_wait_ms(&in.sources));
+    const timeout = in.panel.wait_ms(E.locked_wait_ms(&in.sources), wakes.loop_at_us);
     assert(timeout == -1 or timeout >= 1);
     // Ignored: woken, timed out or interrupted, the loop looks at every source alike
     _ = linux.poll(&fds, fds.len, timeout);
@@ -928,6 +950,33 @@ test "a tick due is taken at once with no news in, and waits for news already in
     try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
 }
 
+test "the event loop's own work due ends the wait, never as a tick, which keeps its own time" {
+    var told: TestEvents.Heard = .{};
+    var pipes: [2][2]i32 = undefined;
+    var in = try test_input(&told, &pipes);
+    defer test_close(&pipes);
+    var wakes: Wakes = .none;
+    // Due now, and no tick for a long while yet: nothing to act on, and the tick's own
+    // time is as it was
+    in.panel.tick_us = std.time.us_per_hour;
+    in.panel.tick_from_now();
+    const counted_from = in.panel.last_tick;
+    wakes.loop_at_us = now_us();
+    try std.testing.expectEqual(null, next_action(TestEvents, TestInput, &in, wakes));
+    try std.testing.expectEqual(counted_from, in.panel.last_tick);
+    // Both due: the loop's own first, then the tick, due still
+    in.panel.last_tick = 0;
+    in.panel.tick_us = 1;
+    try std.testing.expectEqual(null, next_action(TestEvents, TestInput, &in, wakes));
+    wakes.loop_at_us = null; // Done
+    const ticked = next_action(TestEvents, TestInput, &in, wakes);
+    try std.testing.expectEqual(Action.tick, ticked.?);
+    // Not due yet, a wait lasts no longer than until it is
+    in.panel.tick_us = null;
+    try std.testing.expect(in.panel.wait_ms(-1, now_us()) < wait_ms_max);
+    try std.testing.expectEqual(wait_ms_max, in.panel.wait_ms(-1, null));
+}
+
 test "the screen's wake ends the wait at once, with nothing to act on" {
     var told: TestEvents.Heard = .{};
     var pipes: [2][2]i32 = undefined;
@@ -941,7 +990,8 @@ test "the screen's wake ends the wait at once, with nothing to act on" {
     try std.testing.expectEqual(@as(usize, 1), linux.write(wake[1], "!", 1));
     // Nothing to tick: without the wake, the wait would last its longest
     const before = now_us();
-    const action = next_action(TestEvents, TestInput, &in, .{ .screen = wake[0], .work = null });
+    const wakes: Wakes = .{ .screen = wake[0], .work = null, .loop_at_us = null };
+    const action = next_action(TestEvents, TestInput, &in, wakes);
     try std.testing.expectEqual(@as(?Action, null), action);
     const waited_ms = (now_us() - before) / std.time.us_per_ms;
     try std.testing.expect(waited_ms < wait_ms_max);

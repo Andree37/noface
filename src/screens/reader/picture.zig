@@ -451,8 +451,8 @@ pub const Viewer = struct {
         if (f.follow.panned) return if (viewer.v.step > 0) .{ .redraw = .all } else .stay;
         // Closing on the lift, so a drag that starts by the button still pans
         if (on_close(f.first.x, f.first.y)) return .close;
+        // Its tick, asked for from here on (`setting`), counts from the lift
         viewer.phase = .{ .waiting = f.first };
-        a.input.panel.tick_from_now(); // The moment counts from the lift
         return .stay;
     }
 

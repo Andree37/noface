@@ -239,14 +239,15 @@ pub const Touch = struct {
     pub const Modes = input_modes.Modes;
     pub const Scope = input_modes.Scope;
 
-    /// Takes input as the screen in front says, from now on. `opened`: it has just come
-    /// to the front, so its ticks count from now.
+    /// Takes input as the screen in front says, from now on. Its ticks count from when
+    /// it began to ask for them: now, when it has just come to the front (`opened`), or
+    /// when none were asked for till now.
     pub fn apply(in: *Touch, scope: Scope, opened: bool) void {
         in.take(scope.modes);
-        in.tick_us = scope.tick_us;
         in.grip_exempt = scope.grip_exempt;
         in.locked = scope.locked;
-        if (opened) in.last_tick = now_us();
+        if (opened or in.tick_us == null) in.last_tick = now_us();
+        in.tick_us = scope.tick_us;
         assert(in.locked == scope.locked);
         if (in.tick_us) |every| assert(every > 0); // A tick, when there is one, takes time
     }
@@ -316,8 +317,10 @@ pub const Touch = struct {
     }
 
     /// The front's tick, if it's due; null when it isn't, or when the event loop's own
-    /// work is due too: that first, so a front whose ticks are always due never holds
-    /// it off, and the tick, due still, the next time.
+    /// work is: that first, and the tick, due still, the next time. So a front whose
+    /// ticks are always due never holds off work due at a set time (the look at Wi-Fi).
+    /// It would hold off work timed anew from each turn (the strip's step), which comes
+    /// due only in a wait: no screen that leaves the strip showing ticks.
     fn take_due(in: *Touch, loop_at_us: ?u64) ?Action {
         if (loop_at_us) |at| {
             if (now_us() >= at) return null;
@@ -512,13 +515,6 @@ pub const Touch = struct {
         const now = now_us();
         assert(in.last_tick <= now);
         return now - in.last_tick >= every;
-    }
-
-    /// The next tick counts from now: a moment of the screen's own begins (a picture
-    /// let go, say), not only one of the panel's.
-    pub fn tick_from_now(in: *Touch) void {
-        in.last_tick = now_us();
-        assert(in.last_tick > 0);
     }
 
     /// A hold taken for something else (a picture shown, a highlight selected): no
@@ -959,7 +955,7 @@ test "the event loop's own work due ends the wait, never as a tick, which keeps 
     // Due now, and no tick for a long while yet: nothing to act on, and the tick's own
     // time is as it was
     in.panel.tick_us = std.time.us_per_hour;
-    in.panel.tick_from_now();
+    in.panel.last_tick = now_us();
     const counted_from = in.panel.last_tick;
     wakes.loop_at_us = now_us();
     try std.testing.expectEqual(null, next_action(TestEvents, TestInput, &in, wakes));

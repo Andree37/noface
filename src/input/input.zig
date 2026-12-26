@@ -85,15 +85,15 @@ pub const Script = struct {
     /// for the harness: a panic, which says why, is that line.
     const stops_given_max = 8;
 
-    fn next(script: *Script, in: *Touch) Action {
+    /// The next action; or, in a wait, null once the event loop is to go round again, as
+    /// on the device: at a tick, given as one, at the longest a wait lasts there
+    /// (`wait_ms_max`), and at the script's own wait's end.
+    fn next(script: *Script, in: *Touch) ?Action {
         assert(script.at <= script.steps.len);
         // Each pass that doesn't return takes a step, and one with none left returns
         const passes_max = script.steps.len - script.at + 1;
         for (0..passes_max) |_| {
-            if (script.waiting_us > 0) {
-                if (script.next_tick(in)) |tick| return tick;
-            }
-            assert(script.waiting_us == 0);
+            if (script.waiting_us > 0) return script.wait_on(in);
             if (script.at >= script.steps.len) {
                 if (script.stops_given == 0) {
                     if (script.at_end) |at_end| at_end.call(at_end.ctx);
@@ -166,23 +166,21 @@ pub const Script = struct {
         return touched;
     }
 
-    /// Moves the virtual clock on through the current wait: to the next tick, if one
-    /// falls inside it, or else to its end.
-    fn next_tick(script: *Script, in: *Touch) ?Action {
+    /// Moves the virtual clock on through the current wait, no further than one wait for
+    /// input lasts on the device: to the next tick, given, or to where the event loop goes
+    /// round again, null.
+    fn wait_on(script: *Script, in: *Touch) ?Action {
         assert(script.waiting_us > 0);
         const now = now_us();
         const tick_at = if (in.tick_us) |every| in.last_tick + every else std.math.maxInt(u64);
-        if (tick_at <= now + script.waiting_us) {
-            const step = tick_at -| now;
-            assert(step <= script.waiting_us);
-            os.fake_us = now + step;
-            script.waiting_us -= step;
-            in.last_tick = now_us();
-            return .tick;
-        }
-        os.fake_us = now + script.waiting_us;
-        script.waiting_us = 0;
-        return null;
+        const turn_us = @min(script.waiting_us, wait_ms_max * std.time.us_per_ms);
+        const step = @min(turn_us, tick_at -| now);
+        assert(step <= script.waiting_us);
+        os.fake_us = now + step;
+        script.waiting_us -= step;
+        if (tick_at > now + step) return null;
+        in.last_tick = now_us();
+        return .tick;
     }
 };
 
@@ -715,6 +713,7 @@ pub const Wakes = struct {
 fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action {
     in.panel.invariants();
     if (in.panel.ready()) |action| return action;
+    if (in.panel.script != null) return null; // Its wait moved the clock on: none to make
     if (take_told(I, in)) |action| return action;
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
     // Idle only once the panel's refresh and the work beside are done too: while

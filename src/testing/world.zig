@@ -63,7 +63,13 @@ pub const CatalogStart = struct { books: []const catalog.Entry = &.{} };
 
 /// The job that lists new books stopped, as after the device restarted it, so a sync
 /// must start it again first.
-pub const CloudSyncStart = struct { stopped: bool = false };
+pub const CloudSyncStart = struct {
+    stopped: bool = false,
+    /// What the job itself runs on is stopped too (`dpmd` on a Kindle).
+    base_stopped: bool = false,
+    /// The device refuses to start the job.
+    start_refused: bool = false,
+};
 
 /// The device's own places for the first book, as its database answers as the book
 /// opens, in its family's format: on a Kindle "<dataset>|<position>|<time ms>|<device>"

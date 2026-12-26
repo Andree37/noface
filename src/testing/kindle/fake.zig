@@ -85,6 +85,10 @@ pub const FakeKindle = struct {
     /// and whether noface started it.
     archive_stopped: bool = false,
     archive_started: bool = false,
+    /// The `dpmd` job stopped, which archive runs on; and upstart refusing to start
+    /// archive.
+    dpmd_stopped: bool = false,
+    archive_start_refused: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -232,6 +236,10 @@ pub const FakeKindle = struct {
         if (device.radio.online) try k.put(wifi_state_key, wifi_state_connected);
         k.places = device.reading_place.places;
         k.archive_stopped = device.cloud_sync.stopped;
+        k.dpmd_stopped = device.cloud_sync.base_stopped;
+        k.archive_start_refused = device.cloud_sync.start_refused;
+        // Upstart stops archive with dpmd, and only a stopped job's start is refused here
+        assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
@@ -441,21 +449,22 @@ pub const FakeKindle = struct {
     }
 
     /// `initctl status|start <job>`, as upstart answers: every job running but `archive`
-    /// when it's stopped, which a start starts.
+    /// and `dpmd` when they're stopped; a start starts archive, unless it's refused.
     fn answer_job(k: *FakeKindle, args: []const []const u8, out: []u8) ?u32 {
         assert(args.len == 2);
         const archive = std.mem.eql(u8, args[1], "archive");
         if (std.mem.eql(u8, args[0], "start") and archive) {
             if (!k.archive_stopped) return 0; // "Job is already running", on stderr
+            if (k.archive_start_refused) return 0; // "Job failed to start", on stderr
             k.archive_stopped = false;
             k.archive_started = true;
         }
-        var running_buffer: [64]u8 = undefined;
-        const line = if (archive and k.archive_stopped)
-            "archive stop/waiting\n"
-        else
-            std.fmt.bufPrint(&running_buffer, "{s} start/running, process 1\n", .{args[1]}) catch
-                return null;
+        const dpmd = std.mem.eql(u8, args[1], "dpmd");
+        const stopped = (archive and k.archive_stopped) or (dpmd and k.dpmd_stopped);
+        const state = if (stopped) "stop/waiting" else "start/running, process 1";
+        var line_buffer: [64]u8 = undefined;
+        const line = std.fmt.bufPrint(&line_buffer, "{s} {s}\n", .{ args[1], state }) catch
+            return null;
         assert(!archive or k.archive_stopped or std.mem.startsWith(u8, line, "archive start/"));
         return answer_copy(line, out);
     }

@@ -1801,6 +1801,15 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Sync leaves the Kindle's archive service stopped while dpmd is, and still asks the sync
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Sync is still asked when the Kindle refuses to start its archive service
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl start archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## leaving noface from the quick panel mid-book keeps the place
 -- run
 -- run

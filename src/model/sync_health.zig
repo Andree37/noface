@@ -142,7 +142,7 @@ const quiet_s_max: u32 = wifi_pause.download_watch_us / std.time.us_per_s;
 /// How soon, at least, and how late, at most, the device tried again the transfers the
 /// network kept failing: it leaves each longer the more it fails, 2, 5 and 30 minutes seen.
 const retry_s_min = 2 * std.time.s_per_min;
-const retry_s_max = 30 * std.time.s_per_min;
+pub const retry_s_max = 30 * std.time.s_per_min;
 
 comptime {
     assert(retry_s_min < retry_s_max);
@@ -164,6 +164,9 @@ pub const Health = struct {
     carried_s: ?i64 = null,
     /// When a transfer was last tried on a network.
     on_network_s: ?i64 = null,
+    /// What was said since the downloads were last watched (`watched`), all before that
+    /// read: whether that's what is heard now, and which failures were.
+    lately: struct { heard: bool = false, sync_failed: bool = false, stuck: bool = false } = .{},
     /// The time of the last thing the device said, as last caught up with.
     now_s: i64 = 0,
     transfers: [transfers_max]Transfer = undefined,
@@ -201,10 +204,18 @@ pub const Health = struct {
             .sync_failed => |reason| if (h.on_network_s) |tried_s| {
                 if (@abs(at_s - tried_s) > quiet_s_max) return;
                 h.sync = .{ .failed = .{ .reason = reason, .asked_here = h.ask == .under_way } };
+                h.lately.sync_failed = h.ask == .under_way;
                 if (h.ask == .under_way) h.ask = .none;
             },
         }
         h.invariants();
+    }
+
+    /// Downloads are watched from now, for a sync or a download just asked for: what failed
+    /// before says nothing of how these go.
+    pub fn watched(h: *Health) void {
+        h.invariants();
+        h.lately = .{};
     }
 
     /// Noface asked the device to sync: how it ends is what `problem` waits for.
@@ -249,6 +260,7 @@ pub const Health = struct {
         }
         h.now_s = now_s;
         if (h.ask == .asked) h.ask = .under_way;
+        h.lately.heard = true;
         h.settle();
     }
 
@@ -284,9 +296,38 @@ pub const Health = struct {
         return .{ .count = count, .next = next.state.waiting.retry };
     }
 
+    /// What's wrong that the device's services may be at fault for, by what was heard since
+    /// the downloads were last watched: downloads stuck and failing still, or the sync
+    /// noface asked for ended in a failure while the network carried nothing. With
+    /// transfers carried in the time a sync is given, its list only waited too long behind
+    /// them.
+    pub fn failing(h: *const Health) Problem {
+        h.invariants();
+        if (h.lately.stuck) return .downloads_stuck;
+        if (!h.lately.sync_failed) return .none;
+        if (h.sync != .failed) return .none; // One worked since
+        const carried_s = h.carried_s orelse return .sync_failing;
+        return if (@abs(h.now_s - carried_s) < quiet_s_max) .none else .sync_failing;
+    }
+
+    /// Whether a book is on its way down, as last heard, or was just asked for.
+    pub fn book_coming(h: *const Health) bool {
+        h.invariants();
+        for (h.transfers[0..h.count]) |*t| {
+            assert(t.book.len > 0);
+            switch (t.state) {
+                .downloading => return true,
+                .asked => if (@abs(h.now_s - t.heard_s) < quiet_s_max) return true,
+                .waiting, .failed => {},
+            }
+        }
+        return false;
+    }
+
     fn invariants(h: *const Health) void {
         assert(h.count <= transfers_max);
         if (h.stuck != null) assert(h.failing_since_s != null);
+        if (h.lately.stuck) assert(h.stuck != null);
     }
 
     /// The device's transfer service heard in `run`: in another than before, it has been
@@ -298,6 +339,7 @@ pub const Health = struct {
         h.run = run;
         h.failing_since_s = null;
         h.stuck = null;
+        h.lately.stuck = false;
         var i = h.count;
         while (i > 0) { // From the last, as in `caught_up`
             i -= 1;
@@ -346,6 +388,7 @@ pub const Health = struct {
         h.carried_s = at_s;
         h.failing_since_s = null;
         h.stuck = null;
+        h.lately.stuck = false;
         h.invariants();
     }
 
@@ -378,6 +421,7 @@ pub const Health = struct {
         const carried_lately = if (h.carried_s) |s| @abs(at_s - s) < retry_s_min else false;
         const kept_failing = after_s > retry_s_min and !carried_lately;
         if (kept_failing or at_s - since_s >= retry_s_min) h.stuck = reason;
+        if (h.stuck != null and h.lately.heard) h.lately.stuck = true;
         h.invariants();
     }
 

@@ -118,7 +118,8 @@ written for two families and every stand-in is used.
   fetches a file and unpacks a zip, as two shell functions a download's script
   calls), `device_word`,
   `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
-  `cloud_sync`, `sync_health`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
+  `cloud_sync`, `sync_health`, `sync_services`, `radio`, `bluetooth`, `warmth_schedule`,
+  `home`, `start_at_boot`),
   and `wifi_saver`. It is the only place a feature's `null` is looked at:
   `feature_of` holds each feature's stand-in in `platform/absent/` and its line in
   the table below, and a feature is resolved to the family's module or that
@@ -199,6 +200,7 @@ family, never shipped.
 | store | A store's cloud books: download, remove a download, mark read | `Store` | `src/platform/absent/store.zig` | yes | none |
 | cloud_sync | The device's own sync: the quick panel's Sync tile, on waking and as a book closes | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
 | sync_health | How the device's own downloads and syncs are doing, as its software says | `SyncHealth` | `src/platform/absent/sync_health.zig` | yes | none |
+| sync_services | The services a sync is done by, restarted when nothing they ask for gets through | `SyncServices` | `src/platform/absent/sync_services.zig` | yes | none |
 | radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
 | bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
 | warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
@@ -236,7 +238,8 @@ has no actions, only how its download is getting on, worded in one place
 stock Sync, which the Kindle's places and notes are sent by too; `sync_health` is
 `src/kindle/sync_health.zig`, what the Kindle's services say of downloads and syncs in
 its system log (below), so a family with it has a store and a sync, checked in
-`platform.zig`; `radio` is
+`platform.zig`; `sync_services` is `src/kindle/sync_services.zig`, the upstart jobs tmd,
+todo and archive restarted (below), which needs `sync_health`, checked there too; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
 family must have `bluetooth`, `src/kindle/bluetooth.zig`), with how long its
 connection manager takes at boot (`ready_ms`) before the launcher puts back a radio
@@ -285,6 +288,24 @@ when two fail apart enough to be two tries, with none lost between: one moment w
 Wi-Fi is neither. A sync that failed before the one noface asked is said only if that one
 ends in nothing by the watch's end. `Health.problem` is settled each time all of it is
 read; noface's log says when it changes.
+
+The services behind them can stop getting anything through once they've run for days, the
+network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't known.
+So noface restarts them itself when they fail (`model/sync_repair.zig` `Repairs`, the
+App's, in memory only; the restart is the family's `sync_services`). Each time all the
+device said is read (`screens/online.zig` `repair`), one of two things calls for it, heard
+since noface last asked for a sync or a download: the sync noface asked failed with no
+transfer carried meanwhile, or downloads are stuck. The limit is the services' own age:
+they're restarted only once the transfer service has been running for a day, by its
+process's start, so at most once a day however often noface is started; one whose age can't
+be read never is. Nor is any restarted without Wi-Fi, in airplane mode, while a book is
+coming down or was just asked for, or in a device test. A restart runs beside the screen
+loop, which looks at it (`look_at_restart`) as often as the family says and never waits for
+it. Each job is restarted, or started if it had stopped, and all are seen to run at the end.
+Each step has a time of its own, and a lock leaves the restart where it is for the wake to go
+on with. However it ends, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on
+till it has been asked and its downloads given their time. noface's log says why the services
+are restarted, and how it ended.
 
 ### Adding a family
 

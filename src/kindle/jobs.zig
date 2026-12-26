@@ -1,4 +1,5 @@
-//! The Kindle's services as upstart runs them, each a job: how one is, and starting it.
+//! The Kindle's services as upstart runs them, each a job: how one is, starting it, and
+//! either, or restarting one, asked beside the screen loop (`Command`).
 //! Which job may be started, when, and how it's known to be ready is its own module's
 //! (archive.zig). Upstart's answers are read here and given on as values: no caller
 //! holds its text.
@@ -9,7 +10,7 @@ const os = @import("../sys/os.zig");
 
 const initctl = "/sbin/initctl";
 /// How long upstart takes to say how a job is, with room to spare (about 10 ms).
-const status_ms_max = 1000;
+pub const status_ms_max = 1000;
 /// Room for a status line: "<job> <goal>/<state>, process <pid>".
 const line_bytes_max = 128;
 
@@ -48,8 +49,56 @@ pub fn start(comptime job: [:0]const u8, deadline: u64) bool {
     return std.mem.startsWith(u8, status, "start/");
 }
 
+/// How long upstart gives a job it stops to end by itself before it kills it: init(5),
+/// "kill timeout", for a job that says no other.
+pub const kill_ms_max = 5000;
+
+/// One thing asked of upstart about a job beside the screen loop: asked (`begin`), then
+/// looked at now and then (`look`). It stays where it is meanwhile, its command printing
+/// into it. Upstart goes on with what it was asked even when its answer didn't come in time.
+pub const Command = struct {
+    job: [:0]const u8,
+    running: process.Running,
+
+    pub const Verb = enum { status, start, restart };
+
+    /// How the job is, as upstart answered; null when it refused (a job to start that's
+    /// running, one to restart that isn't), can't say, or not in time.
+    pub const Answer = struct { state: ?State };
+
+    /// Asks upstart to `verb` `job`, or how it is, answered by `deadline`.
+    pub fn begin(c: *Command, verb: Verb, job: [:0]const u8, deadline: u64) void {
+        assert(is_name(job));
+        c.job = job;
+        const argv = [_:null]?[*:0]const u8{ initctl, @tagName(verb), job };
+        c.running.begin(&argv, deadline);
+    }
+
+    /// The answer; null while it's under way.
+    pub fn look(c: *Command) ?Answer {
+        assert(is_name(c.job)); // Begun
+        return switch (c.running.look() orelse return null) {
+            .failed => .{ .state = null },
+            .printed => |printed| {
+                const status = status_in(printed, c.job) orelse return .{ .state = null };
+                return .{ .state = state_from(status) };
+            },
+        };
+    }
+};
+
+/// What has a job in `state` running afresh: null for one on its way somewhere, which is
+/// left to finish, or not known.
+pub fn fresh_verb(state: ?State) ?Command.Verb {
+    return switch (state orelse return null) {
+        .running => .restart,
+        .stopped => .start, // A restart of it is refused
+        .changing => null,
+    };
+}
+
 /// Whether initctl reads `job` as a job's name: one starting with `-` is an option.
-fn is_name(comptime job: []const u8) bool {
+fn is_name(job: []const u8) bool {
     return job.len > 0 and job[0] != '-';
 }
 

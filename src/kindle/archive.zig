@@ -16,7 +16,9 @@ const os = @import("../sys/os.zig");
 const jobs = @import("jobs.zig");
 
 const lipc_probe = "/usr/bin/lipc-probe";
-const job = "archive";
+pub const job = "archive";
+/// The job it runs on, and stops with.
+pub const base = "dpmd";
 /// Its service, and the property the delivery service sends it the sync by: there once
 /// it has started.
 const service = "com.lab126.archive";
@@ -24,7 +26,7 @@ const sync_property = "handleToDoItem";
 
 /// How long a start may take, from asking to its service answering: about 130 ms on a
 /// Paperwhite 12, the delivery service asking for it about 1.2 s into a sync.
-const start_ms_max = 1000;
+pub const start_ms_max = 1000;
 const answer_check_ms = 20;
 const answer_checks_max = start_ms_max / answer_check_ms;
 
@@ -36,11 +38,12 @@ comptime {
 /// Starts `archive` if it's stopped, dpmd is running and nothing else is under way,
 /// and waits until it answers; else does nothing. Logged when it had to, so a Kindle
 /// that keeps losing it is seen.
+// Assertions: it asks upstart, whose answers are outside data.
 pub fn ensure_running() void {
     if (jobs.state_of(job) != .stopped) return; // Or upstart can't say: left alone
-    // As its job starts it: never without dpmd, which a later dpmd start wouldn't fix
-    if (jobs.state_of("dpmd") != .running) {
-        log.info("archive: stopped, left so while dpmd isn't running", .{});
+    // As its job starts it: never without its base, which a later start of that wouldn't fix
+    if (jobs.state_of(base) != .running) {
+        log.info("archive: stopped, left so while {s} isn't running", .{base});
         return;
     }
     const deadline = os.now_us() + start_ms_max * std.time.us_per_ms;
@@ -48,21 +51,34 @@ pub fn ensure_running() void {
         log.info("archive: was stopped, not started", .{});
         return;
     }
-    const answers = answers_by(deadline);
-    const how = if (answers) "" else ", not answering";
+    const how = if (answers_by(deadline)) "" else ", not answering";
     log.info("archive: was stopped, started{s}", .{how});
 }
 
-/// Whether archive's service answers by `deadline`: its sync property listed.
+/// Asks archive's service what it answers, by `running`, by `deadline`: `answers` reads
+/// what it prints.
+pub fn begin_probe(running: *process.Running, deadline: u64) void {
+    assert(deadline > 0);
+    running.begin(&probe, deadline);
+}
+
+const probe = [_:null]?[*:0]const u8{ lipc_probe, service };
+
+/// Whether archive's service is there, by what `probe` printed: its sync property listed.
+pub fn answers(printed: []const u8) bool {
+    comptime assert(sync_property.len > 0);
+    return std.mem.indexOf(u8, printed, sync_property) != null;
+}
+
+/// Whether archive's service answers by `deadline`.
 fn answers_by(deadline: u64) bool {
     comptime assert(answer_checks_max > 0);
     var out: [512]u8 = undefined;
-    const probe = [_:null]?[*:0]const u8{ lipc_probe, service };
     for (0..answer_checks_max) |_| {
         if (os.now_us() >= deadline) return false;
         const printed = process.run_until(&probe, &out, deadline) orelse return false;
         assert(printed <= out.len);
-        if (std.mem.indexOf(u8, out[0..printed], sync_property) != null) return true;
+        if (answers(out[0..printed])) return true;
         os.sleep_ms(answer_check_ms);
     }
     return false;

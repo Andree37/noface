@@ -8,6 +8,7 @@ test {
     _ = @import("annotation_db.zig");
     _ = @import("store.zig");
     _ = @import("sync_health.zig");
+    _ = @import("sync_services.zig");
     _ = @import("safe.zig");
     _ = @import("lipc.zig");
     _ = @import("status.zig");

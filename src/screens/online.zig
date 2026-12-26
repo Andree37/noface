@@ -76,22 +76,28 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     wifi_saver.restore(&a.wifi_note);
     const connected = platform.status.wifi_connected() orelse !radio_read;
     switch (a.sync_wait.looked(connected, now, wifi_saver.check_us)) {
-        .ask => {
-            ask_sync(a, now);
-            log.info("sync: asked, Wi-Fi connected", .{});
-        },
+        .ask => ask_sync(a, now),
         .wait => {},
         .given_up => log.info("sync: not asked, Wi-Fi didn't connect", .{}),
     }
     assert(!a.sync_wait.looks.due(now)); // Looked at again later, if at all
 }
 
-/// The device's sync asked for at `now`, and its downloads watched.
+/// The device's sync asked for at `now`, and its downloads watched. While its services are
+/// being restarted it isn't: one is asked for after (`look_at_restart`), which this one
+/// then is.
 pub fn ask_sync(a: *app.App, now: u64) void {
     assert(syncs);
+    assert(now > 0);
+    if (a.restart_look_us != null) {
+        log.info("sync: to be asked once its services are restarted", .{});
+        return;
+    }
     platform.cloud_sync.sync_now();
+    log.info("sync: asked", .{});
     watch_downloads(a, now);
     a.health.sync_asked();
+    assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 
 /// Downloads asked of the device at `now`, or still coming: given their time
@@ -100,6 +106,7 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 pub fn watch_downloads(a: *app.App, now: u64) void {
     a.wifi_pause.download_until(now + wifi_pause.download_watch_us);
     a.health_watch.start(now, wifi_pause.download_watch_us);
+    a.health.watched();
     assert(a.health_watch.due(now));
 }
 
@@ -115,12 +122,14 @@ pub const health_log: std.enums.EnumFieldStruct(sync_health.Problem, []const u8,
 /// screen loop (screens/screen.zig `Stack.look`): what the device has said since
 /// the last look taken in, sooner again while there's more to read, and a change in
 /// what's wrong said in the log, never with a book's name. What's left to read as the
-/// watch ends is read in the next.
+/// watch ends is read in the next. Once all of it is read, the services behind them are
+/// restarted if that's called for (`repair`).
 pub fn look_at_downloads(a: *app.App, now: u64) void {
     const watch = &a.health_watch;
     const last = watch.last(now);
     const before = a.health.problem;
-    const every_us = switch (platform.sync_health.look(&a.health_reader, &a.health)) {
+    const look = platform.sync_health.look(&a.health_reader, &a.health);
+    const every_us = switch (look) {
         .caught_up => caught_up: {
             if (last) a.health.watch_over();
             break :caught_up platform.sync_health.look_us;
@@ -130,6 +139,44 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     if (last) watch.* = .{} else watch.next(now, every_us);
     if (a.health.problem != before) log_health(&a.health);
     assert(!watch.due(now)); // Looked at again later, if at all
+    if (look == .caught_up) repair(a, now);
+}
+
+/// The device's sync services restarted at `now`, if what was just read of them calls for
+/// it (model/sync_repair.zig) and Wi-Fi is connected: never in airplane mode, noface's or
+/// the reader's, which cuts it.
+fn repair(a: *app.App, now: u64) void {
+    if (a.restart_look_us != null) return; // Being restarted already
+    const run = a.health.run orelse return; // Its transfer service never heard
+    const boot_s = os.boot_s();
+    const running_s = platform.sync_services.running_s(run);
+    const cause = a.repairs.due(&a.health, running_s, boot_s) orelse return;
+    if (!(platform.status.wifi_connected() orelse !radio_read)) return;
+    assert(syncs); // A family with services to restart has a sync (platform.zig)
+    if (!a.restart.begin()) return;
+    a.repairs.began(cause, boot_s);
+    log.info("sync repair: restarting the sync services, {s}", .{@tagName(cause)});
+    a.restart_look_us = now;
+    assert(a.repairs.last != null);
+}
+
+/// The restart under way looked at `now` as it's due, by the screen loop
+/// (screens/screen.zig `Stack.look`): not while the device is locked, whose wake goes on
+/// with it. Wi-Fi stays on for it, and for the sync wanted once it's over, however it
+/// went, asked once Wi-Fi is seen connected (`look_to_sync`).
+pub fn look_at_restart(a: *app.App, now: u64) void {
+    assert(now >= a.restart_look_us.?); // Due
+    assert(a.repairs.last != null); // Noted as it began
+    a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
+    const ended = a.restart.look() orelse {
+        a.restart_look_us = now + platform.sync_services.look_us;
+        return;
+    };
+    a.restart_look_us = null;
+    const cause = a.repairs.last.?.cause;
+    log.info("sync repair: over, {s}, for {s}", .{ @tagName(ended), @tagName(cause) });
+    a.sync_wait.want(now);
+    assert(a.sync_wait.looks.due(now));
 }
 
 /// The line `health_log` starts for what's wrong now, with what's known of it.

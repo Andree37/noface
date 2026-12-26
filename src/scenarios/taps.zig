@@ -97,7 +97,8 @@ pub const settle = wait(settle_ms);
 
 /// The lock screen shown and settled, and drawn again each time the device's own
 /// software paints over it as it locks (`Input.lock_repaints`).
-pub const lock_shown = wait(settle_ms + lock_repaints_ms);
+pub const lock_shown = wait(lock_shown_ms);
+pub const lock_shown_ms = settle_ms + lock_repaints_ms;
 const lock_repaints_ms = platform.Input.lock_repaints.count *
     platform.Input.lock_repaints.gap_us / std.time.us_per_ms;
 

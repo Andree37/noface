@@ -87,8 +87,12 @@ and number.
   on yourself is left on.
 - noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
   system log, only for the few minutes after it asks for one, and notes in `noface.log`
-  when a sync fails or downloads are stuck, naming no book. It changes nothing on the
-  Kindle for it.
+  when a sync fails or downloads are stuck, naming no book.
+- If a sync or download noface has just asked for fails, or downloads stay stuck, and the
+  Kindle's download service has been running for a day or more, noface restarts the
+  Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so
+  at most once a day. It doesn't while a book is coming down or without Wi-Fi, and says so
+  in `noface.log` when it does.
 - The warm light can follow the Kindle's own schedule.
 - The Kindle's own screens are paused while noface runs and come back however it ends.
 - Books with DRM open in the Kindle's own reader.

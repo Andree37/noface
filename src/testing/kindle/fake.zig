@@ -9,6 +9,8 @@ const paths = @import("../../kindle/paths.zig");
 const process = @import("../../sys/process.zig");
 const annotation_db = @import("../../kindle/annotation_db.zig");
 const status = @import("../../kindle/status.zig");
+const sync_services = @import("../../kindle/sync_services.zig");
+const sync_repair = @import("../../model/sync_repair.zig");
 const world = @import("../world.zig");
 const annotations = @import("../../kindle/annotations.zig");
 const notes_model = @import("../../model/notes.zig");
@@ -97,6 +99,14 @@ pub const FakeKindle = struct {
     /// How many of them are written in its log, which is at `log_path`.
     said_count: u32 = 0,
     log_path: [:0]const u8 = "",
+    /// How a restart of its sync services goes, and what noface asked of them.
+    services: world.SyncServicesStart = .{},
+    restarts: u32 = 0,
+    /// Tmd and todo stopped; and when tmd was last started by noface, on the test clock,
+    /// null for not since the start.
+    tmd_stopped: bool = false,
+    todo_stopped: bool = false,
+    tmd_started_us: ?u64 = null,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -249,6 +259,8 @@ pub const FakeKindle = struct {
         // Upstart stops archive with dpmd, and only a stopped job's start is refused here
         assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
         k.said = device.sync_health.said;
+        k.services = device.sync_services;
+        k.todo_stopped = device.sync_services.asker_stopped;
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
@@ -292,6 +304,10 @@ pub const FakeKindle = struct {
         return .{
             .radio = .{ .asked_off = k.radio_asked_off(), .off_at_end = k.radio_off() },
             .cloud_sync = .{ .restarted = k.archive_started },
+            .sync_services = .{
+                .restarts = k.restarts,
+                .all_run = !(k.tmd_stopped or k.todo_stopped or k.archive_stopped),
+            },
             .store = .{
                 .downloads_asked = k.downloads_asked,
                 .marks_read_asked = k.marks_read_asked,
@@ -444,6 +460,7 @@ pub const FakeKindle = struct {
             // A service there lists its properties; the archive's, while it runs
             const listed = std.mem.eql(u8, args[0], "com.lab126.archive") and !k.archive_stopped;
             if (!listed) return 0; // Not there: nothing printed
+            if (k.restarts > 0 and k.services.restart == .unanswered) return 0;
             return answer_copy("\tw\tStr\thandleToDoItem\n", out);
         }
         if (std.mem.eql(u8, program, "sh") and args.len == 2) {
@@ -459,25 +476,64 @@ pub const FakeKindle = struct {
         return 0;
     }
 
-    /// `initctl status|start <job>`, as upstart answers: every job running but `archive`
-    /// and `dpmd` when they're stopped; a start starts archive, unless it's refused.
+    /// `initctl status|start|restart <job>`, as upstart answers: every job running but those
+    /// stopped; a start starts one stopped, unless it's archive's and refused; and a restart
+    /// of one running goes as the scenario says.
     fn answer_job(k: *FakeKindle, args: []const []const u8, out: []u8) ?u32 {
         assert(args.len == 2);
+        const asked = std.meta.stringToEnum(enum { status, start, restart }, args[0]).?;
+        const tmd = std.mem.eql(u8, args[1], "tmd");
         const archive = std.mem.eql(u8, args[1], "archive");
-        if (std.mem.eql(u8, args[0], "start") and archive) {
-            if (!k.archive_stopped) return 0; // "Job is already running", on stderr
-            if (k.archive_start_refused) return 0; // "Job failed to start", on stderr
-            k.archive_stopped = false;
-            k.archive_started = true;
+        const stopped = k.stopped_job(args[1]);
+        switch (asked) {
+            .status => {},
+            .start => {
+                const s = stopped orelse return 0;
+                if (!s.*) return 0; // "Job is already running", on stderr
+                if (archive and k.archive_start_refused) return 0; // "Job failed to start"
+                s.* = false;
+                if (archive) k.archive_started = true;
+                if (tmd) k.tmd_started_us = os.now_us();
+            },
+            .restart => {
+                if (tmd) k.restarts += 1; // The first of them
+                const s = stopped orelse return 0;
+                if (s.*) return 0; // "Unknown instance", on stderr
+                switch (k.services.restart) {
+                    .works, .unanswered => if (tmd) {
+                        k.tmd_started_us = os.now_us();
+                    },
+                    .refused => return 0,
+                    .unfinished => return null,
+                    .left_stopped => {
+                        s.* = true;
+                        return 0; // "Job failed to start"
+                    },
+                }
+            },
         }
-        const dpmd = std.mem.eql(u8, args[1], "dpmd");
-        const stopped = (archive and k.archive_stopped) or (dpmd and k.dpmd_stopped);
-        const state = if (stopped) "stop/waiting" else "start/running, process 1";
+        const is_stopped = if (stopped) |s| s.* else false;
+        const state = if (is_stopped) "stop/waiting" else "start/running, process 1";
         var line_buffer: [64]u8 = undefined;
         const line = std.fmt.bufPrint(&line_buffer, "{s} {s}\n", .{ args[1], state }) catch
             return null;
-        assert(!archive or k.archive_stopped or std.mem.startsWith(u8, line, "archive start/"));
+        assert(line.len > args[1].len);
         return answer_copy(line, out);
+    }
+
+    /// Whether `job` is stopped, to read or change; null for one that always runs.
+    fn stopped_job(k: *FakeKindle, job: []const u8) ?*bool {
+        assert(job.len > 0);
+        const jobs = [_]struct { []const u8, *bool }{
+            .{ "tmd", &k.tmd_stopped },
+            .{ "todo", &k.todo_stopped },
+            .{ "archive", &k.archive_stopped },
+            .{ "dpmd", &k.dpmd_stopped },
+        };
+        for (jobs) |j| {
+            if (std.mem.eql(u8, job, j[0])) return j[1];
+        }
+        return null;
     }
 
     /// `lipc-get-prop service prop`: its value, or null for one never set, as lipc fails.
@@ -683,12 +739,36 @@ pub const FakeKindle = struct {
         return k.log_path;
     }
 
+    /// The kernel's account of how long the Kindle has been up, and tmd, whichever process
+    /// it's asked about as: as long as the scenario says, or since noface restarted it.
+    fn read_proc(k: *const FakeKindle, path: []const u8, out: []u8) ?u32 {
+        assert(std.mem.startsWith(u8, path, "/proc/"));
+        const at_start_s = k.services.running_s; // The Kindle up as long as tmd
+        const up_s = at_start_s + os.now_us() / std.time.us_per_s;
+        var line: [128]u8 = undefined;
+        if (std.mem.eql(u8, path, "/proc/uptime")) {
+            const uptime = std.fmt.bufPrint(&line, "{d}.00 0.00\n", .{up_s}) catch return null;
+            return answer_copy(uptime, out);
+        }
+        if (!std.mem.endsWith(u8, path, "/stat")) return null;
+        if (k.tmd_stopped) return null; // No such process
+        const started_us = k.tmd_started_us;
+        const started_s = if (started_us) |us| at_start_s + us / std.time.us_per_s else 0;
+        const before = "812 (tmd) S 1 812 812 0 -1 0 0 0 0 0 0 0 0 0 20 0 9 0 ";
+        const stat = std.fmt.bufPrint(&line, before ++ "{d} 0 0\n", .{started_s * 100}) catch
+            return null;
+        assert(started_s <= up_s);
+        return answer_copy(stat, out);
+    }
+
     /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the
-    /// USB port online as powerd's usbState says, as the two agree on a Kindle.
+    /// USB port online as powerd's usbState says, as the two agree on a Kindle; or the
+    /// kernel's own (`read_proc`).
     fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(path.len > 0);
         assert(path[0] == '/'); // sysfs.zig reads no relative path
+        if (std.mem.startsWith(u8, path, "/proc/")) return k.read_proc(path, out);
         const name = std.fs.path.basename(path);
         const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
         if (!std.mem.startsWith(u8, path, supplies_dir)) return null;
@@ -872,4 +952,51 @@ test "a book's notes are read a page at a time, however many there are" {
     // Locked, the database gives no whole answer: unreadable, never none
     k.notes_unreadable = true;
     try std.testing.expect(try annotation_db.read_notes(alloc, "B000TEST01", .highlight) == null);
+}
+
+/// A restart in `k` looked at every `every_us` till it's over: how it ended.
+fn restarted(k: *FakeKindle, every_us: u64) !sync_repair.Ended {
+    k.install();
+    defer k.release();
+    var restart: sync_services.Restart = .{};
+    try std.testing.expect(restart.begin());
+    const looks_max = 1000; // Far past every step's time
+    return for (0..looks_max) |_| {
+        os.fake_us.? += every_us;
+        if (restart.look()) |ended| break ended;
+    } else error.NeverOver;
+}
+
+test "a restart of the sync services goes through them all and ends, however it's looked at" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.s_per_hour * std.time.us_per_s;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { world.SyncServicesStart, sync_repair.Ended };
+    const cases = [_]Case{
+        .{ .{}, .restarted },
+        .{ .{ .asker_stopped = true }, .restarted },
+        .{ .{ .restart = .refused }, .incomplete },
+        .{ .{ .restart = .unfinished }, .incomplete },
+        .{ .{ .restart = .unanswered }, .incomplete },
+        .{ .{ .restart = .left_stopped }, .incomplete },
+    };
+    // As often as the loop looks, and as after a lock that outlasts every step's time
+    for ([_]u64{ sync_services.look_us, std.time.us_per_hour }) |every_us| {
+        for (cases) |case| {
+            var k = try FakeKindle.init(arena.allocator());
+            k.services = case[0];
+            k.todo_stopped = case[0].asker_stopped;
+            try std.testing.expectEqual(case[1], try restarted(&k, every_us));
+            try std.testing.expectEqual(@as(u32, 1), k.restarts);
+            try std.testing.expect(k.seen().sync_services.all_run);
+        }
+    }
+    // Without dpmd archive is left as it is, the others restarted
+    var k = try FakeKindle.init(arena.allocator());
+    k.dpmd_stopped = true;
+    k.archive_stopped = true;
+    try std.testing.expectEqual(.incomplete, try restarted(&k, sync_services.look_us));
+    try std.testing.expect(k.archive_stopped);
+    try std.testing.expect(k.tmd_started_us != null);
 }

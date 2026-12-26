@@ -20,6 +20,7 @@ const catalog = @import("catalog.zig");
 const store = @import("store.zig");
 const cloud_sync = @import("cloud_sync.zig");
 const sync_health = @import("sync_health.zig");
+const sync_services = @import("sync_services.zig");
 const radio = @import("radio.zig");
 const bluetooth = @import("bluetooth.zig");
 const warmth_schedule = @import("warmth_schedule.zig");
@@ -56,6 +57,8 @@ pub const parts: contracts.Parts = .{
         .cloud_sync = cloud_sync,
         // What tmd, archive and the store say of downloads and syncs in the system log
         .sync_health = sync_health,
+        // The upstart jobs tmd, todo and archive, restarted
+        .sync_services = sync_services,
         // Airplane mode, which cuts Bluetooth too
         .radio = radio,
         .bluetooth = bluetooth,

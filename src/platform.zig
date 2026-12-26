@@ -22,6 +22,7 @@ const absent_catalog = @import("platform/absent/catalog.zig");
 const absent_store = @import("platform/absent/store.zig");
 const absent_cloud_sync = @import("platform/absent/cloud_sync.zig");
 const absent_sync_health = @import("platform/absent/sync_health.zig");
+const absent_sync_services = @import("platform/absent/sync_services.zig");
 const absent_radio = @import("platform/absent/radio.zig");
 const absent_bluetooth = @import("platform/absent/bluetooth.zig");
 const absent_warmth_schedule = @import("platform/absent/warmth_schedule.zig");
@@ -116,6 +117,14 @@ const sync_health_part: FeaturePart = .{
     .warmth_only = false,
 };
 
+const sync_services_part: FeaturePart = .{
+    .contract = contracts.SyncServices,
+    .invariants = contracts.sync_services_invariants,
+    .absent = absent_sync_services,
+    .what = "The services a sync is done by, restarted when nothing they ask for gets through",
+    .warmth_only = false,
+};
+
 const radio_part: FeaturePart = .{
     .contract = contracts.Radio,
     .invariants = contracts.radio_invariants,
@@ -165,6 +174,7 @@ fn feature_of(comptime f: Feature) FeaturePart {
         .store => store_part,
         .cloud_sync => cloud_sync_part,
         .sync_health => sync_health_part,
+        .sync_services => sync_services_part,
         .radio => radio_part,
         .bluetooth => bluetooth_part,
         .warmth_schedule => warmth_schedule_part,
@@ -202,6 +212,9 @@ pub const cloud_sync = resolved(.cloud_sync);
 
 /// How the device's own downloads and syncs are doing.
 pub const sync_health = resolved(.sync_health);
+
+/// The services a sync is done by, restarted when nothing they ask for gets through.
+pub const sync_services = resolved(.sync_services);
 
 /// The radio's switch: airplane mode.
 pub const radio = resolved(.radio);
@@ -391,6 +404,8 @@ comptime {
             assert(p.features.store != null);
             assert(p.features.cloud_sync != null);
         }
+        // What calls for a restart is what the device says of its syncs
+        if (p.features.sync_services != null) assert(p.features.sync_health != null);
         // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
         if (p.features.radio) |R| {
             if (R.cuts_bluetooth) assert(p.features.bluetooth != null);

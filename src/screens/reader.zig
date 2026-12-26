@@ -96,7 +96,9 @@ pub const Leaving = struct {
     }
 
     /// Done as noface leaves, Wi-Fi put back by the note at `wifi_note`, the app's: with
-    /// no screen loop after it to wait for Wi-Fi, the sync is asked for at once.
+    /// no screen loop after it to wait for Wi-Fi, the sync is asked for at once. Asked while
+    /// the sync services are being restarted (screens/online.zig `repair`), it may do
+    /// nothing: the place is kept by the device, and goes out with its next sync.
     pub fn finish_leaving(l: *const Leaving, wifi_note: *const NotePath) void {
         l.keep(wifi_note);
         if (l.sends) platform.cloud_sync.sync_now();

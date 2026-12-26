@@ -79,19 +79,30 @@ const sync_start_refused: World.Device = .{
 };
 
 const Said = @FieldType(World.Device, "sync_health").Said;
+const SyncServices = @FieldType(World.Device, "sync_services");
+
+/// Pages turned a second apart, over half a minute: a sync's failure 20 s in, and the
+/// restart after it, are both among them.
+const turns_through_restart = 30;
+const a_turn_apart = taps.wait(std.time.ms_per_s);
 
 /// `text` said by `program` `at_s` seconds after a sync is asked for, as a line of the
-/// Kindle's log: the sync asked at noon.
+/// Kindle's log: the sync asked at noon, that day.
 fn line(comptime at_s: u32, comptime program: []const u8, comptime text: []const u8) []const u8 {
-    comptime assert(at_s < std.time.s_per_hour);
-    const clock = .{ at_s / std.time.s_per_min, at_s % std.time.s_per_min };
-    return std.fmt.comptimePrint("260101:12{d:0>2}{d:0>2}.000 ", clock) ++ program ++ ": " ++
+    const noon = 12;
+    comptime assert(at_s < noon * std.time.s_per_hour);
+    const clock = .{
+        noon + at_s / std.time.s_per_hour,
+        at_s / std.time.s_per_min % 60,
+        at_s % std.time.s_per_min,
+    };
+    return std.fmt.comptimePrint("260101:{d:0>2}{d:0>2}{d:0>2}.000 ", clock) ++ program ++ ": " ++
         text ++ "\n";
 }
 
 /// `lines`, said `at_s` seconds after a sync is asked for.
 fn said_at(comptime at_s: u32, comptime lines: []const u8) Said {
-    return .{ .after_sync_us = at_s * std.time.us_per_s, .lines = lines };
+    return .{ .after_sync_us = @as(u64, at_s) * std.time.us_per_s, .lines = lines };
 }
 
 const tmd = "tmd[812]";
@@ -167,7 +178,246 @@ const healthy: []const Said = &.{
 };
 const behind_others = "curl=0,srv=0,defby=HIGHER_PRIORITY_REQUEST,retry=@031407.214,intvl=0m";
 
+/// A sync's list timed out, as every transfer does, tried again after a short wait: the
+/// sync failed, its downloads not yet known to be stuck.
+fn all_failed_at(comptime at_s: u32) Said {
+    return said_at(at_s, comptime network_failed(at_s, "43", "0m10s") ++ list_timed_out(at_s));
+}
+
+/// The log there from the start, as a Kindle's is.
+const log_there = said_at(0, line(0, "powerd[401]", "I def:state::active"));
+
+/// A sync failed 20 s after it's asked.
+const failed_soon: []const Said = &.{
+    log_there,
+    all_failed_at(20),
+};
+
+/// Wakes an hour apart.
+const wakes = 6;
+const woken_an_hour = locked_and_woken ++ [_]Step{
+    taps.wait(std.time.ms_per_hour - taps.settle_ms - taps.lock_shown_ms),
+};
+
+/// What the services say through `wakes`: soon after each, one transfer done, then another
+/// timed out as it has long been, left for half an hour.
+const one_bad: [1 + 2 * wakes]Said = said: {
+    var said: [1 + 2 * wakes]Said = undefined;
+    said[0] = log_there;
+    for (0..wakes) |i| {
+        const at_s = i * std.time.s_per_hour;
+        const good_s = at_s + 20;
+        const bad_s = good_s + 130; // Not in the time a moment without Wi-Fi is told by
+        said[1 + 2 * i] =
+            said_at(good_s, try_ended(good_s, "COMPLETED", "44", "curl=0,srv=200"));
+        said[2 + 2 * i] = said_at(bad_s, network_failed(bad_s, "43", "30m"));
+    }
+    break :said said;
+};
+
+/// The moments the device is locked at, from before a sync's failure is heard till after
+/// the restart is over.
+const first_lock_ms = 21 * std.time.ms_per_s;
+const lock_moment_ms = 200;
+const lock_moments = 20;
+
+/// A run of `steps` in `world`: how often it asked for the services' restart, and how
+/// many syncs it asked for, and whether all of them ran at the end.
+const Repaired = struct { restarts: u32, syncs: u32, all_run: bool };
+
+fn repaired(world: World, steps: []const Step) !Repaired {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var kept = world;
+    kept.sets_into = arena.allocator();
+    const r = try play_on(kept, steps);
+    var syncs: u32 = 0;
+    for (try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets)) |step| {
+        if (step == .sync) syncs += 1;
+    }
+    const seen = r.seen.sync_services;
+    return .{ .restarts = seen.restarts, .syncs = syncs, .all_run = seen.all_run };
+}
+
 pub const all = [_]Scenario{
+    .{
+        .name = "a sync that fails, or downloads stuck, restart the Kindle's sync services " ++
+            "once they've run a day, and ask one sync, however often it fails after",
+        .run = struct {
+            fn run() !void {
+                const next_s = watched_us / std.time.us_per_s + 30;
+                const cases = [_][]const Said{
+                    &.{ all_failed_at(20), all_failed_at(60), all_failed_at(next_s) },
+                    &.{
+                        said_at(20, network_failed(20, "43", "5m")),
+                        said_at(60, network_failed(60, "43", "5m")),
+                        said_at(next_s, network_failed(next_s, "43", "5m")),
+                    },
+                };
+                for (cases) |said| {
+                    const r = try repaired(
+                        library_with(said),
+                        &(woken_and_watched ++ woken_and_watched),
+                    );
+                    try expect(r.restarts == 1, "not restarted once");
+                    try expect(r.syncs == 3, "not a sync a wake, and one after the restart");
+                    var young = library_with(said);
+                    young.device.sync_services.running_s = std.time.s_per_day / 2;
+                    const left = try repaired(young, &woken_and_watched);
+                    try expect(left.restarts == 0, "restarted though started half a day ago");
+                }
+                // Its list behind transfers being carried: the services work
+                const behind = library_with(&.{list_failed_at(60)});
+                const waited = try repaired(behind, &woken_and_watched);
+                try expect(waited.restarts == 0, "restarted though transfers were carried");
+                try expect(waited.syncs == 1, "asked again though transfers were carried");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "the Kindle's sync services aren't restarted in the reader's airplane mode, " ++
+            "without Wi-Fi, or in a device test",
+        .run = struct {
+            fn run() !void {
+                const world = library_with(failed_soon);
+                const flying = locked_and_woken ++ [_]Step{
+                    pull_down,           settle, on_panel(panel.over_library, .airplane),
+                    past_sync_downloads,
+                };
+                const airplane = try repaired(world, &flying);
+                try expect(airplane.syncs == 1, "no sync was asked on waking");
+                try expect(airplane.restarts == 0, "restarted in airplane mode");
+                var nowhere = world;
+                nowhere.device.radio = unconnected.radio;
+                const asked = [_]Step{
+                    pull_down,           settle, on_panel(panel.over_library, .sync),
+                    past_sync_downloads,
+                };
+                const alone = try repaired(nowhere, &asked);
+                try expect(alone.syncs == 1, "the tile asked no sync");
+                try expect(alone.restarts == 0, "restarted without Wi-Fi");
+                var testing = world;
+                testing.device_tests = true;
+                const tested = try repaired(testing, &woken_and_watched);
+                try expect(tested.restarts == 0, "restarted in a device test");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "however a restart of the Kindle's sync services goes, refused, never ending " ++
+            "or leaving them stopped or not answering, all run after it, and a sync is asked",
+        .run = struct {
+            fn run() !void {
+                for (std.enums.values(SyncServices.Restart)) |how| {
+                    var world = library_with(failed_soon);
+                    world.device.sync_services.restart = how;
+                    const r = try repaired(world, &woken_and_watched);
+                    try expect(r.restarts == 1, "not restarted once");
+                    try expect(r.syncs == 2, "no sync was asked after the restart");
+                    try expect(r.all_run, "a service was left stopped");
+                }
+                var asker = library_with(failed_soon);
+                asker.device.sync_services.asker_stopped = true;
+                const found = try repaired(asker, &woken_and_watched);
+                try expect(found.all_run, "todo, found stopped, was left so");
+                try expect(found.syncs == 2, "no sync was asked after, todo found stopped");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "one transfer that never gets through among others that do restarts the " ++
+            "Kindle's sync services once in a day of wakes, an hour apart",
+        .run = struct {
+            fn run() !void {
+                var steps: [wakes][woken_an_hour.len]Step = @splat(woken_an_hour);
+                const all_steps: []const Step = @ptrCast(&steps);
+                const r = try repaired(library_with(&one_bad), all_steps);
+                try expect(r.restarts == 1, "not restarted once");
+                try expect(r.syncs == wakes + 1, "not a sync a wake, and one after the restart");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "a failure hours old in the Kindle's log, read by noface just started, " ++
+            "restarts nothing under the sync just asked",
+        .run = struct {
+            fn run() !void {
+                const hours_ago = "260101:070000.000 " ++ tmd ++ ": I end_transfer:DEFERRED:" ++
+                    "id=43,on=wifi,curl=28,err=0,srv=0,defby=NETWORK_ERROR," ++
+                    "retry=@073000.00,intvl=30m\n";
+                const world = library_with(&.{comptime said_at(0, hours_ago)});
+                const r = try repaired(world, &woken_and_watched);
+                try expect(r.restarts == 0, "restarted for an old failure");
+                try expect(r.syncs == 1, "not the wake's sync alone");
+                // Failing still since the sync asked: that calls for it
+                const since = library_with(&.{ comptime said_at(0, hours_ago), all_failed_at(20) });
+                const now = try repaired(since, &woken_and_watched);
+                try expect(now.restarts == 1, "not restarted for a failure since");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "locked at any moment of a restart of the Kindle's sync services, noface goes " ++
+            "on with it as it wakes, and asks one sync after",
+        .run = struct {
+            fn run() !void {
+                var cut_short: u32 = 0;
+                for (0..lock_moments) |moment| {
+                    const at_ms = first_lock_ms + moment * lock_moment_ms;
+                    const steps = locked_and_woken ++ [_]Step{taps.wait(at_ms)} ++
+                        [_]Step{ lock_it, lock_shown, wake, settle, sync_looked_at };
+                    var world = library_with(failed_soon);
+                    world.device.sync_services.restart = .unanswered; // As long as it can take
+                    const r = try repaired(world, &steps);
+                    try expect(r.all_run, "a service was left stopped");
+                    if (r.restarts == 0) continue; // Locked before the failure was heard
+                    try expect(r.restarts == 1, "restarted again on the wake");
+                    // Its sync asked before the lock too, or once, after the wake
+                    try expect(r.syncs == 2 or r.syncs == 3, "not one sync after");
+                    if (r.syncs == 2) cut_short += 1;
+                }
+                try expect(cut_short > 0, "never locked during the restart");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "pages turn as ever while the Kindle's sync services are restarted, Wi-Fi " ++
+            "staying on till the sync after it has had its time",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                var steps: std.ArrayList(Step) = .empty;
+                try steps.appendSlice(arena.allocator(), &locked_and_woken);
+                // Page after page, from before the sync fails till after the restart
+                for (0..turns_through_restart) |_| {
+                    try steps.appendSlice(arena.allocator(), &.{ forward, a_turn_apart });
+                }
+                try steps.append(arena.allocator(), past_wifi_pause);
+                const well = try play_on(.{}, steps.items);
+                var world = library_with(failed_soon);
+                world.library = false;
+                world.device.sync_services.restart = .unanswered; // As long as it can take
+                world.sets_into = arena.allocator();
+                const r = try play_on(world, steps.items);
+                try expect(r.seen.sync_services.restarts == 1, "not restarted once");
+                try expect(same_place(r.saved, well.saved), "the pages turned are others");
+                try expect(r.screen_hash == well.screen_hash, "the page looks different");
+                const asked = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
+                // Off as it locked and back on waking, and not off again
+                const kept: []const FakeKindle.WifiStep =
+                    &.{ .radio_off, .radio_on, .sync, .sync };
+                try expect(std.mem.eql(FakeKindle.WifiStep, asked, kept), "Wi-Fi went off");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services }),
+    },
     .{
         .name = "after a sync asked on waking, a sync failing and downloads stuck are each " ++
             "said in the log once, and the sync again once the downloads come down",

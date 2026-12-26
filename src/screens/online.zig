@@ -91,6 +91,7 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     assert(syncs);
     platform.cloud_sync.sync_now();
     watch_downloads(a, now);
+    a.health.sync_asked();
 }
 
 /// Downloads asked of the device at `now`, or still coming: given their time
@@ -120,11 +121,14 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const last = watch.last(now);
     const before = a.health.problem;
     const every_us = switch (platform.sync_health.look(&a.health_reader, &a.health)) {
-        .caught_up => platform.sync_health.look_us,
+        .caught_up => caught_up: {
+            if (last) a.health.watch_over();
+            break :caught_up platform.sync_health.look_us;
+        },
         .behind => platform.sync_health.behind_us,
     };
-    if (a.health.problem != before) log_health(&a.health);
     if (last) watch.* = .{} else watch.next(now, every_us);
+    if (a.health.problem != before) log_health(&a.health);
     assert(!watch.due(now)); // Looked at again later, if at all
 }
 
@@ -132,7 +136,11 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
 fn log_health(h: *const sync_health.Health) void {
     switch (h.problem) {
         .none => log.info(health_log.none, .{}),
-        .sync_failing => log.info(health_log.sync_failing ++ ": {s}", .{@tagName(h.sync.failed)}),
+        .sync_failing => {
+            const failed = h.sync.failed;
+            const which = if (failed.asked_here) "" else ", before the one noface asked";
+            log.info(health_log.sync_failing ++ ": {s}{s}", .{ @tagName(failed.reason), which });
+        },
         .downloads_stuck => {
             const waiting = h.waiting_on_network();
             var next_buffer: [", the next tried at 00:00".len]u8 = undefined;

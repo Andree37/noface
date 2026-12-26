@@ -1832,8 +1832,15 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 24
-## a sync that failed once its watch was over is said in the log on the next wake, and one that works, its log moved aside meanwhile, after it
+## a sync that failed once its watch was over is said in the log on the next wake if the sync asked then says nothing; and one that works, its log moved aside meanwhile, clears one that failed
 -- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run

@@ -274,13 +274,17 @@ their time (`screens/online.zig` `watch_downloads`), as often as the family's re
 says (`look_us`), and once at the end. The reader gives what the device said as events,
 each with the time it was said, and reads on from where the last look ended
 (`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
-more (`behind_us`); so what was said between watches counts in the next. The model keeps
-each book's transfer by the device's number for it, so a result is matched to its book
-long after the line that named it, and forgets one it no longer hears of. A network
-failure counts only for a transfer tried on a network, and downloads are stuck only when
-one still fails once the first to fail could be tried again, so one moment without Wi-Fi
-is never that. `Health.problem` is settled each time all of it is read; noface's log
-says when it changes.
+more (`behind_us`); so what was said between watches counts in the next, unless the
+device moved its log aside unread, which loses it. The model keeps each book's transfer
+by the device's number for it, so a result is matched to its book long after the line
+that named it: till it ends, the device's transfer service is started again, or 128 newer
+ones need the room. How it's doing is said only while that's fresh. A network failure
+counts only for a transfer tried on a network. Downloads are stuck when one fails with
+its next try further off than the device leaves one at first, which one line tells, or
+when two fail apart enough to be two tries, with none lost between: one moment without
+Wi-Fi is neither. A sync that failed before the one noface asked is said only if that one
+ends in nothing by the watch's end. `Health.problem` is settled each time all of it is
+read; noface's log says when it changes.
 
 ### Adding a family
 

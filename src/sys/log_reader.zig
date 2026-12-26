@@ -1,6 +1,7 @@
 //! A log other programs write, followed from look to look: each line read once, in
-//! order, through a fixed buffer of the reader's own. Where it has got to is the file's
-//! inode and a place in it, so a log moved aside, or cut short, for a fresh one is seen
+//! order, through a fixed buffer of the reader's own. Which file it is, is told by how its
+//! first line starts, with the time it was written, and where it has got to by a place in
+//! it. So a log moved aside or emptied for a fresh one is seen, however many came between,
 //! and read from its start; what of the old one wasn't read is lost, and said to be. A
 //! line not yet ended waits for its end, and one longer than the buffer is passed over.
 const std = @import("std");
@@ -13,9 +14,13 @@ const test_paths = @import("test_paths.zig");
 /// How much is read at a time: many lines, and little enough to keep.
 pub const buffer_bytes = 16 << 10;
 
+/// How much of a log's first line tells it from another: its time and who wrote it.
+const start_bytes = 32;
+
 pub const LogReader = struct {
-    /// The file being read; null before the first.
-    inode: ?u64 = null,
+    /// How the file being read starts, as much of it as was there: empty before the first.
+    start: [start_bytes]u8 = undefined,
+    start_len: u32 = 0,
     /// How far in it has been read.
     offset: u64 = 0,
     buffer: [buffer_bytes]u8 = undefined,
@@ -49,21 +54,28 @@ pub const LogReader = struct {
             _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
             return null;
         };
-        const first = r.inode == null;
-        const same = r.inode == facts.inode and facts.size >= r.offset;
+        var start: [start_bytes]u8 = undefined;
+        const n = linux.pread(fd, &start, start.len, 0);
+        if (failed(n)) {
+            _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
+            return null;
+        }
+        const known = r.start[0..r.start_len];
+        const same = facts.size >= r.offset and std.mem.startsWith(u8, start[0..n], known);
+        r.start = start; // More of it, when it was short
+        r.start_len = @intCast(n);
         if (!same) {
-            r.inode = facts.inode;
             r.offset = 0;
             r.cut_len = 0;
             r.in_long_line = false;
         }
         assert(r.offset <= facts.size);
-        return .{ .fd = fd, .size = facts.size, .fresh = !same and !first };
+        return .{ .fd = fd, .size = facts.size, .fresh = !same };
     }
 
     /// Whether more was there as it opened than has been read.
     pub fn behind(r: *const LogReader, o: *const Opened) bool {
-        assert(r.inode != null);
+        assert(o.fd >= 0);
         return r.offset < o.size;
     }
 
@@ -135,12 +147,18 @@ test "each line is read once, a cut one when it ends, and a fresh file from its 
     file.append_file(path, "a fresh log, longer than the last\n");
     try std.testing.expect(try look_all(&r, path, &out));
     try std.testing.expectEqualStrings("a fresh log, longer than the last\n", out.items);
-    // Cut short where it is
+    // Emptied where it is
     const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .TRUNC = true }, 0);
     _ = linux.close(@intCast(rc));
     file.append_file(path, "short\n");
     try std.testing.expect(try look_all(&r, path, &out));
     try std.testing.expectEqualStrings("short\n", out.items);
+    // Emptied again, and longer than it was by the next look: told by how it starts
+    const again = linux.open(path, .{ .ACCMODE = .WRONLY, .TRUNC = true }, 0);
+    _ = linux.close(@intCast(again));
+    file.append_file(path, "another\nand more\n");
+    try std.testing.expect(try look_all(&r, path, &out));
+    try std.testing.expectEqualStrings("another\nand more\n", out.items);
 }
 
 test "a line longer than the buffer is passed over, and the ones around it are read" {

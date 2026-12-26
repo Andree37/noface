@@ -117,9 +117,14 @@ fn try_ended(
     return line(at_s, tmd, "I end_transfer:" ++ how ++ ":id=" ++ number ++ ",on=wifi," ++ rest);
 }
 
-fn network_failed(comptime at_s: u32, comptime number: []const u8) []const u8 {
+/// Timed out, to be tried again after `wait`, which grows as a transfer keeps failing.
+fn network_failed(
+    comptime at_s: u32,
+    comptime number: []const u8,
+    comptime wait: []const u8,
+) []const u8 {
     return try_ended(at_s, "DEFERRED", number, "curl=28,err=0,srv=0,defby=NETWORK_ERROR," ++
-        "retry=@120540.50,intvl=5m");
+        "retry=@120540.50,intvl=" ++ wait);
 }
 
 fn list_timed_out(comptime at_s: u32) []const u8 {
@@ -132,6 +137,12 @@ fn list_taken_in(comptime at_s: u32) []const u8 {
         "Processed archive items");
 }
 
+/// A sync's list timed out, another transfer done on Wi-Fi just before.
+fn list_failed_at(comptime at_s: u32) Said {
+    return said_at(at_s, comptime try_ended(at_s, "COMPLETED", "43", "srv=304") ++
+        list_timed_out(at_s));
+}
+
 /// Both of the book's transfers down.
 const both_down = said_at(170, try_ended(170, "COMPLETED", "41", "curl=0,srv=200") ++
     try_ended(170, "COMPLETED", "42", "curl=0,srv=200"));
@@ -140,8 +151,9 @@ const both_down = said_at(170, try_ended(170, "COMPLETED", "41", "curl=0,srv=200
 /// transfers and the list of books timing out, then one of them again later.
 const timing_out: []const Said = &.{
     book_asked_for,
-    said_at(20, network_failed(20, "41") ++ network_failed(20, "42") ++ list_timed_out(20)),
-    said_at(150, network_failed(150, "42")),
+    said_at(20, network_failed(20, "41", "2m") ++ network_failed(20, "42", "2m") ++
+        list_timed_out(20)),
+    said_at(150, network_failed(150, "42", "5m")),
 };
 
 /// What they say when all is well: both transfers behind others for a moment, then
@@ -150,7 +162,7 @@ const healthy: []const Said = &.{
     book_asked_for,
     said_at(20, try_ended(20, "DEFERRED", "41", behind_others) ++
         try_ended(20, "DEFERRED", "42", behind_others) ++ list_taken_in(20)),
-    said_at(40, network_failed(40, "41") ++ network_failed(40, "42")),
+    said_at(40, network_failed(40, "41", "0m10s") ++ network_failed(40, "42", "0m10s")),
     both_down,
 };
 const behind_others = "curl=0,srv=0,defby=HIGHER_PRIORITY_REQUEST,retry=@031407.214,intvl=0m";
@@ -241,24 +253,30 @@ pub const all = [_]Scenario{
     },
     .{
         .name = "a sync that failed once its watch was over is said in the log on the next " ++
-            "wake, and one that works, its log moved aside meanwhile, after it",
+            "wake if the sync asked then says nothing; and one that works, its log moved " ++
+            "aside meanwhile, clears one that failed",
         .run = struct {
             fn run() !void {
                 const late_s = 200; // Past the first sync's watch, before the next wake
                 comptime assert(late_s * std.time.us_per_s > wifi_pause.download_watch_us);
                 comptime assert(late_s * std.time.us_per_s < watched_us);
                 const next_s = watched_us / std.time.us_per_s + 60;
-                const tried = comptime try_ended(late_s, "COMPLETED", "43", "srv=304");
-                const failed_late = said_at(late_s, tried ++ list_timed_out(late_s));
-                const once = woken_and_watched;
                 const twice = woken_and_watched ++ woken_and_watched;
-                const failed = try play_on(library_with(&.{failed_late}), &once);
-                try expect(failed.health_said.get(.sync_failing) == 0, "said before it was so");
                 var worked = said_at(next_s, list_taken_in(next_s));
                 worked.log_afresh = true;
-                const r = try play_on(library_with(&.{ failed_late, worked }), &twice);
-                try expect(r.health_said.get(.sync_failing) == 1, "the failure wasn't said once");
-                try expect(r.health_said.get(.none) == 1, "the sync that worked wasn't said");
+                const cases = [_]struct { said: []const Said, failing: u32, none: u32 }{
+                    .{ .said = &.{list_failed_at(late_s)}, .failing = 1, .none = 0 },
+                    // Never news once the next one works
+                    .{ .said = &.{ list_failed_at(late_s), worked }, .failing = 0, .none = 0 },
+                    .{ .said = &.{ list_failed_at(60), worked }, .failing = 1, .none = 1 },
+                };
+                for (cases) |case| {
+                    const r = try play_on(library_with(case.said), &twice);
+                    const failing = r.health_said.get(.sync_failing);
+                    try expect(failing == case.failing, "the failure said, or not, wrongly");
+                    const none = r.health_said.get(.none);
+                    try expect(none == case.none, "the sync that worked said, or not, wrongly");
+                }
             }
         }.run,
         .needs = needs(&.{ .radio, .sync_health }),

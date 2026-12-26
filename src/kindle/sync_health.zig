@@ -41,15 +41,16 @@ const look_bytes = look_pieces * log_reader.buffer_bytes;
 /// The fastest the log was seen to grow, as a sync brought books down: 755 KB in 7 s.
 const busy_bytes = 755_000;
 const busy_us = 7 * std.time.us_per_s;
-/// How large the Kindle lets the log get before it moves it aside (its tinyrot).
-const log_bytes_max = 2048 << 10;
+/// The size at which the Kindle moves the log aside when it next checks it (its tinyrot,
+/// every 15 minutes, and at other times): no cap, as one of 6.5 MB was seen.
+const rotated_bytes = 2048 << 10;
 
 /// How often to look: as long as the log takes, at its fastest, to grow by what a few
 /// looks read.
 pub const look_us: u64 = 4 * look_bytes * busy_us / busy_bytes;
-/// How soon to look again while there's more to read: the whole of a log as large as it
-/// gets is read in the time between two looks.
-pub const behind_us: u64 = look_us / (log_bytes_max / look_bytes);
+/// How soon to look again while there's more to read: a log large enough to be moved
+/// aside is read in the time between two looks, and a larger one in a few times that.
+pub const behind_us: u64 = look_us / (rotated_bytes / look_bytes);
 
 comptime {
     assert(paths.system_log[0] == '/');
@@ -400,6 +401,27 @@ test "each line read says what it says, and when" {
     try testing.expectEqual(@as(u8, 41), coming.percent);
     try testing.expectEqual(Reason.timed_out, (try only_event(&p, list_failed)).?.sync_failed);
     try testing.expectEqual(Event.sync_worked, (try only_event(&p, list_taken_in)).?);
+}
+
+test "the lines of 2026-12-26, their transfers of no book, say downloads that keep failing" {
+    var p: Parser = .{};
+    const lines = "261226:155105.456 tmd[3193]: I end_transfer:DEFERRED:id=1604,curl=28,err=0," ++
+        "srv=0,dir=down,pri=605,net=wan,on=wifi,defby=NETWORK_ERROR,was=STARTING,try=5," ++
+        "retry=@155605.06,intvl=5m,flags=17175,resumes=0\n" ++
+        "261226:155145.616 tmd[3193]: I end_transfer:DEFERRED:id=1606,curl=28,err=0,srv=0," ++
+        "dir=down,pri=1700,net=wan,on=wifi,defby=NETWORK_ERROR,was=STARTING,try=3," ++
+        "retry=@155345.22,intvl=2m,flags=793,resumes=0,\n";
+    var h: model.Health = .{};
+    var each = std.mem.tokenizeScalar(u8, lines, '\n');
+    for ([_]u32{ 5, 2 }) |minutes| {
+        const event = p.event_of(each.next().?).?;
+        const retry = event.ended.end.put_off.retry.?;
+        try testing.expectEqual(minutes * std.time.s_per_min, retry.after_s);
+        h.hear(event, p.at_s);
+        h.caught_up(p.at_s);
+        try testing.expectEqual(model.Problem.downloads_stuck, h.problem);
+    }
+    try testing.expectEqual(Reason.timed_out, h.stuck.?);
 }
 
 test "a try that ended is told apart by its error: given up, refused, or put off" {

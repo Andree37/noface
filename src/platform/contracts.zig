@@ -498,25 +498,27 @@ pub fn cloud_sync_invariants(comptime M: type) void {
 }
 
 /// The device's own account of its downloads and syncs: `look` reads what it has said
-/// since the last look, by `Reader`, the App's, into the App's `Health`, at a time on
-/// the monotonic clock, and gives what the look came to. It only reads, never asks
-/// anything of the device's services, and never waits. `look_us` is how often to look
-/// while downloads are watched, so that little it says is missed. The downloads are the
-/// store's and the syncs the device's own, so a family with it has both (checked in
-/// src/platform.zig).
+/// since the last look, by `Reader`, the App's, into the App's `Health`, as much at a
+/// time as never keeps a screen waiting, and says whether there's more. It only reads,
+/// and asks nothing of the device's services. `look_us` is how often to look while
+/// downloads are watched, and `behind_us` how soon again while there's more to read. The
+/// downloads are the store's and the syncs the device's own, so a family with it has
+/// both (checked in src/platform.zig).
 pub fn SyncHealth(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     comptime assert(@typeInfo(M.Reader) == .@"struct");
     return struct {
-        pub const look = fn (*M.Reader, *sync_health.Health, u64) sync_health.Look;
+        pub const look = fn (*M.Reader, *sync_health.Health) sync_health.Look;
         pub const look_us = u64;
+        pub const behind_us = u64;
     };
 }
 
 /// Looked at within the time downloads are watched; its reader new as it's declared.
 pub fn sync_health_invariants(comptime M: type) void {
     comptime {
-        assert(M.look_us > 0);
+        assert(M.behind_us > 0);
+        assert(M.behind_us <= M.look_us);
         assert(M.look_us <= wifi_pause.download_watch_us);
         const new: M.Reader = .{};
         assert(@TypeOf(new) == M.Reader);

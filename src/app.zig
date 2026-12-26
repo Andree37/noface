@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const sync_health = @import("model/sync_health.zig");
+const Looks = @import("model/looks.zig").Looks;
 const memory = @import("base/memory.zig");
 const Worker = @import("sys/worker.zig").Worker;
 const typefaces = @import("typefaces.zig");
@@ -116,7 +117,7 @@ pub const App = struct {
     /// says of them is looked at, while downloads asked for are given to come down
     /// (screens/online.zig `watch_downloads`); and where reading it has got to.
     health: sync_health.Health = .{},
-    health_watch: sync_health.Watch = .{},
+    health_watch: Looks = .{},
     health_reader: platform.sync_health.Reader = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,

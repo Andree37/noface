@@ -271,12 +271,16 @@ How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`
 App's, kept in memory only) is looked at on ticks of the screen loop's own too
 (`screens/screen.zig` `Stack.health_took`), only while downloads asked for are given
 their time (`screens/online.zig` `watch_downloads`), as often as the family's reader
-says (`look_us`), and once at the end. The reader gives what the device said as events;
-the model keeps each book's transfer by the device's number for it, so a result is
-matched to its book long after the line that named it has gone, and forgets one it
-no longer hears of. A failure counts only with Wi-Fi connected, and a transfer waiting
-behind others is none. `Health.problem` is the one rule for whether something is wrong;
-noface's log says when it changes.
+says (`look_us`), and once at the end. The reader gives what the device said as events,
+each with the time it was said, and reads on from where the last look ended
+(`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
+more (`behind_us`); so what was said between watches counts in the next. The model keeps
+each book's transfer by the device's number for it, so a result is matched to its book
+long after the line that named it, and forgets one it no longer hears of. A network
+failure counts only for a transfer tried on a network, and downloads are stuck only when
+one still fails once the first to fail could be tried again, so one moment without Wi-Fi
+is never that. `Health.problem` is settled each time all of it is read; noface's log
+says when it changes.
 
 ### Adding a family
 

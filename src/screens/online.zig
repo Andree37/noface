@@ -86,12 +86,11 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     assert(!a.sync_wait.looks.due(now)); // Looked at again later, if at all
 }
 
-/// The device's sync asked for at `now`, its downloads watched, and whether it works.
+/// The device's sync asked for at `now`, and its downloads watched.
 pub fn ask_sync(a: *app.App, now: u64) void {
     assert(syncs);
     platform.cloud_sync.sync_now();
     watch_downloads(a, now);
-    a.health_watch.sync_asked();
 }
 
 /// Downloads asked of the device at `now`, or still coming: given their time
@@ -99,8 +98,8 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 /// they do looked at by the screen loop meanwhile (`look_at_downloads`).
 pub fn watch_downloads(a: *app.App, now: u64) void {
     a.wifi_pause.download_until(now + wifi_pause.download_watch_us);
-    a.health_watch.begin(now);
-    assert(a.health_watch.looks.due(now));
+    a.health_watch.start(now, wifi_pause.download_watch_us);
+    assert(a.health_watch.due(now));
 }
 
 /// What noface's log says, once, as what's wrong with the device's downloads and syncs
@@ -113,29 +112,25 @@ pub const health_log: std.enums.EnumFieldStruct(sync_health.Problem, []const u8,
 
 /// How the device's downloads and syncs are doing, looked at `now` as it's due, by the
 /// screen loop (screens/screen.zig `Stack.health_took`): what the device has said since
-/// the last look taken in, and a change in what's wrong said in the log, never with a
-/// book's name. A failure counts only with Wi-Fi connected, which is asked only when it
-/// matters; and a sync is taken to have worked when its watch ends with nothing said to
-/// have failed and the device saying it's over.
+/// the last look taken in, sooner again while there's more to read, and a change in
+/// what's wrong said in the log, never with a book's name. What's left to read as the
+/// watch ends is read in the next.
 pub fn look_at_downloads(a: *app.App, now: u64) void {
-    const w = &a.health_watch;
-    assert(w.looks.due(now));
-    const before = a.health.problem();
-    const look = platform.sync_health.look(&a.health_reader, &a.health, now);
-    const connected = w.asks_network(&look, now) and
-        (platform.status.wifi_connected() orelse false);
-    a.health.take(look, connected, now);
-    if (w.looked(&look, now, platform.sync_health.look_us) and connected) {
-        const under_way = platform.cloud_sync.syncing() orelse true; // Can't say: not over
-        if (!under_way) a.health.sync = .worked;
-    }
-    if (a.health.problem() != before) log_health(&a.health);
-    assert(!w.looks.due(now)); // Looked at again later, if at all
+    const watch = &a.health_watch;
+    const last = watch.last(now);
+    const before = a.health.problem;
+    const every_us = switch (platform.sync_health.look(&a.health_reader, &a.health)) {
+        .caught_up => platform.sync_health.look_us,
+        .behind => platform.sync_health.behind_us,
+    };
+    if (a.health.problem != before) log_health(&a.health);
+    if (last) watch.* = .{} else watch.next(now, every_us);
+    assert(!watch.due(now)); // Looked at again later, if at all
 }
 
 /// The line `health_log` starts for what's wrong now, with what's known of it.
 fn log_health(h: *const sync_health.Health) void {
-    switch (h.problem()) {
+    switch (h.problem) {
         .none => log.info(health_log.none, .{}),
         .sync_failing => log.info(health_log.sync_failing ++ ": {s}", .{@tagName(h.sync.failed)}),
         .downloads_stuck => {

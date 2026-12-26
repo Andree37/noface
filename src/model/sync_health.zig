@@ -1,18 +1,20 @@
 //! How the device's own downloads and syncs are doing, as its software says: the last
 //! sync's result, each book's download it has told of, and the one rule for whether
 //! there's something to say of them (`Health.problem`). The family's reader
-//! (platform/contracts.zig `SyncHealth`) turns what the device says into `Event`s; the
-//! screen loop looks for a while after a sync or a download is asked for (`Watch`,
-//! screens/online.zig `look_at_downloads`). Plain data, nothing of it saved.
+//! (platform/contracts.zig `SyncHealth`) turns what the device says into `Event`s, in the
+//! order it said them and with the time it said them; the screen loop looks for a while
+//! after a sync or a download is asked for (screens/online.zig `look_at_downloads`).
+//! Plain data, nothing of it saved.
 //!
-//! What the device says is outside data, and some of it is missed: everything here is
-//! what was last heard, and is forgotten when it's no longer heard of, so a line missed
-//! leaves less known, never something wrong for good.
+//! Every time here is the device's own, in seconds, as it writes it by what it says: what
+//! was said while nobody looked is as old as it is, not as old as its reading. What it
+//! says is outside data, and some of it may be missed: everything here is what was last
+//! heard, and is forgotten when it's no longer heard of, so a line missed leaves less
+//! known, never something wrong for good.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("catalog.zig");
 const wifi_pause = @import("wifi_pause.zig");
-const Looks = @import("looks.zig").Looks;
 
 /// Why a transfer, or a sync, came to nothing.
 pub const Reason = enum {
@@ -20,6 +22,7 @@ pub const Reason = enum {
     no_address, // Its name couldn't be looked up
     no_connection, // Nothing took the connection
     refused, // The other end answered, and refused it
+    given_up, // Taken back by whoever asked for it, as one that waited too long for its turn
     other,
 };
 
@@ -27,8 +30,8 @@ pub const Reason = enum {
 /// service, which may give the same number again once it's started again.
 pub const TransferId = struct { run: u32, number: u32 };
 
-/// When a transfer put off is tried again: the time of day the device's log gives, in
-/// seconds from its midnight, and how long that is from when it was put off.
+/// When a transfer put off is tried again: the time of day the device gives, in seconds
+/// from its midnight, and how long that is from when it was put off.
 pub const Retry = struct { at_s: u32, after_s: u32 };
 
 /// Why a transfer was put off.
@@ -37,7 +40,17 @@ pub const Why = union(enum) {
     behind_others,
     /// The network failed it.
     network: Reason,
+    /// The other end answered, with an error.
+    server,
     other,
+};
+
+/// How a try at a transfer ended.
+pub const End = union(enum) {
+    completed,
+    put_off: struct { why: Why, retry: ?Retry },
+    /// For good, not completed.
+    failed: Reason,
 };
 
 /// One thing the device said.
@@ -45,21 +58,20 @@ pub const Event = union(enum) {
     /// A transfer asked for, of `book` (by its catalog key or its GUID), or of something
     /// that names no book (a cover, a list), whose id is empty.
     requested: struct { id: TransferId, book: catalog.Id },
-    completed: TransferId,
-    put_off: struct { id: TransferId, why: Why, retry: ?Retry },
-    /// Ended for good, not completed.
-    failed: struct { id: TransferId, reason: Reason },
+    /// A try ended, made on a network or not: one that waited its turn never was.
+    ended: struct { id: TransferId, end: End, on_network: bool },
     /// A book, by its key, this far down.
     progress: struct { book: catalog.Id, percent: u8 },
     /// A book, by its key, all down.
     arrived: catalog.Id,
-    /// A sync couldn't get the list of the reader's books.
+    /// A sync got the list of the reader's books and took it in, or couldn't.
+    sync_worked,
     sync_failed: Reason,
 };
 
 /// How a book's transfer is doing.
 pub const State = union(enum) {
-    asked, // Asked for, nothing heard of it since
+    asked, // Asked for: nothing heard of it since, or what was may be out of date
     downloading: u8, // This percent of it here
     waiting: struct { why: Why, retry: ?Retry },
     failed: Reason,
@@ -73,27 +85,30 @@ const Transfer = struct {
     /// named by each. Never empty.
     book: catalog.Id,
     state: State,
-    /// Not heard of again by then, on the monotonic clock, it's forgotten: how it ended
-    /// was missed.
-    known_until_us: u64,
-};
+    heard_s: i64,
 
-/// What one look at what the device said came to, besides each book's transfer.
-pub const Look = struct {
-    heard: bool = false, // The device had something new to say, of whatever
-    /// Some of what it said since the last look was gone before it was read.
-    missed: bool = false,
-    completed: bool = false, // A transfer completed: the network carries them
-    /// Transfers the network failed since the last that completed, and the last's reason.
-    network_failures: u32 = 0,
-    network_reason: Reason = .other,
-    sync_failed: ?Reason = null,
+    /// When it's tried again, if it waits and the device said when.
+    fn due_s(t: *const Transfer) ?i64 {
+        assert(t.book.len > 0);
+        if (t.state != .waiting) return null;
+        const retry = t.state.waiting.retry orelse return null;
+        return t.heard_s + retry.after_s;
+    }
 
-    /// Whether it tells of a failure that is one only with Wi-Fi connected.
-    pub fn blames_network(l: *const Look) bool {
-        return l.network_failures > 0 or l.sync_failed != null;
+    /// How long after it was last heard of it's forgotten, how it ended missed: as long
+    /// as a download is given, from its next try for one waiting. Null for one that
+    /// failed, which is so till it's asked for again.
+    fn known_s(t: *const Transfer) ?u32 {
+        return switch (t.state) {
+            .asked, .downloading => quiet_s_max,
+            .waiting => |w| quiet_s_max + if (w.retry) |retry| retry.after_s else retry_s_max,
+            .failed => null,
+        };
     }
 };
+
+/// What one look at what the device said came to: all of it read, or more to read.
+pub const Look = enum { caught_up, behind };
 
 /// How the last sync heard of went.
 pub const Sync = union(enum) { unknown, worked, failed: Reason };
@@ -106,109 +121,106 @@ pub const Problem = enum { none, sync_failing, downloads_stuck };
 /// days of none getting through, was 130, covers and lists, which aren't kept here,
 /// among them.
 const transfers_max = 128;
-/// Transfers the network fails, none completing between, before downloads are stuck: one
-/// alone may be a moment without a connection.
-const stuck_failures = 2;
-/// How long a transfer is taken to be as last heard: as long as a download is given.
-const quiet_us_max = wifi_pause.download_watch_us;
-/// The longest the device leaves a transfer before trying it again, as seen: how long
-/// one put off is waited for when it doesn't say.
+/// How long a transfer is taken to be as last heard, and a network one was seen on taken
+/// to be there: as long as a download is given.
+const quiet_s_max: u32 = wifi_pause.download_watch_us / std.time.us_per_s;
+/// How soon, at least, and how late, at most, the device tries a transfer the network
+/// failed again, as seen.
+const retry_s_min = 2 * std.time.s_per_min;
 const retry_s_max = 30 * std.time.s_per_min;
 
+comptime {
+    assert(retry_s_min < retry_s_max);
+    // Wi-Fi gone for a moment is back before a second failure counts
+    assert(wifi_pause.connect_us_max / std.time.us_per_s < retry_s_min);
+}
+
 pub const Health = struct {
+    /// Whether something was wrong when all the device had said was last read
+    /// (`caught_up`): never as it seemed halfway through.
+    problem: Problem = .none,
     sync: Sync = .unknown,
-    /// The network failing transfers, and how, until one completes; null for not.
+    /// The network failing transfers, and how, until it carries one; null for not.
     stuck: ?Reason = null,
-    /// Transfers the network failed, with Wi-Fi connected, since the last completed.
-    failures: u32 = 0,
+    /// When the network first failed a transfer since it last carried one; null for not.
+    failing_since_s: ?i64 = null,
+    /// When a transfer was last tried on a network.
+    on_network_s: ?i64 = null,
+    /// The time of the last thing the device said, as last caught up with.
+    now_s: i64 = 0,
     transfers: [transfers_max]Transfer = undefined,
     count: u32 = 0,
     /// The run of the device's transfer service last heard: its transfers alone are kept
     /// by number.
     run: ?u32 = null,
 
-    pub fn problem(h: *const Health) Problem {
-        h.invariants();
-        if (h.stuck != null) return .downloads_stuck;
-        return switch (h.sync) {
-            .unknown, .worked => .none,
-            .failed => .sync_failing,
-        };
-    }
-
-    /// Something the device said, read at `now_us`, in the order it said it: each
-    /// transfer's state kept, the rest noted in `look`.
-    pub fn hear(h: *Health, event: Event, now_us: u64, look: *Look) void {
+    /// Something the device said, at `at_s`, in the order it said it.
+    pub fn hear(h: *Health, event: Event, at_s: i64) void {
         h.invariants();
         switch (event) {
             .requested => |r| {
                 h.heard_run(r.id.run);
                 h.forget_number(r.id);
                 h.forget_book(&r.book); // Asked for afresh
-                if (r.book.len > 0) h.keep(.{
-                    .id = r.id,
-                    .book = r.book,
-                    .state = .asked,
-                    .known_until_us = now_us + quiet_us_max,
-                });
-            },
-            .completed => |id| {
-                h.heard_run(id.run);
-                h.forget_number(id); // Its book is the catalog's to list now
-                look.completed = true;
-                look.network_failures = 0;
-            },
-            .put_off => |p| {
-                h.heard_run(p.id.run);
-                if (h.numbered(p.id)) |t| {
-                    const after_s = if (p.retry) |retry| retry.after_s else retry_s_max;
-                    t.state = .{ .waiting = .{ .why = p.why, .retry = p.retry } };
-                    t.known_until_us = now_us + @as(u64, after_s) * std.time.us_per_s +
-                        quiet_us_max;
-                }
-                switch (p.why) {
-                    .behind_others, .other => {},
-                    .network => |reason| {
-                        look.network_failures +|= 1;
-                        look.network_reason = reason;
-                    },
+                if (r.book.len > 0) {
+                    h.keep(.{ .id = r.id, .book = r.book, .state = .asked, .heard_s = at_s });
                 }
             },
-            .failed => |f| {
-                h.heard_run(f.id.run);
-                if (h.numbered(f.id)) |t| {
-                    t.state = .{ .failed = f.reason };
-                    t.known_until_us = std.math.maxInt(u64); // Till it's asked for again
-                }
+            .ended => |e| {
+                h.heard_run(e.id.run);
+                if (e.on_network) h.on_network_s = at_s;
+                h.transfer_ended(e.id, e.end, at_s);
+                h.network_told(e.end, e.on_network, at_s);
             },
-            .progress => |p| h.progressed(p.book, p.percent, now_us),
+            .progress => |p| h.progressed(p.book, p.percent, at_s),
             .arrived => |book| h.forget_book(&book),
-            .sync_failed => |reason| look.sync_failed = reason,
+            .sync_worked => h.sync = .worked,
+            // Without a network there's no list to get: a failure only when a transfer was
+            // tried on one in the time a sync takes
+            .sync_failed => |reason| if (h.on_network_s) |tried_s| {
+                if (@abs(at_s - tried_s) <= quiet_s_max) h.sync = .{ .failed = reason };
+            },
         }
         h.invariants();
     }
 
-    /// A look ended, at `now_us`: what it came to taken in. A failure is one only with
-    /// Wi-Fi `connected`; a transfer completed is one whenever it was.
-    pub fn take(h: *Health, look: Look, connected: bool, now_us: u64) void {
-        if (look.missed) assert(look.heard); // Told missed by what came after
-        h.forget_quiet(now_us);
-        if (look.completed) {
-            h.failures = 0;
-            h.stuck = null;
-        }
-        if (connected) {
-            h.failures +|= look.network_failures;
-            if (h.failures >= stuck_failures) {
-                if (look.network_failures > 0) h.stuck = look.network_reason;
+    /// Some of what the device said is lost: how each transfer is doing may have changed,
+    /// though which is which book's hasn't, and the network may have carried one since it
+    /// failed another.
+    pub fn missed_some(h: *Health) void {
+        h.invariants();
+        for (h.transfers[0..h.count]) |*t| {
+            switch (t.state) {
+                .asked, .downloading, .waiting => t.state = .asked,
+                .failed => {},
             }
-            if (look.sync_failed) |reason| h.sync = .{ .failed = reason };
         }
+        if (h.stuck == null) h.failing_since_s = null;
         h.invariants();
     }
 
-    /// The books' transfers waiting on a network that failed them, and when the soonest
-    /// of them is tried again, if the device said.
+    /// All the device has said is read, the last of it at `now_s`: what's quiet is
+    /// forgotten, and whether something is wrong is settled.
+    pub fn caught_up(h: *Health, now_s: i64) void {
+        h.invariants();
+        var i = h.count;
+        while (i > 0) { // From the last, as `forget` puts the last where it takes one
+            i -= 1;
+            const t = &h.transfers[i];
+            const known_s = t.known_s() orelse continue;
+            // Heard of in the future too: the device's clock was set back
+            if (@abs(now_s - t.heard_s) >= known_s) h.forget(i);
+        }
+        h.now_s = now_s;
+        h.problem = if (h.stuck != null) .downloads_stuck else switch (h.sync) {
+            .unknown, .worked => .none,
+            .failed => .sync_failing,
+        };
+        h.invariants();
+    }
+
+    /// The books' transfers waiting on a network that failed them, and the soonest any of
+    /// them is still to be tried again, if the device said.
     pub fn waiting_on_network(h: *const Health) struct { count: u32, next: ?Retry } {
         h.invariants();
         var count: u32 = 0;
@@ -217,8 +229,9 @@ pub const Health = struct {
             if (t.state != .waiting) continue;
             if (t.state.waiting.why != .network) continue;
             count += 1;
-            if (t.state.waiting.retry == null) continue;
-            if (soonest) |s| if (s.known_until_us <= t.known_until_us) continue;
+            const due_s = t.due_s() orelse continue;
+            if (due_s <= h.now_s) continue; // Tried since, or about to be
+            if (soonest) |s| if (s.due_s().? <= due_s) continue;
             soonest = t;
         }
         assert(count <= h.count);
@@ -228,7 +241,7 @@ pub const Health = struct {
 
     fn invariants(h: *const Health) void {
         assert(h.count <= transfers_max);
-        if (h.stuck != null) assert(h.failures >= stuck_failures);
+        if (h.stuck != null) assert(h.failing_since_s != null);
     }
 
     /// The device's transfer service heard in `run`: in another than before, it has been
@@ -238,12 +251,64 @@ pub const Health = struct {
         if (h.run == run) return;
         h.run = run;
         var i = h.count;
-        // From the last, as `forget` puts the last in the place of the one it takes
-        while (i > 0) {
+        while (i > 0) { // From the last, as in `caught_up`
             i -= 1;
             if (h.transfers[i].id != null) h.forget(i);
         }
         for (h.transfers[0..h.count]) |*t| assert(t.id == null);
+    }
+
+    /// A try at the transfer `id` ended: its book's state, if it's a book's.
+    fn transfer_ended(h: *Health, id: TransferId, end: End, at_s: i64) void {
+        const t = h.numbered(id) orelse return;
+        assert(t.book.len > 0);
+        t.heard_s = at_s;
+        switch (end) {
+            .completed => h.forget_number(id), // Its book is the catalog's to list now
+            .put_off => |p| t.state = .{ .waiting = .{ .why = p.why, .retry = p.retry } },
+            .failed => |reason| t.state = .{ .failed = reason },
+        }
+    }
+
+    /// What a try's end says of the network: whatever was answered was carried.
+    fn network_told(h: *Health, end: End, on_network: bool, at_s: i64) void {
+        switch (end) {
+            .completed => h.network_carries(),
+            .put_off => |p| switch (p.why) {
+                .network => |reason| h.network_failed(reason, on_network, at_s),
+                .server => h.network_carries(),
+                .behind_others, .other => {},
+            },
+            .failed => |reason| switch (reason) {
+                .timed_out, .no_address, .no_connection => {
+                    h.network_failed(reason, on_network, at_s);
+                },
+                .refused => h.network_carries(),
+                .given_up, .other => {},
+            },
+        }
+    }
+
+    fn network_carries(h: *Health) void {
+        h.failing_since_s = null;
+        h.stuck = null;
+        h.invariants();
+    }
+
+    /// The network failed a try, made on one or not. One moment without Wi-Fi fails every
+    /// transfer under way, a book's two among them, so downloads are stuck only when one
+    /// still fails after the first to fail could be tried again. A failure on no network
+    /// is the network's absence, not a fault.
+    fn network_failed(h: *Health, reason: Reason, on_network: bool, at_s: i64) void {
+        if (!on_network) {
+            h.on_network_s = null;
+            return;
+        }
+        assert(h.on_network_s != null);
+        const since_s = h.failing_since_s orelse at_s;
+        h.failing_since_s = @min(since_s, at_s); // The device's clock may be set back
+        if (at_s - since_s >= retry_s_min) h.stuck = reason;
+        h.invariants();
     }
 
     fn numbered(h: *Health, id: TransferId) ?*Transfer {
@@ -279,45 +344,32 @@ pub const Health = struct {
         assert(h.of_book(book) == null); // One a book's id
     }
 
-    fn progressed(h: *Health, book: catalog.Id, percent: u8, now_us: u64) void {
+    fn progressed(h: *Health, book: catalog.Id, percent: u8, at_s: i64) void {
         assert(book.len > 0);
         assert(percent <= 100);
-        const known_until_us = now_us + quiet_us_max;
         const state: State = .{ .downloading = percent };
         if (h.of_book(&book)) |i| {
             h.transfers[i].state = state;
-            h.transfers[i].known_until_us = known_until_us;
+            h.transfers[i].heard_s = at_s;
             return;
         }
-        h.keep(.{ .id = null, .book = book, .state = state, .known_until_us = known_until_us });
+        h.keep(.{ .id = null, .book = book, .state = state, .heard_s = at_s });
     }
 
-    /// `t` kept, in the place of the one due to be forgotten soonest when there's no
-    /// room: less known, of what was heard longest ago.
+    /// `t` kept, in the place of the one heard of longest ago when there's no room.
     fn keep(h: *Health, t: Transfer) void {
         assert(t.book.len > 0);
         assert(h.of_book(&t.book) == null);
         if (h.count == transfers_max) {
             var oldest: u32 = 0;
             for (h.transfers[0..h.count], 0..) |*other, i| {
-                const older = other.known_until_us < h.transfers[oldest].known_until_us;
-                if (older) oldest = @intCast(i);
+                if (other.heard_s < h.transfers[oldest].heard_s) oldest = @intCast(i);
             }
             h.forget(oldest);
         }
         h.transfers[h.count] = t;
         h.count += 1;
         assert(h.of_book(&t.book) != null);
-    }
-
-    fn forget_quiet(h: *Health, now_us: u64) void {
-        assert(h.count <= transfers_max);
-        var i = h.count;
-        while (i > 0) { // From the last, as in `heard_run`
-            i -= 1;
-            if (h.transfers[i].known_until_us <= now_us) h.forget(i);
-        }
-        for (h.transfers[0..h.count]) |*t| assert(t.known_until_us > now_us);
     }
 
     /// The transfer at `i` taken out, the last put in its place.
@@ -329,62 +381,8 @@ pub const Health = struct {
     }
 };
 
-/// The looks made while downloads asked for are given to come down
-/// (`wifi_pause.download_watch_us`), Wi-Fi kept on for them.
-pub const Watch = struct {
-    looks: Looks = .{},
-    /// Looked once: that look read what was said before the watch, from whenever, with
-    /// Wi-Fi on or off, so its failures aren't counted.
-    caught_up: bool = false,
-    /// A sync asked for in it, and what has been seen of it.
-    sync: ?struct { heard: bool = false, missed: bool = false, failed: bool = false } = null,
-
-    /// Downloads asked for at `now_us`: watched from now, or for as long again.
-    pub fn begin(w: *Watch, now_us: u64) void {
-        if (w.looks.until_us == null) w.* = .{};
-        w.looks.start(now_us, wifi_pause.download_watch_us);
-        assert(w.looks.due(now_us));
-    }
-
-    /// A sync asked for, whose downloads are watched.
-    pub fn sync_asked(w: *Watch) void {
-        assert(w.looks.until_us != null); // Watched from before
-        w.sync = .{};
-    }
-
-    /// Whether what `look`, due at `now_us`, comes to hangs on Wi-Fi being connected.
-    pub fn asks_network(w: *const Watch, look: *const Look, now_us: u64) bool {
-        if (!w.caught_up) return false;
-        if (look.blames_network()) return true;
-        return w.looks.last(now_us) and w.sync != null;
-    }
-
-    /// `look` made at `now_us`: the next `every_us` later, or the watch over.
-    /// Whether it ended with a sync that nothing says failed, all it said read: one that
-    /// worked, if the device says it's over.
-    pub fn looked(w: *Watch, look: *const Look, now_us: u64, every_us: u64) bool {
-        assert(w.looks.due(now_us));
-        if (w.caught_up) {
-            if (w.sync) |*sync| {
-                if (look.heard) sync.heard = true;
-                if (look.missed) sync.missed = true;
-                if (look.sync_failed != null) sync.failed = true;
-            }
-        }
-        w.caught_up = true;
-        if (!w.looks.last(now_us)) {
-            w.looks.next(now_us, every_us);
-            return false;
-        }
-        const sync = w.sync;
-        w.* = .{};
-        assert(!w.looks.due(now_us));
-        const seen = sync orelse return false;
-        return seen.heard and !seen.missed and !seen.failed;
-    }
-};
-
 const testing = std.testing;
+const minute = std.time.s_per_min;
 
 fn id_of(number: u32) TransferId {
     return .{ .run = 1, .number = number };
@@ -394,16 +392,21 @@ fn requested(number: u32, book: []const u8) Event {
     return .{ .requested = .{ .id = id_of(number), .book = .of(book) } };
 }
 
-fn put_off(number: u32, why: Why) Event {
-    const retry: Retry = .{ .at_s = 60, .after_s = 120 };
-    return .{ .put_off = .{ .id = id_of(number), .why = why, .retry = retry } };
+fn ended(number: u32, end: End) Event {
+    return .{ .ended = .{ .id = id_of(number), .end = end, .on_network = true } };
 }
 
-/// `events` heard in one look at `now_us`, with Wi-Fi connected.
-fn hear_all(h: *Health, now_us: u64, events: []const Event) void {
-    var look: Look = .{ .heard = true };
-    for (events) |event| h.hear(event, now_us, &look);
-    h.take(look, true, now_us);
+fn put_off(number: u32, why: Why, after_s: u32) Event {
+    const retry: Retry = .{ .at_s = after_s, .after_s = after_s };
+    return ended(number, .{ .put_off = .{ .why = why, .retry = retry } });
+}
+
+const timed_out: Why = .{ .network = .timed_out };
+
+/// `events` said at `at_s`, and nothing more.
+fn hear_all(h: *Health, at_s: i64, events: []const Event) void {
+    for (events) |event| h.hear(event, at_s);
+    h.caught_up(at_s);
 }
 
 fn state_of(h: *const Health, book: []const u8) ?State {
@@ -416,69 +419,101 @@ test "a book's transfer goes from asked for to waiting to here, matched by its n
     hear_all(&h, 0, &.{ requested(1, "KEY1"), requested(2, "GUID1"), requested(3, "") });
     try testing.expectEqual(State.asked, state_of(&h, "KEY1").?);
     try testing.expectEqual(@as(u32, 2), h.count); // Of no book, it isn't kept
-    // The match outlives the look its line was read in
-    hear_all(&h, 1, &.{put_off(2, .{ .network = .timed_out })});
+    hear_all(&h, 1, &.{put_off(2, timed_out, minute)});
     const waiting = state_of(&h, "GUID1").?.waiting;
     try testing.expectEqual(Reason.timed_out, waiting.why.network);
-    try testing.expectEqual(@as(u32, 60), waiting.retry.?.at_s);
-    const progress: Event = .{ .progress = .{ .book = .of("KEY1"), .percent = 40 } };
-    hear_all(&h, 2, &.{progress});
+    try testing.expectEqual(@as(u32, minute), waiting.retry.?.at_s);
+    hear_all(&h, 2, &.{.{ .progress = .{ .book = .of("KEY1"), .percent = 40 } }});
     try testing.expectEqual(@as(u8, 40), state_of(&h, "KEY1").?.downloading);
-    const failed: Event = .{ .failed = .{ .id = id_of(2), .reason = .refused } };
-    hear_all(&h, 3, &.{ .{ .arrived = .of("KEY1") }, failed });
+    hear_all(&h, 3, &.{ .{ .arrived = .of("KEY1") }, ended(2, .{ .failed = .refused }) });
     try testing.expectEqual(@as(?State, null), state_of(&h, "KEY1"));
+    // Said twice, it's the same
+    hear_all(&h, 3, &.{ended(2, .{ .failed = .refused })});
     try testing.expectEqual(Reason.refused, state_of(&h, "GUID1").?.failed);
     // Asked for again, and here
-    hear_all(&h, 4, &.{ requested(9, "GUID1"), .{ .completed = id_of(9) } });
+    hear_all(&h, 4, &.{ requested(9, "GUID1"), ended(9, .completed) });
     try testing.expectEqual(@as(u32, 0), h.count);
 }
 
-test "downloads are stuck once the network has failed two in a row, till one completes" {
+test "one moment without a connection is never stuck downloads, however many it fails" {
     var h: Health = .{};
-    const timed_out: Why = .{ .network = .timed_out };
-    hear_all(&h, 0, &.{put_off(1, timed_out)});
-    try testing.expectEqual(Problem.none, h.problem());
-    // Behind others is a queue at work, and neither counts nor clears
-    hear_all(&h, 1, &.{ put_off(1, .behind_others), put_off(2, .behind_others) });
-    try testing.expectEqual(Problem.none, h.problem());
-    hear_all(&h, 2, &.{put_off(2, timed_out)});
-    try testing.expectEqual(Problem.downloads_stuck, h.problem());
-    hear_all(&h, 3, &.{.{ .sync_failed = .timed_out }});
-    try testing.expectEqual(Problem.downloads_stuck, h.problem());
-    hear_all(&h, 4, &.{ put_off(3, timed_out), .{ .completed = id_of(1) } });
-    try testing.expectEqual(Problem.sync_failing, h.problem()); // Still to work once
-    // One completing between two failures: never two in a row
-    const between = [_]Event{ put_off(3, timed_out), .{ .completed = id_of(2) } };
-    hear_all(&h, 5, &(between ++ between ++ .{put_off(3, timed_out)}));
-    try testing.expectEqual(@as(u32, 1), h.failures);
+    hear_all(&h, 0, &.{ put_off(1, timed_out, 300), put_off(2, timed_out, 300) });
+    hear_all(&h, retry_s_min - 1, &.{put_off(3, timed_out, 300)});
+    try testing.expectEqual(Problem.none, h.problem);
+    // Still failing once the first could be tried again
+    hear_all(&h, retry_s_min, &.{put_off(1, timed_out, 300)});
+    try testing.expectEqual(Problem.downloads_stuck, h.problem);
+    // Till the network carries one: an answer, even an error
+    hear_all(&h, retry_s_min + 1, &.{put_off(4, .server, 10)});
+    try testing.expectEqual(Problem.none, h.problem);
 }
 
-test "failures without Wi-Fi connected are no one's, but what completed did" {
+test "a transfer behind others, given up or never on a network is no failure of it" {
     var h: Health = .{};
-    var look: Look = .{ .network_failures = 5, .sync_failed = .timed_out };
-    h.take(look, false, 0);
-    try testing.expectEqual(Problem.none, h.problem());
-    h.take(look, true, 0);
-    try testing.expectEqual(Problem.downloads_stuck, h.problem());
-    look = .{ .completed = true };
-    h.take(look, false, 0);
-    try testing.expectEqual(@as(?Reason, null), h.stuck);
+    for (0..10) |i| {
+        const at_s: i64 = @intCast(i * retry_s_min);
+        hear_all(&h, at_s, &.{ put_off(1, .behind_others, 0), ended(2, .{ .failed = .given_up }) });
+        const alone: End = .{ .put_off = .{ .why = timed_out, .retry = null } };
+        h.hear(.{ .ended = .{ .id = id_of(3), .end = alone, .on_network = false } }, at_s);
+        h.hear(.{ .sync_failed = .timed_out }, at_s); // Nor is a sync's
+        h.caught_up(at_s);
+        try testing.expectEqual(Problem.none, h.problem);
+    }
+}
+
+test "a sync fails and works as the device says, whatever is missed between" {
+    var h: Health = .{};
+    // A list given up while it waited its turn, others tried on a network meanwhile
+    hear_all(&h, 0, &.{ ended(1, .completed), .{ .sync_failed = .timed_out } });
+    try testing.expectEqual(Problem.sync_failing, h.problem);
+    h.missed_some();
+    h.caught_up(1);
+    try testing.expectEqual(Problem.sync_failing, h.problem);
+    hear_all(&h, 2, &.{.sync_worked});
+    try testing.expectEqual(Problem.none, h.problem);
+    // Stuck downloads said first
+    hear_all(&h, 10, &.{ put_off(1, timed_out, 300), .{ .sync_failed = .timed_out } });
+    hear_all(&h, 10 + retry_s_min, &.{put_off(1, timed_out, 300)});
+    try testing.expectEqual(Problem.downloads_stuck, h.problem);
+}
+
+test "with some missed, transfers keep their books but not how they do, nor a first failure" {
+    var h: Health = .{};
+    hear_all(&h, 0, &.{ requested(1, "A"), requested(2, "B"), put_off(1, timed_out, 300) });
+    hear_all(&h, 0, &.{ended(2, .{ .failed = .refused })});
+    h.missed_some();
+    try testing.expectEqual(State.asked, state_of(&h, "A").?);
+    try testing.expectEqual(Reason.refused, state_of(&h, "B").?.failed);
+    // One may have come down between: the next failure is a first
+    hear_all(&h, retry_s_min, &.{put_off(1, timed_out, 300)});
+    try testing.expectEqual(Problem.none, h.problem);
+    try testing.expectEqual(Reason.timed_out, state_of(&h, "A").?.waiting.why.network);
+}
+
+test "the next try is the soonest still to come, by when each was put off" {
+    var h: Health = .{};
+    hear_all(&h, 0, &.{ requested(1, "A"), requested(2, "B"), requested(3, "C") });
+    hear_all(&h, 0, &.{ put_off(1, timed_out, 30 * minute), put_off(3, timed_out, 5 * minute) });
+    hear_all(&h, 25 * minute, &.{put_off(2, timed_out, 10 * minute)});
+    // A in 5 minutes, B in 10; C's has passed, and it isn't known any more
+    const waiting = h.waiting_on_network();
+    try testing.expectEqual(@as(u32, 2), waiting.count);
+    try testing.expectEqual(@as(u32, 30 * minute), waiting.next.?.at_s);
+    hear_all(&h, 35 * minute, &.{});
+    try testing.expectEqual(@as(?Retry, null), h.waiting_on_network().next);
 }
 
 test "what isn't heard of again is forgotten, one put off only after it's tried again" {
     var h: Health = .{};
-    hear_all(&h, 0, &.{
-        requested(1, "A"),
-        requested(2, "B"),
-        put_off(2, .{ .network = .timed_out }),
-    });
-    const waiting = h.waiting_on_network();
-    try testing.expectEqual(@as(u32, 1), waiting.count);
-    try testing.expectEqual(@as(u32, 60), waiting.next.?.at_s);
-    hear_all(&h, quiet_us_max, &.{});
+    hear_all(&h, 0, &.{ requested(1, "A"), requested(2, "B"), put_off(2, timed_out, 120) });
+    hear_all(&h, quiet_s_max, &.{});
     try testing.expectEqual(@as(?State, null), state_of(&h, "A"));
     try testing.expect(state_of(&h, "B") != null);
-    hear_all(&h, quiet_us_max + 120 * std.time.us_per_s, &.{});
+    hear_all(&h, quiet_s_max + 120, &.{});
+    try testing.expectEqual(@as(u32, 0), h.count);
+    // The device's clock set back a day: nothing is known for a day more
+    hear_all(&h, 0, &.{requested(3, "C")});
+    hear_all(&h, -std.time.s_per_day, &.{});
     try testing.expectEqual(@as(u32, 0), h.count);
 }
 
@@ -487,7 +522,8 @@ test "the device's service started again gives numbers anew: the old ones match 
     const progress: Event = .{ .progress = .{ .book = .of("C"), .percent = 3 } };
     hear_all(&h, 0, &.{ requested(1, "A"), requested(2, "B"), progress });
     const other: TransferId = .{ .run = 2, .number = 1 };
-    hear_all(&h, 1, &.{.{ .failed = .{ .id = other, .reason = .other } }});
+    const failed: End = .{ .failed = .other };
+    hear_all(&h, 1, &.{.{ .ended = .{ .id = other, .end = failed, .on_network = true } }});
     try testing.expectEqual(@as(?State, null), state_of(&h, "A"));
     try testing.expectEqual(@as(?State, null), state_of(&h, "B"));
     try testing.expect(state_of(&h, "C") != null); // Known by its book, not a number
@@ -498,38 +534,9 @@ test "more transfers than are kept: the newest are, and the rest are less known"
     for (0..transfers_max + 5) |i| {
         var name: [8]u8 = undefined;
         const book = try std.fmt.bufPrint(&name, "K{d}", .{i});
-        hear_all(&h, i, &.{requested(@intCast(i), book)});
+        h.hear(requested(@intCast(i), book), @intCast(i));
     }
     try testing.expectEqual(@as(u32, transfers_max), h.count);
     try testing.expectEqual(@as(?State, null), state_of(&h, "K4"));
     try testing.expect(state_of(&h, "K5") != null);
-}
-
-test "a watch says a sync worked only when all of it was read and nothing failed" {
-    const every = wifi_pause.download_watch_us / 2;
-    const heard: Look = .{ .heard = true };
-    const cases = [_]struct { Look, bool }{
-        .{ heard, true },
-        .{ .{}, false }, // Nothing read at all
-        .{ .{ .heard = true, .missed = true }, false },
-        .{ .{ .heard = true, .sync_failed = .timed_out }, false },
-    };
-    for (cases) |case| {
-        var w: Watch = .{};
-        w.begin(0);
-        w.sync_asked();
-        // What was said before it is no part of it
-        const before: Look = .{ .heard = true, .missed = true, .sync_failed = .timed_out };
-        try testing.expect(!w.asks_network(&before, 0));
-        try testing.expect(!w.looked(&before, 0, every));
-        try testing.expect(!w.looked(&case[0], every, every));
-        try testing.expect(w.asks_network(&.{}, 2 * every)); // The last look
-        try testing.expectEqual(case[1], w.looked(&.{}, 2 * every, every));
-        try testing.expectEqual(@as(?u64, null), w.looks.until_us);
-    }
-    // Downloads alone say nothing of a sync
-    var w: Watch = .{};
-    w.begin(0);
-    try testing.expect(!w.looked(&heard, 0, 2 * every));
-    try testing.expect(!w.looked(&heard, 2 * every, every));
 }

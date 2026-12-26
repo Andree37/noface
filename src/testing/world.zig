@@ -74,11 +74,16 @@ pub const CloudSyncStart = struct {
 
 /// What the device's own software says of its downloads and syncs, in its family's words
 /// (on a Kindle, lines of its system log, kindle/sync_health.zig): each said so long
-/// after a sync is first asked for. Nothing by default, as a device that doesn't say.
+/// after a sync is first asked for, in order. Nothing by default, as a device that doesn't say.
 pub const SyncHealthStart = struct {
     said: []const Said = &.{},
 
-    pub const Said = struct { after_sync_us: u64, lines: []const u8 };
+    pub const Said = struct {
+        after_sync_us: u64,
+        lines: []const u8,
+        /// Its log moved aside just before, and these the first of a fresh one.
+        log_afresh: bool = false,
+    };
 };
 
 /// The device's own places for the first book, as its database answers as the book

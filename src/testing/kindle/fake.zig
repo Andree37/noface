@@ -16,6 +16,7 @@ const catalog = @import("../../model/catalog.zig");
 const own_paths = @import("../../sys/paths.zig");
 const file = @import("../../sys/file.zig");
 const os = @import("../../sys/os.zig");
+const linux = @import("../../sys/calls.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -93,6 +94,9 @@ pub const FakeKindle = struct {
     /// test clock, the first was: null till then.
     said: []const world.SyncHealthStart.Said = &.{},
     sync_asked_us: ?u64 = null,
+    /// How many of them are written in its log, which is at `log_path`.
+    said_count: u32 = 0,
+    log_path: [:0]const u8 = "",
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -250,6 +254,7 @@ pub const FakeKindle = struct {
         k.notes_unreadable = device.notes.unreadable;
         k.notes_absent = device.notes.absent;
         k.run_dir = run_dir;
+        k.log_path = try std.fmt.allocPrintSentinel(k.alloc, "{s}/messages", .{run_dir}, 0);
         k.web = web;
         k.started_unix = os.unix_time();
         try k.write_list(device.catalog.books, run_dir);
@@ -351,6 +356,7 @@ pub const FakeKindle = struct {
             .ctx = k,
             .answer = answer,
             .read = read_file,
+            .file = device_file,
             .list = list_dir,
             .spawned = spawned,
         };
@@ -659,30 +665,30 @@ pub const FakeKindle = struct {
         return &supplies;
     }
 
-    /// The system log's end as it is now, into `out`: what its services have said since a
-    /// sync was asked for. Null while they've said nothing.
-    fn system_log(k: *const FakeKindle, out: []u8) ?u32 {
+    /// The Kindle's file at `path` as a scenario has it: its system log alone, in the
+    /// scenario's folder, with what its services have said since a sync was asked for,
+    /// each written as it falls due.
+    fn device_file(ctx: *anyopaque, path: []const u8) ?[:0]const u8 {
+        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(path.len > 0);
+        if (!std.mem.eql(u8, path, paths.system_log)) return null;
         const asked_us = k.sync_asked_us orelse return null;
-        const now = os.now_us();
-        assert(now >= asked_us);
-        var length: u32 = 0;
-        for (k.said) |said| {
-            if (now < asked_us + said.after_sync_us) continue;
-            assert(said.lines.len <= out.len - length); // A scenario's log is a few lines
-            @memcpy(out[length..][0..said.lines.len], said.lines);
-            length += @intCast(said.lines.len);
+        assert(k.said_count <= k.said.len);
+        for (k.said[k.said_count..]) |said| {
+            if (os.now_us() < asked_us + said.after_sync_us) break; // In order
+            if (said.log_afresh) _ = linux.unlink(k.log_path); // Ignored: none is as fresh
+            file.append_file(k.log_path, said.lines);
+            k.said_count += 1;
         }
-        return if (length > 0) length else null;
+        return k.log_path;
     }
 
-    /// The system log, or a power supply's file as a Kindle's reads: the battery at
-    /// powerd's level, and the USB port online as powerd's usbState says, as the two agree
-    /// on a Kindle.
+    /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the
+    /// USB port online as powerd's usbState says, as the two agree on a Kindle.
     fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(path.len > 0);
         assert(path[0] == '/'); // sysfs.zig reads no relative path
-        if (std.mem.eql(u8, path, paths.system_log)) return k.system_log(out);
         const name = std.fs.path.basename(path);
         const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
         if (!std.mem.startsWith(u8, path, supplies_dir)) return null;

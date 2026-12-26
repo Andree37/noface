@@ -1,6 +1,6 @@
 //! Looking at something of the device's every so often, for a while: at once, then as
 //! often as the caller says, the last look at the end of the while. Wi-Fi waited for
-//! (wifi_pause.zig `SyncWait`) and downloads watched (sync_health.zig `Watch`) are
+//! (wifi_pause.zig `SyncWait`) and downloads watched (screens/online.zig `watch_downloads`) are
 //! both looked at so, by the screen loop. Touches nothing of the device's: the loop asks
 //! `due`, looks, then says so with `next`, or ends it.
 const std = @import("std");

@@ -624,7 +624,7 @@ const Stack = struct {
         // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
         if (result.locked) return result;
         const now = os.now_us();
-        for ([_]*const Looks{ &stack.a.sync_wait.looks, &stack.a.health_watch.looks }) |looks| {
+        for ([_]*const Looks{ &stack.a.sync_wait.looks, &stack.a.health_watch }) |looks| {
             const look_us = looks.wait_us(now) orelse continue;
             // As the strip's: a tick early to the front, when neither had a look due, is
             // taken as any other
@@ -723,7 +723,7 @@ const Stack = struct {
         if (action != .tick) return false;
         if (stack.input.panel.locked) return false; // Asleep: see `scope`
         const now = os.now_us();
-        if (!stack.a.health_watch.looks.due(now)) return false;
+        if (!stack.a.health_watch.due(now)) return false;
         const sent_before = stack.eink.sent();
         online.look_at_downloads(stack.a, now);
         assert(stack.eink.sent() == sent_before); // Nothing drawn

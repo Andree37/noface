@@ -474,6 +474,8 @@ pub const Snapshot = enum {
     pin,
     @"hidden-books",
     downloading,
+    @"download-ask",
+    @"download-coming",
     articles,
     follow,
     @"articles-waiting",
@@ -503,9 +505,12 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     return switch (which) {
         // Another device's place, offered on a card
         .offer => .initOne(.reading_place),
-        // A cloud book's actions, and a book coming down from the store
+        // A cloud book's actions and the card asking to download it, and a book coming
+        // down from the store with its card
         .hide,
         .downloading,
+        .@"download-ask",
+        .@"download-coming",
         => .initMany(&.{ .catalog, .store }),
         .page,
         .toolbar,

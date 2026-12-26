@@ -44,6 +44,7 @@ const books = @import("books.zig");
 const index = @import("../library/index.zig");
 const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
+const card_screen = @import("card.zig");
 const page_cache = @import("../layout/page_cache.zig");
 const quick_model = @import("../model/quick.zig");
 
@@ -674,6 +675,8 @@ const Browser = struct {
         /// The search sheet, and what was shown before it, put back if it's cancelled.
         search: struct { child: screen.Child(LibrarySearch), kept: SearchKept },
         sheet: screen.Child(actions.Sheet),
+        /// The card asking whether to download `chosen`, a book in the cloud tapped.
+        download_ask: struct { child: screen.Child(card_screen.Card), chosen: Picked },
         /// The card offering `next`, the next of a series just finished.
         up_next: struct { offer: actions.UpNext, next: Picked },
         /// A book open, its record, and whether it was read before it was opened.
@@ -1020,14 +1023,8 @@ const Browser = struct {
                 b.over = .none;
                 return b.step(try b.searched(ending, kept, typed), now);
             },
-            .sheet => |c| {
-                b.over = .none;
-                const change: actions.Change = switch (c.ended()) {
-                    .done => |change| change,
-                    .closed, .interrupted => .none,
-                };
-                return b.step(b.acted(change), now);
-            },
+            .sheet => return b.step(b.sheet_ended(), now),
+            .download_ask => return b.step(try b.download_ended(), now),
             .up_next => return b.step(try b.offer_ended(), now),
             .book => |*open| {
                 const closed = open.closed();
@@ -1750,7 +1747,8 @@ const Browser = struct {
     }
 
     /// The `i`th book let through tapped, on the page shown: opened when it's here,
-    /// asked for when it's in the cloud, and said to be coming when it's coming.
+    /// asked whether to download when it's in the cloud, and its card, saying how its
+    /// download is getting on, when it's coming.
     fn tapped_book(b: *Browser, i: u32) !Next {
         const a = b.a;
         const first = library.page_range(b.pages.page, b.lib.count()).first;
@@ -1763,14 +1761,39 @@ const Browser = struct {
                 a.display.flash(library.book_rect(i, b.pages.page));
                 return b.open_book(chosen, "");
             },
-            // A tap asks for it, as the sheet's Download does; a hidden one,
+            // Asked first, its Download then doing what the sheet's does: a hidden one,
             // downloaded, is listed again
-            .cloud => return b.acted(actions.download(entry)),
-            .downloading => {
-                const notice = "Still downloading. It will open once it's finished.";
-                return .{ .page = .{ .notice = notice } };
+            .cloud => {
+                b.over = .{ .download_ask = .{
+                    .child = .{ .screen = actions.download_ask(a, b.under(), entry) },
+                    .chosen = chosen,
+                } };
+                return .{ .open = b.over.download_ask.child.frame() };
             },
+            // Its sheet, which for a book coming has no actions, only how it's getting on
+            .downloading => return b.act_on(entry),
         }
+    }
+
+    /// A book's actions sheet ended: what it changed done, nothing when it closed.
+    fn sheet_ended(b: *Browser) Next {
+        assert(b.over == .sheet);
+        const change: actions.Change = switch (b.over.sheet.ended()) {
+            .done => |change| change,
+            .closed, .interrupted => .none,
+        };
+        b.over = .none;
+        return b.acted(change);
+    }
+
+    /// The card asking whether to download a book in the cloud ended: what it was
+    /// answered done (`actions.download_answered`), as the sheet's actions are.
+    fn download_ended(b: *Browser) !Next {
+        assert(b.over == .download_ask);
+        const chosen = b.over.download_ask.chosen;
+        const ending = b.over.download_ask.child.ended();
+        b.over = .none;
+        return b.acted(try actions.download_answered(b.a, b.under(), chosen.entry, ending));
     }
 
     /// Holding a book brings up its actions.

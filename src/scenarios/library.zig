@@ -2,6 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const library_ui = @import("../ui/library.zig");
+const card = @import("../ui/card.zig");
 const pin_pad = @import("../ui/pin_pad.zig");
 const more = @import("../screens/reader/more.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
@@ -216,24 +217,58 @@ const paged_books = names: {
 
 pub const all = [_]Scenario{
     .{
-        .name = "a tap on a book in the cloud asks the store for it, as its card's " ++
-            "Download does",
+        .name = "a tap on a book in the cloud asks first whether to download it, and its " ++
+            "Download asks the store for it, as the sheet's Download does",
         .needs = cloud_needs,
         .run = struct {
             fn run() !void {
-                const r = try play_on(.{ .library = true, .device = cloud }, &.{
+                const asked_steps = [_]Step{
                     settle,
                     tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
                     settle,
+                };
+                const asking: World = .{
+                    .library = true,
+                    .device = cloud,
+                    .snapshot = .@"download-ask",
+                };
+                const asked = try play_on(asking, &asked_steps);
+                try expect(asked.looks_right, "the card asking to download looks different");
+                try expect(asked.seen.store.downloads_asked == 0, "it was asked for at the tap");
+                const r = try play_on(.{ .library = true, .device = cloud }, &(asked_steps ++
+                    [_]Step{
+                        card_row(card.download_rows.len, 0), // Download
+                        settle,
+                    }));
+                try expect(r.seen.store.downloads_asked == 1, "Download didn't ask for the book");
+                try expect(!r.opened[0], "a book not here was opened");
+            }
+        }.run,
+    },
+    .{
+        .name = "Not now on the card a tap on a book in the cloud opens leaves it in the " ++
+            "cloud, the library as it was",
+        .needs = cloud_needs,
+        .run = struct {
+            fn run() !void {
+                const shown: World = .{ .library = true, .device = cloud };
+                const before = try play_on(shown, &.{settle});
+                const r = try play_on(shown, &.{
+                    settle,
+                    tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
+                    settle,
+                    card_row(card.download_rows.len, 1), // Not now
+                    settle,
                 });
-                try expect(r.seen.store.downloads_asked == 1, "the tap didn't ask for the book");
+                try expect(r.seen.store.downloads_asked == 0, "Not now asked for the book");
+                try expect(r.screen_hash == before.screen_hash, "the library wasn't as it was");
                 try expect(!r.opened[0], "a book not here was opened");
             }
         }.run,
     },
     .{
         .name = "a book coming down is badged as downloading where it was, its title under " ++
-            "it, and a tap on it opens nothing",
+            "it, and a tap on it opens its card, which says it's downloading and asks nothing",
         .needs = cloud_needs,
         .run = struct {
             fn run() !void {
@@ -242,13 +277,20 @@ pub const all = [_]Scenario{
                     .device = coming,
                     .snapshot = .downloading,
                 };
-                const r = try play_on(shown, &.{
+                const badged = try play_on(shown, &.{settle});
+                try expect(badged.looks_right, "a book coming down looks different");
+                const tapped: World = .{
+                    .library = true,
+                    .device = coming,
+                    .snapshot = .@"download-coming",
+                };
+                const r = try play_on(tapped, &.{
                     settle,
                     // The grid's third: after the book read, then by title, the one coming
                     tap_in(library_ui.book_rect(2, 0)),
                     settle,
                 });
-                try expect(r.looks_right, "a book coming down looks different");
+                try expect(r.looks_right, "a book coming down's card looks different");
                 try expect(r.seen.store.downloads_asked == 0, "a book coming was asked for again");
                 try expect(!r.opened[0], "a book not here yet was opened");
             }

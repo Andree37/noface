@@ -227,11 +227,16 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
-## a tap on a book in the cloud asks the store for it, as its card's Download does
+## a tap on a book in the cloud asks first whether to download it, and its Download asks the store for it, as the sheet's Download does
+-- run
 -- run
 /bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
-## a book coming down is badged as downloading where it was, its title under it, and a tap on it opens nothing
+## Not now on the card a tap on a book in the cloud opens leaves it in the cloud, the library as it was
+-- run
+-- run
+## a book coming down is badged as downloading where it was, its title under it, and a tap on it opens its card, which says it's downloading and asks nothing
+-- run
 -- run
 ## a book in the cloud is hidden from its card, which asks first and says deleting it is the device's own screens', and the library no longer lists it
 -- run

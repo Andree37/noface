@@ -96,8 +96,27 @@ fn danger(o: Option) bool {
     };
 }
 
-/// What a book being downloaded says in place of its actions, which it has none of.
-pub const downloading_note = "Downloading. It opens once it's here.";
+/// How a book coming from the store is getting on, as the device says: the catalog
+/// says only that it's downloading (`catalog.Availability.downloading`).
+pub const Transfer = enum { downloading };
+
+/// What a book coming from the store says of its download, under its title on its
+/// card, which has no actions: the one wording for it, from a tap or a hold alike.
+pub fn transfer_note(t: Transfer) []const u8 {
+    const note = switch (t) {
+        .downloading => "Downloading\u{2026}",
+    };
+    assert(note.len > 0);
+    return note;
+}
+
+/// What the card asking whether to download a book in the store's cloud says under its
+/// title: where it comes from, and over what. Only a family with a store has such books.
+pub fn download_note(comptime offers: Offers) []const u8 {
+    assert(offers.has.contains(.store));
+    const note = "It downloads from your {s} over Wi-Fi.";
+    return std.fmt.comptimePrint(note, .{offers.store_library});
+}
 
 /// The line under the title: the author and time read, what the question's answer
 /// means, or that the book is still on its way.
@@ -116,7 +135,7 @@ pub fn subtitle(
             .delete => delete_note(offers),
         };
     }
-    if (e.availability == .downloading) return downloading_note;
+    if (e.availability == .downloading) return transfer_note(.downloading);
     var series_buf: [160]u8 = undefined;
     var time_buf: stats.Minutes = undefined;
     // Room for the series and the time, so only a long author falls back to itself
@@ -297,7 +316,7 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
     const busy_options = options(&busy, null, every, "/d", &out);
     try std.testing.expectEqual(@as(usize, 0), busy_options.len);
     const busy_subtitle = subtitle(&subtitle_buffer, &busy, null, every);
-    try std.testing.expectEqualStrings(downloading_note, busy_subtitle);
+    try std.testing.expectEqualStrings(transfer_note(.downloading), busy_subtitle);
     // The card the sheet shows for it: no rows, so only a tap above it closes it
     var row_buffer: [4]card.Row = undefined;
     try std.testing.expectEqual(@as(usize, 0), rows(busy_options, every, &row_buffer).len);

@@ -124,7 +124,8 @@ pub const Change = enum {
     not_deleted,
 };
 
-/// Asks the store for book `e`, in the cloud: what its Download, or a tap on it, does.
+/// Asks the store for book `e`, in the cloud: what its sheet's Download does, and the
+/// Download of the card a tap on it opens (`download_ask`).
 pub fn download(e: *const catalog.Entry) Change {
     assert(e.availability == .cloud); // Only a book in the cloud is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
@@ -132,6 +133,44 @@ pub fn download(e: *const catalog.Entry) Change {
     platform.store.download(e);
     log.info("download requested: {s}", .{e.title});
     return .downloading;
+}
+
+/// The card a tap on book `e`, in the cloud, opens over `background` (`screen.open`),
+/// asking whether to download it: Download, then Not now. Once it has ended,
+/// `download_answered` does what it was answered.
+pub fn download_ask(
+    a: *app.App,
+    background: display.Backdrop,
+    e: *const catalog.Entry,
+) card_screen.Card {
+    assert(background.holds(&a.display));
+    assert(e.availability == .cloud); // Only a book in the cloud is asked of
+    const note = book_actions.download_note(platform.offers);
+    return card_screen.over(a, background, e.title, note, &card.download_rows, .{});
+}
+
+/// The card from `download_ask` for `e` ended: Download asks the store for it, put
+/// back quietly as the library draws its page again; Not now, a tap above it or the
+/// device locking leaves it in the cloud, what was under the card shown again.
+pub fn download_answered(
+    a: *app.App,
+    background: display.Backdrop,
+    e: *const catalog.Entry,
+    ending: screen.Ending(u32),
+) !Change {
+    assert(background.holds(&a.display));
+    assert(e.availability == .cloud); // Unchanged while the card was over the library
+    const row: ?u32 = switch (ending) {
+        .done => |row| row,
+        .closed, .interrupted => null,
+    };
+    if (row) |r| assert(r < card.download_rows.len);
+    if (row != 0) {
+        try card_screen.closed(a, background);
+        return .none;
+    }
+    card_screen.closed_quietly(a, background);
+    return download(e);
 }
 
 /// Said when a book couldn't be hidden: the drive didn't take it.

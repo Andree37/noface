@@ -72,7 +72,7 @@ pub fn ask(
         .{ l.download_mb, l.size_mb },
     );
     assert(title.len > 0);
-    return card_screen.over(a, background, title, subtitle, &ask_rows, .{});
+    return card_screen.over(a, background, title, subtitle, &card.download_rows, .{});
 }
 
 /// The answer to the card from `ask`, which has ended. "Not now" stops the asking; the
@@ -84,15 +84,13 @@ pub fn asked(a: *app.App, background: display.Backdrop, ending: screen.Ending(u3
         .done => |picked| picked,
         .closed, .interrupted => return .dismissed,
     };
-    assert(picked < ask_rows.len);
+    assert(picked < card.download_rows.len);
     if (picked == 0) return .download;
     // Only "Not now" itself stops the asking; a tap beside the card, or locking, doesn't
     a.user.settings.offer_dictionary = false;
     a.user.save_settings();
     return .not_now;
 }
-
-const ask_rows = [_]card.Row{ .{ .label = "Download" }, .{ .label = "Not now" } };
 
 /// What `ask`'s card says, kept while it's open.
 pub const Asking = struct {

@@ -62,6 +62,9 @@ fn header_for(head: Head) u32 {
 /// (removing something) is set bold, so it isn't mistaken for the others.
 pub const Row = struct { label: []const u8, quiet: bool = false, danger: bool = false };
 
+/// The rows of a card asking whether to download something: Download, then Not now.
+pub const download_rows = [_]Row{ .{ .label = "Download" }, .{ .label = "Not now" } };
+
 pub fn height(rows: u32) u32 {
     const result = height_with(rows, .{});
     assert(result > rows * row_height); // The header and padding besides

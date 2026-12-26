@@ -147,7 +147,7 @@ pub fn run(
     Home.pause();
     rotate_log();
     const code = if (service.spawn_to_file(&reader_argv, reader_envp, p.log, .append, true)) |pid|
-        watch(Power, pid, listening, timing_device, heartbeat.path)
+        watch(Power, heartbeat, pid, listening, timing_device, heartbeat.path)
     else
         exit_not_started;
     var line: [32]u8 = undefined;
@@ -189,11 +189,13 @@ fn rotate_log() void {
 }
 
 /// Waits for noface to end, passing on a request to stop and running the watchdog on
-/// the heartbeat at `beat_path`, asking `Power` whether the device is awake. Returns its
-/// exit code. The watchdog's question runs beside this loop, so a slow or stuck answer
-/// never holds up a stop request or noface's exit.
+/// the heartbeat at `beat_path`, as `Beat` reads it (heartbeat.zig's `stale_at`), asking
+/// `Power` whether the device is awake. Returns its exit code. The watchdog's question
+/// runs beside this loop, so a slow or stuck answer never holds up a stop request or
+/// noface's exit.
 fn watch(
     comptime Power: type,
+    comptime Beat: type,
     pid: i32,
     listening: bool,
     timing: Timing,
@@ -226,7 +228,7 @@ fn watch(
             if (answer != .waiting) {
                 check = null;
                 // Asleep or not known: no look, and the count starts over
-                const stale = answer == .awake and heartbeat.stale_at(beat_path);
+                const stale = answer == .awake and Beat.stale_at(beat_path);
                 stale_looks = if (stale) stale_looks + 1 else 0;
                 if (stale_looks >= stale_looks_max) stop_stuck(pid);
             }
@@ -319,6 +321,17 @@ fn TestPower(comptime argv: [*:null]const ?[*:0]const u8) type {
     };
 }
 
+/// A noface for the watchdog's tests that never beats: every look finds its beat stale,
+/// on any machine. A beat file that isn't there is not that: heartbeat.zig reads it as a
+/// beat at boot, stale only once the machine has been up `heartbeat.stale_s`, which a
+/// test runner just started hasn't, and then the watchdog rightly ends nothing.
+const NeverBeats = struct {
+    pub fn stale_at(at: [*:0]const u8) bool {
+        assert(at[0] == '/');
+        return true;
+    }
+};
+
 test "the watchdog's question to the device never holds up noface's exit" {
     // With the device not answering, and noface ending a moment after the first question
     const noface = process.spawn(&.{ "/bin/sleep", "1" }) orelse return error.NotStarted;
@@ -328,7 +341,7 @@ test "the watchdog's question to the device never holds up noface's exit" {
     // A good start resets the boot count: here, one in a folder of the test's own
     try run_paths.make(.{ .data = "/tmp/noface-supervisor-test", .library = "/tmp/none" });
     const started = os.now_us();
-    const code = watch(Hung, noface.pid, false, timing, "/tmp/noface-supervisor-none");
+    const code = watch(Hung, NeverBeats, noface.pid, false, timing, "/tmp/noface-supervisor-none");
     try std.testing.expectEqual(@as(u32, 0), code);
     try std.testing.expect(os.now_us() - started < 1_800_000);
     // Nothing was left running: every question was ended and reaped
@@ -344,7 +357,7 @@ test "the watchdog ends a noface awake and without a heartbeat on its second loo
     const timing: Timing = .{ .good_start_ms = 10, .watch_every_ms = 300, .power_check_ms = 100 };
     try run_paths.make(.{ .data = "/tmp/noface-supervisor-test", .library = "/tmp/none" });
     const started = os.now_us();
-    const code = watch(Awake, noface.pid, false, timing, "/tmp/noface-supervisor-none");
+    const code = watch(Awake, NeverBeats, noface.pid, false, timing, "/tmp/noface-supervisor-none");
     const took_us = os.now_us() - started;
     try std.testing.expectEqual(@as(u32, 128 + 9), code); // Killed
     // The first look, a good start on, is a question asked at 310 ms; a kill then

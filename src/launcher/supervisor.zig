@@ -118,6 +118,11 @@ comptime {
     // A noface really stuck is still ended within a few minutes
     assert(stale_looks_max > 1);
     assert(heartbeat.stale_s * 1000 + stale_looks_max * watch_every_ms <= 4 * 60 * 1000);
+    // A noface that hasn't beaten yet (a missing beat reads as boot second 0, so after
+    // a long uptime it's stale at once) still gets its whole stale limit from its start:
+    // the first look, at a good start, asks nothing, and the kill comes on the
+    // `stale_looks_max`th question after it, a look's interval apart
+    assert(good_start_ms + stale_looks_max * watch_every_ms >= heartbeat.stale_s * 1000);
 }
 
 /// Runs noface, the program at `reader`, until it ends, with `envp` as its environment

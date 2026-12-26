@@ -33,6 +33,7 @@ pub const Device = struct {
     bluetooth: BluetoothStart = .{},
     catalog: CatalogStart = .{},
     cloud_sync: CloudSyncStart = .{},
+    sync_health: SyncHealthStart = .{},
     reading_place: ReadingPlaceStart = .{},
     notes: NotesStart = .{},
 };
@@ -69,6 +70,15 @@ pub const CloudSyncStart = struct {
     base_stopped: bool = false,
     /// The device refuses to start the job.
     start_refused: bool = false,
+};
+
+/// What the device's own software says of its downloads and syncs, in its family's words
+/// (on a Kindle, lines of its system log, kindle/sync_health.zig): each said so long
+/// after a sync is first asked for. Nothing by default, as a device that doesn't say.
+pub const SyncHealthStart = struct {
+    said: []const Said = &.{},
+
+    pub const Said = struct { after_sync_us: u64, lines: []const u8 };
 };
 
 /// The device's own places for the first book, as its database answers as the book

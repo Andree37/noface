@@ -23,6 +23,7 @@ const own_paths = @import("../sys/paths.zig");
 const quick = @import("../model/quick.zig");
 const power = @import("../model/power.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
+const sync_health = @import("../model/sync_health.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const report = @import("../sys/report.zig");
 const fetched = @import("../model/fetched.zig");
@@ -53,6 +54,7 @@ pub const Features = struct {
     catalog: ?type,
     store: ?type,
     cloud_sync: ?type,
+    sync_health: ?type,
     radio: ?type,
     bluetooth: ?type,
     warmth_schedule: ?type,
@@ -493,6 +495,32 @@ pub fn CloudSync(comptime M: type) type {
 /// Nothing beyond their types.
 pub fn cloud_sync_invariants(comptime M: type) void {
     comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// The device's own account of its downloads and syncs: `look` reads what it has said
+/// since the last look, by `Reader`, the App's, into the App's `Health`, at a time on
+/// the monotonic clock, and gives what the look came to. It only reads, never asks
+/// anything of the device's services, and never waits. `look_us` is how often to look
+/// while downloads are watched, so that little it says is missed. The downloads are the
+/// store's and the syncs the device's own, so a family with it has both (checked in
+/// src/platform.zig).
+pub fn SyncHealth(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(@typeInfo(M.Reader) == .@"struct");
+    return struct {
+        pub const look = fn (*M.Reader, *sync_health.Health, u64) sync_health.Look;
+        pub const look_us = u64;
+    };
+}
+
+/// Looked at within the time downloads are watched; its reader new as it's declared.
+pub fn sync_health_invariants(comptime M: type) void {
+    comptime {
+        assert(M.look_us > 0);
+        assert(M.look_us <= wifi_pause.download_watch_us);
+        const new: M.Reader = .{};
+        assert(@TypeOf(new) == M.Reader);
+    }
 }
 
 /// The wireless radio's switch, as the reader's airplane mode: `off` whether it's off,

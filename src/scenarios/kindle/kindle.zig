@@ -48,6 +48,14 @@ fn needs(comptime features: []const Feature) std.EnumSet(Feature) {
 const radio_off: World.Device = .{ .radio = .{ .off = true } };
 /// The radio unanswered for a while once switched, as it can be going down.
 const radio_slow: World.Device = .{ .radio = .{ .slow = true } };
+/// On Wi-Fi in the library, its log saying `said` after a sync.
+fn library_with(said: []const Said) World {
+    return .{ .library = true, .device = .{ .sync_health = .{ .said = said } } };
+}
+/// Woken in the library, where a sync is asked for, then left past the end of the time
+/// its downloads are watched.
+const woken_and_watched = [_]Step{ lock_it, lock_shown, wake, settle, past_sync_downloads };
+const watched_us = taps.past_sync_downloads_ms * std.time.us_per_ms;
 const bluetooth_on: World.Device = .{ .bluetooth = .{ .on = true } };
 /// The job a sync needs stopped, as after the device restarted it.
 const sync_stopped: World.Device = .{ .cloud_sync = .{ .stopped = true } };
@@ -60,7 +68,123 @@ const sync_start_refused: World.Device = .{
     .cloud_sync = .{ .stopped = true, .start_refused = true },
 };
 
+const Said = @FieldType(World.Device, "sync_health").Said;
+
+/// How a line of the Kindle's log starts, and one of tmd's.
+const log_start = "260101:120000 ";
+const tmd = log_start ++ "tmd[812]: I ";
+
+/// A made-up book asked for, its two transfers named.
+const book_asked_for: Said = .{
+    .after_sync_us = 10 * std.time.us_per_s,
+    .lines = asked_for("TESTKEY0001.tmp_manifest", "41") ++
+        asked_for("CR!TESTGUID0001.temp_content", "42"),
+};
+
+fn asked_for(comptime name: []const u8, comptime number: []const u8) []const u8 {
+    return tmd ++ "TMD download request:received:client uid = 9000:" ++
+        "download file path = /mnt/us/documents/Downloads/Items01/" ++ name ++ "\n" ++
+        tmd ++ "request_download:received:id=" ++ number ++ ",pri=605,net=wan\n";
+}
+
+/// The list of the reader's books not got in time.
+const list_timed_out = log_start ++ "archive[640]: E archive_sync_metadata:" ++
+    "DownloadArchiveItemsFailed:reason=timeout,error=110\n";
+
+/// Both of the book's transfers down.
+const both_down: Said = .{
+    .after_sync_us = 90 * std.time.us_per_s,
+    .lines = tmd ++ "end_transfer:COMPLETED:id=41,curl=0,srv=200,len=512\n" ++
+        tmd ++ "end_transfer:COMPLETED:id=42,curl=0,srv=200,len=9000\n",
+};
+
+/// What the services say when nothing they ask for is reached: the list of books, then
+/// each of the book's transfers, timing out in turn.
+const timing_out: []const Said = &.{
+    book_asked_for,
+    .{
+        .after_sync_us = 40 * std.time.us_per_s,
+        .lines = tmd ++ "end_transfer:DEFERRED:id=41,pri=605,curl=28,srv=0," ++
+            "defby=NETWORK_ERROR,retry=@120540.50,intvl=5m\n" ++ list_timed_out,
+    },
+    .{
+        .after_sync_us = 60 * std.time.us_per_s,
+        .lines = tmd ++ "end_transfer:DEFERRED:id=42,pri=595,curl=28,srv=0," ++
+            "defby=NETWORK_ERROR,retry=@120300.00,intvl=2m\n",
+    },
+};
+
+/// What they say when all is well: both transfers behind others for a moment, then down.
+const healthy: []const Said = &.{
+    book_asked_for,
+    .{
+        .after_sync_us = 20 * std.time.us_per_s,
+        .lines = tmd ++ "end_transfer:DEFERRED:id=41,pri=605,curl=0,srv=0," ++
+            "defby=HIGHER_PRIORITY_REQUEST,retry=@120030.00,intvl=10s\n" ++
+            tmd ++ "end_transfer:DEFERRED:id=42,pri=595,curl=0,srv=0," ++
+            "defby=HIGHER_PRIORITY_REQUEST,retry=@120030.00,intvl=10s\n",
+    },
+    both_down,
+};
+
 pub const all = [_]Scenario{
+    .{
+        .name = "after a sync asked on waking, a sync failing and downloads stuck are each " ++
+            "said in the log once, and the sync again once the downloads come down",
+        .run = struct {
+            fn run() !void {
+                const stuck = try play_on(library_with(timing_out), &woken_and_watched);
+                // The list fails before the second transfer times out
+                try expect(stuck.health_said.get(.sync_failing) == 1, "the sync wasn't said");
+                try expect(stuck.health_said.get(.downloads_stuck) == 1, "stuck not said once");
+                try expect(stuck.health_said.get(.none) == 0, "said well while stuck");
+                const down = timing_out ++ [_]Said{both_down};
+                const over = try play_on(library_with(down), &woken_and_watched);
+                try expect(over.health_said.get(.downloads_stuck) == 1, "stuck not said once");
+                // Downloads well, the sync that failed is what's left to say
+                try expect(over.health_said.get(.sync_failing) == 2, "the failed sync was lost");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_health }),
+    },
+    .{
+        .name = "after a sync asked on waking, transfers waiting behind others, then down, " ++
+            "say nothing in the log; nor does a device test, which leaves the Kindle's alone",
+        .run = struct {
+            fn run() !void {
+                const well = try play_on(library_with(healthy), &woken_and_watched);
+                var testing = library_with(timing_out);
+                testing.device_tests = true;
+                const tested = try play_on(testing, &woken_and_watched);
+                for (std.enums.values(harness.HealthSaid.Key)) |problem| {
+                    try expect(well.health_said.get(problem) == 0, "a healthy queue was logged");
+                    try expect(tested.health_said.get(problem) == 0, "a device test looked");
+                }
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_health }),
+    },
+    .{
+        .name = "a sync that works after one that failed is said in the log",
+        .run = struct {
+            fn run() !void {
+                // The list not got after the first wake's sync; after the next one's,
+                // nothing fails
+                const said: []const Said = &.{
+                    .{ .after_sync_us = 20 * std.time.us_per_s, .lines = list_timed_out },
+                    .{
+                        .after_sync_us = watched_us + 60 * std.time.us_per_s,
+                        .lines = tmd ++ "end_transfer:COMPLETED:id=43,curl=0,srv=200\n",
+                    },
+                };
+                const twice = woken_and_watched ++ woken_and_watched;
+                const r = try play_on(library_with(said), &twice);
+                try expect(r.health_said.get(.sync_failing) == 1, "the failure wasn't said once");
+                try expect(r.health_said.get(.none) == 1, "the sync that worked wasn't said");
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_health }),
+    },
     .{
         .name = "Sync starts the Kindle's archive service first when it has stopped, " ++
             "and leaves it alone when it runs",

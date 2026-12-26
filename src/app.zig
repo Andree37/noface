@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
+const sync_health = @import("model/sync_health.zig");
 const memory = @import("base/memory.zig");
 const Worker = @import("sys/worker.zig").Worker;
 const typefaces = @import("typefaces.zig");
@@ -111,6 +112,12 @@ pub const App = struct {
     /// The device's sync, wanted on waking and as a book closes, waiting for Wi-Fi to
     /// connect: looked at by the screen loop (screens/online.zig `look_to_sync`).
     sync_wait: wifi_pause_policy.SyncWait = .{},
+    /// How the device's own downloads and syncs are doing, as last heard; when what it
+    /// says of them is looked at, while downloads asked for are given to come down
+    /// (screens/online.zig `watch_downloads`); and where reading it has got to.
+    health: sync_health.Health = .{},
+    health_watch: sync_health.Watch = .{},
+    health_reader: platform.sync_health.Reader = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

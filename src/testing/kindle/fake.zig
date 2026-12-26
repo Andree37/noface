@@ -89,6 +89,10 @@ pub const FakeKindle = struct {
     /// archive.
     dpmd_stopped: bool = false,
     archive_start_refused: bool = false,
+    /// What its services say in its system log after a sync is asked for, and when, on the
+    /// test clock, the first was: null till then.
+    said: []const world.SyncHealthStart.Said = &.{},
+    sync_asked_us: ?u64 = null,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -240,6 +244,7 @@ pub const FakeKindle = struct {
         k.archive_start_refused = device.cloud_sync.start_refused;
         // Upstart stops archive with dpmd, and only a stopped job's start is refused here
         assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
+        k.said = device.sync_health.said;
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
@@ -511,6 +516,9 @@ pub const FakeKindle = struct {
         const call = std.fmt.allocPrint(k.alloc, "{s} {s}", .{ key, args[2] }) catch return null;
         const sets_before = k.sets.items.len;
         k.sets.append(k.alloc, call) catch return null;
+        if (std.mem.eql(u8, call, sync_call) and k.sync_asked_us == null) {
+            k.sync_asked_us = os.now_us();
+        }
         assert(k.sets.items.len == sets_before + 1);
         return 0;
     }
@@ -651,12 +659,30 @@ pub const FakeKindle = struct {
         return &supplies;
     }
 
-    /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the
-    /// USB port online as powerd's usbState says, as the two agree on a Kindle.
+    /// The system log's end as it is now, into `out`: what its services have said since a
+    /// sync was asked for. Null while they've said nothing.
+    fn system_log(k: *const FakeKindle, out: []u8) ?u32 {
+        const asked_us = k.sync_asked_us orelse return null;
+        const now = os.now_us();
+        assert(now >= asked_us);
+        var length: u32 = 0;
+        for (k.said) |said| {
+            if (now < asked_us + said.after_sync_us) continue;
+            assert(said.lines.len <= out.len - length); // A scenario's log is a few lines
+            @memcpy(out[length..][0..said.lines.len], said.lines);
+            length += @intCast(said.lines.len);
+        }
+        return if (length > 0) length else null;
+    }
+
+    /// The system log, or a power supply's file as a Kindle's reads: the battery at
+    /// powerd's level, and the USB port online as powerd's usbState says, as the two agree
+    /// on a Kindle.
     fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(path.len > 0);
         assert(path[0] == '/'); // sysfs.zig reads no relative path
+        if (std.mem.eql(u8, path, paths.system_log)) return k.system_log(out);
         const name = std.fs.path.basename(path);
         const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
         if (!std.mem.startsWith(u8, path, supplies_dir)) return null;

@@ -1381,7 +1381,7 @@ const Browser = struct {
         const until = now + wifi_pause.download_watch_us;
         b.watch_until = until;
         b.next_look_us = @min(b.next_look_us, now + download_poll_us);
-        b.a.wifi_pause.download_until(until);
+        online.watch_downloads(b.a, now);
         assert(b.watch_until.? > now);
     }
 
@@ -1571,7 +1571,7 @@ const Browser = struct {
         assert(b.over == .none); // The library in front, drawn whole
         // A book still coming down keeps Wi-Fi on, even once a book is open
         if (b.lib.downloading_count() > 0) {
-            a.wifi_pause.download_until(now_us() + wifi_pause.download_watch_us);
+            online.watch_downloads(a, now_us());
         }
         const t0 = now_us();
         const made = try b.ready_shown(notice, now);

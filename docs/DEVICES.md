@@ -77,7 +77,9 @@ and number.
   Kindle apps and your other devices, both ways. On EPUBs copied over USB they stay
   with noface.
 - Books in your Amazon library are listed with the rest, and can be downloaded or
-  removed from the device; the library can show only those downloaded.
+  removed from the device; the library can show only those downloaded. A tap on one
+  not downloaded asks first whether to download it, and a tap on one coming down says
+  it's downloading.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open. Each time the Kindle wakes, noface turns Wi‑Fi
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi

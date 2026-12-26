@@ -27,8 +27,8 @@ pub const State = enum {
 };
 
 /// How `job` is; null when upstart can't say, or not in time.
-pub fn state_of(job: [:0]const u8) ?State {
-    assert(job.len > 0);
+pub fn state_of(comptime job: [:0]const u8) ?State {
+    comptime assert(is_name(job));
     var out: [line_bytes_max]u8 = undefined;
     const deadline = os.now_us() + status_ms_max * std.time.us_per_ms;
     const status = ask("status", job, &out, deadline) orelse return null;
@@ -39,13 +39,18 @@ pub fn state_of(job: [:0]const u8) ?State {
 /// Asks upstart to start `job`, and whether it did: not when it refuses (the job is
 /// running already, or unknown) or isn't done by `deadline` (microseconds on the
 /// monotonic clock). A job started may not answer yet.
-pub fn start(job: [:0]const u8, deadline: u64) bool {
-    assert(job.len > 0);
+pub fn start(comptime job: [:0]const u8, deadline: u64) bool {
+    comptime assert(is_name(job));
     var out: [line_bytes_max]u8 = undefined;
     // Started, upstart prints its new status; refused, it says why on stderr only
     const status = ask("start", job, &out, deadline) orelse return false;
     assert(status.len < out.len); // The job's name came before it
     return std.mem.startsWith(u8, status, "start/");
+}
+
+/// Whether initctl reads `job` as a job's name: one starting with `-` is an option.
+fn is_name(comptime job: []const u8) bool {
+    return job.len > 0 and job[0] != '-';
 }
 
 /// Runs `initctl <command> <job>`: the job's status as it prints it, in `out`; null when

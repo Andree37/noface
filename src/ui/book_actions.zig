@@ -61,6 +61,15 @@ fn needs(o: Option, e: *const catalog.Entry) ?Feature {
     };
 }
 
+/// Whether book `e` is offered `o`, of what the family `offers`: the one rule, for its
+/// card here and the reader's menu (screens/reader/more.zig).
+pub fn is_offered(o: Option, e: *const catalog.Entry, comptime offers: Offers) bool {
+    const feature = needs(o, e) orelse return true;
+    if (!offers.has.contains(feature)) return false;
+    // The store acts on a book by its key: with none, it's asked nothing of it
+    return feature != .store or e.in_store();
+}
+
 /// What hiding book `e` says it does: it shows only among the hidden books; and for a
 /// book of the store, what it doesn't do: deleting it from the store's library is the
 /// device's own screens'.
@@ -261,11 +270,7 @@ pub fn options(
     const all = every_option(e, transfer, asking, documents, out);
     var kept: u32 = 0;
     for (all) |o| {
-        if (needs(o, e)) |feature| {
-            if (!offers.has.contains(feature)) continue;
-            // The store acts on a book by its key: with none, it's asked nothing of it
-            if (feature == .store and !e.in_store()) continue;
-        }
+        if (!is_offered(o, e, offers)) continue;
         out[kept] = o;
         kept += 1;
     }

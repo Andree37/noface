@@ -173,6 +173,34 @@ pub const Display = struct {
         try d.screen.settle();
     }
 
+    /// The part of the screen where `buf`, a whole screen drawn elsewhere, differs from
+    /// what's on it: the smallest that holds every pixel that does; null for none.
+    pub fn differing(d: *const Display, buf: []const u8) ?epd.Area {
+        const on = d.screen.pixels;
+        const width = d.screen.width;
+        assert(buf.len == on.len);
+        assert(buf.ptr != on.ptr);
+        var result: ?epd.Area = null;
+        for (0..d.screen.height) |y| {
+            const start = y * d.screen.stride;
+            const was = on[start..][0..width];
+            const now = buf[start..][0..width];
+            const first = std.mem.indexOfDiff(u8, was, now) orelse continue;
+            var end: u32 = width;
+            while (was[end - 1] == now[end - 1]) end -= 1; // Stops at `first` at the latest
+            assert(end > first);
+            const row: epd.Area = .{
+                .x = @intCast(first),
+                .y = @intCast(y),
+                .w = end - @as(u32, @intCast(first)),
+                .h = 1,
+            };
+            result = if (result) |area| area.joined(row) else row;
+        }
+        if (result) |area| assert(area.within(d.screen.width, d.screen.height));
+        return result;
+    }
+
     /// Outlines a book at once, using the fastest waveform, and waits so it can't
     /// collide with what's drawn next.
     pub fn flash(d: *Display, r: library.Rect) void {
@@ -338,4 +366,28 @@ test "a page whose draw began before every page was dropped isn't kept" {
     // Drawn again from now on, it's kept
     try std.testing.expect(d.end_draw(d.begin_draw(5, 5), 5));
     try std.testing.expect(d.slot_for(5) != null);
+}
+
+test "the part of the screen that differs holds every pixel that does, and no more" {
+    const alloc = std.testing.allocator;
+    var screen = try platform.Screen.fake(alloc, style.screen_width, style.screen_height);
+    defer alloc.free(screen.map);
+    var d: Display = undefined;
+    d.screen = &screen; // All it reads
+    const buf = try alloc.dupe(u8, screen.pixels);
+    defer alloc.free(buf);
+    try std.testing.expectEqual(@as(?epd.Area, null), d.differing(buf));
+    const at = struct {
+        fn pixel(on: *const platform.Screen, x: u32, y: u32) u32 {
+            return y * on.stride + x;
+        }
+    };
+    const right = screen.width - 1;
+    buf[at.pixel(&screen, right, 7)] ^= 0xff;
+    const one: epd.Area = .{ .x = right, .y = 7, .w = 1, .h = 1 };
+    try std.testing.expectEqual(one, d.differing(buf).?);
+    // Another further down and to the left: both, and all between
+    buf[at.pixel(&screen, 3, 9)] ^= 0xff;
+    const both: epd.Area = .{ .x = 3, .y = 7, .w = right - 2, .h = 3 };
+    try std.testing.expectEqual(both, d.differing(buf).?);
 }

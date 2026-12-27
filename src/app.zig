@@ -5,6 +5,7 @@ const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const sync_health = @import("model/sync_health.zig");
 const sync_repair = @import("model/sync_repair.zig");
+const book_downloads = @import("model/book_downloads.zig");
 const Looks = @import("model/looks.zig").Looks;
 const memory = @import("base/memory.zig");
 const Worker = @import("sys/worker.zig").Worker;
@@ -29,7 +30,7 @@ const display_mod = @import("display.zig");
 const Display = display_mod.Display;
 const Regions = @import("regions.zig").Regions;
 const Languages = @import("languages.zig").Languages;
-const clock = @import("sys/clock.zig");
+const clock = @import("base/clock.zig");
 const formats = @import("formats.zig");
 const quick_model = @import("model/quick.zig");
 const text = @import("layout/text.zig");
@@ -128,6 +129,9 @@ pub const App = struct {
     /// How it ended, while the downloads asked for meanwhile, held, are asked of the store.
     restart_ended: ?sync_repair.Ended = null,
     downloads_held: sync_repair.Held = .{},
+    /// The books noface asked the store for, with which `health` says how each book's
+    /// download is getting on (`Downloads.of`).
+    downloads: book_downloads.Downloads = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

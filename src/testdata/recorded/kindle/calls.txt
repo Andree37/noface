@@ -2612,3 +2612,146 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## each book not here is badged as its download is getting on, as the Kindle says, all of them drawn once, and a tap on one says more of it
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## a book tapped and asked for waits, as the Kindle can't reach the store, and once it has landed is a book like any other
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## a book that couldn't be downloaded is asked for again from its card, and what failed before is no longer said of it
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+## a book asked for again while the Kindle's sync services are restarted isn't shown as failed for what they say of it before the store is asked
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart tmd
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart tmd
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## a book asked for is shown downloading at once, for the time a download is given, its card saying when it was asked for; then, with nothing heard of it, it's in the cloud, its card saying so and offering it again
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+## a book last heard of as waiting is in the cloud again once its next try is long past, nothing read since, and a tap asks whether to download it
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export

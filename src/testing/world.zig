@@ -61,7 +61,14 @@ pub const BluetoothStart = struct { on: bool = false };
 
 /// The device's own books, as its catalog lists them for the library: such as books
 /// in the cloud. Its fake writes them as its device's list. None by default.
-pub const CatalogStart = struct { books: []const catalog.Entry = &.{} };
+pub const CatalogStart = struct {
+    books: []const catalog.Entry = &.{},
+    /// What it lists instead some time after a sync is first asked for, as a book lands:
+    /// written the next time noface has the list written out.
+    later: ?Later = null,
+
+    pub const Later = struct { after_sync_us: u64, books: []const catalog.Entry };
+};
 
 /// The job that lists new books stopped, as after the device restarted it, so a sync
 /// must start it again first.

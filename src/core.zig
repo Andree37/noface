@@ -23,7 +23,7 @@ pub const events = platform.events;
 
 // Linux.
 pub const calls = @import("sys/calls.zig");
-pub const clock = @import("sys/clock.zig");
+pub const clock = @import("base/clock.zig");
 pub const file = @import("sys/file.zig");
 pub const os = @import("sys/os.zig");
 pub const process = @import("sys/process.zig");

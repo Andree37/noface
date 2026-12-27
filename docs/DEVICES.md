@@ -78,16 +78,21 @@ and number.
   with noface.
 - Books in your Amazon library are listed with the rest, and can be downloaded or
   removed from the device; the library can show only those downloaded. A tap on one
-  not downloaded asks first whether to download it, and a tap on one coming down says
-  it's downloading.
+  not downloaded asks first whether to download it. Its tile then says it's downloading,
+  at once, and once the Kindle says otherwise, that it's waiting for the Kindle to try it
+  again, or failed. With nothing heard from the Kindle in 3 minutes, it's shown in the
+  cloud again. A tap on it says more: when it was asked for, when the next try is, or why
+  it couldn't be downloaded, with a way to ask for it again.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open. Each time the Kindle wakes, noface turns Wi‑Fi
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi
   goes off again a few minutes later, or as soon as it locks. Airplane mode you turned
   on yourself is left on.
 - noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
-  system log, only for the few minutes after it asks for one, and notes in `noface.log`
-  when a sync fails or downloads are stuck, naming no book.
+  system log, only for the few minutes after it asks for one. After those, a book's tile
+  goes on saying what was last read only while it can still be so: a wait till soon
+  after its next try, a failure till the book is asked for again. `noface.log` notes when
+  a sync fails or downloads are stuck, naming no book.
 - If a sync or download noface has just asked for fails, or downloads stay stuck, and the
   Kindle's download service has been running for a day or more, noface restarts the
   Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so

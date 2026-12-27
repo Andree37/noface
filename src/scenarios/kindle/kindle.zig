@@ -43,7 +43,7 @@ fn on_panel(comptime set: menu_ui.Set, h: menu_ui.Hit) Step {
 }
 
 /// What a scenario needs of the family: `features`, each offered.
-fn needs(comptime features: []const Feature) std.EnumSet(Feature) {
+pub fn needs(comptime features: []const Feature) std.EnumSet(Feature) {
     return .initMany(features);
 }
 
@@ -54,7 +54,7 @@ const radio_slow: World.Device = .{ .radio = .{ .slow = true } };
 /// No network in reach: a sync asked for on waking waits for Wi-Fi till it's given up on.
 const unconnected: World.Device = .{ .radio = .{ .connects = .never } };
 /// Locked and woken: a sync is wanted, once Wi-Fi is connected.
-const locked_and_woken = [_]Step{ lock_it, lock_shown, wake, settle };
+pub const locked_and_woken = [_]Step{ lock_it, lock_shown, wake, settle };
 /// The sync's looks at Wi-Fi, a few of them, with Wi-Fi given its time to connect still.
 const sync_looked_at = taps.wait(wifi_pause.connect_us_max / 2 / std.time.us_per_ms);
 /// Past when a sync waiting for Wi-Fi is given up on.
@@ -79,7 +79,7 @@ const sync_start_refused: World.Device = .{
     .cloud_sync = .{ .stopped = true, .start_refused = true },
 };
 
-const Said = @FieldType(World.Device, "sync_health").Said;
+pub const Said = @FieldType(World.Device, "sync_health").Said;
 const SyncServices = @FieldType(World.Device, "sync_services");
 
 /// Pages turned a second apart, over half a minute: a sync's failure 20 s in, and the
@@ -89,7 +89,11 @@ const a_turn_apart = taps.wait(std.time.ms_per_s);
 
 /// `text` said by `program` `at_s` seconds after a sync is asked for, as a line of the
 /// Kindle's log: the sync asked at noon, that day.
-fn line(comptime at_s: u32, comptime program: []const u8, comptime text: []const u8) []const u8 {
+pub fn line(
+    comptime at_s: u32,
+    comptime program: []const u8,
+    comptime text: []const u8,
+) []const u8 {
     const noon = 12;
     comptime assert(at_s < noon * std.time.s_per_hour);
     const clock = .{
@@ -102,25 +106,30 @@ fn line(comptime at_s: u32, comptime program: []const u8, comptime text: []const
 }
 
 /// `lines`, said `at_s` seconds after a sync is asked for.
-fn said_at(comptime at_s: u32, comptime lines: []const u8) Said {
+pub fn said_at(comptime at_s: u32, comptime lines: []const u8) Said {
     return .{ .after_sync_us = @as(u64, at_s) * std.time.us_per_s, .lines = lines };
 }
 
-const tmd = "tmd[812]";
+pub const tmd = "tmd[812]";
 const archive = "archive[640]";
 
 /// A made-up book asked for, its two transfers named.
-const book_asked_for = said_at(10, asked_for("TESTKEY0001.tmp_manifest", "41") ++
-    asked_for("CR!TESTGUID0001.temp_content", "42"));
+const book_asked_for = said_at(10, asked_for(10, "TESTKEY0001.tmp_manifest", "41") ++
+    asked_for(10, "CR!TESTGUID0001.temp_content", "42"));
 
-fn asked_for(comptime name: []const u8, comptime number: []const u8) []const u8 {
-    return line(10, tmd, "I TMD download request:received:client uid = 9000:" ++
+/// The file `name` asked for, its transfer `number`.
+pub fn asked_for(
+    comptime at_s: u32,
+    comptime name: []const u8,
+    comptime number: []const u8,
+) []const u8 {
+    return line(at_s, tmd, "I TMD download request:received:client uid = 9000:" ++
         "download file path = /mnt/us/documents/Downloads/Items01/" ++ name) ++
-        line(10, tmd, "I request_download:received:id=" ++ number ++ ",pri=605,net=wan");
+        line(at_s, tmd, "I request_download:received:id=" ++ number ++ ",pri=605,net=wan");
 }
 
 /// A try at transfer `number`, on Wi-Fi, ended as `how`, with `rest` of its fields.
-fn try_ended(
+pub fn try_ended(
     comptime at_s: u32,
     comptime how: []const u8,
     comptime number: []const u8,
@@ -130,7 +139,7 @@ fn try_ended(
 }
 
 /// Timed out, to be tried again after `wait`, which grows as a transfer keeps failing.
-fn network_failed(
+pub fn network_failed(
     comptime at_s: u32,
     comptime number: []const u8,
     comptime wait: []const u8,
@@ -181,7 +190,7 @@ const behind_others = "curl=0,srv=0,defby=HIGHER_PRIORITY_REQUEST,retry=@031407.
 
 /// A sync's list timed out, as every transfer does, tried again after a short wait: the
 /// sync failed, its downloads not yet known to be stuck.
-fn all_failed_at(comptime at_s: u32) Said {
+pub fn all_failed_at(comptime at_s: u32) Said {
     return said_at(at_s, comptime network_failed(at_s, "43", "0m10s") ++ list_timed_out(at_s));
 }
 

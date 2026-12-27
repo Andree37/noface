@@ -231,9 +231,10 @@ a catalog that lists books in the cloud (`lists_cloud`) needs a store; a store n
 (`ui/book_actions.zig` `hide_note`). All three are checked in `platform.zig`. A tap
 on a book in the cloud opens a card asking whether to download it, its subtitle naming
 the store's `library_name` (`screens/book_actions.zig` `download_ask`); its Download
-does what the sheet's Download does. A tap on a book coming down opens its sheet, which
-has no actions, only how its download is getting on, worded in one place
-(`ui/book_actions.zig` `transfer_note`).
+does what the sheet's Download does. A tap on a book whose download there's something to
+say of opens its sheet instead, which says it, worded in one place
+(`ui/book_actions.zig` `transfer_note`), and offers Download again unless the device is
+bringing the book already.
 `cloud_sync` is `src/kindle/cloud_sync.zig`, the
 stock Sync, which the Kindle's places and notes are sent by too; `sync_health` is
 `src/kindle/sync_health.zig`, what the Kindle's services say of downloads and syncs in
@@ -308,6 +309,24 @@ on with. A sync or a download asked for meanwhile is held till it's over (`ask_s
 held are asked for, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on till
 it has been asked and its downloads given their time. noface's log says why the services are
 restarted, and how it ended.
+
+How one book's download is getting on is worked out as it's shown
+(`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
+the catalog's word for a book that's here; else what the device last said of either of
+its transfers, by its key or its GUID, since the store was last asked for it; else the
+catalog's flag for one coming; else that noface asked for it: shown as downloading at once,
+for as long as a download not heard of again is, then, for a day, only on its card, with
+when the device next tries those of its downloads that wait on the network. An ask held
+while the sync services restart counts from when the store hears of it. What the device said is dated by
+its own account's clock, whose zone isn't known, so the times shown are worked out from
+how long a wait is and when it was said, joined to noface's clock as a look catches up.
+Nobody looks once the watch is over, so what was heard is checked against the clock each
+time it's shown: a download is out of date after the time one is given, a wait that long
+after its next try; a failure lasts till the book is asked for again. The tile says it in
+one word (`ui/library.zig` `Coming`), part of what a page is drawn from (`Drawn`), so the
+page is drawn again only as a word changes, and only the part that then looks different is
+refreshed (`screens/library.zig` `show_moved_on`). A book's transfer heard to end
+(`Health.landed`) has the library look at the catalog then, not at its next look.
 
 ### Adding a family
 

@@ -198,6 +198,7 @@ test {
     _ = @import("sys/paths.zig");
     _ = @import("model/wifi_pause.zig");
     _ = @import("model/looks.zig");
+    _ = @import("model/book_downloads.zig");
     _ = @import("model/sync_health.zig");
     _ = @import("model/sync_repair.zig");
     _ = @import("sys/wifi_note.zig");

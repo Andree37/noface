@@ -13,6 +13,7 @@ const harness = @import("harness.zig");
 const fake_device = @import("fake_device.zig");
 const kindle = @import("kindle/kindle.zig");
 const elsewhere = @import("kindle/elsewhere.zig");
+const kindle_downloads = @import("kindle/book_downloads.zig");
 const kindle_notes = @import("kindle/notes.zig");
 const kindle_selftest = @import("kindle/selftest.zig");
 const kindle_device_book = @import("kindle/device_book.zig");
@@ -27,7 +28,7 @@ const fake_pretend_tests = @import("../testing/pretend/tests.zig");
 const family = families.family(device.target);
 
 pub const all: []const harness.Scenario = switch (family) {
-    .kindle => &(kindle.all ++ elsewhere.all ++ kindle_notes.all),
+    .kindle => &(kindle.all ++ elsewhere.all ++ kindle_notes.all ++ kindle_downloads.all),
     .pretend => &pretend.all,
 };
 

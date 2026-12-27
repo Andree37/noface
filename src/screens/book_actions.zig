@@ -10,6 +10,7 @@ const card_screen = @import("card.zig");
 const card = @import("../ui/card.zig");
 const catalog = @import("../model/catalog.zig");
 const book_actions = @import("../ui/book_actions.zig");
+const Transfer = @import("../model/book_downloads.zig").Transfer;
 const state = @import("../sys/state.zig");
 const outside_place = @import("reader/outside_place.zig");
 const file = @import("../sys/file.zig");
@@ -126,10 +127,10 @@ pub const Change = enum {
     not_deleted,
 };
 
-/// Asks the store for book `e`, in the cloud: what its sheet's Download does, and the
+/// Asks the store for book `e`, not here: what its sheet's Download does, and the
 /// Download of the card a tap on it opens (`download_ask`).
 pub fn download(a: *app.App, e: *const catalog.Entry) Change {
-    assert(e.availability == .cloud); // Only a book in the cloud is offered it
+    assert(!e.is_local()); // Only a book not here is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
     online.ask_download(a, e.key, e.kind);
@@ -315,15 +316,28 @@ pub const Sheet = struct {
         assert((s.round == 1) == (s.asking != null)); // Asked on the second round only
         const e = s.e;
         const documents = s.a.documents;
-        s.list = book_actions.options(e, s.asking, platform.offers, documents, &s.list_buffer);
+        const offers = platform.offers;
+        // How its download is getting on, as the card opens: for one coming down that's
+        // all there is, nothing to pick, and a tap above it closes it
+        const transfer = s.a.downloads.of(&s.a.health, e, os.unix_time());
+        s.list = book_actions.options(e, transfer, s.asking, offers, documents, &s.list_buffer);
         assert(s.list.len <= s.list_buffer.len);
-        // A book being downloaded has nothing to pick: its card says so, and a tap
-        // above it closes it
-        const subtitle = book_actions.subtitle(&s.subtitle_buffer, e, s.asking, platform.offers);
+        const subtitle = s.subtitle_of(transfer);
         const rows = book_actions.rows(s.list, platform.offers, &s.row_buffer);
         s.card = card_screen.over(s.a, s.background, e.title, subtitle, rows, .{});
         s.phase = .card;
         return .{ .push = screen.open(&s.card, &s.card_ending) };
+    }
+
+    /// The line under the book's title: the question's, else how its download is getting
+    /// on, else what the book is.
+    fn subtitle_of(s: *Sheet, transfer: ?Transfer) []const u8 {
+        const buf = &s.subtitle_buffer;
+        if (transfer != null) assert(!s.e.is_local());
+        if (s.asking == null) if (transfer) |t| {
+            return book_actions.transfer_note(buf, t, s.a.quick.utc_offset_s, platform.offers);
+        };
+        return book_actions.subtitle(buf, s.e, s.asking, platform.offers);
     }
 
     pub fn on_resume(s: *Sheet) !screen.Step(Change) {
@@ -422,6 +436,7 @@ pub const Sheet = struct {
                 assert(s.asking == .remove);
                 assert(e.in_store()); // Only a store's own book is offered it
                 platform.store.remove_download(e);
+                a.downloads.forget(e.key); // It came, whenever it was asked for
                 log.info("removed download: {s}", .{e.title});
                 return .{ .done = .other };
             },

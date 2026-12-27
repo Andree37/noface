@@ -106,11 +106,20 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 /// (`look_at_restart`), and asked at once if more are held than there's room for.
 pub fn ask_download(a: *app.App, key: []const u8, kind: []const u8) void {
     assert(key.len > 0);
+    a.downloads.asked(key, os.unix_time());
     if (a.restart_look_us != null and a.downloads_held.hold(key, kind)) {
         log.info("download: to be asked once the sync services are restarted", .{});
         return;
     }
+    ask_store(a, key, kind);
+}
+
+/// The book named by `key` and `kind` asked of the store now, held till now or not: what
+/// the device said of its download before is of one asked for before.
+fn ask_store(a: *app.App, key: []const u8, kind: []const u8) void {
+    assert(key.len > 0);
     platform.store.download(key, kind);
+    a.downloads.sent(key, os.unix_time());
 }
 
 /// The downloads held asked of the store now, as noface leaves: with no screen loop after
@@ -118,7 +127,7 @@ pub fn ask_download(a: *app.App, key: []const u8, kind: []const u8) void {
 pub fn ask_held(a: *app.App) void {
     // Bounded: each pass takes one of those held
     while (a.downloads_held.next()) |book| {
-        platform.store.download(book.key.slice(), book.kind.slice());
+        ask_store(a, book.key.slice(), book.kind.slice());
     }
     assert(a.downloads_held.count == 0);
 }
@@ -154,6 +163,7 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const look = platform.sync_health.look(&a.health_reader, &a.health);
     const every_us = switch (look) {
         .caught_up => caught_up: {
+            a.downloads.caught_up(a.health.now_s, os.unix_time());
             if (last) a.health.watch_over();
             break :caught_up platform.sync_health.look_us;
         },
@@ -198,7 +208,7 @@ pub fn look_at_restart(a: *app.App, now: u64) void {
     };
     a.restart_ended = ended;
     if (a.downloads_held.next()) |book| {
-        platform.store.download(book.key.slice(), book.kind.slice());
+        ask_store(a, book.key.slice(), book.kind.slice());
         return watch_downloads(a, now); // Due still, for the next
     }
     a.restart_ended = null;

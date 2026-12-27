@@ -8,7 +8,11 @@ const assert = std.debug.assert;
 const stats = @import("../model/stats.zig");
 const catalog = @import("../model/catalog.zig");
 const offers_model = @import("../model/offers.zig");
+const Transfer = @import("../model/book_downloads.zig").Transfer;
+const clock = @import("../base/clock.zig");
 const card = @import("card.zig");
+const covers = @import("covers.zig");
+const style = @import("style.zig");
 
 const Offers = offers_model.Offers;
 const Feature = offers_model.Feature;
@@ -96,18 +100,92 @@ fn danger(o: Option) bool {
     };
 }
 
-/// How a book coming from the store is getting on, as the device says: the catalog
-/// says only that it's downloading (`catalog.Availability.downloading`).
-pub const Transfer = enum { downloading };
+/// The longest a download's note is, whatever the family names its device and store.
+fn transfer_note_bytes_max(comptime offers: Offers) comptime_int {
+    return longest_note.len + offers.device_word.len + offers.store_library.len;
+}
+const longest_note = "Asked for at 00:00. The 's downloads are waiting: next try 00:00.";
 
-/// What a book coming from the store says of its download, under its title on its
-/// card, which has no actions: the one wording for it, from a tap or a hold alike.
-pub fn transfer_note(t: Transfer) []const u8 {
-    const note = switch (t) {
-        .downloading => "Downloading\u{2026}",
-    };
+/// What a book in the store's cloud says of its download, under its title on its card:
+/// the one wording for it, from a tap or a hold alike. Written in `buf` where it says a
+/// time, as the status strip's clock does, `utc_offset_s` east of UTC.
+pub fn transfer_note(
+    buf: []u8,
+    t: Transfer,
+    utc_offset_s: i64,
+    comptime offers: Offers,
+) []const u8 {
+    assert(offers.has.contains(.store)); // Only a store's book is brought down
+    assert(buf.len >= transfer_note_bytes_max(offers));
+    const device = "the " ++ offers.device_word;
+    const store = "your " ++ offers.store_library;
+    var w: std.Io.Writer = .fixed(buf);
+    var next: ?i64 = null;
+    switch (t) {
+        .downloading => |just_asked| {
+            add(&w, "Downloading\u{2026}");
+            if (just_asked) |asked| {
+                add(&w, " Asked for at ");
+                add_time(&w, asked.at_s, utc_offset_s);
+                add(&w, ".");
+                // The others' wait isn't this one's, whose transfer isn't known
+                if (asked.next_s) |next_s| {
+                    add(&w, " Others are waiting: next try ");
+                    add_time(&w, next_s, utc_offset_s);
+                    add(&w, ".");
+                }
+            }
+        },
+        .asked => |asked| {
+            add(&w, "Asked for at ");
+            add_time(&w, asked.at_s, utc_offset_s);
+            // How it's doing isn't known: what is, of the device's downloads together
+            if (asked.next_s) |next_s| {
+                add(&w, ". The " ++ offers.device_word ++ "'s downloads are waiting: next try ");
+                add_time(&w, next_s, utc_offset_s);
+                add(&w, ".");
+            } else {
+                add(&w, ". Nothing heard of it since.");
+            }
+        },
+        .waiting => |waiting| {
+            add(&w, switch (waiting.why) {
+                .behind_others => "Waiting for its turn, after other downloads.",
+                .network => "Waiting: " ++ device ++ " couldn't reach " ++ store ++ ".",
+                .server => "Waiting: " ++ store ++ " answered with an error.",
+                .other => "Waiting to download.",
+            });
+            next = waiting.next_s;
+        },
+        .failed => |reason| add(&w, switch (reason) {
+            .timed_out, .no_address, .no_connection => "Couldn't download: " ++ device ++
+                " couldn't reach " ++ store ++ ".",
+            .refused => "Couldn't download: " ++ store ++ " refused it.",
+            .given_up => "Couldn't download: " ++ device ++ " gave up waiting for its turn.",
+            .other => "Couldn't download. The " ++ offers.device_word ++ " doesn't say why.",
+        }),
+    }
+    if (next) |next_s| {
+        add(&w, " Next try ");
+        add_time(&w, next_s, utc_offset_s);
+        add(&w, ".");
+    }
+    const note = w.buffered();
     assert(note.len > 0);
+    assert(note.len <= transfer_note_bytes_max(offers));
     return note;
+}
+
+fn add(w: *std.Io.Writer, text: []const u8) void {
+    assert(text.len > 0);
+    w.writeAll(text) catch unreachable; // Ignored: its buffer holds any note
+}
+
+fn add_time(w: *std.Io.Writer, at_s: i64, utc_offset_s: i64) void {
+    var buf: ["HH:MM".len]u8 = undefined;
+    const time = clock.format_clock(&buf, at_s, utc_offset_s);
+    assert(time.len == buf.len);
+    add(w, time);
 }
 
 /// What the card asking whether to download a book in the store's cloud says under its
@@ -118,8 +196,8 @@ pub fn download_note(comptime offers: Offers) []const u8 {
     return std.fmt.comptimePrint(note, .{offers.store_library});
 }
 
-/// The line under the title: the author and time read, what the question's answer
-/// means, or that the book is still on its way.
+/// The line under the title: the author and time read, or what the question's answer
+/// means. A book whose download there's something to say of says that (`transfer_note`).
 pub fn subtitle(
     buf: []u8,
     e: *const catalog.Entry,
@@ -135,7 +213,6 @@ pub fn subtitle(
             .delete => delete_note(offers),
         };
     }
-    if (e.availability == .downloading) return transfer_note(.downloading);
     var series_buf: [160]u8 = undefined;
     var time_buf: stats.Minutes = undefined;
     // Room for the series and the time, so only a long author falls back to itself
@@ -167,16 +244,18 @@ fn delete_note(comptime offers: Offers) []const u8 {
 }
 
 /// What a book offers, of what the family `offers`, with the articles in `documents`
-/// (`catalog.is_article`). `asking` swaps the list for that question.
+/// (`catalog.is_article`), and how its download is getting on (`transfer`; null for one
+/// here, or that nothing is bringing). `asking` swaps the list for that question.
 pub fn options(
     e: *const catalog.Entry,
+    transfer: ?Transfer,
     asking: ?Question,
     comptime offers: Offers,
     documents: []const u8,
     out: *[4]Option,
 ) []Option {
     assert(documents.len > 0);
-    const all = every_option(e, asking, documents, out);
+    const all = every_option(e, transfer, asking, documents, out);
     var kept: u32 = 0;
     for (all) |o| {
         const feature = needs(o) orelse {
@@ -196,6 +275,7 @@ pub fn options(
 // Assertions: a table by where the book is, which the switch keeps complete.
 fn every_option(
     e: *const catalog.Entry,
+    transfer: ?Transfer,
     asking: ?Question,
     documents: []const u8,
     out: *[4]Option,
@@ -210,12 +290,27 @@ fn every_option(
     const curtain: Option = if (e.hidden) .unhide else .hide;
     // No Cancel: tapping above the sheet closes it. The removal question keeps one.
     switch (e.availability) {
-        .cloud => {
-            out[0..3].* = .{ .download, mark, curtain };
-            return out[0..3];
+        // Asked for unless it's coming already, by the device's own account: one that
+        // couldn't be downloaded, or not heard of since, can be asked for again
+        .cloud, .downloading => {
+            const known = transfer orelse {
+                out[0..3].* = .{ .download, mark, curtain };
+                return out[0..3];
+            };
+            switch (known) {
+                .asked, .failed => {
+                    out[0..3].* = .{ .download, mark, curtain };
+                    return out[0..3];
+                },
+                // Tried again by the device itself
+                .waiting => {
+                    out[0..2].* = .{ mark, curtain };
+                    return out[0..2];
+                },
+                // Nothing until it's here
+                .downloading => return out[0..0],
+            }
         },
-        // Nothing until it's here
-        .downloading => return out[0..0],
         // A series can be set for books on the device, which have a file to key it by;
         // a download is removed only by the store, which knows only its own books
         .local => {
@@ -278,45 +373,43 @@ fn entry(availability: catalog.Availability, percent: u32) catalog.Entry {
 test "options follow where the book is" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const local_options = options(&local, null, every, "/d", &out);
+    const local_options = options(&local, null, null, every, "/d", &out);
     const local_want = [_]Option{ .remove, .mark_read, .series, .hide };
     try std.testing.expectEqualSlices(Option, &local_want, local_options);
     const cloud = entry(.cloud, 0);
-    const cloud_options = options(&cloud, null, every, "/d", &out);
+    const cloud_options = options(&cloud, null, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .mark_read, .hide }, cloud_options);
     var read = entry(.local, 100);
     read.finished = true; // Read by its mark: at 100% alone it isn't
-    const read_options = options(&read, null, every, "/d", &out);
+    const read_options = options(&read, null, null, every, "/d", &out);
     const read_want = [_]Option{ .remove, .mark_unread, .series, .hide };
     try std.testing.expectEqualSlices(Option, &read_want, read_options);
     const busy = entry(.downloading, 0);
-    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, every, "/d", &out));
+    const busy_options = options(&busy, .{ .downloading = null }, null, every, "/d", &out);
+    try std.testing.expectEqualSlices(Option, &.{}, busy_options);
     // An EPUB copied over the cable: no store to remove it, so it's never offered
     var copied = entry(.local, 0);
     copied.key = "";
     copied.kind = "";
     copied.origin = .{ .walked = .epub };
-    const copied_options = options(&copied, null, every, "/d", &out);
+    const copied_options = options(&copied, null, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, copied_options);
     // Hidden, in the cloud or on the device: shown again from the same place
     var hidden = entry(.cloud, 0);
     hidden.hidden = true;
-    const hidden_options = options(&hidden, null, every, "/d", &out);
+    const hidden_options = options(&hidden, null, null, every, "/d", &out);
     const hidden_want = [_]Option{ .download, .mark_read, .unhide };
     try std.testing.expectEqualSlices(Option, &hidden_want, hidden_options);
     copied.hidden = true;
-    const copied_hidden = options(&copied, null, every, "/d", &out);
+    const copied_hidden = options(&copied, null, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .unhide }, copied_hidden);
 }
 
-test "a book being downloaded shows a card that says so, with nothing to pick" {
+test "a book coming down has a card with nothing to pick" {
     var out: [4]Option = undefined;
-    var subtitle_buffer: [320]u8 = undefined;
     const busy = entry(.downloading, 0);
-    const busy_options = options(&busy, null, every, "/d", &out);
+    const busy_options = options(&busy, .{ .downloading = null }, null, every, "/d", &out);
     try std.testing.expectEqual(@as(usize, 0), busy_options.len);
-    const busy_subtitle = subtitle(&subtitle_buffer, &busy, null, every);
-    try std.testing.expectEqualStrings(transfer_note(.downloading), busy_subtitle);
     // The card the sheet shows for it: no rows, so only a tap above it closes it
     var row_buffer: [4]card.Row = undefined;
     try std.testing.expectEqual(@as(usize, 0), rows(busy_options, every, &row_buffer).len);
@@ -325,17 +418,110 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
     try std.testing.expectEqual(@as(?u32, 0), card.hit(above + 1, 0)); // On it: no row
 }
 
+test "a book is asked for again unless the device is bringing it, wherever it's listed" {
+    var out: [4]Option = undefined;
+    const waiting: Transfer = .{ .waiting = .{ .why = .server, .next_s = null } };
+    const again = [_]Transfer{
+        .{ .asked = .{ .at_s = 0, .next_s = null } },
+        .{ .failed = .refused },
+    };
+    for ([_]catalog.Availability{ .cloud, .downloading }) |availability| {
+        const book = entry(availability, 0);
+        for (again) |transfer| {
+            const offered = options(&book, transfer, null, every, "/d", &out);
+            const want = [_]Option{ .download, .mark_read, .hide };
+            try std.testing.expectEqualSlices(Option, &want, offered);
+        }
+        const kept = options(&book, waiting, null, every, "/d", &out);
+        try std.testing.expectEqualSlices(Option, &.{ .mark_read, .hide }, kept);
+    }
+}
+
+/// Every note there is, and what each says at 23:50 an hour east of UTC, ten minutes
+/// before the next midnight.
+const test_offset_s = std.time.s_per_hour;
+const test_at_s = 22 * std.time.s_per_hour + 50 * std.time.s_per_min;
+const test_next_s = test_at_s + 15 * std.time.s_per_min;
+const test_notes = [_]struct { Transfer, []const u8 }{
+    .{ .{ .downloading = null }, "Downloading\u{2026}" },
+    .{
+        .{ .downloading = .{ .at_s = test_at_s, .next_s = null } },
+        "Downloading\u{2026} Asked for at 23:50.",
+    },
+    .{
+        .{ .downloading = .{ .at_s = test_at_s, .next_s = test_next_s } },
+        "Downloading\u{2026} Asked for at 23:50. Others are waiting: next try 00:05.",
+    },
+    .{
+        .{ .asked = .{ .at_s = test_at_s, .next_s = null } },
+        "Asked for at 23:50. Nothing heard of it since.",
+    },
+    .{
+        .{ .asked = .{ .at_s = test_at_s, .next_s = test_next_s } },
+        "Asked for at 23:50. The Kindle's downloads are waiting: next try 00:05.",
+    },
+    .{
+        .{ .waiting = .{ .why = .{ .network = .timed_out }, .next_s = test_next_s } },
+        "Waiting: the Kindle couldn't reach your Amazon library. Next try 00:05.",
+    },
+    .{
+        .{ .waiting = .{ .why = .{ .network = .no_address }, .next_s = null } },
+        "Waiting: the Kindle couldn't reach your Amazon library.",
+    },
+    .{
+        .{ .waiting = .{ .why = .server, .next_s = test_next_s } },
+        "Waiting: your Amazon library answered with an error. Next try 00:05.",
+    },
+    .{
+        .{ .waiting = .{ .why = .behind_others, .next_s = null } },
+        "Waiting for its turn, after other downloads.",
+    },
+    .{
+        .{ .waiting = .{ .why = .other, .next_s = test_next_s } },
+        "Waiting to download. Next try 00:05.",
+    },
+    .{
+        .{ .failed = .timed_out },
+        "Couldn't download: the Kindle couldn't reach your Amazon library.",
+    },
+    .{ .{ .failed = .refused }, "Couldn't download: your Amazon library refused it." },
+    .{
+        .{ .failed = .given_up },
+        "Couldn't download: the Kindle gave up waiting for its turn.",
+    },
+    .{ .{ .failed = .other }, "Couldn't download. The Kindle doesn't say why." },
+};
+
+test "a book's card says how its download is getting on, its times past midnight too" {
+    var buf: [transfer_note_bytes_max(every)]u8 = undefined;
+    for (test_notes) |case| {
+        const note = transfer_note(&buf, case[0], test_offset_s, every);
+        try std.testing.expectEqualStrings(case[1], note);
+    }
+}
+
+test "every note of a download fits the line it's on, whole" {
+    var test_fonts: covers.TestFonts = undefined;
+    try test_fonts.init();
+    var buf: [transfer_note_bytes_max(every)]u8 = undefined;
+    const room: f32 = style.screen_width - 2 * style.margin;
+    for (test_notes) |case| {
+        const note = transfer_note(&buf, case[0], test_offset_s, every);
+        try std.testing.expect(try test_fonts.fonts().caption.measure(note) <= room);
+    }
+}
+
 test "removal asks first" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const asked = options(&local, .remove, every, "/d", &out);
+    const asked = options(&local, null, .remove, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_remove, .cancel }, asked);
 }
 
 test "hiding asks first, and says deleting a store's book is the device's own screens'" {
     var out: [4]Option = undefined;
     const cloud = entry(.cloud, 0);
-    const asked = options(&cloud, .hide, every, "/d", &out);
+    const asked = options(&cloud, null, .hide, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_hide, .cancel }, asked);
     var subtitle_buffer: [320]u8 = undefined;
     const note = subtitle(&subtitle_buffer, &cloud, .hide, every);
@@ -359,6 +545,7 @@ test "without a store, a book offers only what noface does itself" {
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, options(
         &local,
         null,
+        null,
         none,
         "/d",
         &out,
@@ -367,7 +554,8 @@ test "without a store, a book offers only what noface does itself" {
     const note = subtitle(&subtitle_buffer, &local, .hide, none);
     try std.testing.expectEqualStrings(hide_note(&local, none), note);
     const busy = entry(.downloading, 0);
-    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, none, "/d", &out));
+    const busy_options = options(&busy, .{ .downloading = null }, null, none, "/d", &out);
+    try std.testing.expectEqualSlices(Option, &.{}, busy_options);
 }
 
 test "the store's words are the family's" {
@@ -383,13 +571,13 @@ test "an article saved from the web is deleted, after a question; a book of the 
     var article = entry(.local, 0);
     article.path = "/d/Articles/A list/A post.epub";
     article.key = "";
-    const offered = options(&article, null, every, "/d", &out);
+    const offered = options(&article, null, null, every, "/d", &out);
     try std.testing.expect(std.mem.indexOfScalar(Option, offered, .delete) != null);
     try std.testing.expect(std.mem.indexOfScalar(Option, offered, .series) == null);
-    const asked = options(&article, .delete, every, "/d", &out);
+    const asked = options(&article, null, .delete, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_delete, .cancel }, asked);
     var own = entry(.local, 0);
     own.key = "";
-    const kept = options(&own, null, every, "/d", &out);
+    const kept = options(&own, null, null, every, "/d", &out);
     try std.testing.expect(std.mem.indexOfScalar(Option, kept, .delete) == null);
 }

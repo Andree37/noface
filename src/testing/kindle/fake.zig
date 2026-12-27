@@ -41,6 +41,9 @@ const download_action = "com.lab126.readnow kppDownloadAction";
 const mark_action = "com.lab126.readnow kppMarkAsReadAction";
 const marked_read = "kppMAR = \"actionRead\"";
 
+/// The program that writes the book list out (kindle/catalog.zig `refresh`).
+const launcher = std.fs.path.basename(paths.launcher);
+
 /// What `date` prints as a scenario starts, the same every run so tests see the same
 /// screen: its clock then moves on a minute for each the test clock runs, as a Kindle's
 /// does (`date_now`), so a strip read under a minute in shows it still; the day as it
@@ -96,6 +99,8 @@ pub const FakeKindle = struct {
     /// test clock, the first was: null till then.
     said: []const world.SyncHealthStart.Said = &.{},
     sync_asked_us: ?u64 = null,
+    /// What its catalog lists some time after that.
+    listed_later: ?world.CatalogStart.Later = null,
     /// How many of them are written in its log, which is at `log_path`.
     said_count: u32 = 0,
     log_path: [:0]const u8 = "",
@@ -265,6 +270,7 @@ pub const FakeKindle = struct {
         k.said = device.sync_health.said;
         k.services = device.sync_services;
         k.todo_stopped = device.sync_services.asker_stopped;
+        k.listed_later = device.catalog.later;
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
@@ -468,6 +474,9 @@ pub const FakeKindle = struct {
             if (k.restarts > 0 and k.services.restart == .unanswered) return 0;
             return answer_copy("\tw\tStr\thandleToDoItem\n", out);
         }
+        if (std.mem.eql(u8, program, launcher) and args.len == 1) {
+            if (std.mem.eql(u8, args[0], "export")) k.export_list() catch return null;
+        }
         if (std.mem.eql(u8, program, "sh") and args.len == 2) {
             if (k.answer_notes(args[1], out)) |n| return n;
             if (answer_places(k, args[1], out)) |n| return n;
@@ -482,6 +491,18 @@ pub const FakeKindle = struct {
         }
         k.ran.append(k.alloc, k.alloc.dupe(u8, program) catch return null) catch return null;
         return 0;
+    }
+
+    /// `noface-launch export`: the list written out afresh, once its catalog lists other
+    /// books than it started with.
+    fn export_list(k: *FakeKindle) world.StartError!void {
+        const later = k.listed_later orelse return;
+        assert(k.run_dir.len > 0); // Started, its first list written
+        const asked_us = k.sync_asked_us orelse return;
+        if (os.now_us() < asked_us + later.after_sync_us) return;
+        k.listed_later = null;
+        try k.write_list(later.books, k.run_dir);
+        assert(k.listed_later == null);
     }
 
     /// `initctl status|start|restart <job>`, as upstart answers: every job running but those

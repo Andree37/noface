@@ -12,6 +12,7 @@ const style = @import("style.zig");
 const icons = @import("icons.zig");
 const quick_model = @import("../model/quick.zig");
 const catalog = @import("../model/catalog.zig");
+const Transfer = @import("../model/book_downloads.zig").Transfer;
 const stats = @import("../model/stats.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const covers = @import("covers.zig");
@@ -729,13 +730,43 @@ fn percent_badge(font: *Font, page: Page, x: u32, y: u32, percent: u32) !void {
     try draw_badge(font, page, x, foot_middle(y), s);
 }
 
-/// "Downloading" in a white pill across the foot of the cover whose bottom is at `y`, as
-/// the corner badges are drawn: the catalog says a book is coming, not how much of it
-/// has. In black and white, as the panel shows cleanly without a flash.
-fn downloading_badge(font: *Font, page: Page, x: u32, y: u32) !void {
+/// How a book's download is getting on, as its tile says it: a word. When it's next tried,
+/// and why it failed, are its card's to say (ui/book_actions.zig `transfer_note`), so a
+/// tile is drawn again only as its word changes.
+pub const Coming = enum {
+    downloading,
+    waiting,
+    failed,
+
+    /// What the tile says of `transfer`; null for a book only asked for, which stays as the
+    /// catalog lists it.
+    pub fn of(transfer: Transfer) ?Coming {
+        return switch (transfer) {
+            .asked => null,
+            .downloading => .downloading,
+            .waiting => .waiting,
+            .failed => .failed,
+        };
+    }
+
+    fn label(c: Coming) []const u8 {
+        const result = switch (c) {
+            .downloading => "Downloading",
+            .waiting => "Waiting",
+            .failed => "Failed",
+        };
+        assert(result.len > 0);
+        return result;
+    }
+};
+
+/// How a book's download is getting on, in a white pill across the foot of the cover whose
+/// bottom is at `y`, as the corner badges are drawn. In black and white, as the panel shows
+/// cleanly without a flash.
+fn coming_badge(font: *Font, page: Page, x: u32, y: u32, coming: Coming) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top + style.cover.height);
-    const label = "Downloading";
+    const label = coming.label();
     const r: f32 = badge.radius;
     const left: f32 = @floatFromInt(x + badge.inset);
     const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
@@ -774,8 +805,8 @@ const badge = struct {
     const label_pad = style.space.small;
 };
 
-/// The band at a cover's foot its badges are drawn in (the percent read, Downloading,
-/// the cloud), each as tall as a pill, over the band's inset: a cover set in
+/// The band at a cover's foot its badges are drawn in (the percent read, how its download
+/// is getting on, the cloud), each as tall as a pill, over the band's inset: a cover set in
 /// type keeps its author above it (ui/covers.zig), so none is ever drawn over it.
 pub const cover_foot = badge.inset + 2 * badge.radius;
 /// The band at a cover's head its badges are drawn in (the series, the tick), each as
@@ -1015,11 +1046,13 @@ fn draw_cell(
     fonts: Fonts,
     page: Page,
     e: *catalog.Entry,
+    coming: ?Coming,
     x: u32,
     y: u32,
 ) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top);
+    if (e.is_local()) assert(coming == null);
     try draw_cover(pool, fonts, page, e, x, y);
     const bar_y = y + style.cover.height + cell.bar_gap;
     const foot_y = y + style.cover.height;
@@ -1033,15 +1066,15 @@ fn draw_cell(
             if (e.is_read()) tick_badge(page, x, y);
             if (e.series) |s| try series_badge(fonts.caption, page, x, y, s.index);
         },
-        // Not on the device: its cover faded, and a badge saying where it is
-        .cloud => {
+        // Not on the device: its cover faded, and a badge saying where it is, or how its
+        // download is getting on, which a tap on it says more of
+        .cloud, .downloading => {
             page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
-            cloud_badge(page, x, foot_y);
-        },
-        .downloading => {
-            page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
-            // Where the cloud was: the book is coming, and taps on it say so
-            try downloading_badge(fonts.caption, page, x, foot_y);
+            if (coming) |c| {
+                try coming_badge(fonts.caption, page, x, foot_y, c);
+            } else {
+                cloud_badge(page, x, foot_y);
+            }
         },
     }
     const title_y: i32 = @intCast(bar_y + cell_title_below);
@@ -1183,6 +1216,9 @@ pub const Books = struct {
     count: u32,
     /// How long the hero has left at its own speed, or that it's still learning it.
     hero_time_left: catalog.TimeLeft = .none,
+    /// How the download of each of `shown` is getting on, in their order; null for a book
+    /// here, or in the cloud with nothing known to be bringing it.
+    coming: [page_books_max]?Coming = @splat(null),
 };
 
 /// Which of the library's pages shows, and what's set over it.
@@ -1271,7 +1307,7 @@ pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: 
     const top: u32 = @intCast(grid_top(with_hero));
     for (books.shown, 0..) |*e, i| {
         const at = cell_origin(@intCast(i), with_hero);
-        try draw_cell(pool, fonts, page, e, at.x, at.y);
+        try draw_cell(pool, fonts, page, e, books.coming[i], at.x, at.y);
     }
     // Nothing at all shown: the hero, when there is one, is a book here too
     if (books.count == 0 and books.hero == null) {
@@ -1384,7 +1420,7 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     assert(books.shown.len <= page_books_max);
     if (!view.draws_hero()) assert(books.hero == null);
     // Each of the books' and the view's fields is added below: one more must be too
-    comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
+    comptime assert(@typeInfo(Books).@"struct".field_names.len == 5);
     comptime assert(@typeInfo(View).@"struct".field_names.len == 7);
     var h = digest.Hasher.init(0);
     digest.add(&h, view.index);
@@ -1405,7 +1441,10 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     digest.add(&h, books.hero_time_left);
     digest.add(&h, books.hero != null);
     if (books.hero) |hero| digest.add(&h, hero.*);
-    for (books.shown) |*e| digest.add(&h, e.*);
+    for (books.shown, books.coming[0..books.shown.len]) |*e, coming| {
+        digest.add(&h, e.*);
+        digest.add(&h, coming);
+    }
     return .{ .books_and_view = h.final() };
 }
 
@@ -1662,6 +1701,13 @@ test "a page is drawn from everything it shows: a change to any of it is another
     try std.testing.expect(!drawn.same(&drawn_as(books, view)));
     entries[0].hidden = false;
     try std.testing.expect(drawn.same(&drawn_as(books, view)));
+    // Its download getting on differently
+    var waiting = books;
+    waiting.coming[0] = .waiting;
+    const waited = drawn_as(waiting, view);
+    try std.testing.expect(!drawn.same(&waited));
+    waiting.coming[0] = .failed;
+    try std.testing.expect(!waited.same(&drawn_as(waiting, view)));
     // Its cover made, or given back by the pool: the same cover, the same drawing
     _ = try pool.grid_cover(fonts, .of(&entries[0]));
     try std.testing.expect(drawn.same(&drawn_as(books, view)));

@@ -393,7 +393,8 @@ fn render_sheet(shot: *const Shot) !void {
     var list: [4]sheet.Option = undefined;
     const asking: ?sheet.Question = if (shot.argv.len > 2) .remove else null;
     const entry = &entries[visible[0]];
-    const options = sheet.options(entry, asking, core.offers, core.storage.documents, &list);
+    // Nothing said of its download: only the app hears how the device's are getting on
+    const options = sheet.options(entry, null, asking, core.offers, documents, &list);
     var row_buffer: [3]core.card.Row = undefined;
     var subtitle_buffer: [320]u8 = undefined;
     const subtitle = sheet.subtitle(&subtitle_buffer, entry, asking, core.offers);

@@ -619,6 +619,8 @@ const Browser = struct {
     watch_until: ?u64 = null,
     /// When the catalog (or a download watched) is next looked at again.
     next_look_us: u64,
+    /// The downloads heard to land (`Health.landed`) as the catalog was last looked at.
+    landed_seen: u32 = 0,
     /// The reading lists followed checked for new links, a step a look while it runs
     /// (reading_lists.zig), and when it last finished; whether the reader asked for it,
     /// so it says what it found even when that's nothing.
@@ -760,6 +762,9 @@ const Browser = struct {
         // A cover made beside, its record still to be written: the work around the page
         // shown, which waited for it, goes on (`prepare_near`)
         if (b.lib.cover_done()) return .cover_made;
+        // A download heard to land since the catalog was looked at: it lists the book now,
+        // looked at before the page is drawn again without its badge
+        if (b.a.health.landed != b.landed_seen) return .look;
         // Every cover of the page shown saved since it was drawn, or anything else it's
         // drawn from moved on: the page alone drawn again, without a flash
         if (b.shown_stale(now)) return .redraw;
@@ -863,7 +868,7 @@ const Browser = struct {
         assert(held.page < library.page_count(b.lib.count()));
         assert(b.shown_books.filled <= library.page_books_max);
         const page_view = b.view_of(b.pages.page, held.notice, now);
-        const want = library.drawn_as(b.shown_as_read(page_view), page_view);
+        const want = library.drawn_as(b.shown_as_read(page_view, now), page_view);
         if (held.drawn.same(&want)) return false;
         return !b.lib.covers_unmade(page_view);
     }
@@ -911,13 +916,21 @@ const Browser = struct {
                 _ = b.ahead.step(b.near_work());
                 break :made .nothing;
             },
-            .redraw => .{ .page = .{ .notice = b.pages.held[b.pages.shown].?.notice } },
+            .redraw => {
+                // No touch asking (a cover saved, books moved by a download come): taps
+                // touched meanwhile were meant for the page as it was
+                try b.show_moved_on(now);
+                return .shown;
+            },
             .near_step => near: {
                 // One step a tick, so a touch coming meanwhile waits for one at most
                 _ = b.ahead.step(b.near_work());
                 break :near .nothing;
             },
-            .look => b.look_again(now.mono_us),
+            .look => look: {
+                b.next_look_us = @min(b.next_look_us, now.mono_us); // Sooner, for one landed
+                break :look b.look_again(now.mono_us);
+            },
             .idle => .nothing,
         };
         if (next == .everything) {
@@ -926,8 +939,7 @@ const Browser = struct {
         }
         const result = try b.step(next, now);
         if (next != .page) return result;
-        // The page drawn again, no touch asking (books moved by a download come): taps
-        // touched meanwhile were meant for it as it was
+        // The page drawn again, no touch asking: taps as for `.redraw` above
         assert(result == .stay);
         return .shown;
     }
@@ -1424,18 +1436,25 @@ const Browser = struct {
         return h.time_left();
     }
 
-    /// `drawn`, books as the library read them, with what the reader's settings add.
-    fn with_time_left(b: *const Browser, drawn: library.Books) library.Books {
-        var result = drawn;
-        result.hero_time_left = hero_time_left(drawn.hero, &b.a.user);
+    /// `read`, books as the library read them, with what's drawn of them that it doesn't
+    /// keep: the hero's time left, as the reader's settings have it, and how the download
+    /// of each book not here is getting on at `now`.
+    fn as_drawn(b: *const Browser, read: library.Books, now: Now) library.Books {
+        const a = b.a;
+        var result = read;
+        result.hero_time_left = hero_time_left(read.hero, &a.user);
+        for (read.shown, result.coming[0..read.shown.len]) |*e, *coming| {
+            const transfer = a.downloads.of(&a.health, e, now.unix_s);
+            coming.* = if (transfer) |t| .of(t) else null;
+        }
         assert(result.shown.len <= result.count);
         return result;
     }
 
     /// The books of the page shown as read for it: what it's drawn from.
-    fn shown_as_read(b: *const Browser, page_view: library.View) library.Books {
+    fn shown_as_read(b: *const Browser, page_view: library.View, now: Now) library.Books {
         assert(page_view.index == b.pages.page);
-        return b.with_time_left(b.lib.books_of(page_view, b.shown_books));
+        return b.as_drawn(b.lib.books_of(page_view, b.shown_books), now);
     }
 
     /// What's set over library page `page_index` as it's drawn at `now`, saying `notice`.
@@ -1478,7 +1497,7 @@ const Browser = struct {
         const page_index = b.pages.page;
         assert(page_index < library.page_count(b.lib.count()));
         const view = b.view_of(page_index, notice, now);
-        const books_shown = b.with_time_left(b.lib.read_page(view, b.shown_books));
+        const books_shown = b.as_drawn(b.lib.read_page(view, b.shown_books), now);
         // Said in the log, for a test to find what a page says
         if (notice.len > 0) log.info(notice_log.drawn ++ "{s}", .{notice});
         const want = library.drawn_as(books_shown, view);
@@ -1544,7 +1563,7 @@ const Browser = struct {
         for (near.slice()) |page| {
             const view = b.view_of(page, "", now); // A notice is the page shown's alone
             if (b.lib.prepare_cover(covers, a.ui, view)) return true;
-            const books_near = b.with_time_left(b.lib.read_page(view, b.near_books));
+            const books_near = b.as_drawn(b.lib.read_page(view, b.near_books), now);
             // The first page's hero cover too, a step of its own, before it's drawn
             if (library.prepare_hero_cover(covers, a.ui, books_near)) return true;
             const want = library.drawn_as(books_near, view);
@@ -1595,6 +1614,24 @@ const Browser = struct {
         const shown = try b.present(.screen);
         const touched = drawing.touch orelse return;
         log_turn(b.pages.page, touched, made, started_us, ready_us, shown);
+    }
+
+    /// The page shown made ready again at `now`, what it's drawn from having moved on (a
+    /// cover saved, a book's download getting on, the day), and only the part that looks
+    /// different now shown, without a flash: a word on one tile refreshes that tile's.
+    fn show_moved_on(b: *Browser, now: Now) !void {
+        const a = b.a;
+        assert(b.over == .none); // The library in front
+        assert(b.pages.held[b.pages.shown] != null); // Drawn whole before
+        _ = try b.ready_shown(b.pages.held[b.pages.shown].?.notice, now);
+        const buf = b.pages.shown_buf();
+        // The strip as it is on screen: read, and drawn again, on its own
+        try library.draw_status(a.ui, a.display.page(buf), &b.pages.strip);
+        b.ahead.begin(b.near_work()); // The pages either side drawn from it too
+        log_page(b.shown_books.books(), b.pages.page);
+        const changed = a.display.differing(buf) orelse return;
+        @memcpy(a.display.screen.pixels, buf);
+        try a.display.screen.show_region(changed.x, changed.y, changed.w, changed.h, .screen);
     }
 
     /// The buffer shown, its status strip drawn from the status as last read, put on
@@ -1746,9 +1783,10 @@ const Browser = struct {
         }
     }
 
-    /// The `i`th book let through tapped, on the page shown: opened when it's here,
-    /// asked whether to download when it's in the cloud, and its card, saying how its
-    /// download is getting on, when it's coming.
+    /// The `i`th book let through tapped, on the page shown: opened when it's here; its
+    /// sheet, which says how its download is getting on and offers it again when that came
+    /// to nothing, when there's something to say of it; else, in the cloud, asked whether
+    /// to download.
     fn tapped_book(b: *Browser, i: u32) !Next {
         const a = b.a;
         const first = library.page_range(b.pages.page, b.lib.count()).first;
@@ -1756,23 +1794,19 @@ const Browser = struct {
         assert(i < b.lib.count());
         const chosen = b.shown_books.picked(i - first);
         const entry = chosen.entry;
-        switch (entry.availability) {
-            .local => {
-                a.display.flash(library.book_rect(i, b.pages.page));
-                return b.open_book(chosen, "");
-            },
-            // Asked first, its Download then doing what the sheet's does: a hidden one,
-            // downloaded, is listed again
-            .cloud => {
-                b.over = .{ .download_ask = .{
-                    .child = .{ .screen = actions.download_ask(a, b.under(), entry) },
-                    .chosen = chosen,
-                } };
-                return .{ .open = b.over.download_ask.child.frame() };
-            },
-            // Its sheet, which for a book coming has no actions, only how it's getting on
-            .downloading => return b.act_on(entry),
+        if (entry.is_local()) {
+            a.display.flash(library.book_rect(i, b.pages.page));
+            return b.open_book(chosen, "");
         }
+        if (a.downloads.of(&a.health, entry, os.unix_time()) != null) return b.act_on(entry);
+        assert(entry.availability == .cloud); // One coming always has something to say
+        // Asked first, its Download then doing what the sheet's does: a hidden one,
+        // downloaded, is listed again
+        b.over = .{ .download_ask = .{
+            .child = .{ .screen = actions.download_ask(a, b.under(), entry) },
+            .chosen = chosen,
+        } };
+        return .{ .open = b.over.download_ask.child.frame() };
     }
 
     /// A book's actions sheet ended: what it changed done, nothing when it closed.
@@ -2111,6 +2145,7 @@ const Browser = struct {
     fn look_again(b: *Browser, now: u64) Next {
         assert(now >= b.next_look_us);
         assert(b.over == .none); // In front, ticking
+        b.landed_seen = b.a.health.landed;
         b.ahead.begin(b.near_work());
         const every_us: u64 = if (b.watch_until != null) download_poll_us else idle_tick_us;
         b.next_look_us = now + every_us;
@@ -2476,8 +2511,10 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     const read = try alloc.alloc(books.PageBooks, pages_read);
     defer alloc.free(read);
     @memset(read, .{});
+    var a: app.App = undefined;
+    a.health = .{}; // All it reads of it, with no page drawn
     var b: Browser = .{
-        .a = undefined, // Read only by a page drawn, and none is
+        .a = &a,
         .lib = .{ .shared = undefined, .sources = undefined, .state = state },
         .pages = .{ .bufs = undefined }, // Drawn into by a page drawn, and none is
         .shown_books = &read[0],
@@ -2507,6 +2544,11 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     b.status_minute = next.minute();
     try std.testing.expectEqual(Chore.idle, b.due(next));
     try std.testing.expectEqual(@as(u64, std.time.us_per_min), b.until_due(next));
+    // A download heard to land: the catalog looked at, not waited for
+    a.health.landed += 1;
+    try std.testing.expectEqual(Chore.look, b.due(next));
+    b.landed_seen = a.health.landed;
+    try std.testing.expectEqual(Chore.idle, b.due(next));
     // The wall clock set back a minute, as the network can: another minute, read again,
     // the monotonic clock going on as ever
     const set_back: Now = .{ .mono_us = 3 * std.time.us_per_s, .unix_s = last.unix_s };
@@ -2537,6 +2579,7 @@ test "a status read across a minute's turn is read again in the minute it ended 
     @memset(read, .{});
     var a: app.App = undefined;
     a.quick = .{};
+    a.health = .{};
     var b: Browser = .{
         .a = &a, // Its status alone, as the strip read is the one on screen
         .lib = .{ .shared = undefined, .sources = undefined, .state = state },

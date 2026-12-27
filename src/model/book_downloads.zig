@@ -1,7 +1,8 @@
 //! How the download of a book not on the device is getting on, for its tile and its card:
 //! what the device last said of it (sync_health.zig), when noface asked for it, and what
 //! the device's catalog lists, in one answer (`Downloads.of`). An overlay on the library
-//! as it's shown: nothing of it is saved, and the catalog alone says a book is here.
+//! as it's shown: nothing of it is saved, and the catalog alone says a book is here. And
+//! how the last sync went (`Downloads.sync_of`).
 //!
 //! Every time here is in seconds since the device booted, as sync_health.zig's are.
 const std = @import("std");
@@ -22,6 +23,8 @@ pub const Transfer = union(enum) {
     /// Coming down, as the device or its catalog says; or, with when noface asked, taken to
     /// be as it was just asked for, the device not having said anything of it yet.
     downloading: ?Asked,
+    /// All down, the device says: its catalog is still to list it.
+    here,
     /// To be tried again `next_s`, if the device said when, and that's still to come.
     waiting: struct { why: sync_health.Why, next_s: ?u64 },
     /// For good: it comes only if it's asked for again.
@@ -31,6 +34,19 @@ pub const Transfer = union(enum) {
 /// When noface asked for a book, and when the device next tries those of its downloads that
 /// wait on a network that failed them, if it has said.
 pub const Asked = struct { at_s: u64, next_s: ?u64 };
+
+/// How the last sync known of is doing, or went.
+pub const Sync = union(enum) {
+    unknown, // None asked, and nothing heard of any
+    under_way: u64, // Asked for then, its end not heard yet
+    unheard: u64, // Asked for then, its time over with no end heard
+    unconnected, // Wanted, and never asked for: Wi-Fi didn't connect
+    worked: u64, // When it ended
+    failed: struct { reason: sync_health.Reason, at_s: u64 },
+};
+
+/// What noface last did about a sync, and when.
+const SyncAsk = union(enum) { none, asked: u64, unconnected: u64 };
 
 /// A book noface asked for, by its catalog key, with its GUID: when the reader asked, and
 /// when the store was, null while the ask is held (screens/online.zig `ask_download`).
@@ -45,6 +61,7 @@ const asked_s_max = std.time.s_per_day;
 pub const Downloads = struct {
     asks: [asks_max]Ask = undefined,
     count: u32 = 0,
+    sync_ask: SyncAsk = .none,
 
     /// The reader asked for book `e` at `now_s`: the store hears of it then, or later
     /// (`sent`), and what `h` heard of its download before is over.
@@ -63,6 +80,66 @@ pub const Downloads = struct {
         d.asks[d.count] = ask;
         d.count += 1;
         assert(d.asked_lately(e.key, now_s).?.at_s == now_s);
+    }
+
+    /// Noface asked the device to sync at `now_s`.
+    pub fn sync_asked(d: *Downloads, now_s: u64) void {
+        assert(d.count <= asks_max);
+        d.sync_ask = .{ .asked = now_s };
+    }
+
+    /// A sync was wanted, and isn't asked for at `now_s`: Wi-Fi didn't connect.
+    pub fn sync_unconnected(d: *Downloads, now_s: u64) void {
+        assert(d.count <= asks_max);
+        d.sync_ask = .{ .unconnected = now_s };
+    }
+
+    /// How the last sync is doing or went, as `h` heard, at `now_s`: the one noface asked for
+    /// while its end is waited for, or its time was over with none heard; else the last heard
+    /// to end, which may be the device's own.
+    pub fn sync_of(d: *const Downloads, h: *const Health, now_s: u64) Sync {
+        if (h.ask != .none) assert(d.sync_ask != .none); // Both told as it's asked
+        switch (d.sync_ask) {
+            .none => {},
+            .unconnected => |at_s| {
+                const ended_s = switch (h.sync) {
+                    .unknown => 0,
+                    .worked => |w| w.at_s,
+                    .failed => |f| f.at_s,
+                };
+                if (ended_s <= at_s) return .unconnected; // None since
+            },
+            .asked => |at_s| switch (h.ask) {
+                .none => {}, // One was heard to end since
+                .unheard => return .{ .unheard = at_s },
+                // The device may have slept through its time, nothing looking since
+                .asked, .under_way => {
+                    assert(at_s <= now_s); // On a clock that only goes on
+                    const open = now_s - at_s < sync_health.quiet_s_max;
+                    return if (open) .{ .under_way = at_s } else .{ .unheard = at_s };
+                },
+            },
+        }
+        return switch (h.sync) {
+            .unknown => .unknown,
+            .worked => |w| .{ .worked = w.at_s },
+            .failed => |f| .{ .failed = .{ .reason = f.reason, .at_s = f.at_s } },
+        };
+    }
+
+    /// A print of what `of` tells every book's download by, `h`'s part among it: the same
+    /// while none would read otherwise, but as time passes.
+    pub fn print(d: *const Downloads, h: *const Health) u64 {
+        assert(d.count <= asks_max);
+        var hasher: std.hash.Wyhash = .init(h.books_print());
+        for (d.asks[0..d.count]) |*ask| {
+            assert(ask.key.len > 0);
+            hasher.update(ask.key.slice());
+            hasher.update(std.mem.asBytes(&ask.at_s));
+            const sent_s: u64 = ask.sent_s orelse 0;
+            hasher.update(std.mem.asBytes(&sent_s));
+        }
+        return hasher.final();
     }
 
     /// The store asked at `now_s` for the book of `key`, which the reader asked for.
@@ -99,13 +176,17 @@ pub const Downloads = struct {
 
     /// A look at `now_s` was taken into `h`: what it heard of a book from before the store was
     /// asked for it is over.
-    pub fn looked(d: *const Downloads, h: *Health, now_s: u64) void {
+    pub fn looked(d: *Downloads, h: *Health, now_s: u64) void {
         assert(d.count <= asks_max);
-        for (d.asks[0..d.count]) |*ask| {
+        var i = d.count;
+        while (i > 0) { // From the last, as one here is taken out
+            i -= 1;
+            const ask = &d.asks[i];
             assert(ask.key.len > 0);
             // Held, the store is still to be asked: all of it is from before. The same
             // second is before too: no try is over in the one it's asked in
             h.asked_afresh(ask.key.slice(), ask.guid.slice(), ask.sent_s orelse now_s);
+            if (h.heard_here(ask.key.slice(), ask.guid.slice())) d.forget_at(i);
         }
     }
 
@@ -129,6 +210,7 @@ pub const Downloads = struct {
         if (h.heard_of(e.key, e.guid, now_s)) |heard| switch (heard.state) {
             .asked => {},
             .downloading => return .{ .downloading = null },
+            .here => return .here,
             .waiting => |w| return .{ .waiting = .{ .why = w.why, .next_s = heard.next_s } },
             .failed => |reason| return .{ .failed = reason },
         };
@@ -245,10 +327,57 @@ test "a book's download: asked for, waiting, failed, asked for again, and here" 
     // Here, whatever was last heard
     const here = test_book(.local);
     try testing.expectEqual(@as(?Transfer, null), d.of(&h, &here, t + 410));
-    // Taken off again: no longer one asked for
+    // All down, and listed in the cloud still: no longer one asked for
+    hear(&d, &h, t + 415, &.{.{ .arrived = .of("KEY1") }});
+    try testing.expectEqual(Transfer.here, d.of(&h, &cloud, t + 415).?);
+    try testing.expectEqual(@as(u32, 0), d.count);
+    try testing.expectEqual(@as(?Transfer, null), d.of(&h, &cloud, t + 415 + quiet_s));
+    // Taken off again
     hear(&d, &h, t + 420, &.{ .{ .arrived = .of("KEY1") }, ended(4, .completed) });
     d.over(&h, &here);
     try testing.expectEqual(@as(?Transfer, null), d.of(&h, &cloud, t + 420));
+}
+
+test "a sync is under way till one is heard to end, or its time is over" {
+    var h: Health = .{};
+    var d: Downloads = .{};
+    const t = test_now_s;
+    try testing.expectEqual(Sync.unknown, d.sync_of(&h, t));
+    h.sync_asked();
+    d.sync_asked(t);
+    hear(&d, &h, t + 1, &.{});
+    try testing.expectEqual(Sync{ .under_way = t }, d.sync_of(&h, t + quiet_s - 1));
+    try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + quiet_s)); // Slept through
+    h.watch_over();
+    try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + 5));
+    hear(&d, &h, t + 10, &.{.sync_worked});
+    try testing.expectEqual(Sync{ .worked = t + 10 }, d.sync_of(&h, t + quiet_s));
+    // The next one fails
+    h.sync_asked();
+    d.sync_asked(t + 20);
+    hear(&d, &h, t + 21, &.{});
+    hear(&d, &h, t + 25, &.{ ended(1, .completed), .{ .sync_failed = .timed_out } });
+    const failed = d.sync_of(&h, t + 30).failed;
+    try testing.expectEqual(sync_health.Reason.timed_out, failed.reason);
+    try testing.expectEqual(@as(u64, t + 25), failed.at_s);
+    // One that never was asked for, for want of Wi-Fi
+    d.sync_unconnected(t + 200);
+    try testing.expectEqual(Sync.unconnected, d.sync_of(&h, t + 200));
+    hear(&d, &h, t + 300, &.{.sync_worked}); // The device's own, since
+    try testing.expectEqual(Sync{ .worked = t + 300 }, d.sync_of(&h, t + 301));
+}
+
+test "the first look tells a book that failed, and the print moves only as one would read anew" {
+    var h: Health = .{};
+    var d: Downloads = .{};
+    const cloud = test_book(.cloud);
+    hear(&d, &h, test_now_s, &.{ requested(1, "KEY1"), ended(1, .{ .failed = .refused }) });
+    try testing.expectEqual(Transfer{ .failed = .refused }, d.of(&h, &cloud, test_now_s).?);
+    const before = d.print(&h);
+    hear(&d, &h, test_now_s + 5, &.{});
+    try testing.expectEqual(before, d.print(&h));
+    hear(&d, &h, test_now_s + 9, &.{timed_out(1, 300)});
+    try testing.expect(d.print(&h) != before);
 }
 
 test "a book whose transfer isn't known says when the device tries those waiting" {

@@ -12,6 +12,7 @@ const os = @import("../sys/os.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
 const catalog = @import("../model/catalog.zig");
 const sync_health = @import("../model/sync_health.zig");
+const sync_repair = @import("../model/sync_repair.zig");
 
 const wifi_saver = platform.wifi_saver;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -79,7 +80,10 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     switch (a.sync_wait.looked(connected, now, wifi_saver.check_us)) {
         .ask => ask_sync(a, now),
         .wait => {},
-        .given_up => log.info("sync: not asked, Wi-Fi didn't connect", .{}),
+        .given_up => {
+            a.downloads.sync_unconnected(os.boot_s());
+            log.info("sync: not asked, Wi-Fi didn't connect", .{});
+        },
     }
     assert(!a.sync_wait.looks.due(now)); // Looked at again later, if at all
 }
@@ -99,7 +103,56 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     log.info("sync: asked", .{});
     watch_downloads(a, now);
     a.health.sync_asked();
+    a.downloads.sync_asked(os.boot_s());
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
+}
+
+/// A sync asked by the reader at `now` from the page of syncs and downloads
+/// (screens/sync_page.zig): the one the quick panel's tile asks, once Wi-Fi is connected,
+/// which it's waited for a while where noface had it paused. Why not, if it can't be.
+pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
+    assert(syncs); // The page is offered only with one
+    if (reach(a)) |refusal| return refusal;
+    a.sync_wait.want(now);
+    look_to_sync(a, now);
+    assert(!a.sync_wait.looks.due(now)); // Asked, or waited for
+    return null;
+}
+
+/// `what` of the device's sync services restarted, as the reader asked at `now` from the
+/// same page, then a sync, as after noface's own (`look_at_restart`); why not, if it
+/// can't be.
+pub fn reader_restart(a: *app.App, what: sync_repair.What, now: u64) ?sync_repair.Refusal {
+    if (a.restart_look_us != null) return .under_way; // Never two at once
+    if (reach(a)) |refusal| return refusal;
+    if (!begin_restart(a, what, .reader, now)) return .device_test;
+    assert(a.restart_look_us != null);
+    return null;
+}
+
+/// A download asked for by the reader at `now` from the page of syncs and downloads, given
+/// its time: over a book too, where noface may have Wi-Fi off, back on for it then.
+pub fn reader_downloads(a: *app.App, now: u64) void {
+    assert(a.wifi_note.len > 0);
+    if (wifi_saver.marked(&a.wifi_note)) wifi_saver.restore(&a.wifi_note);
+    a.wifi_pause.reader_took_charge();
+    watch_downloads(a, now);
+    assert(a.health_watch.next_look_us() != null);
+}
+
+/// Whether the reader's ask may reach the store: null, noface's own pause lifted if Wi-Fi
+/// is off by it, and left so for the rest of the book, as a sync from the tile leaves it;
+/// or why not.
+fn reach(a: *app.App) ?sync_repair.Refusal {
+    assert(a.wifi_note.len > 0);
+    assert(syncs); // What's asked needs one
+    if (wifi_saver.airplane(&a.wifi_note) == .reader) return .airplane;
+    const paused = wifi_saver.marked(&a.wifi_note);
+    if (paused) wifi_saver.restore(&a.wifi_note);
+    // Just lifted, it's still to connect: the sync waits for it
+    if (!paused and !(platform.status.wifi_connected() orelse !radio_read)) return .no_wifi;
+    a.wifi_pause.reader_took_charge();
+    return null;
 }
 
 /// Book `e`, not here, asked of the store by the names its catalog has for it; while
@@ -161,19 +214,41 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const watch = &a.health_watch;
     const last = watch.last(now);
     const before = a.health.problem;
-    const look = platform.sync_health.look(&a.health_reader, &a.health);
-    a.downloads.looked(&a.health, os.boot_s());
-    const every_us = switch (look) {
-        .caught_up => caught_up: {
-            if (last) a.health.watch_over();
-            break :caught_up platform.sync_health.look_us;
-        },
-        .behind => platform.sync_health.behind_us,
-    };
-    if (last) watch.* = .{} else watch.next(now, every_us);
+    const look = read_on(a);
+    if (last and look == .caught_up) a.health.watch_over();
+    if (last) watch.* = .{} else watch.next(now, look_again_us(look));
     if (a.health.problem != before) log_health(a);
     assert(!watch.due(now)); // Looked at again later, if at all
     if (look == .caught_up) repair(a, now);
+}
+
+/// The same looked at for the page of syncs and downloads while it's open
+/// (screens/sync_page.zig), which asked for nothing: no more than read, Wi-Fi left as it is
+/// and nothing restarted for it, as the reader there can. Whether all of it is read.
+pub fn look_for_page(a: *app.App) sync_health.Look {
+    assert(syncs); // The page is offered only with one
+    const before = a.health.problem;
+    const look = read_on(a);
+    if (a.health.problem != before) log_health(a);
+    if (look == .caught_up) assert(!a.health.unsettled);
+    return look;
+}
+
+/// What the device has said since the last look, or a piece of it, taken in.
+fn read_on(a: *app.App) sync_health.Look {
+    const look = platform.sync_health.look(&a.health_reader, &a.health);
+    a.downloads.looked(&a.health, os.boot_s());
+    return look;
+}
+
+/// How long after a look that came to `look` the next is made.
+fn look_again_us(look: sync_health.Look) u64 {
+    comptime assert(platform.sync_health.behind_us > 0);
+    comptime assert(platform.sync_health.behind_us <= platform.sync_health.look_us);
+    return switch (look) {
+        .caught_up => platform.sync_health.look_us,
+        .behind => platform.sync_health.behind_us,
+    };
 }
 
 /// The device's sync services restarted at `now`, if what was just read of them calls for
@@ -186,12 +261,25 @@ fn repair(a: *app.App, now: u64) void {
     const running_s = platform.sync_services.running_s(run);
     const cause = a.repairs.due(&a.health, running_s, boot_s) orelse return;
     if (!(platform.status.wifi_connected() orelse !radio_read)) return;
+    _ = begin_restart(a, .all, cause, now);
+}
+
+/// `what` of the device's sync services restarted for `cause` from `now`, looked at by the
+/// screen loop from then (`look_at_restart`): the one way any is, whoever asks. False, and
+/// nothing done, in device tests.
+fn begin_restart(a: *app.App, what: sync_repair.What, cause: sync_repair.Cause, now: u64) bool {
     assert(syncs); // A family with services to restart has a sync (platform.zig)
-    if (!a.restart.begin()) return;
-    a.repairs.began(cause, boot_s);
-    log.info("sync repair: restarting the sync services, {s}", .{@tagName(cause)});
+    assert(a.restart_look_us == null); // One at a time
+    if (!a.restart.begin(what)) return false;
+    a.repairs.began(what, cause, os.boot_s());
+    const said = switch (what) {
+        .downloads => "the download service",
+        .all => "the sync services",
+    };
+    log.info("sync repair: restarting {s}, {s}", .{ said, @tagName(cause) });
     a.restart_look_us = now;
-    assert(a.repairs.last != null);
+    assert(a.repairs.last.?.ended == null); // Under way
+    return true;
 }
 
 /// The restart under way looked at `now` as it's due, by the screen loop
@@ -214,6 +302,7 @@ pub fn look_at_restart(a: *app.App, now: u64) void {
     }
     a.restart_ended = null;
     a.restart_look_us = null;
+    a.repairs.over(ended);
     const cause = a.repairs.last.?.cause;
     log.info("sync repair: over, {s}, for {s}", .{ @tagName(ended), @tagName(cause) });
     a.sync_wait.want(now);

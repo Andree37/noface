@@ -11,6 +11,7 @@ const card = @import("../ui/card.zig");
 const definition = @import("../ui/definition.zig");
 const goto = @import("../ui/goto.zig");
 const sources_ui = @import("../ui/sources.zig");
+const sync_page_ui = @import("../ui/sync_page.zig");
 const stats_ui = @import("../ui/stats.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const library = @import("../ui/library.zig");
@@ -168,6 +169,10 @@ pub const all = places: {
     for (std.enums.values(sources_ui.Button)) |b| {
         const name = "sources." ++ @tagName(b);
         list = list ++ .{Place{ .name = name, .point = sources_ui.place(b) }};
+    }
+    for (std.enums.values(sync_page_ui.Button)) |b| {
+        const name = "sync_page." ++ @tagName(b);
+        list = list ++ .{Place{ .name = name, .point = sync_page_ui.place(b) }};
     }
     for (std.enums.values(goto.Tab)) |t| {
         const point = goto.lines.place(.{ .tab = t });

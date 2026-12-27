@@ -150,6 +150,21 @@ fn interrupts(action: Action) bool {
     return takes_it(all, action);
 }
 
+/// What a chore done with no touch asking may keep one waiting: as long as the panel's
+/// quickest refresh takes, worth saying in the log past that, with which it was.
+const slow_chore_us: u64 = @as(u64, quickest_refresh_ms) * std.time.us_per_ms;
+const quickest_refresh_ms = device.refreshes(device.target).quickest_ms;
+
+/// How long since `started_us`, in ms, when that's longer than `slow_chore_us`; null
+/// for a chore that kept no touch waiting long.
+pub fn chore_took_long(started_us: u64) ?u64 {
+    const now = os.now_us();
+    assert(now >= started_us); // The monotonic clock
+    const took_us = now - started_us;
+    if (took_us <= slow_chore_us) return null;
+    return took_us / std.time.us_per_ms;
+}
+
 /// How soon after a screen is shown it does what can wait for it to be: reading the
 /// status, writing out the book list. At once, once it's shown: a screen counts as shown
 /// once it's drawn, and a tap touched before that is dropped, so doing it while drawing
@@ -766,17 +781,12 @@ const Stack = struct {
         const f = stack.top().*;
         if (interrupts(action)) assert(takes_it(f.kind.takes, action));
         switch (action) {
-            .tap => |t| if (t.us < stack.shown_us) {
-                // The finger touched while another screen was in front: the tap was
-                // meant for that one, which has ended, never for this one
-                const early_ms = (stack.shown_us - t.us) / std.time.us_per_ms;
-                log.info("tap {d},{d} dropped: touched {d} ms before {s} was shown", .{
-                    t.x, t.y, early_ms, f.kind.name,
-                });
+            .tap => |t| if (stack.meant_before(t.x, t.y, t.us)) return,
+            .hold => |h| if (stack.meant_before(h.x, h.y, h.us)) {
+                stack.input.panel.end_drag(); // Nor followed after
                 return;
             },
-            // Only a tap can have been meant for a screen that has since ended
-            .hold,
+            // Only a tap or a hold can have been meant for a screen that has since ended
             .pull,
             .drag,
             .swipe,
@@ -808,6 +818,20 @@ const Stack = struct {
         // test run waits on as on a touch's
         if (action == .tick and stack.eink.sent() != sent_before) stack.input.tick_drew();
         if (redrawn_unasked) try stack.mark_shown();
+    }
+
+    /// Whether a finger that touched (`x`, `y`) at `us` did while another screen was in
+    /// front: what it did was meant for that one, which has ended, never for this one.
+    fn meant_before(stack: *const Stack, x: i32, y: i32, us: u64) bool {
+        assert(stack.depth > 0);
+        if (us >= stack.shown_us) return false;
+        const early_ms = (stack.shown_us - us) / std.time.us_per_ms;
+        const front = stack.top().kind.name;
+        assert(front.len > 0);
+        log.info("tap {d},{d} dropped: touched {d} ms before {s} was shown", .{
+            x, y, early_ms, front,
+        });
+        return true;
     }
 
     /// Does what the screen in front asked: and as each screen ends, what the one

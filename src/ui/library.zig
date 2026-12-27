@@ -743,7 +743,8 @@ pub const Coming = enum {
     pub fn of(transfer: Transfer) ?Coming {
         return switch (transfer) {
             .asked => null,
-            .downloading => .downloading,
+            // Till the device's catalog lists it here
+            .downloading, .here => .downloading,
             .waiting => .waiting,
             .failed => .failed,
         };

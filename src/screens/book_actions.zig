@@ -215,6 +215,31 @@ fn delete_article(a: *const app.App, e: *const catalog.Entry) bool {
     return true;
 }
 
+/// Whether the hidden books' file names book `e` as it is now, which the library's index
+/// says only once it's built again: for a screen naming a book apart from the library
+/// (screens/sync_page.zig). One that's there and can't be read hides it: never named by
+/// mistake.
+pub fn is_hidden(a: *const app.App, e: *const catalog.Entry) bool {
+    assert(a.state_dir.len > 0);
+    if (e.hidden) return true;
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
+    if (file.presence(path) == .absent) return false;
+    var name_buffer: [name_bytes_max]u8 = undefined;
+    const book = hidden.name_of(&name_buffer, e) orelse return false; // Never hidden
+    assert(book.len > 0);
+    var read_buffer: [line_buffer_bytes]u8 = undefined;
+    const reader = files.Reader.open(path, &read_buffer) catch return true;
+    var lines: files.Lines = .{ .reader = reader };
+    defer lines.close();
+    for (0..lines.left_max()) |_| {
+        const line = (lines.next() catch return true) orelse return false;
+        const named = hidden.named(line) orelse continue;
+        if (std.mem.eql(u8, named, book)) return true;
+    }
+    return false;
+}
+
 /// The longest name a book's line holds: a path as long as the library reads.
 const name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
@@ -267,15 +292,18 @@ fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
 
 /// Starts a book's actions in `s`, where they stay while open (`screen.open`): a card
 /// of them over `background`, then for a removal the question whether to remove it,
-/// or the series lists. Ends with what they changed.
+/// or the series lists. Ends with what they changed. `lib` is the library open under it,
+/// which only what's offered for a book here asks anything of: null over a screen that
+/// has none to lend, for a book not here (screens/sync_page.zig).
 pub fn begin_sheet(
     s: *Sheet,
     a: *app.App,
     e: *const catalog.Entry,
-    lib: *books.Library,
+    lib: ?*books.Library,
     background: display.Backdrop,
 ) void {
     assert(background.holds(&a.display));
+    if (e.is_local()) assert(lib != null);
     s.* = .{ .a = a, .e = e, .lib = lib, .background = background };
     assert(s.round == 0);
     assert(s.phase == .card);
@@ -290,7 +318,7 @@ pub const Sheet = struct {
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     e: *const catalog.Entry,
-    lib: *books.Library,
+    lib: ?*books.Library, // Null for a book not here, opened over no library
     background: display.Backdrop,
     round: u32 = 0, // Its actions, then for a removal or hiding the question
     asking: ?book_actions.Question = null, // The question, on its round
@@ -377,13 +405,14 @@ pub const Sheet = struct {
         assert(scratch.live == 0); // The library is read in it only between screens
         scratch.restart();
         assert(s.a.regions.book.empty()); // Never beside an open book, as setup.zig counts
-        const listed = s.lib.local_books(scratch.allocator(), s.e) catch |err| {
+        const lib = s.lib.?; // Series are offered for a book here alone
+        const listed = lib.local_books(scratch.allocator(), s.e) catch |err| {
             log.info("series: books not listed ({s})", .{@errorName(err)});
             scratch.reset(.give_back);
             return null;
         };
         assert(listed.count() > 0); // The book's own among them
-        assert(listed.count() <= s.lib.local_count());
+        assert(listed.count() <= lib.local_count());
         return listed;
     }
 
@@ -409,7 +438,7 @@ pub const Sheet = struct {
                 assert(s.asking == .delete);
                 assert(catalog.is_article(e.path, a.documents)); // Offered articles alone
                 // A cover being made of it finished first, never reading a file gone
-                s.lib.settle_cover();
+                s.lib.?.settle_cover(); // An article is here, so it has one
                 if (!delete_article(a, e)) return .{ .done = .not_deleted };
                 log.info("deleted: {s}", .{e.title});
                 return .{ .done = .reload };

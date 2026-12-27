@@ -466,6 +466,7 @@ pub fn entry_room(button: Button) f32 {
         .offered, .done => row_button.left - row_button.gap,
     };
     assert(right > style.margin);
+    assert(right < style.screen_width);
     return @floatFromInt(right - style.margin);
 }
 
@@ -475,6 +476,7 @@ fn render_button(fonts: Fonts, page: Page, left: u32, top_y: u32, button: Button
     const width = style.button_width;
     const height = style.fingertip;
     assert(left + width <= page.width);
+    assert(top_y + height <= page.height);
     const centre: f32 = @floatFromInt(left + width / 2);
     const baseline = fonts.small.centred_baseline(@intCast(top_y), height);
     switch (button) {
@@ -514,6 +516,7 @@ pub const heading_buttons = struct {
 
     /// Which of `count` buttons a tap at `x`, `y` is on, if it's on one.
     pub fn hit(x: i32, y: i32, count: u32) ?u32 {
+        assert(count > 0);
         assert(count <= count_max);
         if (y < top_y or y >= bottom) return null;
         for (0..count) |i| {
@@ -530,12 +533,14 @@ pub const heading_buttons = struct {
             .y = top_y + style.fingertip / 2,
         };
         assert(hit(point.x, point.y, count_max) == i);
+        assert(point.y < list_top); // Over the list
         return point;
     }
 
     /// `buttons` drawn, the first at the edge, beside `heading`, drawn by `render_header`.
     pub fn render(fonts: Fonts, page: Page, heading: []const u8, buttons: []const Button) !void {
         assert(buttons.len > 0);
+        assert(buttons.len <= count_max);
         const last_left: f32 = @floatFromInt(left_of(@intCast(buttons.len - 1)));
         // The heading, short, ends well before them on its line
         assert(style.margin + try fonts.hero.measure(heading) < last_left);

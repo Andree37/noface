@@ -1,0 +1,655 @@
+//! The Sync & downloads page, opened by holding the quick panel's Sync tile
+//! (screens/sync_page.zig): what it says of what the Kindle's services say in its system
+//! log, and what each of its buttons asks of the Kindle, over the library and a book.
+const std = @import("std");
+const assert = std.debug.assert;
+const catalog = @import("../../model/catalog.zig");
+const file = @import("../../sys/file.zig");
+const hidden = @import("../../model/hidden.zig");
+const goto_ui = @import("../../ui/goto.zig");
+const library_ui = @import("../../ui/library.zig");
+const menu_ui = @import("../../ui/menu.zig");
+const page_ui = @import("../../ui/sync_page.zig");
+const style = @import("../../ui/style.zig");
+const panel = @import("../../screens/panel.zig");
+const touch_zones = @import("../../input/touch.zig");
+const wifi_pause = @import("../../model/wifi_pause.zig");
+const FakeKindle = @import("../../testing/kindle/fake.zig").FakeKindle;
+const harness = @import("../harness.zig");
+const kindle = @import("kindle.zig");
+const downloads = @import("book_downloads.zig");
+const taps = @import("../taps.zig");
+const Scenario = harness.Scenario;
+const Outcome = harness.Outcome;
+const World = harness.World;
+const Said = kindle.Said;
+const Step = taps.Step;
+const expect = harness.expect;
+const play_on = harness.play_on;
+const said_at = kindle.said_at;
+const settle = taps.settle;
+const tap_on = taps.tap_on;
+
+const Connects = @FieldType(@FieldType(World.Device, "radio"), "connects");
+
+const needs = kindle.needs(&.{ .catalog, .store, .radio, .sync_services });
+
+/// Sync's middle on the panel showing `set`, where it's held or tapped.
+fn sync_tile(comptime set: menu_ui.Set) style.Point {
+    return menu_ui.place(set, .sync).?; // Offered: the scenarios need it
+}
+
+/// The panel pulled down over the library or a book, and Sync held on it.
+fn opened_over(comptime set: menu_ui.Set) [5]Step {
+    const at = sync_tile(set);
+    return .{ taps.pull_down, settle, taps.hold(at.x, at.y), taps.lift, settle };
+}
+const over_library = opened_over(panel.over_library);
+const over_book = opened_over(panel.over_book);
+const open_steps = over_library.len;
+
+fn opened(library: bool) [open_steps]Step {
+    return if (library) over_library else over_book;
+}
+
+fn button(b: page_ui.Button) Step {
+    return tap_on(page_ui.place(b));
+}
+const close = tap_on(goto_ui.two_lines.place(.close));
+/// Restart tapped, and one of the rows of the card that asks.
+fn restart_and(comptime choice: page_ui.ask.Choice) [4]Step {
+    const row = std.mem.indexOfScalar(page_ui.ask.Choice, &page_ui.ask.choices, choice).?;
+    const chosen = taps.card_row(page_ui.ask.rows.len, @intCast(row));
+    return .{ button(.restart), settle, chosen, settle };
+}
+
+/// A sync asked for by the wake, and the library left half a minute: long enough for what's
+/// said in the first 25 seconds to be read.
+const half_a_minute = taps.wait(30 * std.time.ms_per_s);
+const woken = kindle.locked_and_woken ++ [_]Step{half_a_minute};
+/// Past the page's own looks at the log, and the next minute.
+const minutes_later = taps.wait(wifi_pause.download_watch_us / std.time.us_per_ms +
+    2 * std.time.ms_per_min);
+
+/// The library listing `books`, the Kindle's log saying `said`, its sync services started
+/// too lately for noface to restart them by itself.
+fn library_of(books: []const catalog.Entry, said: []const Said) World {
+    return downloads.library_of(books, said);
+}
+
+/// The sync that works, and says so just after a look, so when it did is known.
+const log_goes_on = said_at(8, kindle.line(8, "powerd[401]", "I def:state::active"));
+const all_well = [_]Said{ log_goes_on, said_at(20, kindle.list_taken_in(20)) };
+/// Two files of a book the library doesn't list, beside a book each way a download can be,
+/// and the sync's list timed out too.
+const problems = [_]Said{
+    downloads.each_way_said[0],
+    log_goes_on_after,
+    said_at(18, downloads.each_way_said[1].lines ++
+        downloads.book_asked_for(18, "SENT", 71) ++
+        kindle.network_failed(18, "71", "5m") ++ kindle.network_failed(18, "72", "7m") ++
+        kindle.list_timed_out(18)),
+};
+const log_goes_on_after = said_at(14, kindle.line(14, "powerd[401]", "I def:state::active"));
+
+/// The middle of the row `below` the page's own three, a book's or the others'.
+fn row_tapped(below: u32) Step {
+    const own: u32 = std.enums.values(page_ui.Button).len; // The sync's row, and the two buttons'
+    return tap_on(goto_ui.two_lines.place(.{ .row = own + below }));
+}
+/// The rows of a card offering a book again, Hide the last; and of one waiting.
+const again_rows = 3;
+const waiting_rows = 2;
+/// The question whether to hide: Hide it, then Cancel.
+const hide_rows = 2;
+
+/// What a run asked of the Kindle: its syncs, and how often its services were restarted.
+const Asked = struct { r: Outcome, syncs: u32, restarts: u32, whole: u32 };
+
+fn asked(world: World, steps: []const Step) !Asked {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var kept = world;
+    kept.sets_into = arena.allocator();
+    var r = try play_on(kept, steps);
+    var syncs: u32 = 0;
+    for (try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets)) |step| {
+        if (step == .sync) syncs += 1;
+    }
+    r.seen.sets = &.{}; // The arena's
+    const seen = r.seen.sync_services;
+    assert(seen.whole_restarts <= seen.restarts);
+    return .{
+        .r = r,
+        .syncs = syncs,
+        .restarts = seen.restarts,
+        .whole = seen.whole_restarts,
+    };
+}
+
+/// The books listed, each asked for by the Kindle itself and waiting, on more than one page.
+const many_books = books: {
+    @setEvalBranchQuota(100_000);
+    var books: [2 * page_ui.list.rows]catalog.Entry = undefined;
+    for (&books, 0..) |*b, i| {
+        const number = std.fmt.comptimePrint("{d}", .{i});
+        b.* = downloads.in_cloud(number, "Book " ++ number);
+    }
+    break :books books;
+};
+const many_said = said: {
+    @setEvalBranchQuota(1_000_000);
+    var lines: []const u8 = "";
+    for (0..many_books.len) |i| {
+        const id = 100 + 2 * i;
+        lines = lines ++ downloads.book_asked_for(10, std.fmt.comptimePrint("{d}", .{i}), id) ++
+            kindle.network_failed(10, std.fmt.comptimePrint("{d}", .{id}), "5m");
+    }
+    break :said [_]Said{said_at(10, lines)};
+};
+
+pub const all = [_]Scenario{
+    .{
+        .name = "Sync held on the quick panel opens the page of syncs and downloads and asks " ++
+            "nothing, over the library or a book, which is back as it closes; tapped, it " ++
+            "asks a sync as ever",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                for ([_]bool{ true, false }) |library| {
+                    const world: World = .{ .library = library };
+                    const held = opened(library);
+                    const before = try asked(world, &.{ settle, settle });
+                    const shown = try asked(world, &held);
+                    try expect(shown.syncs == 0, "a hold asked a sync");
+                    try expect(shown.r.screen_hash != before.r.screen_hash, "nothing opened");
+                    const back = over: {
+                        var steps: [open_steps + 2]Step = undefined;
+                        steps[0..open_steps].* = held;
+                        steps[open_steps..].* = .{ close, settle };
+                        break :over try asked(world, &steps);
+                    };
+                    const same = back.r.screen_hash == before.r.screen_hash;
+                    try expect(same, "what was under it isn't back");
+                    const at = if (library)
+                        sync_tile(panel.over_library)
+                    else
+                        sync_tile(panel.over_book);
+                    const tapped = try asked(world, &[_]Step{ taps.pull_down, settle, tap_on(at) });
+                    try expect(tapped.syncs == 1, "a tap asked no sync");
+                }
+            }
+        }.run,
+    },
+    .{
+        .name = "the page of syncs and downloads says all is well, once drawn stays as it is, " ++
+            "and names what isn't: the sync that failed, each book, and files of no book listed",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var well = library_of(&.{}, &all_well);
+                well.snapshot = .@"sync-page";
+                const shown = try play_on(well, &(woken ++ over_library));
+                try expect(shown.looks_right, "the page looks different with all well");
+                const left = try play_on(well, &(woken ++ over_library ++ .{minutes_later}));
+                try expect(left.updates == shown.updates, "drawn again with nothing new");
+                var wrong = library_of(&downloads.each_way, &problems);
+                wrong.snapshot = .@"sync-page-problems";
+                const told = try play_on(wrong, &(woken ++ over_library));
+                try expect(told.looks_right, "the page looks different with problems");
+                // Nothing known, as noface just started: said, and no other
+                var unseen = library_of(&.{}, &.{});
+                unseen.snapshot = .@"sync-page-unseen";
+                const unknown = try play_on(unseen, &over_library);
+                try expect(unknown.looks_right, "the page looks different with no sync seen");
+            }
+        }.run,
+    },
+    .{
+        .name = "the page of syncs and downloads follows a sync under way to its end, one " ++
+            "refresh for it, whoever asked, and what's said once no one else is looking",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const world = library_of(&.{}, &all_well);
+                const open = kindle.locked_and_woken ++ over_library;
+                const under_way = try play_on(world, &open);
+                const over = try play_on(world, &(open ++ .{half_a_minute}));
+                try expect(over.screen_hash != under_way.screen_hash, "its end isn't shown");
+                try expect(over.updates == under_way.updates + 1, "not one refresh for it");
+                // Said after the sync's time was over: read as the page opens
+                const late_s = 400;
+                const late = [_]Said{said_at(late_s, kindle.list_taken_in(late_s))};
+                const long_after = kindle.locked_and_woken ++ .{taps.wait(late_s * 1000)};
+                const unheard = library_of(&.{}, &.{});
+                const read = try play_on(library_of(&.{}, &late), &(long_after ++ over_library));
+                const never = try play_on(unheard, &(long_after ++ over_library));
+                try expect(read.screen_hash != never.screen_hash, "what was said isn't read");
+            }
+        }.run,
+    },
+    .{
+        .name = "a hidden book's title never shows on the page of syncs and downloads",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var other = downloads.each_way;
+                other[1].title = "Another Title Altogether";
+                var hashes: [2][2]u64 = undefined;
+                const hides = [_]?*const fn ([:0]const u8) anyerror!void{ null, hide_second };
+                for (hides, &hashes) |hide, *seen| {
+                    for ([_][]const catalog.Entry{ &downloads.each_way, &other }, seen) |b, *h| {
+                        var world = library_of(b, &problems);
+                        world.left_before = hide;
+                        h.* = (try play_on(world, &(woken ++ over_library))).screen_hash;
+                    }
+                }
+                try expect(hashes[0][0] != hashes[0][1], "a book listed isn't named");
+                try expect(hashes[1][0] == hashes[1][1], "a hidden book is named");
+                try expect(hashes[0][0] != hashes[1][0], "nothing was hidden");
+            }
+
+            fn hide_second(dir: [:0]const u8) !void {
+                var buffer: [file.own_path_bytes_max]u8 = undefined;
+                const path = try hidden.file_path(&buffer, dir);
+                const book = &downloads.each_way[1];
+                var line: [64]u8 = undefined;
+                const named = try std.fmt.bufPrint(&line, "{s}\t{s}\n", .{ book.key, book.kind });
+                if (!file.write_small(path, named)) return error.CantWrite;
+            }
+        }.run,
+    },
+    .{
+        .name = "Sync now asks one sync; Retry downloads restarts the Kindle's download " ++
+            "service alone, and Restart, once agreed to, them all, each then asking a sync",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const cases = [_]struct { steps: []const Step, syncs: u32, one: u32, all: u32 }{
+                    .{ .steps = &.{ button(.sync), settle }, .syncs = 1, .one = 0, .all = 0 },
+                    .{ .steps = &.{ button(.retry), settle }, .syncs = 1, .one = 1, .all = 0 },
+                    .{ .steps = &restart_and(.restart), .syncs = 1, .one = 1, .all = 1 },
+                    .{ .steps = &restart_and(.cancel), .syncs = 0, .one = 0, .all = 0 },
+                    // Again at once: the first under way still, or its sync
+                    .{
+                        .steps = &.{ button(.retry), button(.retry), button(.sync), settle },
+                        .syncs = 1,
+                        .one = 1,
+                        .all = 0,
+                    },
+                    // Again the same day, as the reader may
+                    .{
+                        .steps = &(.{ button(.retry), settle } ++ restart_and(.restart)),
+                        .syncs = 2,
+                        .one = 2,
+                        .all = 1,
+                    },
+                };
+                for ([_]bool{ true, false }) |library| {
+                    var world = library_of(&.{}, &.{});
+                    world.library = library;
+                    const held = opened(library);
+                    for (cases) |case| {
+                        var steps: [open_steps + 8]Step = undefined;
+                        steps[0..open_steps].* = held;
+                        @memcpy(steps[open_steps..][0..case.steps.len], case.steps);
+                        const r = try asked(world, steps[0 .. open_steps + case.steps.len]);
+                        try expect(r.syncs == case.syncs, "other syncs were asked");
+                        try expect(r.restarts == case.one, "restarted otherwise");
+                        try expect(r.whole == case.all, "the wrong services restarted");
+                        try expect(r.r.seen.sync_services.all_run, "a service was left stopped");
+                    }
+                }
+                // Not agreed to, the page is as it was
+                var world = library_of(&.{}, &.{});
+                world.snapshot = .@"sync-page-ask";
+                const asks = try play_on(world, &(over_library ++ .{ button(.restart), settle }));
+                try expect(asks.looks_right, "the card that asks looks different");
+                world.snapshot = null;
+                const before = try play_on(world, &over_library);
+                const cancelled = try play_on(world, &(over_library ++ restart_and(.cancel)));
+                try expect(cancelled.screen_hash == before.screen_hash, "not back as it was");
+            }
+        }.run,
+    },
+    .{
+        .name = "what the page of syncs and downloads can't do now, in the reader's airplane " ++
+            "mode or without Wi-Fi, it says, and asks nothing",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const taps_each = [_][]const Step{
+                    &.{ button(.sync), settle },
+                    &.{ button(.retry), settle },
+                    &restart_and(.restart),
+                };
+                const radios = [_]@FieldType(World.Device, "radio"){
+                    .{ .off = true },
+                    .{ .connects = .never },
+                };
+                for (radios) |radio| {
+                    var world = library_of(&.{}, &.{});
+                    world.device.radio = radio;
+                    const before = try play_on(world, &over_library);
+                    for (taps_each) |tapped| {
+                        var steps: [over_library.len + 4]Step = undefined;
+                        steps[0..over_library.len].* = over_library;
+                        @memcpy(steps[over_library.len..][0..tapped.len], tapped);
+                        const r = try asked(world, steps[0 .. over_library.len + tapped.len]);
+                        try expect(r.syncs == 0, "a sync was asked");
+                        try expect(r.restarts == 0, "restarted");
+                        const said = r.r.screen_hash != before.screen_hash;
+                        try expect(said, "nothing said");
+                        const off = r.r.seen.radio.off_at_end;
+                        try expect(off == radio.off, "airplane mode was switched");
+                    }
+                }
+            }
+        }.run,
+    },
+    .{
+        .name = "a sync asked on the page over a book with Wi-Fi off for reading has it back " ++
+            "on first, and left on",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const back: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
+                for ([_]page_ui.Button{ .sync, .retry }) |b| {
+                    const steps = .{taps.past_wifi_pause} ++ over_book ++
+                        .{ button(b), settle, half_a_minute, close, taps.past_sync_downloads };
+                    for ([_]Connects{ .at_once, .after_a_while }) |how| {
+                        const world: World = .{
+                            .device = .{ .radio = .{ .connects = how } },
+                            .sets_into = arena.allocator(),
+                        };
+                        const r = try play_on(world, &steps);
+                        const seen = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
+                        try expect(std.mem.eql(FakeKindle.WifiStep, seen, back), "not on, sync");
+                    }
+                }
+            }
+        }.run,
+    },
+    .{
+        .name = "a restart asked on the page is shown under way, and goes on to its sync with " ++
+            "the page closed, a book opened or the Kindle locked",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var world = library_of(&.{}, &.{});
+                world.device.sync_services.restart = .unanswered; // As long as it can take
+                const agreed = over_library ++ .{
+                    button(.restart),
+                    settle,
+                    taps.card_row(page_ui.ask.rows.len, 0),
+                };
+                world.snapshot = .@"sync-page-restarting";
+                const moment = taps.wait(std.time.ms_per_s / 2);
+                const shown = try asked(world, &(agreed ++ .{moment}));
+                try expect(shown.r.looks_right, "the page looks different restarting");
+                try expect(shown.syncs == 0, "a sync asked before the restart is over");
+                // Left open, it says how that ended
+                world.snapshot = .@"sync-page-restarted";
+                const over = try asked(world, &(agreed ++ .{half_a_minute}));
+                try expect(over.r.looks_right, "the page looks different once restarted");
+                try expect(over.syncs == 1, "not one sync after it");
+                world.snapshot = null;
+                const ways = [_][]const Step{
+                    &.{ close, half_a_minute },
+                    &.{ close, settle, tap_in_hero, half_a_minute },
+                    &.{ taps.lock_it, taps.lock_shown, taps.wake, half_a_minute },
+                };
+                for (ways) |way| {
+                    var steps: [agreed.len + 4]Step = undefined;
+                    steps[0..agreed.len].* = agreed;
+                    @memcpy(steps[agreed.len..][0..way.len], way);
+                    const r = try asked(world, steps[0 .. agreed.len + way.len]);
+                    try expect(r.whole == 1, "not restarted once");
+                    try expect(r.r.seen.sync_services.all_run, "a service was left stopped");
+                    try expect(r.syncs == 1, "not one sync after it");
+                }
+            }
+
+            const tap_in_hero = taps.tap_in(library_ui.book_rect(0, 0));
+        }.run,
+    },
+    .{
+        .name = "locked, or plugged into a computer, with the page of syncs and downloads open " ++
+            "or its card, the library or the book is what's back, or noface leaves",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const asking = [_]Step{ button(.restart), settle };
+                const wake = kindle.locked_and_woken;
+                for ([_]bool{ true, false }) |library| {
+                    const world: World = .{ .library = library };
+                    const held = opened(library);
+                    const plain = try play_on(world, &(.{ settle, settle } ++ wake));
+                    var steps: [open_steps + asking.len + wake.len]Step = undefined;
+                    steps[0..open_steps].* = held;
+                    for ([_][]const Step{ &.{}, &asking }) |over| {
+                        const open = open_steps + over.len;
+                        @memcpy(steps[open_steps..open], over);
+                        @memcpy(steps[open..][0..wake.len], &wake);
+                        const locked = try play_on(world, steps[0 .. open + wake.len]);
+                        const back = locked.screen_hash == plain.screen_hash;
+                        try expect(back, "not back as after any lock");
+                        steps[open] = .{ .act = .computer };
+                        const plugged = try asked(world, steps[0 .. open + 1]);
+                        try expect(plugged.restarts == 0, "restarted, though not agreed to");
+                    }
+                }
+            }
+        }.run,
+    },
+    .{
+        .name = "more books coming than fit are on pages of their own, turned on and back",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const world = library_of(&many_books, &many_said);
+                const open = woken ++ over_library;
+                const first = try play_on(world, &open);
+                const next = tap_on(goto_ui.two_lines.place(.next));
+                const prev = tap_on(goto_ui.two_lines.place(.prev));
+                const second = try play_on(world, &(open ++ .{ next, settle }));
+                try expect(second.screen_hash != first.screen_hash, "not turned on");
+                const back = try play_on(world, &(open ++ .{ next, settle, prev, settle }));
+                try expect(back.screen_hash == first.screen_hash, "not turned back");
+                // Where Retry was is a book's row there
+                const there = [_]Step{ next, settle, button(.retry), settle };
+                const tapped = try asked(world, &(open ++ there));
+                try expect(tapped.restarts == 0, "a book's row retried");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book's row on the page of syncs and downloads opens the card its cover " ++
+            "does, which asks for one that failed again, the page saying so as it's back; " ++
+            "no other row does anything",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var world = library_of(&downloads.each_way, &problems);
+                const open = woken ++ over_library;
+                const before = try play_on(world, &open);
+                world.snapshot = .@"sync-page-book";
+                const card = open ++ .{ row_tapped(1), settle }; // The one that failed
+                const shown = try play_on(world, &card);
+                try expect(shown.looks_right, "a book's card looks different over the page");
+                world.snapshot = null;
+                const closed = try play_on(world, &(card ++ .{ taps.above_sheet, settle }));
+                try expect(closed.screen_hash == before.screen_hash, "the page isn't back");
+                const again = card ++ .{ taps.card_row(again_rows, 0), settle };
+                const asked_again = try play_on(world, &again);
+                try expect(asked_again.seen.store.downloads_asked == 1, "not asked for again");
+                try expect(asked_again.screen_hash != before.screen_hash, "still said to fail");
+                // The library then shows it coming, as when asked for from its cover
+                const back = try play_on(world, &(again ++ .{ close, settle }));
+                const cover = woken ++ .{
+                    settle,
+                    taps.tap_in(library_ui.book_rect(1, 0)),
+                    settle,
+                    taps.card_row(again_rows, 0),
+                    settle,
+                };
+                const from_cover = try play_on(world, &cover);
+                try expect(back.screen_hash == from_cover.screen_hash, "not as from its cover");
+                // The files of others, and the page's own first row
+                const first = tap_on(goto_ui.two_lines.place(.{ .row = 0 }));
+                const same = try play_on(world, &(open ++ .{ first, settle }));
+                try expect(same.screen_hash == before.screen_hash, "a row of no book opened");
+                const alone = library_of(&.{}, &problems); // Every file of no book listed
+                const files = try play_on(alone, &open);
+                const tapped = try play_on(alone, &(open ++ .{ row_tapped(0), settle }));
+                try expect(tapped.screen_hash == files.screen_hash, "others' files opened");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book asked for again on the page over a book with Wi-Fi off for reading " ++
+            "has it back on, and one hidden there leaves the page, and the library after",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var other = downloads.each_way;
+                other[0].title = "Another Title Altogether";
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                var reading = library_of(&downloads.each_way, &problems);
+                reading.sets_into = arena.allocator();
+                reading.read_before = .{}; // The book to continue
+                const own_book = taps.tap_in(library_ui.hero_rect(taps.width));
+                const asked_there = woken ++ .{ own_book, taps.past_sync_downloads } ++ over_book ++
+                    .{ row_tapped(1), settle, taps.card_row(again_rows, 0), half_a_minute };
+                const r = try play_on(reading, &asked_there);
+                try expect(r.opened[0], "no book was opened");
+                try expect(r.seen.store.downloads_asked == 1, "not asked for over a book");
+                const back_on: []const FakeKindle.WifiStep = &.{ .sync, .radio_off, .radio_on };
+                const seen_steps = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
+                const same = std.mem.startsWith(FakeKindle.WifiStep, seen_steps, back_on);
+                try expect(same, "Wi-Fi not back on for it");
+                const hidden_there = woken ++ over_library ++ .{
+                    row_tapped(0), // The one waiting
+                    settle,
+                    taps.card_row(waiting_rows, waiting_rows - 1),
+                    settle,
+                    taps.card_row(hide_rows, 0),
+                    settle,
+                };
+                var hashes: [2][2]u64 = undefined;
+                for ([_][]const catalog.Entry{ &downloads.each_way, &other }, &hashes) |b, *seen| {
+                    const world = library_of(b, &problems);
+                    const page = try play_on(world, &hidden_there);
+                    try expect(page.hidden == 1, "it wasn't hidden");
+                    const back = try play_on(world, &(hidden_there ++ .{ close, settle }));
+                    seen.* = .{ page.screen_hash, back.screen_hash };
+                }
+                try expect(hashes[0][0] == hashes[1][0], "a book hidden there is still named");
+                try expect(hashes[0][1] == hashes[1][1], "the library still lists it");
+            }
+        }.run,
+    },
+    .{
+        .name = "with one finger resting on Sync, another sets a slider or closes the panel as " ++
+            "ever, nothing held for the first; alone, it opens the page once held, where " ++
+            "nothing is drawn till it lifts",
+        .needs = needs,
+        .run = struct {
+            const on_sync = sync_tile(panel.over_library);
+            const held = taps.wait(2 * touch_zones.hold_ms);
+            const down = taps.finger(0, .down, on_sync);
+            const up = taps.finger(0, .up, on_sync);
+
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const opened_panel = [_]Step{ taps.pull_down, settle };
+                const row = menu_ui.brightness_row;
+                const start = menu_ui.level_place(panel.over_library, row, 0);
+                const end = menu_ui.level_place(panel.over_library, row, row.max);
+                var world = library_of(&.{}, &all_well);
+                world.sets_into = arena.allocator();
+                const r = try play_on(world, &(opened_panel ++ .{
+                    down,                       taps.finger(1, .down, start), held,
+                    taps.finger(1, .move, end), taps.finger(1, .up, end),     up,
+                    settle,
+                }));
+                const levels = try FakeKindle.light_levels_set(
+                    arena.allocator(),
+                    r.seen.sets,
+                    "flIntensity",
+                );
+                try expect(levels.len > 0, "the slider set no level");
+                try expect(levels[levels.len - 1] == row.max, "it didn't follow its finger");
+                world.sets_into = null;
+                // Closed under it: neither the library nor a book hears a hold
+                const outside = menu_ui.place(panel.over_library, .close).?;
+                const closing = opened_panel ++ .{
+                    down, taps.finger(1, .down, outside), taps.finger(1, .up, outside),
+                };
+                const before = try play_on(world, &.{ settle, settle });
+                const closed = try play_on(world, &(closing ++ .{ held, up, settle }));
+                try expect(closed.screen_hash == before.screen_hash, "held on the library");
+                // A hold read late, touched before the panel closed
+                const late = taps.queued(taps.hold(on_sync.x, on_sync.y));
+                const after = try play_on(world, &(opened_panel ++ .{
+                    tap_on(outside), late, taps.lift, settle,
+                }));
+                try expect(after.screen_hash == before.screen_hash, "a late hold was taken");
+                // Alone: the sync's end isn't drawn under it, and is once it lifts
+                const alone = kindle.locked_and_woken ++ opened_panel ++ .{ down, held };
+                const at_first = try play_on(world, &alone);
+                const rested = try play_on(world, &(alone ++ .{half_a_minute}));
+                try expect(rested.updates == at_first.updates, "drawn under a finger");
+                const lifted = try play_on(world, &(alone ++ .{ half_a_minute, up, settle }));
+                try expect(lifted.updates == rested.updates + 1, "not drawn as it lifted");
+            }
+        }.run,
+    },
+    .{
+        .name = "the page of syncs and downloads left open goes on following a download, and " ++
+            "says why a tap wasn't done only till something else is known",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const world = library_of(&one_coming, &long_coming);
+                const open = woken ++ over_library;
+                const shown = try play_on(world, &open);
+                const ten_minutes = taps.wait(10 * std.time.ms_per_min);
+                const left = try play_on(world, &(open ++ .{ten_minutes}));
+                try expect(left.screen_hash == shown.screen_hash, "the download was lost");
+                try expect(left.updates == shown.updates, "drawn again with nothing new");
+                // Then down, as the page left open says; the library lists it once back
+                const over = try play_on(world, &(open ++ .{ ten_minutes, minutes_later }));
+                try expect(over.screen_hash != shown.screen_hash, "still said to be coming");
+                var alone = library_of(&.{}, &.{});
+                alone.device.radio.connects = .never;
+                const refused = over_library ++ .{ button(.sync), settle };
+                const before = try play_on(alone, &over_library);
+                const said = try play_on(alone, &refused);
+                try expect(said.screen_hash != before.screen_hash, "nothing said");
+                const later = try play_on(alone, &(refused ++ .{minutes_later}));
+                try expect(later.screen_hash == before.screen_hash, "still said minutes later");
+            }
+
+            const one_coming = [_]catalog.Entry{downloads.in_cloud("C", "Crossing Book")};
+            /// Down after 11 minutes, a little more of it said each minute till then.
+            const long_coming = coming: {
+                const minutes = 11;
+                var said: [minutes + 2]Said = undefined;
+                said[0] = log_goes_on;
+                for (1..minutes + 1) |i| {
+                    const at_s = if (i == 1) 14 else (i - 1) * std.time.s_per_min;
+                    const sync = if (i == 1) kindle.list_taken_in(at_s) else ""; // Its sync over
+                    said[i] = said_at(at_s, sync ++ downloads.progress(at_s, "C", i));
+                }
+                const here_s = minutes * std.time.s_per_min;
+                said[minutes + 1] = said_at(here_s, downloads.all_down(here_s, "C"));
+                break :coming said;
+            };
+        }.run,
+    },
+};

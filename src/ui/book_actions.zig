@@ -9,6 +9,7 @@ const stats = @import("../model/stats.zig");
 const catalog = @import("../model/catalog.zig");
 const offers_model = @import("../model/offers.zig");
 const Transfer = @import("../model/book_downloads.zig").Transfer;
+const Reason = @import("../model/sync_health.zig").Reason;
 const clock = @import("../base/clock.zig");
 const card = @import("card.zig");
 const covers = @import("covers.zig");
@@ -113,7 +114,7 @@ fn danger(o: Option) bool {
 }
 
 /// The longest a download's note is, whatever the family names its device and store.
-fn transfer_note_bytes_max(comptime offers: Offers) comptime_int {
+pub fn transfer_note_bytes_max(comptime offers: Offers) comptime_int {
     return longest_note.len + offers.device_word.len + offers.store_library.len;
 }
 const longest_note = "Asked for at 00:00. The 's downloads are waiting: next try 00:00.";
@@ -148,6 +149,7 @@ pub fn transfer_note(
                 }
             }
         },
+        .here => add(&w, "Downloaded: it's listed in a moment."),
         .asked => |asked| {
             add(&w, "Asked for at ");
             add_time(&w, asked.at_s, now);
@@ -169,13 +171,10 @@ pub fn transfer_note(
             });
             next = waiting.next_s;
         },
-        .failed => |reason| add(&w, switch (reason) {
-            .timed_out, .no_address, .no_connection => "Couldn't download: " ++ device ++
-                " couldn't reach " ++ store ++ ".",
-            .refused => "Couldn't download: " ++ store ++ " refused it.",
-            .given_up => "Couldn't download: " ++ device ++ " gave up waiting for its turn.",
-            .other => "Couldn't download. The " ++ offers.device_word ++ " doesn't say why.",
-        }),
+        .failed => |reason| {
+            add(&w, "Couldn't download: ");
+            add(&w, why_failed(reason, offers));
+        },
     }
     if (next) |next_s| {
         add(&w, " Next try ");
@@ -186,6 +185,22 @@ pub fn transfer_note(
     assert(note.len > 0);
     assert(note.len <= transfer_note_bytes_max(offers));
     return note;
+}
+
+/// Why a download, or a sync, came to nothing, as a sentence ends with it: the one
+/// wording for it.
+pub fn why_failed(reason: Reason, comptime offers: Offers) []const u8 {
+    assert(offers.has.contains(.store)); // What's reached is the store's
+    const device = "the " ++ offers.device_word;
+    const store = "your " ++ offers.store_library;
+    const why = switch (reason) {
+        .timed_out, .no_address, .no_connection => device ++ " couldn't reach " ++ store ++ ".",
+        .refused => store ++ " refused it.",
+        .given_up => device ++ " gave up waiting for its turn.",
+        .other => device ++ " doesn't say why.",
+    };
+    assert(why.len > 0);
+    return why;
 }
 
 fn add(w: *std.Io.Writer, text: []const u8) void {
@@ -315,7 +330,7 @@ fn every_option(
                     return out[0..2];
                 },
                 // Nothing until it's here
-                .downloading => return out[0..0],
+                .downloading, .here => return out[0..0],
             }
         },
         // A series can be set for books on the device, which have a file to key it by
@@ -450,6 +465,7 @@ const test_at_s = std.time.s_per_day;
 const test_next_s = test_at_s + 15 * std.time.s_per_min;
 const test_notes = [_]struct { Transfer, []const u8 }{
     .{ .{ .downloading = null }, "Downloading\u{2026}" },
+    .{ .here, "Downloaded: it's listed in a moment." },
     .{
         .{ .downloading = .{ .at_s = test_at_s, .next_s = null } },
         "Downloading\u{2026} Asked for at 23:50.",
@@ -495,7 +511,7 @@ const test_notes = [_]struct { Transfer, []const u8 }{
         .{ .failed = .given_up },
         "Couldn't download: the Kindle gave up waiting for its turn.",
     },
-    .{ .{ .failed = .other }, "Couldn't download. The Kindle doesn't say why." },
+    .{ .{ .failed = .other }, "Couldn't download: the Kindle doesn't say why." },
 };
 
 test "a book's card says how its download is getting on, its times past midnight too" {

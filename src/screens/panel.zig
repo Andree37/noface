@@ -15,6 +15,7 @@ const quick_model = @import("../model/quick.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
 const screen = @import("screen.zig");
+const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
 
 /// The tiles of the panel open over `over`, on this device family: what it draws, where
@@ -384,17 +385,33 @@ fn redraw_tile(comptime set: menu.Set, a: *app.App, tile: menu.Hit) !void {
     try a.display.show_rect(box.x, box.y, box.w, box.h);
 }
 
-/// Where a tap took the reader out of the panel open over `over`: to the device's own
-/// screens, or, over the library alone (`menu.tiles`), to the reading lists followed.
+/// Where a touch took the reader out of the panel open over `over`: a tap, to the
+/// device's own screens, or, over the library alone (`menu.tiles`), to the reading lists
+/// followed; or Sync held, to the page of its syncs and downloads (sync_page.zig).
 fn Left(comptime over: menu.Over) type {
     const L = switch (over) {
-        .library => enum { home, sources },
-        .book => enum { home },
+        .library => enum { home, sources, sync_page },
+        .book => enum { home, sync_page },
     };
-    // Each a way out of the panel, and Sources one wherever its tile is shown
-    for (std.meta.fieldNames(L)) |name| assert(@hasField(menu.Exit, name));
+    // Each but the hold's a way out of the panel by a tap, and Sources one wherever its
+    // tile is shown
+    for (std.meta.fieldNames(L)) |name| {
+        assert(@hasField(menu.Exit, name) != std.mem.eql(u8, name, "sync_page"));
+    }
     assert(@hasField(L, "sources") == (menu.place(tiles_over(over), .sources) != null));
     return L;
+}
+
+/// The panel open over `over` left by a tap on `way` out of it. Home leaves noface, as its
+/// tile says: the device's own screens come back.
+fn left_by(comptime over: menu.Over, way: menu.Exit) screen.Step(Left(over)) {
+    comptime assert(@hasField(Left(over), "home"));
+    if (way == .sources) assert(over == .library); // Its tile is over the library alone
+    return switch (way) {
+        .close => .close,
+        .home => .{ .done = .home },
+        .sources => if (over == .library) .{ .done = .sources } else unreachable,
+    };
 }
 
 /// Whether airplane mode, `on` as last read, is noface's own pause while reading: its
@@ -463,9 +480,30 @@ const SyncWatch = struct {
     }
 };
 
+/// The sync the panel watched is over: its tile offers another.
+fn sync_over(comptime set: menu.Set, a: *app.App) !void {
+    assert(menu.place(set, .sync) != null); // Its tile was tapped
+    assert(a.quick.syncing); // Shown as under way till now
+    a.quick.syncing = false;
+    try redraw_tile(set, a, .sync);
+}
+
+/// Whether `action` is Sync held, on the panel of `set`: not a stroke begun on it, nor the
+/// lift after a hold, nor a hold a script makes elsewhere.
+fn holds_sync(comptime set: menu.Set, action: input_mod.Action) bool {
+    const held_zone = comptime menu.held_zone(set);
+    const zone = held_zone orelse return false; // No tile held on this family
+    assert(zone.w >= style.fingertip);
+    if (action != .hold) return false;
+    const held = zone.contains(action.hold.x, action.hold.y);
+    if (held) assert(menu.hit(set, action.hold.x, action.hold.y) == .sync);
+    return held;
+}
+
 /// The panel open over `over`. Touches as they land, as in the reader: a slider follows
 /// the finger from there, and a tap that only arrived on the lift would leave it
-/// waiting for a drag. Done when a tap takes the reader out of it (`Left`).
+/// waiting for a drag. But on the tile that is held too, Sync, where the lift tells the
+/// tap (`menu.held_zone`). Done when a touch takes the reader out of it (`Left`).
 // Assertions: a type, its own body only declarations; each of its functions has its own.
 pub fn Panel(comptime over: menu.Over) type {
     return struct {
@@ -487,10 +525,10 @@ pub fn Panel(comptime over: menu.Over) type {
         /// Touches as a sheet takes them, one tick at once, to read the status, and
         /// while a sync shows as under way, a tick a second to see whether it's over.
         pub fn setting(p: *const P) input_modes.Scope {
-            var tick_us: ?u64 = null;
-            if (p.a.quick.syncing) tick_us = sync_check_us;
+            var tick_us: ?u64 = if (p.a.quick.syncing) sync_check_us else null;
             if (!p.status_read) tick_us = screen.after_shown_us;
-            return .{ .modes = input_modes.Modes.sheet, .tick_us = tick_us };
+            const held = comptime menu.held_zone(set);
+            return .{ .modes = .sheet, .tick_us = tick_us, .held_zone = held };
         }
 
         pub fn draw(p: *P, _: screen.Part) !void {
@@ -505,10 +543,7 @@ pub fn Panel(comptime over: menu.Over) type {
                 return .stay;
             }
             assert(p.a.quick.syncing); // The only tick asked for after the first
-            if (!p.sync.over_now()) return .stay;
-            p.a.quick.syncing = false;
-            try redraw_tile(set, p.a, .sync);
-            assert(!p.a.quick.syncing);
+            if (p.sync.over_now()) try sync_over(set, p.a);
             return .stay;
         }
 
@@ -516,17 +551,18 @@ pub fn Panel(comptime over: menu.Over) type {
             assert(p.background.holds(&p.a.display)); // What the panel is drawn over
             const choice = menu.hit(set, t.x, t.y);
             if (try stops_at_warning(set, p.a, p.background, &p.confirming, choice)) return .stay;
-            // Home leaves noface, as its tile says: the device's own screens come back
-            if (menu.exit_of(choice)) |way| return switch (way) {
-                .close => .close,
-                .home => .{ .done = .home },
-                .sources => if (over == .library) .{ .done = .sources } else unreachable,
-            };
+            if (menu.exit_of(choice)) |way| return left_by(over, way);
             if (choice == .sync) p.sync.tapped_now();
             return switch (try panel_control(set, p.a, p.background, choice, t.x, &p.slider)) {
                 .stay => .stay, // Drew itself
                 .drag => |f| .{ .push = f },
             };
+        }
+
+        /// Sync held opens the page of the device's syncs and downloads.
+        pub fn on_action(p: *P, action: input_mod.Action) !screen.Step(Result) {
+            assert(p.background.holds(&p.a.display));
+            return if (holds_sync(set, action)) .{ .done = .sync_page } else .stay;
         }
 
         /// The slider's drag ended.

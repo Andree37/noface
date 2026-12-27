@@ -18,6 +18,7 @@ pub const Tap = actions.Tap;
 pub const Swipe = actions.Swipe;
 pub const Action = actions.Action;
 pub const Step = actions.Step;
+pub const Finger = actions.Finger;
 pub const Press = actions.Press;
 pub const Point = actions.Point;
 
@@ -91,7 +92,7 @@ pub const Script = struct {
         // Each pass that doesn't return takes a step, and one with none left returns
         const passes_max = script.steps.len - script.at + 1;
         for (0..passes_max) |_| {
-            if (script.waiting_us > 0) return null;
+            if (script.waiting_us > 0) return in.held_long_enough();
             if (script.at >= script.steps.len) {
                 if (script.stops_given == 0) {
                     if (script.at_end) |at_end| at_end.call(at_end.ctx);
@@ -112,6 +113,12 @@ pub const Script = struct {
                     if (script.touch(in, action, script.touched_us)) |touched| return touched;
                 },
                 .wait_ms => |ms| script.waiting_us = ms * 1000,
+                .finger => |f| {
+                    script.touched_us = now_us();
+                    os.fake_us = now_us() + 1000; // A touch takes a moment
+                    in.last_input = now_us();
+                    if (gestures.finger(in, f, script.touched_us)) |action| return action;
+                },
             }
         }
         unreachable; // See `passes_max`: the last pass always returns
@@ -155,7 +162,10 @@ pub const Script = struct {
                 if (in.ignores(tap.x, tap.y)) return null;
                 tap.us = touched_us;
             },
-            .hold => |hold| if (in.ignores(hold.x, hold.y)) return null,
+            .hold => |*hold| {
+                if (in.ignores(hold.x, hold.y)) return null;
+                hold.us = touched_us;
+            },
             .pull, .drag, .swipe, .drag_end, .tick, .charger => {},
             .page_key, .lock, .unlock, .computer, .stop => {},
         }
@@ -171,7 +181,8 @@ pub const Script = struct {
     fn wait_on(script: *Script, in: *Touch, loop_at_us: ?u64) ?Action {
         assert(script.waiting_us > 0);
         const now = now_us();
-        const turn_us = @min(script.waiting_us, wait_ms_max * std.time.us_per_ms);
+        const turn_ms: u64 = if (in.top != null) hold_poll_ms else wait_ms_max; // `wait_ms`'s
+        const turn_us = @min(script.waiting_us, turn_ms * std.time.us_per_ms);
         const due_us = if (in.due_at(loop_at_us)) |at| at -| now else turn_us;
         const step = @min(turn_us, due_us);
         os.fake_us = now + step;

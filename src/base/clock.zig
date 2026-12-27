@@ -47,7 +47,46 @@ pub const Now = struct {
         const off_s = @as(i64, @intCast(at_s)) - @as(i64, @intCast(now.boot_s));
         return format_clock(buffer, @as(i64, @intCast(now.unix_s)) + off_s, now.utc_offset_s);
     }
+
+    /// The most `format_when` writes.
+    pub const when_bytes_max = std.fmt.count("{d} days ago", .{std.math.maxInt(u64)});
+
+    /// When the moment `at_s`, come already, was, as a sentence goes on with it: "at 15:31"
+    /// the same day, "yesterday at 15:31", then "3 days ago".
+    pub fn format_when(now: *const Now, buffer: *[when_bytes_max]u8, at_s: u64) []const u8 {
+        comptime assert(when_bytes_max >= "yesterday at HH:MM".len);
+        assert(at_s <= now.boot_s);
+        const day = std.time.s_per_day;
+        // Since the midnight before now, where the reader is
+        const today_s: u64 = @intCast(@mod(@as(i64, @intCast(now.unix_s)) + now.utc_offset_s, day));
+        const ago_s = now.boot_s - at_s;
+        const days = (ago_s + day - 1 - today_s) / day;
+        var time_buffer: ["HH:MM".len]u8 = undefined;
+        const time = now.format(&time_buffer, at_s);
+        assert(time.len == time_buffer.len);
+        // Can't fail: the buffer holds the longest of them, as asserted
+        if (days > 1) return std.fmt.bufPrint(buffer, "{d} days ago", .{days}) catch "";
+        if (days == 1) return std.fmt.bufPrint(buffer, "yesterday at {s}", .{time}) catch "";
+        return std.fmt.bufPrint(buffer, "at {s}", .{time}) catch "";
+    }
 };
+
+test "when something was is told by its day" {
+    var buf: [Now.when_bytes_max]u8 = undefined;
+    const day = std.time.s_per_day;
+    const boot_s = 10 * day;
+    var now: Now = .{ .boot_s = boot_s, .unix_s = 100 * day + 60, .utc_offset_s = 0 };
+    try std.testing.expectEqualStrings("at 00:01", now.format_when(&buf, boot_s));
+    try std.testing.expectEqualStrings("at 00:00", now.format_when(&buf, boot_s - 60));
+    const yesterday = "yesterday at 23:59";
+    try std.testing.expectEqualStrings(yesterday, now.format_when(&buf, boot_s - 61));
+    const midnight = now.format_when(&buf, boot_s - 60 - day);
+    try std.testing.expectEqualStrings("yesterday at 00:00", midnight);
+    try std.testing.expectEqualStrings("2 days ago", now.format_when(&buf, boot_s - day - 61));
+    // The same moment, an hour east
+    now.utc_offset_s = std.time.s_per_hour;
+    try std.testing.expectEqualStrings("at 00:59", now.format_when(&buf, boot_s - 61));
+}
 
 test "a moment is shown by how long ago it was, wherever the wall clock was set to" {
     var buf: ["HH:MM".len]u8 = undefined;

@@ -98,6 +98,12 @@ and number.
   Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so
   at most once a day. It doesn't while a book is coming down or without Wi-Fi, and says so
   in `noface.log` when it does.
+- Holding Sync in the quick panel opens a page that says how the last sync went, which
+  books are coming or couldn't come and why, and when the services were last restarted, as
+  far as noface knows since it was started. From there you can ask for a sync, restart the
+  Kindle's download service, or, after a question, restart all three services; each restart
+  is followed by a sync. A tap on a book there opens the same card as its cover, to ask for
+  it again. A tap on Sync still syncs.
 - The warm light can follow the Kindle's own schedule.
 - The Kindle's own screens are paused while noface runs and come back however it ends.
 - Books with DRM open in the Kindle's own reader.

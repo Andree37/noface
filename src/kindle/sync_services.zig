@@ -20,6 +20,21 @@ const jobs = @import("jobs.zig");
 /// through it, and archive last, which alone runs on another (`archive.base`).
 const services = [_][:0]const u8{ "tmd", "todo", archive.job };
 
+/// How many of `services`, from the first, a restart of `what` restarts, and how many are
+/// then seen to run: with tmd alone todo is only seen to, as the downloads to carry are
+/// asked for by it.
+const Plan = struct { restarted: u8, seen: u8 };
+fn plan_of(what: sync_repair.What) Plan {
+    const plan: Plan = switch (what) {
+        .downloads => .{ .restarted = 1, .seen = 2 },
+        .all => .{ .restarted = services.len, .seen = services.len },
+    };
+    assert(plan.restarted > 0);
+    assert(plan.restarted <= plan.seen);
+    assert(plan.seen <= services.len);
+    return plan;
+}
+
 /// How often a restart is looked at: about as long as archive takes to start (130 ms).
 pub const look_us: u64 = 100 * std.time.us_per_ms;
 /// How long upstart is given to say how a job is.
@@ -71,17 +86,17 @@ fn age_in(uptime: []const u8, stat: []const u8) ?u64 {
     return if (started_s <= up_s) up_s - started_s else null;
 }
 
-/// The three restarted one after another, beside the screen loop: each restarted, or
-/// started if it had stopped; then archive's service heard from; then each seen to run,
-/// and started if it doesn't. Each step has a time of its own, so there is an end however
-/// they go, and one not looked at for a while (the device locked) goes on where it was.
-/// The App's, where it stays: what upstart prints goes in it.
+/// The services of a plan restarted one after another, beside the screen loop: each
+/// restarted, or started if it had stopped; then archive's service heard from, if it's
+/// one; then each seen to run, and started if it doesn't. Each step has a time of its own,
+/// so there is an end however they go, and one not looked at for a while (the device
+/// locked) goes on where it was. The App's, where it stays: what upstart prints goes in it.
 pub const Restart = struct {
     stage: Stage = .none,
     /// Whether every one so far went well.
     all: bool = true,
-    /// Whether what archive runs on does: archive is left alone without it.
-    based: bool = false,
+    /// What's restarted and seen to: without archive when what it runs on doesn't run.
+    plan: Plan = undefined, // Set as it begins
     /// When a step asking the same again and again (`answering`, `settling`) gives up.
     until_us: u64 = 0,
     command: jobs.Command = undefined, // While upstart is asked
@@ -98,16 +113,18 @@ pub const Restart = struct {
         started: u8, // It started, found stopped after
     };
 
-    /// Begins it: false, and nothing done, in device tests, which leave the Kindle's sync
-    /// alone (sys/dry_run.zig).
-    pub fn begin(r: *Restart) bool {
+    /// Begins it, of `what`: false, and nothing done, in device tests, which leave the
+    /// Kindle's sync alone (sys/dry_run.zig).
+    pub fn begin(r: *Restart, what: sync_repair.What) bool {
         assert(r.stage == .none); // One at a time
         if (dry_run.on()) {
             log.info("sync services: not restarted, device tests' switch on", .{});
             return false;
         }
-        r.* = .{ .stage = .base };
-        r.command.begin(.status, archive.base, os.now_us() + status_us_max);
+        r.* = .{ .stage = .base, .plan = plan_of(what) };
+        if (r.with_archive()) {
+            r.command.begin(.status, archive.base, os.now_us() + status_us_max);
+        } else r.ask(0);
         assert(r.stage != .none);
         return true;
     }
@@ -124,8 +141,11 @@ pub const Restart = struct {
         switch (r.stage) {
             .none, .answering => unreachable, // Told apart above
             .base => {
-                r.based = state == .running;
-                if (!r.based) r.missed(archive.job); // Never started without it
+                if (state != .running) { // Never started without it
+                    r.missed(archive.job);
+                    const others = services.len - 1;
+                    r.plan = .{ .restarted = others, .seen = others };
+                }
                 r.ask(0);
             },
             .asked => |i| if (jobs.fresh_verb(state)) |verb| {
@@ -148,13 +168,14 @@ pub const Restart = struct {
         return null;
     }
 
-    /// How many of `services` are seen to: archive, the last, only with its base.
-    fn count(r: *const Restart) u8 {
-        return if (r.based) services.len else services.len - 1;
+    /// Whether archive, the last of `services`, is one of those restarted.
+    fn with_archive(r: *const Restart) bool {
+        assert(r.plan.restarted <= r.plan.seen);
+        return r.plan.restarted == services.len;
     }
 
     fn ask(r: *Restart, i: u8) void {
-        assert(i < r.count());
+        assert(i < r.plan.restarted);
         assert(r.stage != .settling); // All asked before any is looked at again
         r.stage = .{ .asked = i };
         r.command.begin(.status, services[i], os.now_us() + status_us_max);
@@ -162,13 +183,13 @@ pub const Restart = struct {
 
     /// On from the restart of `i`: the next one's, or once all are, archive's answer.
     fn after(r: *Restart, i: u8) ?sync_repair.Ended {
-        assert(i < r.count());
+        assert(i < r.plan.restarted);
         assert(r.stage == .asked or r.stage == .changed);
-        if (i + 1 < r.count()) {
+        if (i + 1 < r.plan.restarted) {
             r.ask(i + 1);
             return null;
         }
-        if (!r.based) return r.settle(0);
+        if (!r.with_archive()) return r.settle(0);
         r.stage = .answering;
         r.until_us = os.now_us() + answer_us_max;
         archive.begin_probe(&r.probe, r.until_us);
@@ -179,7 +200,7 @@ pub const Restart = struct {
     /// null while that isn't known.
     fn answered(r: *Restart) ?bool {
         assert(r.stage == .answering);
-        assert(r.based);
+        assert(r.with_archive());
         switch (r.probe.look() orelse return null) {
             .printed => |printed| if (archive.answers(printed)) return true,
             .failed => {},
@@ -191,9 +212,9 @@ pub const Restart = struct {
 
     /// Whether `i` runs is asked, all restarted; past the last, it's over, and how.
     fn settle(r: *Restart, i: u8) ?sync_repair.Ended {
-        assert(i <= r.count());
+        assert(i <= r.plan.seen);
         assert(r.stage != .none);
-        if (i == r.count()) {
+        if (i == r.plan.seen) {
             r.stage = .none;
             return if (r.all) .restarted else .incomplete;
         }

@@ -66,7 +66,13 @@ pub fn hold(x: i32, y: i32) Step {
     assert(x < width);
     assert(y >= 0);
     assert(y < height);
-    return .{ .act = .{ .hold = .{ .x = x, .y = y } } };
+    return .{ .act = .{ .hold = .{ .x = x, .y = y, .us = 0 } } };
+}
+/// Finger `slot` landing on `p`, moving to it, or lifting from it (action.zig `Finger`).
+pub fn finger(slot: u8, how: @FieldType(input_mod.Finger, "how"), p: style.Point) Step {
+    assert(p.x >= 0);
+    assert(p.y >= 0);
+    return .{ .finger = .{ .slot = slot, .how = how, .x = p.x, .y = p.y } };
 }
 /// The finger leaving the glass, as it does after a hold.
 pub const lift: Step = .{ .act = .drag_end };

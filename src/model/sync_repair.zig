@@ -11,8 +11,21 @@ const catalog = @import("catalog.zig");
 const sync_health = @import("sync_health.zig");
 const Health = sync_health.Health;
 
-/// Why the services are restarted.
-pub const Cause = enum { sync_failed, downloads_stuck };
+/// Why the services are restarted: noface's own reasons (`Repairs.due`), or the reader
+/// asked.
+pub const Cause = enum { sync_failed, downloads_stuck, reader };
+
+/// What's restarted: the one that carries the downloads alone, the one that asks for them
+/// seen to run; or every one a sync is done by.
+pub const What = enum { downloads, all };
+
+/// Why what the reader asked, a sync or a restart, isn't done.
+pub const Refusal = enum {
+    airplane, // Their own airplane mode is on
+    no_wifi, // Wi-Fi isn't connected
+    under_way, // It is already
+    device_test, // Device tests leave the device's sync alone
+};
 
 /// How a restart ended: every service restarted and answering, or not all, or not in time.
 pub const Ended = enum { restarted, incomplete };
@@ -23,9 +36,12 @@ pub const Ended = enum { restarted, incomplete };
 const between_s: u64 = std.time.s_per_day;
 
 pub const Repairs = struct {
-    /// The last restart noface asked for: when, on the clock that counts sleep (os.zig
-    /// `boot_s`), and why.
-    last: ?struct { at_s: u64, cause: Cause } = null,
+    /// The last restart noface asked for.
+    last: ?Last = null,
+
+    /// When, on the clock that counts sleep (os.zig `boot_s`), of what, why, and how it
+    /// ended, null while it's under way.
+    pub const Last = struct { at_s: u64, what: What, cause: Cause, ended: ?Ended = null };
 
     /// All the device has said is read into `h`, its transfer service having run for
     /// `running_s` (null for not known): why to restart the services at `now_s`, if they
@@ -45,13 +61,24 @@ pub const Repairs = struct {
         return if (now_s - last.at_s < between_s) null else cause;
     }
 
-    /// The services are being restarted for `cause`, as `due` said to at `now_s`.
-    pub fn began(r: *Repairs, cause: Cause, now_s: u64) void {
+    /// `what` is being restarted for `cause`: as `due` said to at `now_s`, or as the
+    /// reader asked, whom the day doesn't hold. Theirs counts as the day's all the same:
+    /// what's wrong again sooner, it hasn't cured either.
+    pub fn began(r: *Repairs, what: What, cause: Cause, now_s: u64) void {
         if (r.last) |last| {
-            assert(now_s >= last.at_s); // As `due` found
-            assert(now_s - last.at_s >= between_s);
+            assert(last.ended != null); // One at a time
+            assert(now_s >= last.at_s); // Nothing sets that clock
+            if (cause != .reader) assert(now_s - last.at_s >= between_s); // As `due` found
         }
-        r.last = .{ .at_s = now_s, .cause = cause };
+        if (cause != .reader) assert(what == .all); // Noface's own is the whole cure seen
+        r.last = .{ .at_s = now_s, .what = what, .cause = cause };
+    }
+
+    /// The restart under way ended.
+    pub fn over(r: *Repairs, ended: Ended) void {
+        const last = &r.last.?; // Begun
+        assert(last.ended == null);
+        last.ended = ended;
     }
 };
 
@@ -133,10 +160,24 @@ test "failing services are restarted once they have run a day, and no sooner aft
         try testing.expectEqual(none, r.due(&h, null, 0)); // Not known
         try testing.expectEqual(none, r.due(&h, between_s - 1, 0));
         try testing.expectEqual(case[1], r.due(&h, old, 0).?);
-        r.began(case[1], 5);
+        r.began(.all, case[1], 5);
+        r.over(.incomplete);
         // Asked for, and still the same old service: it didn't take
         try testing.expectEqual(none, r.due(&h, old, 5 + between_s - 1));
         try testing.expectEqual(case[1], r.due(&h, old, 5 + between_s).?);
+    }
+}
+
+test "the reader's restart is held by no day, and is the day's for noface's own" {
+    const h = asked(&.{}, &.{stuck}, 0);
+    var r: Repairs = .{};
+    for ([_]What{ .downloads, .all }, 1..) |what, at_s| {
+        r.began(what, .reader, at_s);
+        try testing.expectEqual(@as(?Ended, null), r.last.?.ended);
+        r.over(.restarted);
+        // The service still the old one, as after a restart that didn't take
+        try testing.expectEqual(none, r.due(&h, old, at_s + between_s - 1));
+        try testing.expectEqual(Cause.downloads_stuck, r.due(&h, old, at_s + between_s).?);
     }
 }
 

@@ -531,14 +531,15 @@ pub fn sync_health_invariants(comptime M: type) void {
 /// (model/sync_repair.zig). `running_s` is how long its transfer service has been running,
 /// in the run its transfers are numbered by (model/sync_health.zig `TransferId`), null when
 /// that can't be read. A `Restart`, the App's, restarts them, never keeping the screen loop
-/// waiting: its `begin` starts it, false when it won't (device tests); its `look`, made
-/// every `look_us`, or later, says how it ended, null while under way. Each of its steps
-/// has a time of its own, so it ends. It's the account a family gives of its syncs that
-/// calls for one, so a family with it has that (checked in src/platform.zig).
+/// waiting: its `begin` starts it, of what it's asked to, false when it won't (device
+/// tests); its `look`, made every `look_us`, or later, says how it ended, null while under
+/// way. Each of its steps has a time of its own, so it ends. It's the account a family
+/// gives of its syncs that calls for one, so a family with it has that (checked in
+/// src/platform.zig).
 pub fn SyncServices(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     comptime assert(@typeInfo(M.Restart) == .@"struct");
-    comptime assert(@TypeOf(M.Restart.begin) == fn (*M.Restart) bool);
+    comptime assert(@TypeOf(M.Restart.begin) == fn (*M.Restart, sync_repair.What) bool);
     comptime assert(@TypeOf(M.Restart.look) == fn (*M.Restart) ?sync_repair.Ended);
     return struct {
         pub const running_s = fn (u32) ?u64;

@@ -148,12 +148,12 @@ pub fn network_failed(
         "retry=@120540.50,intvl=" ++ wait);
 }
 
-fn list_timed_out(comptime at_s: u32) []const u8 {
+pub fn list_timed_out(comptime at_s: u32) []const u8 {
     return line(at_s, archive, "E archive_sync_metadata:DownloadArchiveItemsFailed:" ++
         "reason=timeout,error=110:");
 }
 
-fn list_taken_in(comptime at_s: u32) []const u8 {
+pub fn list_taken_in(comptime at_s: u32) []const u8 {
     return line(at_s, archive, "I archive:ProcessArchivedItems:status=success:" ++
         "Processed archive items");
 }

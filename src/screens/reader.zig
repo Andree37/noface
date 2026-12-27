@@ -35,6 +35,7 @@ const paginate = @import("reader/paginate.zig");
 const search = @import("reader/search.zig");
 const bookmark = @import("reader/bookmark.zig");
 const panel = @import("panel.zig");
+const sync_page = @import("sync_page.zig");
 const lock = @import("lock.zig");
 const online = @import("online.zig");
 const pin_screen = @import("pin.zig");
@@ -329,6 +330,9 @@ pub const Reader = struct {
     reading_started: bool = false, // The first page shown, so its place is saved on leaving
     /// Whether the place's last save landed: the library says so as the book closes.
     place_saved: bool = true,
+    /// Another book was hidden, marked or asked for over this one, on the page of syncs and
+    /// downloads: the library reads its list again once it's back.
+    listing_changed: bool = false,
     /// What's left to do once the book has closed, for the library (`Leaving`).
     leaving: Leaving = .{},
     /// The first page couldn't be shown: why, by the error's name, said as it closes.
@@ -374,6 +378,7 @@ pub const Reader = struct {
         offer: screen.Child(card_screen.Card), // Another device's later place, offered
         define: screen.Child(define.Define),
         panel: screen.Child(BookPanel),
+        sync_page: screen.Child(sync_page.SyncPage), // The device's syncs, from the panel
         controls,
         selecting,
         extending,
@@ -513,9 +518,15 @@ pub const Reader = struct {
                 const left = try panel.ended(BookPanel.Result, r.a, c.screen.background, c.ended());
                 if (left) |way| switch (way) {
                     .home => return r.finish(.quit),
+                    .sync_page => {
+                        r.open_child(.{ .sync_page = .{ .screen = sync_page.make(r.a, "Book") } });
+                        return r.after();
+                    },
                 };
                 try r.a.update_clock();
             },
+            // Covered whole, and its slot may have been given up (`Display.keep_screen`)
+            .sync_page => |c| try r.sync_page_ended(c.screen.did),
             .selecting => try r.held_ended(),
             .picture => try picture_view.ended(&r.picture),
             .extending => {
@@ -531,6 +542,15 @@ pub const Reader = struct {
             .offer => |c| if (try r.outside.offered(r.a, c.ended())) |at| try r.to_place(at),
         }
         return r.after();
+    }
+
+    /// The page of syncs and downloads closed, having done `did`: the library told if a book
+    /// of it changed, and the page back.
+    fn sync_page_ended(r: *Reader, did: sync_page.Did) !void {
+        r.invariants();
+        if (did.changed) r.listing_changed = true;
+        try r.to_page(@intCast(r.s.current));
+        assert(r.view == .page);
     }
 
     /// After search or Go To: the page chosen, or the toolbar back.

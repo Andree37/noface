@@ -145,10 +145,12 @@ pub const RadioSeen = struct { asked_off: bool = false, off_at_end: bool = false
 /// Whether noface started the job a sync needs, found stopped.
 pub const CloudSyncSeen = struct { restarted: bool = false };
 
-/// How often noface asked for the sync services' restart, whether all of them run at the
+/// How often noface asked for the sync services' restart, and for that of all of them, not
+/// the one that carries the downloads alone; whether all of them run at the
 /// end, and whether a book was asked of the store while they were being restarted.
 pub const SyncServicesSeen = struct {
     restarts: u32 = 0,
+    whole_restarts: u32 = 0,
     all_run: bool = false,
     download_meanwhile: bool = false,
 };

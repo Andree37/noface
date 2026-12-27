@@ -42,11 +42,11 @@ pub fn ignores(in: *const Touch, x: i32, y: i32) bool {
     return true;
 }
 
-/// A press on a page that stayed put long enough: a hold, followed from here as a drag.
+/// A press that may be held and stayed put long enough: a hold, followed from here as a drag.
 pub fn held_long_enough(in: *Touch) ?Action {
     const down = in.top orelse return null;
     assert(down.slot < slots_count);
-    if (!in.deferred or down.moved) return null;
+    if (!down.holds or down.moved) return null;
     if (now_us() -| down.us < touch_zones.hold_ms * 1000) return null;
     in.top = null;
     in.drag_slot = down.slot;
@@ -230,8 +230,9 @@ pub fn on_packet_end(in: *Touch) ?Action {
     return touched_down(in, touched);
 }
 
-/// A new touch: ignored as a resting thumb, a tap at once, or (on a book page, and
-/// at the top edge) a press to watch until it lifts, moves or is held.
+/// A new touch: ignored as a resting thumb, a tap at once, or (on a book page, on a
+/// control that is held too, and at the top edge) a press to watch until it lifts, moves
+/// or is held.
 pub fn touched_down(in: *Touch, slot: u32) ?Action {
     assert(slot < slots_count);
     // Taken from `pending`, which is let go of first so it lands once
@@ -241,10 +242,11 @@ pub fn touched_down(in: *Touch, slot: u32) ?Action {
     const x = point.x;
     const y = point.y;
     if (ignores(in, x, y)) return null;
-    const watch = in.deferred or (in.edge_zones and y < touch_zones.top_zone);
+    const holds = in.deferred or (if (in.held_zone) |zone| zone.contains(x, y) else false);
+    const watch = holds or (in.edge_zones and y < touch_zones.top_zone);
     if (!watch) return .{ .tap = .{ .x = x, .y = y, .us = in.down_us } };
     const earlier = in.top;
-    in.top = .{ .slot = slot, .x = x, .y = y, .us = in.down_us };
+    in.top = .{ .slot = slot, .x = x, .y = y, .us = in.down_us, .holds = holds };
     // Typing with two thumbs: the first finger's key, still down, is typed now
     if (in.rolls_over) if (earlier) |first| if (first.slot != slot) {
         return .{ .tap = .{ .x = first.x, .y = first.y, .us = first.us } };
@@ -331,6 +333,37 @@ test "on book pages a tap waits for the finger to lift" {
     in.deferred = true;
     try std.testing.expect(press(&in, 0, mid_x, mid_y, true) == null);
     try std.testing.expectEqual(mid_y, lift(&in, 0).?.tap.y);
+}
+
+test "a control held too taps on the lift or is held, the rest of the screen taps at once" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.us_per_s;
+    var in = test_input();
+    const side: u32 = @intCast(wobble * 2);
+    in.held_zone = .{ .x = @intCast(left_x), .y = @intCast(mid_y), .w = side, .h = side };
+    try std.testing.expect(press(&in, 0, mid_x, mid_y, true).? == .tap);
+    try std.testing.expect(!in.finger_down()); // Taken as it landed
+    _ = lift(&in, 0);
+    const x = left_x + wobble;
+    const y = mid_y + wobble;
+    try std.testing.expect(press(&in, 0, x, y, true) == null);
+    try std.testing.expect(in.finger_down());
+    in.top.?.us = now_us(); // The panel's own clock, which the test's events don't give
+    os.fake_us.? += touch_zones.hold_ms * std.time.us_per_ms - 1;
+    try std.testing.expect(held_long_enough(&in) == null);
+    try std.testing.expectEqual(x, lift(&in, 0).?.tap.x);
+    try std.testing.expect(!in.finger_down());
+    try std.testing.expect(press(&in, 0, x, y, true) == null);
+    in.top.?.us = now_us();
+    os.fake_us.? += touch_zones.hold_ms * std.time.us_per_ms;
+    try std.testing.expectEqual(y, held_long_enough(&in).?.hold.y);
+    try std.testing.expect(in.finger_down()); // Followed till it lifts
+    try std.testing.expect(lift(&in, 0).? == .drag_end);
+    try std.testing.expect(!in.finger_down());
+    // The top edge, watched for a pull, is no control: never a hold
+    try std.testing.expect(press(&in, 0, mid_x, @divTrunc(touch_zones.top_zone, 2), true) == null);
+    in.top.?.us = 0;
+    try std.testing.expect(held_long_enough(&in) == null);
 }
 
 test "a tap that waits for the lift says how long the finger stayed, by the panel's clock" {

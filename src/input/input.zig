@@ -229,6 +229,9 @@ pub const Touch = struct {
     lifted_us: u64 = 0,
     /// A control inside the grip zones (the reader's Back button): touches there count.
     grip_exempt: ?geometry.Rect = null,
+    /// A control held as well as tapped, where the rest of the screen's aren't
+    /// (`Scope.held_zone`).
+    held_zone: ?geometry.Rect = null,
 
     /// The touch slots the panel reports, one per finger.
     pub const slots_count = 2;
@@ -245,6 +248,7 @@ pub const Touch = struct {
     pub fn apply(in: *Touch, scope: Scope, opened: bool) void {
         in.take(scope.modes);
         in.grip_exempt = scope.grip_exempt;
+        in.held_zone = scope.held_zone;
         in.locked = scope.locked;
         if (opened or in.tick_us == null) in.last_tick = now_us();
         in.tick_us = scope.tick_us;
@@ -295,6 +299,13 @@ pub const Touch = struct {
         if (in.told.peek()) |next| return next == .unlock;
         const script = in.script orelse return false;
         return script.wake_queued();
+    }
+
+    /// Whether a finger is on the glass, as far as it's watched: one that may yet become a
+    /// tap or a hold, or is followed. One whose tap was taken as it landed isn't.
+    pub fn finger_down(in: *const Touch) bool {
+        in.invariants();
+        return in.top != null or in.drag_slot != null;
     }
 
     /// Keeps `action` back, for the next call to `poll`: a lock noface starts under,

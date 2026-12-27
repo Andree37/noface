@@ -151,9 +151,17 @@ pub const Action = union(enum) {
 /// (os.fake_us).
 pub const Step = union(enum) { act: Action, act_queued: Action, wait_ms: u64 };
 
-/// A finger watched from where it touched: its slot, where and when it touched, and
-/// whether it has moved off that place since.
-pub const Press = struct { slot: u32, x: i32, y: i32, us: u64, moved: bool = false };
+/// A finger watched from where it touched: its slot, where and when it touched, whether
+/// it becomes a hold if it stays there long enough, and whether it has moved off that
+/// place since.
+pub const Press = struct {
+    slot: u32,
+    x: i32,
+    y: i32,
+    us: u64,
+    holds: bool,
+    moved: bool = false,
+};
 
 /// A place on the screen, in its pixels.
 pub const Point = geometry.Point;

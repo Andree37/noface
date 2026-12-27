@@ -305,7 +305,8 @@ fn Kinds(comptime S: type) type {
             const scope = s.setting();
             // Only the lock screen is up while the device sleeps, and it takes the lock
             if (scope.locked) assert(kind.takes.lock);
-            if (scope.grip_exempt) |zone| {
+            for ([_]?style.Rect{ scope.grip_exempt, scope.held_zone }) |given| {
+                const zone = given orelse continue;
                 assert(zone.w > 0);
                 assert(zone.h > 0);
             }

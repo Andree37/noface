@@ -266,11 +266,12 @@ by itself while the device is awake (`screens/screen.zig` `Stack.look`), never a
 of the screen in front's, as often as the device answers, putting back a radio noface
 turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
 `look_to_sync`), giving up after `connect_us_max`. A sync asked keeps Wi-Fi on for its
-downloads (`download_watch_us`); a wake puts the pause in a book a couple of minutes
-off, and a lock in a book makes a pause still to come at once (`Pause.locked`). One
-lifted for what the reader asks for in a book, a sync, a download or a restart, is made
-again once that has had its time (`screens/online.zig` `lift_pause`); only the reader's
-own tap on the Wi-Fi tile, or airplane mode's, keeps Wi-Fi as they set it for the book
+downloads (`download_watch_us`), and past that while one is heard to be coming down
+(`look_at_downloads`); a wake puts the pause in a book a couple of minutes off, and a
+lock in a book makes a pause still to come at once (`Pause.locked`). One lifted for what
+the reader asks for in a book, a sync, a download or a restart, is made again once that
+has had its time (`screens/online.zig` `lift_pause`); only the reader's own tap on the
+Wi-Fi tile, or airplane mode's, keeps Wi-Fi as they set it for the book
 (`Pause.reader_took_charge`). Device tests ask no sync: the launcher switches the
 device's records off for a test's books (`sys/dry_run.zig`), and the Kindle's `sync_now`
 refuses while it's on.
@@ -278,7 +279,8 @@ refuses while it's on.
 How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`, the
 App's, kept in memory only) is looked at by the screen loop by itself too
 (`screens/screen.zig` `Stack.look`), only while downloads asked for are given
-their time (`screens/online.zig` `watch_downloads`), as often as the family's reader
+their time (`screens/online.zig` `watch_downloads`), which goes on, Wi-Fi with it, while
+a book is heard to be coming down (`Health.book_coming`), as often as the family's reader
 says (`look_us`), and once at the end. The reader gives what the device said as events,
 each with the time it was said, and reads on from where the last look ended
 (`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
@@ -338,10 +340,13 @@ under way from the tap, till it's over or can't be asked (`syncing`); Retry rest
 seeing that the one that asks for the transfers runs, and Restart, once agreed to, them
 all. Both go through the restart above (`begin_restart`), as does noface's own, one at a
 time. The day's limit is on noface's own alone, but a reader's restart counts as the
-day's: what fails again sooner, it hasn't cured. What can't be done is said on the page
-(`model/sync_repair.zig` `Refusal`). A book's row opens the card its cover does
-(`screens/book_actions.zig` `Sheet`), the book read back from the index first and
-checked still to be coming; no library is lent to it, as only a book here is offered
+day's: what fails again sooner, it hasn't cured. Only the
+reader's airplane mode keeps a sync or a restart from being done for want of Wi-Fi: a
+restart needs none, and a sync, its own too, is given its time to connect. What can't be
+done is said on the page (`model/sync_repair.zig` `Refusal`). A book's row opens the
+card its cover does (`screens/book_actions.zig` `Sheet`), the book read back from the
+index first and checked still to be coming; no library is lent to it, as only a book
+here is offered
 anything of the library's. What it changed is told to the library as it's back (`Did`),
 which reads its list again; till then a book hidden there is told by the hidden books'
 file. What's wrong as a whole is said by `Health.problem` alone.

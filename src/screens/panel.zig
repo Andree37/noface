@@ -268,7 +268,7 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     try a.display.screen.settle();
-    if (refused) try sync_over(set, a); // The page, held for, says why
+    if (refused) try sync_over(set, a); // Airplane mode is on, as its own tile shows
     // Airplane mode and Wi-Fi are one switch shown on two tiles: the other follows
     if (choice == .airplane) try redraw_tile(set, a, .wifi);
     if (choice == .wifi) try redraw_tile(set, a, .airplane);

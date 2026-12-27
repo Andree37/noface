@@ -251,7 +251,6 @@ fn about(s: *const State, line: *Line, comptime offers: Offers) []const u8 {
     if (s.restarting != null) assert(s.restarted == null); // Told once it has ended
     if (s.refused) |refusal| return switch (refusal) {
         .airplane => "Not done: airplane mode is on. It's in the quick panel.",
-        .no_wifi => "Not done: Wi-Fi isn't connected.",
         .under_way => "It's under way already.",
         .device_test => "Not done in a device test.",
     };

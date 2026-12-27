@@ -123,7 +123,8 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 
 /// A sync asked by the reader at `now`, by the quick panel's tile (screens/panel.zig) or on
 /// the page of syncs and downloads (screens/sync_page.zig): at once with Wi-Fi connected,
-/// else once it is, waited for a while where it's still to connect. Why not, if it can't be.
+/// else once it is, waited for as on a wake, whoever turned it on, and if it never does,
+/// said not to have been asked for (`look_to_sync`). Why not, if it can't be.
 pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
     assert(syncs); // The tile and the page are offered only with one
     if (reach(a, now)) |refusal| return refusal;
@@ -134,8 +135,8 @@ pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
 }
 
 /// `what` of the device's sync services restarted, as the reader asked at `now` from the
-/// same page, then a sync, as after noface's own (`look_at_restart`); why not, if it
-/// can't be.
+/// same page, then a sync, as after noface's own (`look_at_restart`): with Wi-Fi or without,
+/// as it needs none, the sync after it waiting for that. Why not, if it can't be.
 pub fn reader_restart(a: *app.App, what: sync_repair.What, now: u64) ?sync_repair.Refusal {
     if (a.restart_look_us != null) return .under_way; // Never two at once
     if (reach(a, now)) |refusal| return refusal;
@@ -144,26 +145,15 @@ pub fn reader_restart(a: *app.App, what: sync_repair.What, now: u64) ?sync_repai
     return null;
 }
 
-/// Whether the reader's ask at `now` may reach the store: null, noface's own pause lifted if
-/// Wi-Fi is off by it (`lift_pause`); or why not.
+/// Whether what the reader asks at `now` may be done: null, noface's own pause lifted if
+/// Wi-Fi is off by it (`lift_pause`); or why not. Only their own airplane mode is known at
+/// once to keep Wi-Fi from connecting.
 fn reach(a: *app.App, now: u64) ?sync_repair.Refusal {
     assert(a.wifi_note.len > 0);
     assert(syncs); // What's asked needs one
     if (wifi_saver.airplane(&a.wifi_note) == .reader) return .airplane;
-    // Paused till now, or waited for already, it's still to connect: the sync waits for it
-    const to_connect = wifi_saver.marked(&a.wifi_note) or awaits_wifi(a);
     lift_pause(a, now);
-    if (!to_connect and !(platform.status.wifi_connected() orelse !radio_read)) return .no_wifi;
     return null;
-}
-
-/// Whether Wi-Fi is being given its time to connect: for a sync, for the downloads held, or
-/// once the restart under way is over, for the sync after it.
-fn awaits_wifi(a: *const app.App) bool {
-    if (a.restart_look_us != null) assert(a.repairs.last.?.ended == null); // Under way
-    if (a.download_wait.looks.next_look_us() != null) assert(a.downloads_held.count > 0);
-    return a.restart_look_us != null or a.sync_wait.looks.next_look_us() != null or
-        a.download_wait.looks.next_look_us() != null;
 }
 
 /// Book `e`, not here, asked for by the reader at `now`: the store asked by the names its
@@ -243,13 +233,21 @@ pub fn ask_held(a: *app.App) void {
 }
 
 /// Downloads asked of the device at `now`, or still coming: given their time
-/// (`wifi_pause.download_watch_us`), Wi-Fi staying on for them, even in a book, and how
-/// they do looked at by the screen loop meanwhile (`look_at_downloads`).
+/// (`wifi_pause.download_watch_us`), and longer while a book is heard to be coming down
+/// (`look_at_downloads`).
 pub fn watch_downloads(a: *app.App, now: u64) void {
-    a.wifi_pause.download_until(now + wifi_pause.download_watch_us);
-    a.health_watch.start(now, wifi_pause.download_watch_us);
+    give_time(a, now, wifi_pause.download_watch_us);
     a.health.watched();
     assert(a.health_watch.due(now));
+}
+
+/// The downloads given `for_us` from `now`, or what's left of their time if that's longer:
+/// Wi-Fi stays on for them, even in a book, and how they do is looked at by the screen loop
+/// meanwhile, the one never without the other.
+fn give_time(a: *app.App, now: u64, for_us: u64) void {
+    a.wifi_pause.download_until(now + for_us);
+    a.health_watch.start(now, for_us);
+    assert(a.health_watch.next_look_us() != null);
 }
 
 /// What noface's log says, once, as what's wrong with the device's downloads and syncs
@@ -263,14 +261,19 @@ pub const health_log: std.enums.EnumFieldStruct(sync_health.Problem, []const u8,
 /// How the device's downloads and syncs are doing, looked at `now` as it's due, by the
 /// screen loop (screens/screen.zig `Stack.look`): what the device has said since
 /// the last look taken in, sooner again while there's more to read, and a change in
-/// what's wrong said in the log, never with a book's name. What's left to read as the
+/// what's wrong said in the log, never with a book's name. While a book is still coming
+/// down their time goes on, a look at a time, whoever asked for it: till it lands, fails or
+/// isn't heard of any more (`Health.book_coming`). What's left to read as the
 /// watch ends is read in the next. Once all of it is read, the services behind them are
 /// restarted if that's called for (`repair`).
 pub fn look_at_downloads(a: *app.App, now: u64) void {
     const watch = &a.health_watch;
-    const last = watch.last(now);
     const before = a.health.problem;
     const look = read_on(a);
+    // To the look after the next, so that Wi-Fi is never off before the next is made
+    const looks_us = 2 * platform.sync_health.look_us;
+    if (a.health.book_coming(os.boot_s())) give_time(a, now, looks_us);
+    const last = watch.last(now);
     // With nothing there to read, and nothing heard left unsettled, its time is over too
     if (last and look != .behind and !a.health.unsettled) a.health.watch_over();
     if (last) watch.* = .{} else watch.next(now, look_again_us(look));

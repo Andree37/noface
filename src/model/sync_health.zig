@@ -529,14 +529,15 @@ pub const Health = struct {
         return hasher.final();
     }
 
-    /// Whether a book is on its way down, as last heard, or was just asked for.
-    pub fn book_coming(h: *const Health) bool {
+    /// Whether a book is on its way down at `now_s`, as last heard, or was just asked for:
+    /// no longer with nothing heard of it for `quiet_s_max`, whoever last looked and when.
+    pub fn book_coming(h: *const Health, now_s: u64) bool {
         h.invariants();
         for (h.transfers[0..h.count]) |*t| {
             assert(t.book.len > 0);
             switch (t.state) {
-                .downloading => return true,
-                .asked => if (h.now_s -| t.heard_s < quiet_s_max) return true,
+                .downloading => if (t.known_at(now_s)) return true,
+                .asked => if (now_s -| t.heard_s < quiet_s_max) return true,
                 .waiting, .failed, .here => {},
             }
         }
@@ -979,6 +980,9 @@ test "how a quiet transfer does is out of date" {
     hear_all(&h, 0, &(events ++ .{put_off(2, timed_out, 120)}));
     hear_all(&h, quiet_s_max - 1, &.{});
     try testing.expectEqual(@as(u8, 3), state_of(&h, "A").?.downloading);
+    // Coming till then by the clock alone, looked at again or not
+    try testing.expect(h.book_coming(quiet_s_max - 1));
+    try testing.expect(!h.book_coming(quiet_s_max));
     hear_all(&h, quiet_s_max, &.{});
     try testing.expectEqual(State.asked, state_of(&h, "A").?);
     try testing.expectEqual(@as(?State, null), state_of(&h, "C")); // No number to match by

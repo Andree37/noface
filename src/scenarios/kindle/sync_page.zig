@@ -13,6 +13,7 @@ const page_ui = @import("../../ui/sync_page.zig");
 const style = @import("../../ui/style.zig");
 const panel = @import("../../screens/panel.zig");
 const touch_zones = @import("../../input/touch.zig");
+const sync_health = @import("../../model/sync_health.zig");
 const wifi_pause = @import("../../model/wifi_pause.zig");
 const FakeKindle = @import("../../testing/kindle/fake.zig").FakeKindle;
 const harness = @import("../harness.zig");
@@ -323,8 +324,9 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "what the page of syncs and downloads can't do now, in the reader's airplane " ++
-            "mode or without Wi-Fi, it says, and asks nothing",
+        .name = "what the page of syncs and downloads can't do in the reader's airplane mode " ++
+            "it says, and asks nothing; without Wi-Fi it restarts what's asked, waits to " ++
+            "sync, and says it didn't",
         .needs = needs,
         .run = struct {
             fn run() !void {
@@ -333,26 +335,29 @@ pub const all = [_]Scenario{
                     &.{ button(.retry), settle },
                     &restart_and(.restart),
                 };
-                const radios = [_]@FieldType(World.Device, "radio"){
-                    .{ .off = true },
-                    .{ .connects = .never },
-                };
-                for (radios) |radio| {
+                for (taps_each, 0..) |tapped, i| {
+                    var steps: [over_library.len + 5]Step = undefined;
+                    steps[0..over_library.len].* = over_library;
+                    @memcpy(steps[over_library.len..][0..tapped.len], tapped);
+                    const count = over_library.len + tapped.len;
+                    steps[count] = half_a_minute;
                     var world = library_of(&.{}, &.{});
-                    world.device.radio = radio;
+                    world.device.radio = .{ .off = true };
                     const before = try play_on(world, &over_library);
-                    for (taps_each) |tapped| {
-                        var steps: [over_library.len + 4]Step = undefined;
-                        steps[0..over_library.len].* = over_library;
-                        @memcpy(steps[over_library.len..][0..tapped.len], tapped);
-                        const r = try asked(world, steps[0 .. over_library.len + tapped.len]);
-                        try expect(r.syncs == 0, "a sync was asked");
-                        try expect(r.restarts == 0, "restarted");
-                        const said = r.r.screen_hash != before.screen_hash;
-                        try expect(said, "nothing said");
-                        const off = r.r.seen.radio.off_at_end;
-                        try expect(off == radio.off, "airplane mode was switched");
-                    }
+                    const refused = try asked(world, steps[0..count]);
+                    try expect(refused.syncs == 0, "a sync was asked in airplane mode");
+                    try expect(refused.restarts == 0, "restarted in airplane mode");
+                    try expect(refused.r.screen_hash != before.screen_hash, "nothing said");
+                    try expect(refused.r.seen.radio.off_at_end, "airplane mode was switched");
+                    world.device.radio = .{ .connects = .never };
+                    const waits = try asked(world, steps[0..count]);
+                    const over = try asked(world, steps[0 .. count + 1]);
+                    try expect(over.syncs == 0, "a sync was asked without Wi-Fi");
+                    // The first is a sync alone, the others a restart before it
+                    const restarts: u32 = if (i == 0) 0 else 1;
+                    try expect(over.restarts == restarts, "restarted, or not, otherwise");
+                    const said = over.r.screen_hash != waits.r.screen_hash;
+                    try expect(said, "not waited for, or not said to be over");
                 }
             }
         }.run,
@@ -459,27 +464,102 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "Sync tapped on the panel in the reader's airplane mode or without Wi-Fi asks " ++
-            "nothing, and its tile shows none under way",
+        .name = "Sync tapped on the panel in the reader's airplane mode asks nothing, and its " ++
+            "tile shows none under way; just after the Wi-Fi tile, it's asked once Wi-Fi " ++
+            "has connected",
         .needs = needs,
         .run = struct {
             fn run() !void {
                 const opened_panel = [_]Step{ taps.pull_down, settle };
                 const tapped = opened_panel ++
                     [_]Step{ tap_on(sync_tile(panel.over_book)), settle };
-                const radios = [_]@FieldType(World.Device, "radio"){
-                    .{ .off = true },
-                    .{ .connects = .never },
-                };
-                for (radios) |radio| {
-                    const world: World = .{ .device = .{ .radio = radio } };
-                    const before = try play_on(world, &opened_panel);
-                    const r = try asked(world, &tapped);
-                    try expect(r.syncs == 0, "a sync was asked");
-                    try expect(r.r.screen_hash == before.screen_hash, "shown as under way");
-                    try expect(r.r.seen.radio.off_at_end == radio.off, "airplane mode switched");
+                var world: World = .{ .device = .{ .radio = .{ .off = true } } };
+                const before = try play_on(world, &opened_panel);
+                const r = try asked(world, &tapped);
+                try expect(r.syncs == 0, "a sync was asked");
+                try expect(r.r.screen_hash == before.screen_hash, "shown as under way");
+                try expect(r.r.seen.radio.off_at_end, "airplane mode was switched");
+                // Turned on by the reader, and still to connect
+                world.device.radio.connects = .after_a_while;
+                const wifi_tile = tap_on(menu_ui.place(panel.over_book, .wifi).?);
+                const sync = tap_on(sync_tile(panel.over_book));
+                for ([_]u32{ 1, 5 }) |after_s| {
+                    const later = taps.wait(after_s * std.time.ms_per_s);
+                    const both = opened_panel ++ [_]Step{ wifi_tile, later, sync, settle };
+                    const soon = try asked(world, &both);
+                    try expect(soon.syncs == 0, "asked before Wi-Fi connected");
+                    const connected = try asked(world, &(both ++ [_]Step{half_a_minute}));
+                    try expect(connected.syncs == 1, "not asked once connected");
                 }
             }
+        }.run,
+    },
+    .{
+        .name = "Wi-Fi put back in a book for a sync, the tile's or a wake's, stays on for a " ++
+            "download of ten minutes, and goes off once the book lands, or isn't heard " ++
+            "of any more",
+        .needs = needs,
+        .run = struct {
+            const every_s = 20; // How often the Kindle says how far down it is
+            const quiet_s = sync_health.quiet_s_max;
+            const landed_s = 10 * std.time.s_per_min;
+            const silent_s = 2 * quiet_s; // Past the time any sync is given
+            const forgotten_s = silent_s + quiet_s;
+            /// Past the pause's next try once nothing's coming, and its looks.
+            const off_after_ms = taps.past_sync_downloads_ms - quiet_s * std.time.ms_per_s;
+
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const tile = [_]Step{
+                    taps.pull_down,                                   settle,
+                    tap_on(sync_tile(panel.over_book)),               settle,
+                    tap_on(menu_ui.place(panel.over_book, .close).?),
+                };
+                const cases = [_]struct { said: []const Said, over_s: u32 }{
+                    .{ .said = &lands, .over_s = landed_s },
+                    .{ .said = &goes_silent, .over_s = forgotten_s },
+                };
+                const on: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
+                const off: []const FakeKindle.WifiStep =
+                    &.{ .radio_off, .radio_on, .sync, .radio_off, .radio_on };
+                for ([_][]const Step{ &tile, &kindle.locked_and_woken }) |ask| {
+                    for (cases) |case| {
+                        var world = library_of(&.{}, case.said);
+                        world.library = false;
+                        world.sets_into = alloc;
+                        const over_ms = case.over_s * std.time.ms_per_s;
+                        // The steps of asking take less than `every_s`
+                        const before = taps.wait(over_ms - 2 * every_s * std.time.ms_per_s);
+                        const after = taps.wait(over_ms + off_after_ms);
+                        for ([_]Step{ before, after }, [_]@TypeOf(on){ on, off }) |till, wanted| {
+                            const paused = [_]Step{taps.past_wifi_pause};
+                            const parts = [_][]const Step{ &paused, ask, &.{till} };
+                            const steps = try std.mem.concat(alloc, Step, &parts);
+                            const r = try play_on(world, steps);
+                            const seen = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                            const right = std.mem.eql(FakeKindle.WifiStep, seen, wanted);
+                            try expect(right, "off while it came down, or left on after");
+                        }
+                    }
+                }
+            }
+
+            /// Coming down from soon after the sync, and heard of up to `till_s`.
+            fn coming(comptime till_s: u32) [till_s / every_s]Said {
+                var said: [till_s / every_s]Said = undefined;
+                said[0] = log_there;
+                for (said[1..], 1..) |*s, i| {
+                    const at_s = i * every_s;
+                    s.* = said_at(at_s, downloads.progress(at_s, "A", 100 * at_s / landed_s));
+                }
+                return said;
+            }
+            const log_there = said_at(0, kindle.line(0, "powerd[401]", "I def:state::active"));
+            const lands = coming(landed_s) ++
+                [_]Said{said_at(landed_s, downloads.all_down(landed_s, "A"))};
+            const goes_silent = coming(silent_s + every_s); // Last heard of at `silent_s`
         }.run,
     },
     .{
@@ -743,7 +823,7 @@ pub const all = [_]Scenario{
                 const long_down = try play_on(flagged, &(open ++ .{ten_minutes}));
                 try expect(long_down.screen_hash == down.screen_hash, "coming again");
                 var alone = library_of(&.{}, &.{});
-                alone.device.radio.connects = .never;
+                alone.device.radio.off = true;
                 const refused = over_library ++ .{ button(.sync), settle };
                 const before = try play_on(alone, &over_library);
                 const said = try play_on(alone, &refused);

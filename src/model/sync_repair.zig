@@ -19,10 +19,10 @@ pub const Cause = enum { sync_failed, downloads_stuck, reader };
 /// seen to run; or every one a sync is done by.
 pub const What = enum { downloads, all };
 
-/// Why what the reader asked, a sync or a restart, isn't done.
+/// Why what the reader asked, a sync or a restart, isn't done. Wi-Fi not connected is no
+/// reason: it may be on its way, whoever turned it on, so a sync waits for it a while.
 pub const Refusal = enum {
     airplane, // Their own airplane mode is on
-    no_wifi, // Wi-Fi isn't connected
     under_way, // It is already
     device_test, // Device tests leave the device's sync alone
 };
@@ -54,7 +54,7 @@ pub const Repairs = struct {
             .downloads_stuck => .downloads_stuck,
         };
         if (cause == .downloads_stuck) assert(h.stuck != null);
-        if (h.book_coming()) return null;
+        if (h.book_coming(now_s)) return null;
         if ((running_s orelse return null) < between_s) return null;
         const last = r.last orelse return cause;
         assert(now_s >= last.at_s); // Nothing sets that clock
@@ -221,9 +221,10 @@ test "a book coming down, or just asked for, is never cut by a restart" {
     try testing.expectEqual(Cause.downloads_stuck, r.due(&h, old, 2).?);
     // Asked for long ago, and nothing heard of it since
     var quiet = asked(&.{book}, &.{}, 0);
-    quiet.hear(stuck, 10 * std.time.s_per_min);
-    quiet.caught_up(10 * std.time.s_per_min);
-    try testing.expectEqual(Cause.downloads_stuck, r.due(&quiet, old, 0).?);
+    const later_s = 10 * std.time.s_per_min;
+    quiet.hear(stuck, later_s);
+    quiet.caught_up(later_s);
+    try testing.expectEqual(Cause.downloads_stuck, r.due(&quiet, old, later_s).?);
 }
 
 test "downloads held are given back in the order asked, as many as there's room for" {

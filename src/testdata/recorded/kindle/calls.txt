@@ -2908,23 +2908,75 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
-## a sync asked on the page over a book with Wi-Fi off for reading has it back on first, and left on
+## a sync tapped in a book with Wi-Fi off for reading, on the panel or the page, or a retry, has it back on for it, and off again after, but where the reader turned Wi-Fi on by its own tile, for the book
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /sbin/initctl restart tmd
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl restart tmd
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## a restart asked on the page is shown under way, and goes on to its sync with the page closed, a book opened or the Kindle locked

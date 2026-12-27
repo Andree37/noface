@@ -87,13 +87,15 @@ and number.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open. Each time the Kindle wakes, noface turns Wi‑Fi
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi
-  goes off again a few minutes later, or as soon as it locks. Airplane mode you turned
-  on yourself is left on.
+  goes off again a few minutes later, or as soon as it locks. A sync or a download you
+  ask for in a book turns it on for a few minutes too. Turned on by its own tile, it stays
+  on till you close the book. Airplane mode you turned on yourself is left on.
 - noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
-  system log, only for the few minutes after it asks for one. After those, a book's tile
-  goes on saying what was last read only while it can still be so: a wait till soon
-  after its next try, a failure till the book is asked for again. `noface.log` notes when
-  a sync fails or downloads are stuck, naming no book.
+  system log, for the few minutes after it asks for one and while the page about them,
+  below, is open. After those, a book's tile goes on saying what was last read only
+  while it can still be so: a wait till soon after its next try, a failure till the book
+  is asked for again. `noface.log` notes when a sync fails or downloads are stuck,
+  naming no book.
 - If a sync or download noface has just asked for fails, or downloads stay stuck, and the
   Kindle's download service has been running for a day or more, noface restarts the
   Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so

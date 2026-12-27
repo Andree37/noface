@@ -65,7 +65,7 @@ pub const Pause = struct {
         p.off_at = now_us + after_us;
     }
 
-    /// The reader turned airplane mode, Wi-Fi or a sync on or off: theirs for the book.
+    /// The reader turned airplane mode or Wi-Fi on or off: theirs for the book.
     pub fn reader_took_charge(p: *Pause) void {
         p.hands_off = true;
     }

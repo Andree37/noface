@@ -358,25 +358,48 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "a sync asked on the page over a book with Wi-Fi off for reading has it back " ++
-            "on first, and left on",
+        .name = "a sync tapped in a book with Wi-Fi off for reading, on the panel or the page, " ++
+            "or a retry, has it back on for it, and off again after, but where the reader " ++
+            "turned Wi-Fi on by its own tile, for the book",
         .needs = needs,
         .run = struct {
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                const back: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
-                for ([_]page_ui.Button{ .sync, .retry }) |b| {
-                    const steps = .{taps.past_wifi_pause} ++ over_book ++
-                        .{ button(b), settle, half_a_minute, close, taps.past_sync_downloads };
+                // Off, on for the sync, off again after it, and back on as the book closes
+                const back: []const FakeKindle.WifiStep =
+                    &.{ .radio_off, .radio_on, .sync, .radio_off, .radio_on };
+                const by_tile: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
+                const wifi_tile = tap_on(menu_ui.place(panel.over_book, .wifi).?);
+                const sync_tapped = tap_on(sync_tile(panel.over_book));
+                const on_panel = [_]Step{ taps.pull_down, settle, sync_tapped };
+                const outside = tap_on(menu_ui.place(panel.over_book, .close).?);
+                const long_after = [_]Step{ half_a_minute, taps.past_sync_downloads };
+                const syncs = [_][]const Step{
+                    &(on_panel ++ .{ settle, outside } ++ long_after),
+                    &(over_book ++ .{ button(.sync), settle, close } ++ long_after),
+                    &(over_book ++ .{ button(.retry), settle, close } ++ long_after),
+                };
+                for (syncs) |sync| {
+                    const paused = [_]Step{taps.past_wifi_pause};
+                    const tile_tapped = [_]Step{ taps.pull_down, settle, wifi_tile, settle };
+                    const turned_on = paused ++ tile_tapped ++
+                        .{ outside, half_a_minute }; // Connected by then
                     for ([_]Connects{ .at_once, .after_a_while }) |how| {
                         const world: World = .{
                             .device = .{ .radio = .{ .connects = how } },
                             .sets_into = arena.allocator(),
                         };
-                        const r = try play_on(world, &steps);
-                        const seen = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
-                        try expect(std.mem.eql(FakeKindle.WifiStep, seen, back), "not on, sync");
+                        const alloc = arena.allocator();
+                        const steps = try std.mem.concat(alloc, Step, &.{ &paused, sync });
+                        const r = try play_on(world, steps);
+                        const seen = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
+                        try expect(std.mem.eql(FakeKindle.WifiStep, seen, back), "left on, or off");
+                        const theirs = try std.mem.concat(alloc, Step, &.{ &turned_on, sync });
+                        const kept = try play_on(world, theirs);
+                        const on = try FakeKindle.wifi_steps_in(alloc, kept.seen.sets);
+                        const same = std.mem.eql(FakeKindle.WifiStep, on, by_tile);
+                        try expect(same, "Wi-Fi the reader turned on went off");
                     }
                 }
             }

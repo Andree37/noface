@@ -251,10 +251,10 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
         },
         .bluetooth => platform.bluetooth.set(a.quick.bluetooth),
         .sync => {
-            // Paused while reading: syncing needs it, for the rest of the book
-            wifi_saver.restore(&a.wifi_note);
-            a.wifi_pause.reader_took_charge();
-            online.ask_sync(a, os.now_us());
+            // Paused while reading: syncing needs it, for a few minutes, as on a wake
+            const now = os.now_us();
+            online.lift_pause(a, now);
+            online.ask_sync(a, now);
         },
         .none,
         .close,

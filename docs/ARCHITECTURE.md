@@ -254,22 +254,26 @@ job the Aa switch installs after asking, with how long into a boot noface waits 
 stock home to draw (`boot_wait_ms`), longer than a launched start's.
 
 Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
-the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a
-radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
-is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
+the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a radio
+has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note is
+`sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
 launcher, which puts the radio back after the device's own screens, on every exit and
 crash. On a family with a `cloud_sync` (`screens/online.zig` `syncs`), every wake
 (`screens/lock.zig` `wake`) and every book closed back to the library
 (`screens/reader.zig` `Leaving`, which looks at once) wants the sync, which waits for
 Wi-Fi to connect (`model/wifi_pause.zig` `WifiWait`, the app's): the screen loop looks
-by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a
-tick of the screen in front's, as often as the device answers, putting back a radio
-noface turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
+by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a tick
+of the screen in front's, as often as the device answers, putting back a radio noface
+turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
 `look_to_sync`), giving up after `connect_us_max`. A sync asked keeps Wi-Fi on for its
 downloads (`download_watch_us`); a wake puts the pause in a book a couple of minutes
-off, and a lock in a book makes a pause still to come at once (`Pause.locked`). Device
-tests ask no sync: the launcher switches the device's records off for a test's books
-(`sys/dry_run.zig`), and the Kindle's `sync_now` refuses while it's on.
+off, and a lock in a book makes a pause still to come at once (`Pause.locked`). One
+lifted for what the reader asks for in a book, a sync, a download or a restart, is made
+again once that has had its time (`screens/online.zig` `lift_pause`); only the reader's
+own tap on the Wi-Fi tile, or airplane mode's, keeps Wi-Fi as they set it for the book
+(`Pause.reader_took_charge`). Device tests ask no sync: the launcher switches the
+device's records off for a test's books (`sys/dry_run.zig`), and the Kindle's `sync_now`
+refuses while it's on.
 
 How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`, the
 App's, kept in memory only) is looked at by the screen loop by itself too

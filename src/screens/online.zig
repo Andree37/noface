@@ -63,6 +63,19 @@ const radio_read = platform.offers.has.contains(.radio);
 /// on waking or as a book closes, and Wi-Fi waited for it (`look_to_sync`).
 pub const syncs = platform.offers.has.contains(.cloud_sync);
 
+/// Noface's own pause of Wi-Fi lifted at `now` for something the reader asked for in a book
+/// (a sync, a download, a restart), if it's on: kept off while Wi-Fi connects, then for as
+/// long as what was asked is given (`Pause.download_until`), and then made again. Only the
+/// reader's own tap on the Wi-Fi tile, or airplane mode's, keeps it off for the book.
+pub fn lift_pause(a: *app.App, now: u64) void {
+    assert(a.wifi_note.len > 0);
+    assert(now > 0);
+    if (!wifi_saver.marked(&a.wifi_note)) return;
+    wifi_saver.restore(&a.wifi_note);
+    a.wifi_pause.resume_soon(now);
+    a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
+}
+
 /// The sync waiting for Wi-Fi (`App.sync_wait`), looked at `now` as it's due: by the
 /// screen loop (screens/screen.zig `Stack.look`), and at once as a book closes, so
 /// Wi-Fi connected then has it asked straight away (screens/reader.zig `Leaving`). Wi-Fi
@@ -76,6 +89,7 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     assert(syncs); // Wanted only where there's a sync to ask
     assert(a.sync_wait.looks.due(now));
     wifi_saver.restore(&a.wifi_note);
+    a.wifi_pause.download_until(now + wifi_pause.connect_us_max); // Till it's asked
     const connected = platform.status.wifi_connected() orelse !radio_read;
     switch (a.sync_wait.looked(connected, now, wifi_saver.check_us)) {
         .ask => ask_sync(a, now),
@@ -112,7 +126,7 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 /// which it's waited for a while where noface had it paused. Why not, if it can't be.
 pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
     assert(syncs); // The page is offered only with one
-    if (reach(a)) |refusal| return refusal;
+    if (reach(a, now)) |refusal| return refusal;
     a.sync_wait.want(now);
     look_to_sync(a, now);
     assert(!a.sync_wait.looks.due(now)); // Asked, or waited for
@@ -124,24 +138,22 @@ pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
 /// can't be.
 pub fn reader_restart(a: *app.App, what: sync_repair.What, now: u64) ?sync_repair.Refusal {
     if (a.restart_look_us != null) return .under_way; // Never two at once
-    if (reach(a)) |refusal| return refusal;
+    if (reach(a, now)) |refusal| return refusal;
     if (!begin_restart(a, what, .reader, now)) return .device_test;
     assert(a.restart_look_us != null);
     return null;
 }
 
-/// Whether the reader's ask may reach the store: null, noface's own pause lifted if Wi-Fi
-/// is off by it, and left so for the rest of the book, as a sync from the tile leaves it;
-/// or why not.
-fn reach(a: *app.App) ?sync_repair.Refusal {
+/// Whether the reader's ask at `now` may reach the store: null, noface's own pause lifted if
+/// Wi-Fi is off by it (`lift_pause`); or why not.
+fn reach(a: *app.App, now: u64) ?sync_repair.Refusal {
     assert(a.wifi_note.len > 0);
     assert(syncs); // What's asked needs one
     if (wifi_saver.airplane(&a.wifi_note) == .reader) return .airplane;
     const paused = wifi_saver.marked(&a.wifi_note);
-    if (paused) wifi_saver.restore(&a.wifi_note);
+    lift_pause(a, now);
     // Just lifted, it's still to connect: the sync waits for it
     if (!paused and !(platform.status.wifi_connected() orelse !radio_read)) return .no_wifi;
-    a.wifi_pause.reader_took_charge();
     return null;
 }
 
@@ -181,10 +193,7 @@ pub fn look_to_downloads(a: *app.App, now: u64) void {
     assert(a.download_wait.looks.due(now));
     assert(a.downloads_held.count > 0);
     assert(a.restart_look_us == null); // Held for its end (`begin_restart`)
-    if (wifi_saver.marked(&a.wifi_note)) {
-        wifi_saver.restore(&a.wifi_note);
-        a.wifi_pause.resume_soon(now); // Once `download_until` lets it
-    }
+    lift_pause(a, now);
     a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
     const connected = platform.status.wifi_connected() orelse !radio_read;
     switch (a.download_wait.looked(connected, now, wifi_saver.check_us)) {

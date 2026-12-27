@@ -151,6 +151,13 @@ test "what failed before the sync asked, behind transfers carried, or not noface
     const behind = asked(&.{}, &.{ down, list_failed }, 0);
     try testing.expectEqual(sync_health.Problem.sync_failing, behind.problem);
     try testing.expectEqual(none, r.due(&behind, old, 0));
+    // Nor later, with nothing more said
+    var quiet = behind;
+    quiet.caught_up(2 * sync_health.quiet_s_max);
+    try testing.expectEqual(none, r.due(&quiet, old, 0));
+    // Carried only after it failed, the services get through too
+    const through = asked(&.{}, &.{ timed_out(10), list_failed, down }, 0);
+    try testing.expectEqual(none, r.due(&through, old, 0));
     // One of noface's that failed under an earlier watch
     var later = asked(&.{}, &.{ timed_out(10), list_failed }, 0);
     try testing.expectEqual(Cause.sync_failed, r.due(&later, old, 0).?);

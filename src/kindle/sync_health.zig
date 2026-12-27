@@ -66,6 +66,10 @@ pub const Reader = struct {
     parser: Parser = .{},
     /// When all of it was last read, since the device booted.
     caught_up_s: u64 = 0,
+    /// How long it was when a look last found it longer, and when that was, since the device
+    /// booted: all of it up to there was written by then, however many looks read it.
+    seen_bytes: u64 = 0,
+    seen_s: u64 = 0,
 
     /// What's new in the log at `path`, up to a look's worth, into `health`, at `boot_s`
     /// since the device booted and `unix_s` by the wall clock.
@@ -84,6 +88,10 @@ pub const Reader = struct {
             r.parser.named = null; // The number after a name may be another's
             health.missed_some();
         }
+        if (opened.fresh or from >= r.seen_bytes) {
+            r.seen_bytes = opened.size;
+            r.seen_s = boot_s;
+        }
         // The last line was written as the file last changed, so the log is by a clock this
         // far ahead of the one since the device booted, whatever zone it's in
         const written_ago_s = @as(i64, @intCast(unix_s)) - opened.modified_s;
@@ -91,10 +99,11 @@ pub const Reader = struct {
         const ahead_s: ?i64 = if (last_time(&opened)) |last_s| last_s - written_s else null;
         for (0..look_pieces) |_| {
             const piece = r.log.next(&opened) orelse break;
+            const by_s = if (r.log.offset <= r.seen_bytes) r.seen_s else boot_s;
             var lines = std.mem.tokenizeScalar(u8, piece, '\n');
             while (lines.next()) |line| {
                 const event = r.parser.event_of(line) orelse continue;
-                health.hear(event, r.since_boot(r.parser.at_s, ahead_s, boot_s));
+                health.hear(event, r.since_boot(r.parser.at_s, ahead_s, by_s));
             }
         }
         assert(r.log.offset - from <= look_bytes);
@@ -105,14 +114,14 @@ pub const Reader = struct {
     }
 
     /// When a line that says `said_s` was written, since the device booted, the log's clock
-    /// `ahead_s` of that one, or not known, at `boot_s`. A line from before the wall clock was
-    /// set, or its zone changed, comes out wrong by as much, but never as from before all
-    /// was last read, when it wasn't there, nor from after now.
-    fn since_boot(r: *const Reader, said_s: i64, ahead_s: ?i64, boot_s: u64) u64 {
-        assert(r.caught_up_s <= boot_s);
-        const at_s = said_s - (ahead_s orelse return boot_s);
+    /// `ahead_s` of that one, or not known, and the line there by `by_s`. A line from before
+    /// the wall clock was set, or its zone changed, comes out wrong by as much, but never as
+    /// from before all was last read, when it wasn't there, nor from after `by_s`.
+    fn since_boot(r: *const Reader, said_s: i64, ahead_s: ?i64, by_s: u64) u64 {
+        assert(r.caught_up_s <= by_s);
+        const at_s = said_s - (ahead_s orelse return by_s);
         if (at_s <= 0) return r.caught_up_s;
-        return std.math.clamp(@as(u64, @intCast(at_s)), r.caught_up_s, boot_s);
+        return std.math.clamp(@as(u64, @intCast(at_s)), r.caught_up_s, by_s);
     }
 };
 
@@ -663,10 +672,15 @@ const Kindle = struct {
     }
 
     fn look(k: *Kindle) void {
+        const caught_up = k.read() == .caught_up;
+        assert(caught_up);
+    }
+
+    fn read(k: *Kindle) model.Look {
         assert(k.wall_s >= 0);
-        const read = k.reader.read(k.path, &k.health, k.boot_s, @intCast(k.wall_s));
-        assert(read == .caught_up);
+        const result = k.reader.read(k.path, &k.health, k.boot_s, @intCast(k.wall_s));
         k.downloads.looked(&k.health, k.boot_s);
+        return result;
     }
 
     fn ask(k: *Kindle) void {
@@ -791,5 +805,34 @@ test "a line from before the clock was set, read after it, is from since the las
         const heard = k.health.heard_of(Kindle.book.key, "", k.boot_s).?;
         try testing.expect(heard.at_s >= looked_s);
         try testing.expect(heard.at_s <= k.boot_s);
+    }
+}
+
+test "a backlog read over several looks is timed by when it was written, not by them" {
+    for ([_]i64{ 0, -900 }) |set_s| {
+        var path_buffer: [64]u8 = undefined;
+        const path = try test_paths.file_path(&path_buffer, "sync-health-backlog");
+        defer _ = calls.unlink(path);
+        var k: Kindle = .{ .path = path };
+        const chatter: [400]u8 = @splat('x');
+        for (0..2 * look_bytes / chatter.len) |_| try k.says(&chatter);
+        k.pass(60);
+        try k.transfer(refused);
+        const said_s = k.boot_s;
+        k.pass(30);
+        try k.says("something else");
+        k.wall_s += set_s;
+        k.pass(30);
+        // Asked for as the first look is made, and the rest read long after
+        k.downloads.asked(&k.health, &Kindle.book, k.boot_s);
+        k.downloads.sent(&k.health, Kindle.book.key, k.boot_s);
+        const asked_s = k.boot_s;
+        var looks: u32 = 0;
+        while (k.read() == .behind) : (looks += 1) k.pass(20);
+        try testing.expect(looks > 1);
+        try testing.expect(k.state().? == .downloading); // It failed before it was asked for
+        const heard = k.health.heard_of(Kindle.book.key, "", k.boot_s).?;
+        const at_s = if (set_s == 0) said_s else asked_s; // As late as it can have been
+        try testing.expectEqual(at_s, heard.at_s);
     }
 }

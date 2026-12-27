@@ -269,7 +269,7 @@ pub const Health = struct {
                 if (at_s -| tried_s > quiet_s_max) return;
                 h.sync = .{ .failed = .{ .reason = reason, .asked_here = h.ask == .under_way } };
                 // Another's failing after it, the device's own, doesn't undo it
-                if (h.ask == .under_way) h.lately.sync_failed = true;
+                if (h.ask == .under_way) h.lately.sync_failed = !h.carried_before(at_s);
                 if (h.ask == .under_way) h.ask = .none;
             },
         }
@@ -407,16 +407,21 @@ pub const Health = struct {
 
     /// What's wrong that the device's services may be at fault for, by what was heard since
     /// the downloads were last watched: downloads stuck and failing still, or the sync
-    /// noface asked for ended in a failure while the network carried nothing. With
-    /// transfers carried in the time a sync is given, its list only waited too long behind
-    /// them.
+    /// noface asked for ended in a failure while the network carried nothing.
     pub fn failing(h: *const Health) Problem {
         h.invariants();
         if (h.lately.stuck) return .downloads_stuck;
         if (!h.lately.sync_failed) return .none;
-        if (h.sync != .failed) return .none; // One worked since
-        const carried_s = h.carried_s orelse return .sync_failing;
-        return if (h.now_s -| carried_s < quiet_s_max) .none else .sync_failing;
+        return if (h.sync == .failed) .sync_failing else .none; // Unless one worked since
+    }
+
+    /// Whether the network carried a transfer in the time a sync is given before `at_s`: a
+    /// sync that failed then got its list too late only for waiting behind others. Told
+    /// once, as the failure is heard: the time since changes nothing of it.
+    fn carried_before(h: *const Health, at_s: u64) bool {
+        h.invariants();
+        const carried_s = h.carried_s orelse return false;
+        return at_s -| carried_s < quiet_s_max;
     }
 
     /// Whether a book is on its way down, as last heard, or was just asked for.
@@ -501,6 +506,7 @@ pub const Health = struct {
         h.failing_since_s = null;
         h.stuck = null;
         h.lately.stuck = false;
+        h.lately.sync_failed = false; // The services get something through
         h.invariants();
     }
 

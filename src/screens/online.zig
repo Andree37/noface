@@ -161,8 +161,9 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const watch = &a.health_watch;
     const last = watch.last(now);
     const before = a.health.problem;
+    a.downloads.clock_read(&a.health, os.unix_time(), os.boot_s());
     const look = platform.sync_health.look(&a.health_reader, &a.health);
-    a.downloads.looked(&a.health, look == .caught_up, os.unix_time(), os.boot_s());
+    a.downloads.looked(&a.health, look == .caught_up, os.unix_time());
     const every_us = switch (look) {
         .caught_up => caught_up: {
             if (last) a.health.watch_over();

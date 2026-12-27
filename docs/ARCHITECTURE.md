@@ -322,7 +322,8 @@ while the sync services restart counts from when the store hears of it. What the
 its own account's clock, whose zone isn't known, so the times shown are worked out from
 how long a wait is and when it was said, joined to noface's clock as a look catches up:
 only by what's said since a look before, the wall clock not set between, which is seen
-against the clock nothing sets (`os.boot_s`).
+against the clock nothing sets (`os.boot_s`) before each look, which then moves every time
+asked and heard with it.
 Nobody looks once the watch is over, so what was heard is checked against the clock each
 time it's shown: a download is out of date after the time one is given, a wait that long
 after its next try; a failure lasts till the book is asked for again. The tile says it in

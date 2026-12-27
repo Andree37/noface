@@ -86,6 +86,9 @@ const Transfer = struct {
     book: catalog.Id,
     state: State,
     heard_s: i64,
+    /// Heard since the asks were last looked at (`asks_seen`): whether it was said before
+    /// the store was asked for its book is still to be told.
+    fresh: bool = true,
 
     /// Whether it's of the book of `key` and `guid`, by either.
     fn is_of(t: *const Transfer, key: []const u8, guid: []const u8) bool {
@@ -221,7 +224,9 @@ pub const Health = struct {
     /// What was said since the downloads were last watched (`watched`), all before that
     /// read: whether that's what is heard now, and which failures were.
     lately: struct { heard: bool = false, sync_failed: bool = false, stuck: bool = false } = .{},
-    /// The time of the last thing the device said, as last caught up with.
+    /// The time of the last thing the device said, as last caught up with: as it wrote it,
+    /// and moved with the clock since (`clock_moved`).
+    said_s: i64 = 0,
     now_s: i64 = 0,
     /// How many times a book's transfer was heard to end with all of it here, going round
     /// past the most: it moving on says the device's catalog may list a book anew.
@@ -303,12 +308,15 @@ pub const Health = struct {
         h.invariants();
     }
 
-    /// All the device has said is read, the last of it at `now_s`: how a quiet transfer is
+    /// All the device has said is read, the last of it at `said_s`: how a quiet transfer is
     /// doing is no longer known, though which book it's of is, till it ends, the device's
     /// transfer service is started again or there's no room; and whether something is
     /// wrong is settled.
-    pub fn caught_up(h: *Health, now_s: i64) void {
+    pub fn caught_up(h: *Health, said_s: i64) void {
         h.invariants();
+        if (said_s != h.said_s) h.now_s = said_s; // Else nothing new, and the clock may be set
+        h.said_s = said_s;
+        const now_s = h.now_s;
         var i = h.count;
         while (i > 0) { // From the last, as `forget` puts the last where it takes one
             i -= 1;
@@ -317,7 +325,6 @@ pub const Health = struct {
             // With no number, nothing heard later could be matched to it
             if (t.id == null) h.forget(i) else t.state = .asked;
         }
-        h.now_s = now_s;
         if (h.ask == .asked) h.ask = .under_way;
         h.lately.heard = true;
         h.settle();
@@ -391,9 +398,28 @@ pub const Health = struct {
         return most;
     }
 
+    /// The clock the device writes its account by was set, `moved_s` on, before anything of
+    /// it is read: every time heard moves with it, so each is as long ago as it was.
+    pub fn clock_moved(h: *Health, moved_s: i64) void {
+        h.invariants();
+        for (h.transfers[0..h.count]) |*t| t.heard_s += moved_s;
+        for ([_]*?i64{ &h.failing_since_s, &h.carried_s, &h.on_network_s }) |at| {
+            if (at.*) |at_s| at.* = at_s + moved_s;
+        }
+        h.now_s += moved_s;
+        h.invariants();
+    }
+
+    /// Every ask is weighed against what was heard: the rest is news, whatever the clocks
+    /// do after.
+    pub fn asks_seen(h: *Health) void {
+        h.invariants();
+        for (h.transfers[0..h.count]) |*t| t.fresh = false;
+    }
+
     /// The store was asked afresh for the book of `key` and `guid`: how its transfers did up
-    /// to `before_s`, or all that was heard (null), says nothing of it any more. Their
-    /// numbers are kept, as the device may go on with one it has.
+    /// to `before_s`, of what's fresh, or all that was heard (null), says nothing of it any
+    /// more. Their numbers are kept, as the device may go on with one it has.
     pub fn asked_afresh(h: *Health, key: []const u8, guid: []const u8, before_s: ?i64) void {
         h.invariants();
         var i = h.count;
@@ -401,7 +427,7 @@ pub const Health = struct {
             i -= 1;
             const t = &h.transfers[i];
             if (!t.is_of(key, guid)) continue;
-            if (before_s) |s| if (t.heard_s > s) continue;
+            if (before_s) |s| if (!t.fresh or t.heard_s > s) continue;
             if (t.id == null) h.forget(i) else t.state = .asked;
         }
         h.invariants();
@@ -476,6 +502,7 @@ pub const Health = struct {
         const t = h.numbered(id) orelse return;
         assert(t.book.len > 0);
         t.heard_s = at_s;
+        t.fresh = true;
         switch (end) {
             .completed => { // Its book is the catalog's to list now
                 h.landed +%= 1;
@@ -590,6 +617,7 @@ pub const Health = struct {
         if (h.of_book(&book)) |i| {
             h.transfers[i].state = state;
             h.transfers[i].heard_s = at_s;
+            h.transfers[i].fresh = true;
             return;
         }
         h.keep(.{ .id = null, .book = book, .state = state, .heard_s = at_s });

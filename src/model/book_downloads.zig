@@ -121,18 +121,16 @@ pub const Downloads = struct {
     }
 
     /// A look taken into `h`, which `caught_up` with all the device has said or not, at
-    /// `now_unix_s` by the wall clock and `boot_s` by the one nothing sets. What was heard of
-    /// a book from before the store was asked for it is over.
+    /// `now_unix_s`, the clock read before it (`clock_read`). What it heard of a book from
+    /// before the store was asked for it is over.
     pub fn looked(
         d: *Downloads,
         h: *Health,
         caught_up: bool,
         now_unix_s: u64,
-        boot_s: u64,
     ) void {
         const now_s: i64 = @intCast(now_unix_s);
         assert(d.count <= asks_max);
-        d.clock_read(now_s - @as(i64, @intCast(boot_s)));
         if (caught_up) d.join(h.now_s, now_s);
         for (d.asks[0..d.count]) |*ask| {
             // Held, the store is still to be asked: all of it is from before
@@ -144,18 +142,22 @@ pub const Downloads = struct {
             const ahead_s = d.ahead_s orelse continue;
             h.asked_afresh(ask.key.slice(), ask.guid.slice(), sent_s - ahead_s);
         }
+        if (d.ahead_s != null) h.asks_seen();
     }
 
-    /// The device booted at `booted_s` by the wall clock as it is now. That moment doesn't
-    /// move, so when it does the clock was set: the asks' times are moved with it, and what's
-    /// said is timed by it only from the next look on. How far ahead of the account it is
-    /// stays: both go by the one clock, its zone alone between them.
-    fn clock_read(d: *Downloads, booted_s: i64) void {
+    /// Before each look: the time `now_unix_s` by the wall clock and `boot_s` by the one
+    /// nothing sets, which say when the device booted. That moment doesn't move, so when it
+    /// does the wall clock was set: the asks' times are moved with it, and `h`'s, all from
+    /// before; what's said is timed by it only from the next look on. How far ahead of the
+    /// account it is stays: both go by the one clock, its zone alone between them.
+    pub fn clock_read(d: *Downloads, h: *Health, now_unix_s: u64, boot_s: u64) void {
+        const booted_s = @as(i64, @intCast(now_unix_s)) - @as(i64, @intCast(boot_s));
         const moved_s = booted_s - (d.booted_s orelse booted_s);
         if (d.booted_s != null and @abs(moved_s) < clock_set_s_min) return;
         assert(d.count <= asks_max);
         d.booted_s = booted_s;
         d.settled = false;
+        h.clock_moved(moved_s);
         for (d.asks[0..d.count]) |*ask| {
             ask.at_s = @max(ask.at_s + moved_s, 0);
             if (ask.sent_s) |sent_s| ask.sent_s = @max(sent_s + moved_s, 0);
@@ -286,9 +288,10 @@ fn test_book(availability: catalog.Availability) catalog.Entry {
 /// `events` said at `now_s` by noface's clock, all read then.
 fn hear(d: *Downloads, h: *Health, now_s: u64, events: []const sync_health.Event) void {
     const said_s = @as(i64, @intCast(now_s)) - test_ahead_s;
+    d.clock_read(h, now_s, now_s - test_booted_s);
     for (events) |event| h.hear(event, said_s);
     h.caught_up(said_s);
-    d.looked(h, true, now_s, now_s - test_booted_s);
+    d.looked(h, true, now_s);
 }
 
 fn requested(number: u32, book: []const u8) sync_health.Event {
@@ -427,9 +430,11 @@ test "a failure from before stays over once the ask itself is forgotten" {
 }
 
 /// A look at `now_s`, `booted_s` the boot by the wall clock, the last said at `said_s`.
-fn look_at(d: *Downloads, h: *Health, said_s: i64, now_s: u64, booted_s: u64) void {
+fn look_at(d: *Downloads, h: *Health, said_s: i64, now_s: u64, booted_s: i64) void {
+    const boot_s: u64 = @intCast(@as(i64, @intCast(now_s)) - booted_s);
+    d.clock_read(h, now_s, boot_s);
     h.caught_up(said_s);
-    d.looked(h, true, now_s, now_s - booted_s);
+    d.looked(h, true, now_s);
 }
 
 test "the two clocks are the least apart they were seen, till one is another zone's" {
@@ -465,18 +470,59 @@ test "the clock set, back or on, by minutes or hours, leaves the two joined as t
         const booted_s: u64 = @intCast(base_s + set_s); // Boot moved from 0 by `set_s`
         const now_s = booted_s + 920;
         // Read after it, the last said before: from the future, or hours old
-        h.caught_up(base_s + 12);
-        d.looked(&h, true, now_s, base_s + 920);
-        d.looked(&h, true, now_s, base_s + 920);
+        for (0..2) |_| look_at(&d, &h, base_s + 12, now_s, set_s);
         try testing.expectEqual(@as(?i64, 901), d.ahead_s);
         try testing.expectEqual(@as(i64, @intCast(now_s)) - 8, d.asks[0].at_s);
         // And what's said since is news of a book asked for before it was set
         h.hear(requested(1, "KEY1"), @as(i64, @intCast(now_s)) - 900);
         h.hear(ended(1, .{ .failed = .refused }), @as(i64, @intCast(now_s)) - 899);
-        h.caught_up(@as(i64, @intCast(now_s)) - 899);
-        d.looked(&h, true, now_s + 2, base_s + 922);
+        look_at(&d, &h, @as(i64, @intCast(now_s)) - 899, now_s + 2, set_s);
         try testing.expectEqual(@as(?i64, 901), d.ahead_s);
         try testing.expect(d.of(&h, &cloud, now_s + 2).? == .failed);
+    }
+}
+
+test "what was said since a book was asked for stays told when the clock or its zone moves" {
+    const cloud = test_book(.cloud);
+    const t = test_now_s;
+    const quarter = 15 * std.time.s_per_min;
+    for ([_]i64{ quarter, -quarter, 5 * std.time.s_per_hour }) |set_s| {
+        for ([_]sync_health.Event{
+            ended(1, .{ .failed = .refused }),
+            timed_out(1, 1200),
+        }) |event| {
+            var h: Health = .{};
+            var d = joined(&h);
+            d.asked(&h, &cloud, t);
+            d.sent(&h, "KEY1", t);
+            hear(&d, &h, t + 10, &.{ requested(1, "KEY1"), event });
+            const before = d.of(&h, &cloud, t + 10).?;
+            // Set, and nothing said since
+            const now_s: u64 = @intCast(t + 20 + set_s);
+            d.clock_read(&h, now_s, t + 20 - test_booted_s);
+            h.caught_up(t + 10 - test_ahead_s);
+            d.looked(&h, true, now_s);
+            switch (before) {
+                .failed => try testing.expectEqual(before, d.of(&h, &cloud, now_s).?),
+                // Tried again as long from now as it was
+                .waiting => |w| {
+                    const next_s = d.of(&h, &cloud, now_s).?.waiting.next_s;
+                    try testing.expectEqual(w.next_s.? + set_s, next_s.?);
+                },
+                else => unreachable,
+            }
+        }
+    }
+    // The account's zone an hour on: a failure told already is news still
+    var h: Health = .{};
+    var d = joined(&h);
+    d.asked(&h, &cloud, t);
+    d.sent(&h, "KEY1", t);
+    hear(&d, &h, t + 10, &.{ requested(1, "KEY1"), ended(1, .{ .failed = .refused }) });
+    for ([_]u64{ t + 20, t + 25 }) |now_s| {
+        const said_s = @as(i64, @intCast(now_s)) - test_ahead_s + std.time.s_per_hour;
+        look_at(&d, &h, said_s, now_s, test_booted_s);
+        try testing.expectEqual(Transfer{ .failed = .refused }, d.of(&h, &cloud, now_s).?);
     }
 }
 

@@ -1865,6 +1865,13 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl start archive
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Sync tapped on a panel open a while is given all its looks' time from the tap, its tile showing the sync till then
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## leaving noface from the quick panel mid-book keeps the place
 -- run
 -- run

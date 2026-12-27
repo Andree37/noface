@@ -29,8 +29,8 @@ const wifi_saver = platform.wifi_saver;
 /// How often the panel looks whether a sync it shows as under way is over, and how many
 /// times at most: the device's own Sync button turns back within a couple of seconds
 /// of a tap, so one not over by then is left to show "Sync" again, tapped or not.
-const sync_check_us = std.time.us_per_s;
-const sync_checks_max = 10;
+pub const sync_check_us = std.time.us_per_s;
+pub const sync_checks_max = 10;
 
 comptime {
     // Each slider's band, redrawn on its own, is inside the panel, and a row is told

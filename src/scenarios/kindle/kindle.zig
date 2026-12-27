@@ -334,6 +334,28 @@ pub const all = [_]Scenario{
         .needs = needs(&.{.cloud_sync}),
     },
     .{
+        .name = "Sync tapped on a panel open a while is given all its looks' time from the " ++
+            "tap, its tile showing the sync till then",
+        .run = struct {
+            const look_ms = panel.sync_check_us / std.time.us_per_ms;
+            const looks_ms = panel.sync_checks_max * look_ms;
+
+            fn run() !void {
+                // Open for longer than a look's time, with nothing to tick for, then tapped.
+                // The fake Kindle never says its sync began, so the last look gives it up
+                comptime std.debug.assert(taps.settle_ms > look_ms);
+                const tapped = [_]Step{
+                    pull_down, settle, on_panel(panel.over_book, .sync),
+                };
+                const before = try play(&(tapped ++ [_]Step{taps.wait(looks_ms - look_ms / 2)}));
+                const after = try play(&(tapped ++ [_]Step{taps.wait(looks_ms)}));
+                try expect(after.updates == before.updates + 1, "a look came before its time");
+                try expect(after.screen_hash != before.screen_hash, "the tile didn't turn back");
+            }
+        }.run,
+        .needs = needs(&.{.cloud_sync}),
+    },
+    .{
         .name = "leaving noface from the quick panel mid-book keeps the place",
         .run = struct {
             fn run() !void {

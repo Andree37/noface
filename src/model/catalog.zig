@@ -14,6 +14,26 @@ pub const Availability = enum { local, cloud, downloading };
 /// longer is never used, so whatever is built from them fits its buffer.
 pub const id_bytes_max = 64;
 
+/// One of a book's ids, copied, so nothing of the library's is borrowed: empty when it's
+/// longer than any used.
+pub const Id = struct {
+    bytes: [id_bytes_max]u8 = undefined,
+    len: u8 = 0,
+
+    pub fn of(text: []const u8) Id {
+        var id: Id = .{};
+        if (text.len > id.bytes.len) return id;
+        @memcpy(id.bytes[0..text.len], text);
+        id.len = @intCast(text.len);
+        return id;
+    }
+
+    pub fn slice(id: *const Id) []const u8 {
+        assert(id.len <= id.bytes.len);
+        return id.bytes[0..id.len];
+    }
+};
+
 /// One line of the device's own list of books read into a book, or null for a line that
 /// names none. Its texts are taken from `alloc`, which the caller owns (the library
 /// reads each line into a fixed buffer). The list is outside data: a line that can't

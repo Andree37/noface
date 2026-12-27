@@ -57,9 +57,9 @@
 //! covered, say), and the one that takes it gets the action. Touches and the tick are
 //! the screen in front's, set before each wait: a tick comes to it only as it asked. What
 //! the loop does by itself, reading a status strip the front leaves showing
-//! (`leaves_strip`) and looking at Wi-Fi for a sync waiting on it, has times of its own
-//! and is never a tick of the front's (`Stack.look`). The charger is heard by the strip
-//! and by the front, as both may show it.
+//! (`leaves_strip`), looking at Wi-Fi for a sync waiting on it and at the downloads it
+//! brings, has times of its own and is never a tick of the front's (`Stack.look`). The
+//! charger is heard by the strip and by the front, as both may show it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Which screen opened, which ended and what ended it: noface.log on the device, quiet
@@ -585,8 +585,8 @@ pub fn Ending(comptime Result: type) type {
 /// action but those a screen under it takes (`Takes`).
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
-    /// What every screen shares: the sync waiting for Wi-Fi among it, which the stack
-    /// looks at by itself (`look`).
+    /// What every screen shares: the sync waiting for Wi-Fi among it, and the downloads
+    /// watched, which the stack looks at by itself (`look`).
     a: *app.App,
     input: *platform.Input,
     /// The screen they're drawn on, whose refreshes a screen put up waits for before
@@ -644,30 +644,33 @@ const Stack = struct {
     }
 
     /// When the stack next has something of its own to do (`look`), on the monotonic
-    /// clock: the sync waiting for Wi-Fi looked at, or the strip shown under the front
-    /// (`strip_shown`) read, the sooner; null for neither.
+    /// clock: the sync waiting for Wi-Fi or the downloads watched looked at, or the strip
+    /// shown under the front (`strip_shown`) read, the soonest; null for none.
     fn next_look_us(stack: *const Stack) ?u64 {
         assert(stack.depth > 0);
         // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
         if (stack.input.panel.locked) return null;
-        const sync_at = stack.a.sync_wait.next_look_us();
-        const shown = stack.strip_shown() orelse return sync_at;
+        var soonest: ?u64 = stack.a.sync_wait.looks.next_look_us();
+        if (stack.a.health_watch.next_look_us()) |at| soonest = @min(at, soonest orelse at);
+        const shown = stack.strip_shown() orelse return soonest;
         assert(shown != stack.top()); // Under the front, never it
         const strip_at = os.now_us() + shown.kind.strip.?.setting(shown.screen);
-        return @min(strip_at, sync_at orelse strip_at);
+        return @min(strip_at, soonest orelse strip_at);
     }
 
     /// What the stack does by itself while the loop has nothing to hand on, as it falls
     /// due (`next_look_us`): Wi-Fi looked at for the sync waiting on it
-    /// (screens/online.zig `look_to_sync`), and a step of reading the strip shown under
-    /// the front. Never a tick of the front's, which hears nothing of it.
+    /// (screens/online.zig `look_to_sync`), what the device says of the downloads watched
+    /// (`look_at_downloads`), and a step of reading the strip shown under the front.
+    /// Never a tick of the front's, which hears nothing of it.
     fn look(stack: *Stack) !void {
         assert(stack.depth > 0);
         if (stack.input.panel.locked) return; // Asleep: see `next_look_us`
         const sent_before = stack.eink.sent();
         const now = os.now_us();
-        if (stack.a.sync_wait.due(now)) online.look_to_sync(stack.a, now);
-        assert(stack.eink.sent() == sent_before); // The sync is no screen's: nothing drawn
+        if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
+        if (stack.a.health_watch.due(now)) online.look_at_downloads(stack.a, now);
+        assert(stack.eink.sent() == sent_before); // Neither is a screen's: nothing drawn
         const shown = stack.strip_shown() orelse return;
         try shown.kind.strip.?.tick(shown.screen);
         // Shown with no touch asking: a refresh a test run waits on as on a touch's
@@ -1040,6 +1043,7 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1148,6 +1152,7 @@ test "a root that ends as it opens ends the loop, with no touch waited for" {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1171,6 +1176,7 @@ test "an error out of the loop still ends every screen, as leaving does" {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1284,6 +1290,7 @@ fn run_strip(root: anytype, steps: []const input_mod.Step) !void {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1433,6 +1440,7 @@ fn band_after_run(root: anytype) !BandRun {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -1513,6 +1521,7 @@ fn taps_after_tick(said: Step(void)) !u32 {
     var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
     a.work = &work;
     a.sync_wait = .{}; // No sync wanted
+    a.health_watch = .{}; // Nor downloads watched
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;

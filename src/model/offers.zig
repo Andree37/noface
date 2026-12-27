@@ -20,6 +20,8 @@ pub const Feature = enum {
     store,
     /// The device's own sync of its books and places with its maker's service.
     cloud_sync,
+    /// The device's own account of its downloads and syncs: which wait, and which failed.
+    sync_health,
     /// A switch for the wireless radio: airplane mode.
     radio,
     /// A switch for Bluetooth.

@@ -8,6 +8,8 @@ const assert = std.debug.assert;
 const drag = @import("drag.zig");
 const menu = @import("../ui/menu.zig");
 const platform = @import("../platform.zig");
+const online = @import("online.zig");
+const os = @import("../sys/os.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const quick_model = @import("../model/quick.zig");
 const app = @import("../app.zig");
@@ -251,7 +253,7 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
             // Paused while reading: syncing needs it, for the rest of the book
             wifi_saver.restore(&a.wifi_note);
             a.wifi_pause.reader_took_charge();
-            platform.cloud_sync.sync_now();
+            online.ask_sync(a, os.now_us());
         },
         .none,
         .close,

@@ -13,34 +13,17 @@ const os = @import("../sys/os.zig");
 const catalog = @import("../model/catalog.zig");
 const notes = @import("../model/notes.zig");
 const Note = @import("../model/highlights.zig").Note;
+const Id = catalog.Id;
 
 /// Each kind's ids, as the stock reader makes them.
 pub const highlight_prefix: []const u8 = annotations.prefix(.highlight);
 pub const bookmark_prefix: []const u8 = annotations.prefix(.bookmark);
 
-/// One of a book's ids, copied: empty when it's longer than any the database could
-/// name, which no SQL then takes (`safe.safe_id` refuses an empty one).
-const Id = struct {
-    bytes: [safe.id_size_max]u8 = undefined,
-    len: u8 = 0,
-
-    fn of(text: []const u8) Id {
-        var id: Id = .{};
-        if (text.len > id.bytes.len) return id;
-        @memcpy(id.bytes[0..text.len], text);
-        id.len = @intCast(text.len);
-        return id;
-    }
-
-    fn slice(id: *const Id) []const u8 {
-        assert(id.len <= id.bytes.len);
-        return id.bytes[0..id.len];
-    }
-};
-
 /// A book as the database names it, copied as it opens, so nothing of the library's is
-/// borrowed while it's open: its key, type and GUID, whether the reader owns it, and
-/// whether all of them can go into SQL, as a note is written by all of them.
+/// borrowed while it's open: its key, type and GUID (one longer than any the database
+/// could name is empty, which no SQL takes: `safe.safe_id` refuses it), whether the
+/// reader owns it, and whether all of them can go into SQL, as a note is written by all
+/// of them.
 pub const Book = struct {
     key: Id,
     content_type: Id,

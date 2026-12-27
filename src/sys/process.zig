@@ -17,6 +17,9 @@ pub const Fake = struct {
     answer: *const fn (ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32,
     /// A device file's contents (sysfs.zig), into `out`; null for none there.
     read: *const fn (ctx: *anyopaque, path: []const u8, out: []u8) ?u32,
+    /// The file that stands for the device's own at a path, one followed as it grows
+    /// (`device_file`); null for none there.
+    file: *const fn (ctx: *anyopaque, path: []const u8) ?[:0]const u8,
     /// The names in a device folder (sysfs.zig): none there gives none.
     list: *const fn (ctx: *anyopaque, dir: []const u8) []const []const u8,
     /// A program `spawn` would have started (a watcher, a helper): none starts. The
@@ -25,6 +28,16 @@ pub const Fake = struct {
     spawned: *const fn (ctx: *anyopaque, argv: []const []const u8) ?u32,
 };
 pub var fake: ?Fake = null;
+
+/// Where the device's own file at `path` is to be read: there, or, under the scenario
+/// tests' fake, in the file standing for it; null where the fake has none.
+pub fn device_file(path: [:0]const u8) ?[:0]const u8 {
+    assert(path[0] == '/');
+    const f = fake orelse return path;
+    const standing = f.file(f.ctx, path) orelse return null;
+    assert(standing[0] == '/');
+    return standing;
+}
 
 /// The children the fake ran to their end at once, each its exit code till `exited`
 /// reads it, by its number less `fake_pid_first`: as many as are looked at in turn.

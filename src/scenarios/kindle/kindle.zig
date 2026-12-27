@@ -8,6 +8,7 @@ const state = @import("../../sys/state.zig");
 const catalog = @import("../../model/catalog.zig");
 const input_mod = @import("../../input/action.zig");
 const menu_ui = @import("../../ui/menu.zig");
+const card_ui = @import("../../ui/card.zig");
 const panel = @import("../../screens/panel.zig");
 const wifi_pause = @import("../../model/wifi_pause.zig");
 const Feature = @import("../../model/offers.zig").Feature;
@@ -221,6 +222,26 @@ const first_lock_ms = 21 * std.time.ms_per_s;
 const lock_moment_ms = 200;
 const lock_moments = 20;
 
+/// The moments Download is tapped at, its card open, from before the restart till after.
+const first_download_ms = 20 * std.time.ms_per_s;
+const download_moment_ms = 100;
+const download_moments = 15;
+
+/// A book in the cloud, first in the library's grid; and tapped, its card asking whether
+/// to download it.
+const cloud_book: []const catalog.Entry = &.{.{
+    .path = "",
+    .title = "Away Book",
+    .author = "Some Author",
+    .percent = 0,
+    .last = 0,
+    .availability = .cloud,
+    .key = "KEYAWAY",
+    .kind = "PDOC",
+    .guid = "g",
+}};
+const cloud_book_asked = [_]Step{ taps.tap_in(library_ui.book_rect(0, 0)), settle };
+
 /// A run of `steps` in `world`: how often it asked for the services' restart, and how
 /// many syncs it asked for, and whether all of them ran at the end.
 const Repaired = struct { restarts: u32, syncs: u32, all_run: bool };
@@ -385,6 +406,46 @@ pub const all = [_]Scenario{
             }
         }.run,
         .needs = needs(&.{ .radio, .sync_services }),
+    },
+    .{
+        .name = "Download tapped at any moment of a restart of the Kindle's sync services asks " ++
+            "the store for the book once, never while they're down, locked meanwhile, left " ++
+            "for a book or not",
+        .run = struct {
+            fn run() !void {
+                var world = library_with(failed_soon);
+                world.device.catalog.books = cloud_book;
+                const book_opened = [_]Step{
+                    settle,
+                    taps.tap_in(library_ui.book_rect(1, 0)),
+                    settle,
+                    sync_looked_at,
+                };
+                const ways = [_][]const Step{
+                    &.{ settle, sync_looked_at },
+                    &.{ lock_it, lock_shown, wake, settle, sync_looked_at },
+                    &book_opened,
+                };
+                for (0..download_moments) |moment| {
+                    const at_ms = first_download_ms + moment * download_moment_ms;
+                    const tapped = locked_and_woken ++ cloud_book_asked ++
+                        [_]Step{ taps.wait(at_ms), taps.card_row(card_ui.download_rows.len, 0) };
+                    const way = ways[moment % ways.len];
+                    var steps: [tapped.len + 5]Step = undefined;
+                    @memcpy(steps[0..tapped.len], &tapped);
+                    @memcpy(steps[tapped.len..][0..way.len], way);
+                    const r = try play_on(world, steps[0 .. tapped.len + way.len]);
+                    try expect(r.seen.sync_services.restarts <= 1, "restarted twice");
+                    try expect(r.seen.store.downloads_asked == 1, "not asked for once");
+                    const lost = r.seen.sync_services.download_meanwhile;
+                    try expect(!lost, "asked of services being restarted");
+                    // Noface leaving then can't hold it: asked for all the same
+                    const left = try play_on(world, &tapped);
+                    try expect(left.seen.store.downloads_asked == 1, "dropped as noface left");
+                }
+            }
+        }.run,
+        .needs = needs(&.{ .radio, .sync_services, .store }),
     },
     .{
         .name = "pages turn as ever while the Kindle's sync services are restarted, Wi-Fi " ++

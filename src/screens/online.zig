@@ -85,7 +85,8 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
 
 /// The device's sync asked for at `now`, and its downloads watched. While its services are
 /// being restarted it isn't: one is asked for after (`look_at_restart`), which this one
-/// then is.
+/// then is. Every sync is asked here but the one as noface leaves, which can't wait
+/// (screens/reader.zig `finish_leaving`).
 pub fn ask_sync(a: *app.App, now: u64) void {
     assert(syncs);
     assert(now > 0);
@@ -98,6 +99,28 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     watch_downloads(a, now);
     a.health.sync_asked();
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
+}
+
+/// The book in the cloud the catalog names by `key` and `kind` asked of the store; while
+/// the services that bring it are being restarted, held till they're back
+/// (`look_at_restart`), and asked at once if more are held than there's room for.
+pub fn ask_download(a: *app.App, key: []const u8, kind: []const u8) void {
+    assert(key.len > 0);
+    if (a.restart_look_us != null and a.downloads_held.hold(key, kind)) {
+        log.info("download: to be asked once the sync services are restarted", .{});
+        return;
+    }
+    platform.store.download(key, kind);
+}
+
+/// The downloads held asked of the store now, as noface leaves: with no screen loop after
+/// it to wait for the restart, they can't be held longer.
+pub fn ask_held(a: *app.App) void {
+    // Bounded: each pass takes one of those held
+    while (a.downloads_held.next()) |book| {
+        platform.store.download(book.key.slice(), book.kind.slice());
+    }
+    assert(a.downloads_held.count == 0);
 }
 
 /// Downloads asked of the device at `now`, or still coming: given their time
@@ -162,16 +185,23 @@ fn repair(a: *app.App, now: u64) void {
 
 /// The restart under way looked at `now` as it's due, by the screen loop
 /// (screens/screen.zig `Stack.look`): not while the device is locked, whose wake goes on
-/// with it. Wi-Fi stays on for it, and for the sync wanted once it's over, however it
-/// went, asked once Wi-Fi is seen connected (`look_to_sync`).
+/// with it. However it went, the downloads held meanwhile are asked for once it's over, one
+/// a look, then a sync is wanted, asked once Wi-Fi is seen connected (`look_to_sync`).
+/// Wi-Fi stays on for it all.
 pub fn look_at_restart(a: *app.App, now: u64) void {
     assert(now >= a.restart_look_us.?); // Due
     assert(a.repairs.last != null); // Noted as it began
     a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
-    const ended = a.restart.look() orelse {
+    const ended = a.restart_ended orelse a.restart.look() orelse {
         a.restart_look_us = now + platform.sync_services.look_us;
         return;
     };
+    a.restart_ended = ended;
+    if (a.downloads_held.next()) |book| {
+        platform.store.download(book.key.slice(), book.kind.slice());
+        return watch_downloads(a, now); // Due still, for the next
+    }
+    a.restart_ended = null;
     a.restart_look_us = null;
     const cause = a.repairs.last.?.cause;
     log.info("sync repair: over, {s}, for {s}", .{ @tagName(ended), @tagName(cause) });

@@ -7,7 +7,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const annotations = @import("annotations.zig");
 const annotation_db = @import("annotation_db.zig");
-const cloud_sync = @import("cloud_sync.zig");
 const safe = @import("safe.zig");
 const os = @import("../sys/os.zig");
 const catalog = @import("../model/catalog.zig");
@@ -110,11 +109,6 @@ pub fn remove(book: *const Book, kind: notes.Kind, id: []const u8) bool {
     const sql = annotations.delete_sql(&buffer, kind, id, key, now_ms) catch return false;
     assert(std.mem.endsWith(u8, sql, ";")); // A whole transaction, through its commit
     return annotation_db.run_annotation_sql(sql);
-}
-
-/// Asks the Kindle to send what was just written.
-pub fn send() void {
-    cloud_sync.sync_now();
 }
 
 test "a book Amazon names keeps its notes in the database, copied; one noface found doesn't" {

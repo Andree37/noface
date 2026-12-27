@@ -107,6 +107,10 @@ pub const FakeKindle = struct {
     tmd_stopped: bool = false,
     todo_stopped: bool = false,
     tmd_started_us: ?u64 = null,
+    /// Its services being restarted, from the first of them asked for to the last; and
+    /// whether a book was asked of the store meanwhile, which may lose it.
+    mid_restart: bool = false,
+    download_mid_restart: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
@@ -306,6 +310,7 @@ pub const FakeKindle = struct {
             .cloud_sync = .{ .restarted = k.archive_started },
             .sync_services = .{
                 .restarts = k.restarts,
+                .download_meanwhile = k.download_mid_restart,
                 .all_run = !(k.tmd_stopped or k.todo_stopped or k.archive_stopped),
             },
             .store = .{
@@ -467,7 +472,10 @@ pub const FakeKindle = struct {
             if (k.answer_notes(args[1], out)) |n| return n;
             if (answer_places(k, args[1], out)) |n| return n;
             if (is_write(args[1])) k.writes += 1;
-            if (std.mem.indexOf(u8, args[1], download_action) != null) k.downloads_asked += 1;
+            if (std.mem.indexOf(u8, args[1], download_action) != null) {
+                k.downloads_asked += 1;
+                if (k.mid_restart) k.download_mid_restart = true;
+            }
             const marks = std.mem.indexOf(u8, args[1], mark_action) != null;
             const read_it = std.mem.indexOf(u8, args[1], marked_read) != null;
             if (marks and read_it) k.marks_read_asked += 1;
@@ -497,6 +505,7 @@ pub const FakeKindle = struct {
             },
             .restart => {
                 if (tmd) k.restarts += 1; // The first of them
+                k.mid_restart = !archive; // And the last
                 const s = stopped orelse return 0;
                 if (s.*) return 0; // "Unknown instance", on stderr
                 switch (k.services.restart) {

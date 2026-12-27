@@ -393,7 +393,7 @@ pub fn new_highlight(
     };
     const span = highlights.Span.of(lo, hi); // As saved, so as shown
     const saved = save_highlight(s, id, span);
-    if (saved) s.notes.store.sync();
+    if (saved) s.notes.store.sync(a);
     const word_count = @max(fixed, head) - @min(fixed, head) + 1;
     log.info("highlight {s}: {d} words, saved {}", .{ id, word_count, saved });
     if (!saved) {
@@ -450,7 +450,7 @@ pub fn extend_ended(
     const whole = extending.whole;
     const span = highlights.dragged(whole, words[fixed], words[head], grab_start, crossed);
     const saved = save_highlight(s, id, span);
-    if (saved) s.notes.store.sync();
+    if (saved) s.notes.store.sync(a);
     log.info("highlight extended: saved {}", .{saved});
     if (!saved) return app.show_notice(a, "This highlight couldn't be changed.");
     highlights.remove(&s.notes.highlights, id);
@@ -471,7 +471,7 @@ pub fn remove_highlight(
     const removed = s.notes.store.remove(.highlight, id);
     log.info("highlight removed: {}", .{removed});
     if (!removed) return app.show_notice(a, "This highlight couldn't be deleted.");
-    s.notes.store.sync();
+    s.notes.store.sync(a);
     highlights.remove(&s.notes.highlights, id);
     try refresh_marks(a, s, alloc);
     assert(highlights.extent(s.notes.highlights.items, id) == null);

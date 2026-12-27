@@ -125,6 +125,9 @@ pub const App = struct {
     repairs: sync_repair.Repairs = .{},
     restart: platform.sync_services.Restart = .{},
     restart_look_us: ?u64 = null,
+    /// How it ended, while the downloads asked for meanwhile, held, are asked of the store.
+    restart_ended: ?sync_repair.Ended = null,
+    downloads_held: sync_repair.Held = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

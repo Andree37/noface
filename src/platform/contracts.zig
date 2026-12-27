@@ -398,7 +398,7 @@ pub fn reading_place_invariants(comptime M: type) void {
 /// (screens/reader/note_store.zig). `read` gives a book's notes of one kind into the
 /// caller's allocator, which owns the slice and its ids; `Unavailable` is no whole
 /// answer, never taken for none. `put` replaces a note with the same id; `remove` is
-/// true once it's gone, there or not. `send` asks the device to send what was written.
+/// true once it's gone, there or not. The device's own sync sends what was written.
 /// Every note made here is named `<kind's prefix><number>` (model/highlights.zig
 /// `free_id`), in noface's own file too.
 pub fn Notes(comptime M: type) type {
@@ -413,7 +413,6 @@ pub fn Notes(comptime M: type) type {
         ) notes.ReadError![]const highlights.Note;
         pub const put = fn (*const M.Book, notes.Kind, []const u8, notes.Point, notes.Point) bool;
         pub const remove = fn (*const M.Book, notes.Kind, []const u8) bool;
-        pub const send = fn () void;
         pub const highlight_prefix = []const u8;
         pub const bookmark_prefix = []const u8;
     };
@@ -465,15 +464,16 @@ pub fn catalog_invariants(comptime M: type) void {
 /// The store the device's books are bought from and kept in, by the catalog's names
 /// for them: `library_name` what the screens call the reader's books there;
 /// `keeps_mark` whether it keeps a book's read mark, else noface keeps it with the
-/// book's place; `mark_read` tells it; `download` asks for a book in the cloud;
-/// `remove_download` takes a book's copy off the device, leaving it in the store.
+/// book's place; `mark_read` tells it; `download` asks for a book in the cloud, by its
+/// key and its kind; `remove_download` takes a book's copy off the device, leaving it in
+/// the store.
 pub fn Store(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const library_name = []const u8;
         pub const keeps_mark = fn (*const catalog.Entry) bool;
         pub const mark_read = fn (*const catalog.Entry, bool) void;
-        pub const download = fn (*const catalog.Entry) void;
+        pub const download = fn (key: []const u8, kind: []const u8) void;
         pub const remove_download = fn (*const catalog.Entry) void;
     };
 }

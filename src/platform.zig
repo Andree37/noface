@@ -399,6 +399,8 @@ comptime {
         }
         // A place kept by the device is sent by its own sync (screens/reader.zig `Leaving`)
         if (p.features.reading_place != null) assert(p.features.cloud_sync != null);
+        // So are its notes (screens/reader/note_store.zig `sync`)
+        if (p.features.notes != null) assert(p.features.cloud_sync != null);
         // The downloads it tells of are the store's, and the syncs the device's own
         if (p.features.sync_health != null) {
             assert(p.features.store != null);

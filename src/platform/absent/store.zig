@@ -24,8 +24,9 @@ pub fn mark_read(e: *const catalog.Entry, read_it: bool) void {
 }
 
 /// Never reached: Download isn't offered.
-pub fn download(e: *const catalog.Entry) void {
-    _ = e;
+pub fn download(key: []const u8, kind: []const u8) void {
+    _ = key;
+    _ = kind;
     @panic("store not offered");
 }
 

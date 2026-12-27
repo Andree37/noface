@@ -19,6 +19,7 @@ const files = @import("../library/files.zig");
 const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const app = @import("../app.zig");
+const online = @import("online.zig");
 const sess = @import("reader/session.zig");
 const display = @import("../display.zig");
 const series_screen = @import("series.zig");
@@ -127,11 +128,11 @@ pub const Change = enum {
 
 /// Asks the store for book `e`, in the cloud: what its sheet's Download does, and the
 /// Download of the card a tap on it opens (`download_ask`).
-pub fn download(e: *const catalog.Entry) Change {
+pub fn download(a: *app.App, e: *const catalog.Entry) Change {
     assert(e.availability == .cloud); // Only a book in the cloud is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
-    platform.store.download(e);
+    online.ask_download(a, e.key, e.kind);
     log.info("download requested: {s}", .{e.title});
     return .downloading;
 }
@@ -171,7 +172,7 @@ pub fn download_answered(
         return .none;
     }
     card_screen.closed_quietly(a, background);
-    return download(e);
+    return download(a, e);
 }
 
 /// Said when a book couldn't be hidden: the drive didn't take it.
@@ -424,7 +425,7 @@ pub const Sheet = struct {
                 log.info("removed download: {s}", .{e.title});
                 return .{ .done = .other };
             },
-            .download => return .{ .done = download(e) },
+            .download => return .{ .done = download(a, e) },
             .mark_read, .mark_unread => |choice| {
                 // The library's copy: read again from the index, merged, as the sheet ends
                 var progress: catalog.Progress = .of(e.*);

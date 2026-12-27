@@ -303,9 +303,11 @@ coming down or was just asked for, or in a device test. A restart runs beside th
 loop, which looks at it (`look_at_restart`) as often as the family says and never waits for
 it. Each job is restarted, or started if it had stopped, and all are seen to run at the end.
 Each step has a time of its own, and a lock leaves the restart where it is for the wake to go
-on with. However it ends, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on
-till it has been asked and its downloads given their time. noface's log says why the services
-are restarted, and how it ended.
+on with. A sync or a download asked for meanwhile is held till it's over (`ask_sync`,
+`ask_download`), as services that are stopping may lose it. However it ends, the downloads
+held are asked for, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on till
+it has been asked and its downloads given their time. noface's log says why the services are
+restarted, and how it ended.
 
 ### Adding a family
 

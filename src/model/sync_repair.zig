@@ -7,6 +7,7 @@
 //! and then asks one sync (screens/online.zig `repair`).
 const std = @import("std");
 const assert = std.debug.assert;
+const catalog = @import("catalog.zig");
 const sync_health = @import("sync_health.zig");
 const Health = sync_health.Health;
 
@@ -47,10 +48,44 @@ pub const Repairs = struct {
     /// The services are being restarted for `cause`, as `due` said to at `now_s`.
     pub fn began(r: *Repairs, cause: Cause, now_s: u64) void {
         if (r.last) |last| {
-            assert(now_s >= last.at_s);
+            assert(now_s >= last.at_s); // As `due` found
             assert(now_s - last.at_s >= between_s);
         }
         r.last = .{ .at_s = now_s, .cause = cause };
+    }
+};
+
+/// The books asked of the store while the services are being restarted, which may be
+/// stopping: held, copied, and asked for once they're back (screens/online.zig
+/// `look_at_restart`).
+pub const Held = struct {
+    books: [held_max]Book = undefined,
+    count: u32 = 0,
+
+    const Book = struct { key: catalog.Id, kind: catalog.Id };
+
+    /// More than are tapped in the few seconds a restart takes, each asked about first.
+    const held_max = 8;
+
+    /// Whether there was room for the book named by `key` and `kind`.
+    pub fn hold(h: *Held, key: []const u8, kind: []const u8) bool {
+        assert(h.count <= held_max);
+        assert(key.len > 0); // A store's book
+        if (h.count == held_max) return false;
+        h.books[h.count] = .{ .key = .of(key), .kind = .of(kind) };
+        h.count += 1;
+        return true;
+    }
+
+    /// The first held, held no longer; null with none.
+    pub fn next(h: *Held) ?Book {
+        assert(h.count <= held_max);
+        if (h.count == 0) return null;
+        const first = h.books[0];
+        h.count -= 1;
+        assert(h.count < held_max); // Room for another
+        for (h.books[0..h.count], h.books[1..][0..h.count]) |*to, from| to.* = from;
+        return first;
     }
 };
 
@@ -92,7 +127,8 @@ test "failing services are restarted once they have run a day, and no sooner aft
         .{ stuck, .downloads_stuck },
     };
     for (cases) |case| {
-        const h = asked(&.{}, &.{ timed_out(10), case[0] }, 0);
+        // Twice in one look: the second, of a sync noface didn't ask, undoes nothing
+        const h = asked(&.{}, &.{ timed_out(10), case[0], case[0] }, 0);
         var r: Repairs = .{};
         try testing.expectEqual(none, r.due(&h, null, 0)); // Not known
         try testing.expectEqual(none, r.due(&h, between_s - 1, 0));
@@ -140,4 +176,19 @@ test "a book coming down, or just asked for, is never cut by a restart" {
     quiet.hear(stuck, 10 * std.time.s_per_min);
     quiet.caught_up(10 * std.time.s_per_min);
     try testing.expectEqual(Cause.downloads_stuck, r.due(&quiet, old, 0).?);
+}
+
+test "downloads held are given back in the order asked, as many as there's room for" {
+    var h: Held = .{};
+    for (0..Held.held_max) |i| {
+        const key = [_]u8{'A' + @as(u8, @intCast(i))};
+        try testing.expect(h.hold(&key, "EBOK"));
+    }
+    try testing.expect(!h.hold("Z", "EBOK"));
+    for (0..Held.held_max) |i| {
+        const book = h.next().?;
+        try testing.expectEqualStrings(&.{'A' + @as(u8, @intCast(i))}, book.key.slice());
+        try testing.expectEqualStrings("EBOK", book.kind.slice());
+    }
+    try testing.expect(h.next() == null);
 }

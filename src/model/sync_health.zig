@@ -204,7 +204,8 @@ pub const Health = struct {
             .sync_failed => |reason| if (h.on_network_s) |tried_s| {
                 if (@abs(at_s - tried_s) > quiet_s_max) return;
                 h.sync = .{ .failed = .{ .reason = reason, .asked_here = h.ask == .under_way } };
-                h.lately.sync_failed = h.ask == .under_way;
+                // Another's failing after it, the device's own, doesn't undo it
+                if (h.ask == .under_way) h.lately.sync_failed = true;
                 if (h.ask == .under_way) h.ask = .none;
             },
         }

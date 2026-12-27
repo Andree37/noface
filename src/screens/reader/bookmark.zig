@@ -29,7 +29,7 @@ pub fn toggle(
             }
             if (!s.notes.store.remove(.bookmark, b.id)) {
                 // Those already removed from the page are sent all the same
-                s.notes.store.sync();
+                s.notes.store.sync(a);
                 return app.show_notice(a, "This bookmark couldn't be removed.");
             }
             _ = s.notes.bookmarks.orderedRemove(index);
@@ -55,7 +55,7 @@ pub fn toggle(
         assert(s.is_bookmarked(s.current));
         log.info("bookmark added", .{});
     }
-    s.notes.store.sync();
+    s.notes.store.sync(a);
 }
 
 /// The first place on a page that the book numbers. Pages can open on a heading

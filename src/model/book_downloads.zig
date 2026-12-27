@@ -3,18 +3,14 @@
 //! the device's catalog lists, in one answer (`Downloads.of`). An overlay on the library
 //! as it's shown: nothing of it is saved, and the catalog alone says a book is here.
 //!
-//! What the device said is timed by the clock its account is written with, whose zone
-//! isn't known; what noface asked, and the times a screen shows, are by noface's own.
-//! They're joined by the least the two were seen apart as a look caught up with the account
-//! (`join`): the last thing said was said some time before it was read, seconds at
-//! most while downloads are watched, so the least is the nearest.
+//! Every time here is in seconds since the device booted, as sync_health.zig's are.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("catalog.zig");
 const sync_health = @import("sync_health.zig");
 const Health = sync_health.Health;
 
-/// How a book's download is getting on. Its times are in seconds since 1970, UTC.
+/// How a book's download is getting on.
 ///
 /// How much of it is down isn't said, though the device gives a percent: it gave 1, then
 /// 98, for a download of two seconds, most are over between two looks, and each step
@@ -27,18 +23,18 @@ pub const Transfer = union(enum) {
     /// be as it was just asked for, the device not having said anything of it yet.
     downloading: ?Asked,
     /// To be tried again `next_s`, if the device said when, and that's still to come.
-    waiting: struct { why: sync_health.Why, next_s: ?i64 },
+    waiting: struct { why: sync_health.Why, next_s: ?u64 },
     /// For good: it comes only if it's asked for again.
     failed: sync_health.Reason,
 };
 
 /// When noface asked for a book, and when the device next tries those of its downloads that
 /// wait on a network that failed them, if it has said.
-pub const Asked = struct { at_s: i64, next_s: ?i64 };
+pub const Asked = struct { at_s: u64, next_s: ?u64 };
 
 /// A book noface asked for, by its catalog key, with its GUID: when the reader asked, and
 /// when the store was, null while the ask is held (screens/online.zig `ask_download`).
-const Ask = struct { key: catalog.Id, guid: catalog.Id, at_s: i64, sent_s: ?i64 = null };
+const Ask = struct { key: catalog.Id, guid: catalog.Id, at_s: u64, sent_s: ?u64 = null };
 
 /// The most books asked for that are kept, the one asked for longest ago making room for
 /// another: as many as the transfers they're looked for among.
@@ -46,39 +42,20 @@ const asks_max = sync_health.transfers_max;
 /// How long a book asked for is said to have been: a time of day names one moment for a
 /// day.
 const asked_s_max = std.time.s_per_day;
-/// What two time zones differ by, at least: clocks seen further apart by this much are
-/// another zone's, as summer time begins.
-const zones_apart_s = 15 * std.time.s_per_min;
-/// How far the wall clock moves against the one nothing sets, at least, when it was set:
-/// each is read in whole seconds, so a second either way is none.
-const clock_set_s_min = 2;
-
 pub const Downloads = struct {
     asks: [asks_max]Ask = undefined,
     count: u32 = 0,
-    /// How far noface's clock is ahead of the device's account of its downloads; null till
-    /// looks have joined them, and nothing heard is said of any book till then.
-    ahead_s: ?i64 = null,
-    /// The last thing said when a look last caught up with the account.
-    said_s: i64 = 0,
-    /// When the device booted, by the wall clock as a look last read it: another time once
-    /// that clock is set. Null before the first look.
-    booted_s: ?i64 = null,
-    /// A look has caught up with the account since the clock was last set: all that's said
-    /// after it is timed by the clock as it is now.
-    settled: bool = false,
 
-    /// The reader asked for book `e` at `now_unix_s`: the store hears of it then, or later
+    /// The reader asked for book `e` at `now_s`: the store hears of it then, or later
     /// (`sent`), and what `h` heard of its download before is over.
     pub fn asked(
         d: *Downloads,
         h: *Health,
         e: *const catalog.Entry,
-        now_unix_s: u64,
+        now_s: u64,
     ) void {
         assert(e.in_store());
-        const now_s: i64 = @intCast(now_unix_s);
-        h.asked_afresh(e.key, e.guid, null);
+        h.asked_afresh(e.key, e.guid, now_s);
         d.forget(e.key);
         const ask: Ask = .{ .key = .of(e.key), .guid = .of(e.guid), .at_s = now_s };
         if (ask.key.len == 0) return; // Longer than any the catalog names (`Id.of`)
@@ -88,13 +65,13 @@ pub const Downloads = struct {
         assert(d.asked_lately(e.key, now_s).?.at_s == now_s);
     }
 
-    /// The store asked at `now_unix_s` for the book of `key`, which the reader asked for.
-    pub fn sent(d: *Downloads, h: *Health, key: []const u8, now_unix_s: u64) void {
+    /// The store asked at `now_s` for the book of `key`, which the reader asked for.
+    pub fn sent(d: *Downloads, h: *Health, key: []const u8, now_s: u64) void {
         const i = d.ask_of(key) orelse return; // More asked for since than are kept
         const ask = &d.asks[i];
-        ask.sent_s = @intCast(now_unix_s);
-        assert(ask.sent_s.? >= 0);
-        h.asked_afresh(key, ask.guid.slice(), null);
+        assert(now_s >= ask.at_s); // On a clock that only goes on
+        ask.sent_s = now_s;
+        h.asked_afresh(key, ask.guid.slice(), now_s);
     }
 
     /// Book `e` is here, or was just taken off: neither the ask for it nor what `h` heard of
@@ -120,65 +97,19 @@ pub const Downloads = struct {
         d.count -= 1;
     }
 
-    /// A look taken into `h`, which `caught_up` with all the device has said or not, at
-    /// `now_unix_s` by the wall clock and `boot_s` by the one nothing sets. What was heard of
-    /// a book from before the store was asked for it is over.
-    pub fn looked(
-        d: *Downloads,
-        h: *Health,
-        caught_up: bool,
-        now_unix_s: u64,
-        boot_s: u64,
-    ) void {
-        const now_s: i64 = @intCast(now_unix_s);
+    /// A look at `now_s` was taken into `h`: what it heard of a book from before the store was
+    /// asked for it is over.
+    pub fn looked(d: *const Downloads, h: *Health, now_s: u64) void {
         assert(d.count <= asks_max);
-        d.clock_read(now_s - @as(i64, @intCast(boot_s)));
-        if (caught_up) d.join(h.now_s, now_s);
         for (d.asks[0..d.count]) |*ask| {
-            // Held, the store is still to be asked: all of it is from before
-            const sent_s = ask.sent_s orelse {
-                h.asked_afresh(ask.key.slice(), ask.guid.slice(), null);
-                continue;
-            };
-            // The same second is before: no try is over in the one it's asked in
-            const ahead_s = d.ahead_s orelse continue;
-            h.asked_afresh(ask.key.slice(), ask.guid.slice(), sent_s - ahead_s);
+            assert(ask.key.len > 0);
+            // Held, the store is still to be asked: all of it is from before. The same
+            // second is before too: no try is over in the one it's asked in
+            h.asked_afresh(ask.key.slice(), ask.guid.slice(), ask.sent_s orelse now_s);
         }
     }
 
-    /// The device booted at `booted_s` by the wall clock as it is now. That moment doesn't
-    /// move, so when it does the clock was set: the asks' times are moved with it, and what's
-    /// said is timed by it only from the next look on. How far ahead of the account it is
-    /// stays: both go by the one clock, its zone alone between them.
-    fn clock_read(d: *Downloads, booted_s: i64) void {
-        const moved_s = booted_s - (d.booted_s orelse booted_s);
-        if (d.booted_s != null and @abs(moved_s) < clock_set_s_min) return;
-        assert(d.count <= asks_max);
-        d.booted_s = booted_s;
-        d.settled = false;
-        for (d.asks[0..d.count]) |*ask| {
-            ask.at_s = @max(ask.at_s + moved_s, 0);
-            if (ask.sent_s) |sent_s| ask.sent_s = @max(sent_s + moved_s, 0);
-        }
-    }
-
-    /// The two clocks joined, a look at `now_s` having caught up with the account, the last
-    /// of it said at `said_s` by its own: only by something said since a look before, the
-    /// clock not set between, and by the least they were seen apart.
-    fn join(d: *Downloads, said_s: i64, now_s: i64) void {
-        assert(d.booted_s != null); // The clock read first
-        assert(said_s >= 0); // Since 2000 by its account, or 0 with nothing read yet
-        const is_new = d.settled and said_s != d.said_s;
-        d.settled = true;
-        d.said_s = said_s;
-        if (!is_new) return;
-        const apart_s = now_s - said_s;
-        const later_s = apart_s - (d.ahead_s orelse apart_s);
-        if (d.ahead_s == null or later_s < 0 or later_s >= zones_apart_s) d.ahead_s = apart_s;
-        assert(d.ahead_s.? <= apart_s); // Nothing is read before it's said
-    }
-
-    /// How book `e`'s download is getting on at `now_unix_s`, by what `h` heard: null for a
+    /// How book `e`'s download is getting on at `now_s`, by what `h` heard: null for a
     /// book here, and for one in the cloud that nothing is known to be bringing.
     ///
     /// What the device said is told while it's known: since the store was last asked for the
@@ -191,50 +122,32 @@ pub const Downloads = struct {
         d: *const Downloads,
         h: *const Health,
         e: *const catalog.Entry,
-        now_unix_s: u64,
+        now_s: u64,
     ) ?Transfer {
-        const now_s: i64 = @intCast(now_unix_s);
         assert(d.count <= asks_max);
-        if (d.ahead_s != null) assert(d.booted_s != null); // Joined by looks alone
         if (e.is_local()) return null; // The catalog has the last word
-        const ask = d.asked_lately(e.key, now_s);
-        if (d.ahead_s) |ahead_s| {
-            if (h.heard_of(e.key, e.guid, now_s - ahead_s)) |heard| {
-                const next_s = if (heard.next_s) |s| s + ahead_s else null;
-                if (next_s) |s| assert(s > now_s); // Still to come, by noface's clock too
-                switch (heard.state) {
-                    .asked => {},
-                    .downloading => return .{ .downloading = null },
-                    .waiting => |w| return .{ .waiting = .{ .why = w.why, .next_s = next_s } },
-                    .failed => |reason| return .{ .failed = reason },
-                }
-            }
-        }
+        if (h.heard_of(e.key, e.guid, now_s)) |heard| switch (heard.state) {
+            .asked => {},
+            .downloading => return .{ .downloading = null },
+            .waiting => |w| return .{ .waiting = .{ .why = w.why, .next_s = heard.next_s } },
+            .failed => |reason| return .{ .failed = reason },
+        };
         if (e.availability == .downloading) return .{ .downloading = null };
-        const asked_for = ask orelse return null;
-        const asked_when: Asked = .{ .at_s = asked_for.at_s, .next_s = d.next_try(h, now_s) };
+        const asked_for = d.asked_lately(e.key, now_s) orelse return null;
+        if (asked_for.sent_s) |s| assert(s >= asked_for.at_s); // On a clock that only goes on
+        const next_s = h.waiting_on_network(now_s).next_s;
+        const asked_when: Asked = .{ .at_s = asked_for.at_s, .next_s = next_s };
         const sent_s = asked_for.sent_s orelse now_s; // Held: its time not begun
-        if (@abs(now_s - sent_s) < sync_health.quiet_s_max) return .{ .downloading = asked_when };
+        if (now_s -| sent_s < sync_health.quiet_s_max) return .{ .downloading = asked_when };
         return .{ .asked = asked_when };
     }
 
-    /// When the device next tries a download waiting on the network, still to come.
-    fn next_try(d: *const Downloads, h: *const Health, now_s: i64) ?i64 {
-        const ahead_s = d.ahead_s orelse return null;
-        assert(d.booted_s != null); // Joined by looks alone
-        const next_s = h.next_try_s(now_s - ahead_s) orelse return null;
-        assert(next_s + ahead_s > now_s);
-        return next_s + ahead_s;
-    }
-
     /// Noface's ask for the book of `key`, within the day before `now_s`.
-    fn asked_lately(d: *const Downloads, key: []const u8, now_s: i64) ?*const Ask {
+    fn asked_lately(d: *const Downloads, key: []const u8, now_s: u64) ?*const Ask {
         const i = d.ask_of(key) orelse return null;
         assert(i < d.count);
         const at_s = d.asks[i].at_s;
-        assert(at_s >= 0); // Of `asked`, the wall clock's
-        // In the future too, the clock set back since: not a time to show
-        return if (@abs(now_s - at_s) < asked_s_max) &d.asks[i] else null;
+        return if (now_s -| at_s < asked_s_max) &d.asks[i] else null;
     }
 
     fn ask_of(d: *const Downloads, key: []const u8) ?u32 {
@@ -249,21 +162,8 @@ pub const Downloads = struct {
 
 const testing = std.testing;
 
-/// Noface's clock in the tests, and the device's account's, an odd way behind it.
-const test_now_s = 1_800_000_000;
-const test_ahead_s = 3600 + 17;
-
-/// When the device booted, by noface's clock.
-const test_booted_s = test_now_s - std.time.s_per_day;
-
-/// Neither anything asked for nor heard, `h`'s clock and noface's joined.
-fn joined(h: *Health) Downloads {
-    var d: Downloads = .{};
-    for ([_]u64{ test_now_s - 2, test_now_s - 1 }) |now_s| hear(&d, h, now_s, &.{});
-    assert(d.ahead_s.? == test_ahead_s);
-    return d;
-}
-
+/// Now, in the tests: a few days since the device booted.
+const test_now_s = 300_000;
 const quiet_s = sync_health.quiet_s_max;
 /// Coming down, by the device's or its catalog's word.
 const told: Transfer = .{ .downloading = null };
@@ -283,12 +183,11 @@ fn test_book(availability: catalog.Availability) catalog.Entry {
     };
 }
 
-/// `events` said at `now_s` by noface's clock, all read then.
+/// `events` said at `now_s`, all read then.
 fn hear(d: *Downloads, h: *Health, now_s: u64, events: []const sync_health.Event) void {
-    const said_s = @as(i64, @intCast(now_s)) - test_ahead_s;
-    for (events) |event| h.hear(event, said_s);
-    h.caught_up(said_s);
-    d.looked(h, true, now_s, now_s - test_booted_s);
+    for (events) |event| h.hear(event, now_s);
+    h.caught_up(now_s);
+    d.looked(h, now_s);
 }
 
 fn requested(number: u32, book: []const u8) sync_health.Event {
@@ -301,13 +200,13 @@ fn ended(number: u32, end: sync_health.End) sync_health.Event {
 }
 
 fn timed_out(number: u32, after_s: u32) sync_health.Event {
-    const retry: sync_health.Retry = .{ .at_s = 0, .after_s = after_s }; // Its zone not known
+    const retry: sync_health.Retry = .{ .after_s = after_s };
     return ended(number, .{ .put_off = .{ .why = .{ .network = .timed_out }, .retry = retry } });
 }
 
 test "a book's download: asked for, waiting, failed, asked for again, and here" {
     var h: Health = .{};
-    var d = joined(&h);
+    var d: Downloads = .{};
     const cloud = test_book(.cloud);
     const t = test_now_s;
     try testing.expectEqual(@as(?Transfer, null), d.of(&h, &cloud, t));
@@ -318,10 +217,10 @@ test "a book's download: asked for, waiting, failed, asked for again, and here" 
     // Heard of, and still only asked for
     hear(&d, &h, t + 5, &.{ requested(1, "KEY1"), requested(2, "GUID1") });
     try testing.expectEqual(alone, d.of(&h, &cloud, t + 5).?);
-    // Failed by the network: when it's next tried, by noface's clock
+    // Failed by the network: when it's next tried
     hear(&d, &h, t + 10, &.{timed_out(1, 300)});
     const waiting = d.of(&h, &cloud, t + 20).?.waiting;
-    try testing.expectEqual(@as(?i64, t + 310), waiting.next_s);
+    try testing.expectEqual(@as(?u64, t + 310), waiting.next_s);
     // Its last try refused
     hear(&d, &h, t + 310, &.{ ended(1, .completed), ended(2, .{ .failed = .refused }) });
     try testing.expectEqual(Transfer{ .failed = .refused }, d.of(&h, &cloud, t + 311).?);
@@ -354,7 +253,7 @@ test "a book's download: asked for, waiting, failed, asked for again, and here" 
 
 test "a book whose transfer isn't known says when the device tries those waiting" {
     var h: Health = .{};
-    var d = joined(&h);
+    var d: Downloads = .{};
     const cloud = test_book(.cloud);
     const t = test_now_s;
     d.asked(&h, &cloud, t);
@@ -362,19 +261,19 @@ test "a book whose transfer isn't known says when the device tries those waiting
     hear(&d, &h, t + 5, &.{ requested(7, "OTHER"), timed_out(7, 600) });
     // Taken to be coming down at first: that others wait says nothing of it
     const first = d.of(&h, &cloud, t + 6).?.downloading.?;
-    try testing.expectEqual(@as(?i64, t + 605), first.next_s);
+    try testing.expectEqual(@as(?u64, t + 605), first.next_s);
     const asked = d.of(&h, &cloud, t + quiet_s).?.asked;
-    try testing.expectEqual(@as(i64, t), asked.at_s);
-    try testing.expectEqual(@as(?i64, t + 605), asked.next_s);
+    try testing.expectEqual(@as(u64, t), asked.at_s);
+    try testing.expectEqual(@as(?u64, t + 605), asked.next_s);
     // Past, it says nothing of now; and a day on, nor does when it was asked
-    try testing.expectEqual(@as(?i64, null), d.of(&h, &cloud, t + 605).?.asked.next_s);
+    try testing.expectEqual(@as(?u64, null), d.of(&h, &cloud, t + 605).?.asked.next_s);
     try testing.expect(d.of(&h, &cloud, t + asked_s_max - 1) != null);
     try testing.expectEqual(@as(?Transfer, null), d.of(&h, &cloud, t + asked_s_max));
 }
 
 test "out of date, what was heard gives way to what the catalog lists, with no look made" {
     var h: Health = .{};
-    var d = joined(&h);
+    var d: Downloads = .{};
     const cloud = test_book(.cloud);
     const coming = test_book(.downloading);
     const t = test_now_s;
@@ -400,7 +299,7 @@ test "a failure from before stays over once the ask itself is forgotten" {
     };
     // The day after it was asked for again, heard of no more
     var h: Health = .{};
-    var d = joined(&h);
+    var d: Downloads = .{};
     hear(&d, &h, t, &failures);
     try testing.expect(d.of(&h, &cloud, t).? == .failed);
     d.asked(&h, &cloud, t + 390);
@@ -426,63 +325,9 @@ test "a failure from before stays over once the ask itself is forgotten" {
     try testing.expectEqual(@as(?Transfer, null), d.of(&h, &cloud, t + 702));
 }
 
-/// A look at `now_s`, `booted_s` the boot by the wall clock, the last said at `said_s`.
-fn look_at(d: *Downloads, h: *Health, said_s: i64, now_s: u64, booted_s: u64) void {
-    h.caught_up(said_s);
-    d.looked(h, true, now_s, now_s - booted_s);
-}
-
-test "the two clocks are the least apart they were seen, till one is another zone's" {
-    var d: Downloads = .{};
-    var h: Health = .{};
-    look_at(&d, &h, 90, 992, 0); // The first look can't tell how long ago that was said
-    try testing.expectEqual(@as(?i64, null), d.ahead_s);
-    look_at(&d, &h, 100, 1000, 0);
-    look_at(&d, &h, 100, 1060, 0); // The same line, a minute on
-    try testing.expectEqual(@as(?i64, 900), d.ahead_s);
-    look_at(&d, &h, 170, 1071, 0); // Said a second longer before it was read, then one less
-    try testing.expectEqual(@as(?i64, 900), d.ahead_s);
-    look_at(&d, &h, 180, 1079, 0);
-    try testing.expectEqual(@as(?i64, 899), d.ahead_s);
-    // The account's zone an hour on, and back
-    const hour = std.time.s_per_hour;
-    look_at(&d, &h, 200, 1100 + hour, 0);
-    try testing.expectEqual(@as(?i64, 900 + hour), d.ahead_s);
-    look_at(&d, &h, 210 + hour, 1110 + hour, 0);
-    try testing.expectEqual(@as(?i64, 900), d.ahead_s);
-}
-
-test "the clock set, back or on, by minutes or hours, leaves the two joined as they were" {
-    const cloud = test_book(.cloud);
-    for ([_]i64{ -10 * 60, 10 * 60, -2 * 3600, 2 * 3600 }) |set_s| {
-        var d: Downloads = .{};
-        var h: Health = .{};
-        const base_s = 100_000;
-        look_at(&d, &h, base_s, base_s + 901, 0);
-        look_at(&d, &h, base_s + 10, base_s + 911, 0);
-        d.asked(&h, &cloud, base_s + 912);
-        d.sent(&h, "KEY1", base_s + 912);
-        const booted_s: u64 = @intCast(base_s + set_s); // Boot moved from 0 by `set_s`
-        const now_s = booted_s + 920;
-        // Read after it, the last said before: from the future, or hours old
-        h.caught_up(base_s + 12);
-        d.looked(&h, true, now_s, base_s + 920);
-        d.looked(&h, true, now_s, base_s + 920);
-        try testing.expectEqual(@as(?i64, 901), d.ahead_s);
-        try testing.expectEqual(@as(i64, @intCast(now_s)) - 8, d.asks[0].at_s);
-        // And what's said since is news of a book asked for before it was set
-        h.hear(requested(1, "KEY1"), @as(i64, @intCast(now_s)) - 900);
-        h.hear(ended(1, .{ .failed = .refused }), @as(i64, @intCast(now_s)) - 899);
-        h.caught_up(@as(i64, @intCast(now_s)) - 899);
-        d.looked(&h, true, now_s + 2, base_s + 922);
-        try testing.expectEqual(@as(?i64, 901), d.ahead_s);
-        try testing.expect(d.of(&h, &cloud, now_s + 2).? == .failed);
-    }
-}
-
 test "more books asked for than are kept: the ones asked for last are" {
     var h: Health = .{};
-    var d = joined(&h);
+    var d: Downloads = .{};
     for (0..asks_max + 2) |i| {
         var name: [8]u8 = undefined;
         var other = test_book(.cloud);

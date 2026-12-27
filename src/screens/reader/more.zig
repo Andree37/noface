@@ -10,6 +10,8 @@ const stats = @import("../../model/stats.zig");
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const book_actions = @import("../book_actions.zig");
+const platform = @import("../../platform.zig");
+const sheet = @import("../../ui/book_actions.zig");
 const page_number = @import("page_number.zig");
 const sess = @import("session.zig");
 const highlights_model = @import("../../model/highlights.zig");
@@ -45,11 +47,25 @@ fn label(option: Option) []const u8 {
     return text;
 }
 
-/// The menu's rows, top to bottom: the last marks the book finished, or unread once it is.
+/// The menu's rows, top to bottom: the last marks the book finished, or unread once it is,
+/// and isn't there for a book whose mark nothing keeps (`options`).
 const menu_rows = 5;
 
-/// The middle of an option's row on the menu's card, for a script to tap: finishing
-/// and marking unread share the last.
+/// What the menu offers for book `e`, read or not (`is_read`), into `out`: marking it by
+/// the rule its card in the library goes by (ui/book_actions.zig `is_offered`).
+fn options(e: *const catalog.Entry, is_read: bool, out: *[menu_rows]Option) []const Option {
+    const mark: Option = if (is_read) .unread else .finished;
+    out.* = .{ .go_to_page, .beginning, .details, .refresh, mark };
+    const on_card: sheet.Option = if (is_read) .mark_unread else .mark_read;
+    const marks = sheet.is_offered(on_card, e, platform.offers);
+    const list = if (marks) out else out[0 .. menu_rows - 1];
+    assert(list.len > 0);
+    assert(list[0] == .go_to_page);
+    return list;
+}
+
+/// The middle of an option's row on the card of the whole menu, for a script to tap:
+/// finishing and marking unread share the last.
 pub fn place(option: Option) style.Point {
     const row: u32 = switch (option) {
         .go_to_page => 0,
@@ -82,13 +98,12 @@ pub fn begin(
         .background = try s.lend_current(),
     };
     // No Cancel: tapping above the sheet closes it
-    const read_option: Option = if (progress.is_read()) .unread else .finished;
-    m.list = .{ .go_to_page, .beginning, .details, .refresh, read_option };
-    // Where `place` says each option is
-    for (m.list, 0..) |option, row| {
+    m.list = options(entry, progress.is_read(), &m.list_buffer);
+    // Where `place` says each option of the whole menu is
+    if (m.list.len == menu_rows) for (m.list, 0..) |option, row| {
         assert(place(option).y == card.place(menu_rows, @intCast(row)).y);
-    }
-    for (m.list, &m.rows) |option, *row| row.* = .{ .label = label(option) };
+    };
+    for (m.list, m.rows[0..m.list.len]) |option, *row| row.* = .{ .label = label(option) };
     assert(m.phase == .menu);
 }
 
@@ -102,7 +117,8 @@ pub const More = struct {
     progress: *catalog.Progress, // The open book's, which marking it changes
     background: display.Backdrop, // The page under it
     phase: enum { menu, page_number, details } = .menu,
-    list: [menu_rows]Option = undefined,
+    list_buffer: [menu_rows]Option = undefined,
+    list: []const Option = &.{},
     rows: [menu_rows]card.Row = undefined,
     card: card_screen.Card = undefined,
     card_ending: ?screen.Ending(u32) = null,
@@ -118,7 +134,7 @@ pub const More = struct {
     pub fn on_open(m: *More) !screen.Step(Outcome) {
         assert(m.phase == .menu);
         assert(m.card_ending == null); // Its card not opened yet
-        return m.show_card(&m.rows, m.entry.title, m.entry.author);
+        return m.show_card(m.rows[0..m.list.len], m.entry.title, m.entry.author);
     }
 
     fn show_card(
@@ -137,7 +153,7 @@ pub const More = struct {
         assert(m.background.holds(&m.a.display)); // What its cards sit over
         switch (m.phase) {
             .menu => {
-                const option = card_screen.picked(Option, m.card_ending.?, &m.list) orelse {
+                const option = card_screen.picked(Option, m.card_ending.?, m.list) orelse {
                     // The reader draws the toolbar and its page whole next
                     card_screen.closed_quietly(m.a, m.background);
                     return .{ .done = .stay };
@@ -243,4 +259,28 @@ pub const More = struct {
 /// A count's noun's ending: none for one, an "s" for any other.
 fn plural(count: u64) []const u8 {
     return if (count == 1) "" else "s";
+}
+
+test "the menu offers a book its mark only where its card in the library does" {
+    var e: catalog.Entry = .{
+        .path = "/mnt/us/documents/A.kfx",
+        .title = "A",
+        .author = "",
+        .percent = 0,
+        .last = 0,
+        .origin = .{ .walked = .epub },
+    };
+    var out: [menu_rows]Option = undefined;
+    // Found by noface, which keeps its mark
+    try std.testing.expectEqual(Option.finished, options(&e, false, &out)[menu_rows - 1]);
+    try std.testing.expectEqual(Option.unread, options(&e, true, &out)[menu_rows - 1]);
+    // Listed by the device, with no key its store could mark it by
+    e.origin = .device;
+    for ([_]bool{ false, true }) |is_read| {
+        const whole = [_]Option{ .go_to_page, .beginning, .details, .refresh };
+        try std.testing.expectEqualSlices(Option, &whole, options(&e, is_read, &out));
+    }
+    e.key = "KEY1";
+    const marked = options(&e, false, &out).len == menu_rows;
+    try std.testing.expectEqual(platform.offers.has.contains(.store), marked);
 }

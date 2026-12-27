@@ -319,7 +319,7 @@ pub const Sheet = struct {
         const offers = platform.offers;
         // How its download is getting on, as the card opens: for one coming down that's
         // all there is, nothing to pick, and a tap above it closes it
-        const transfer = s.a.downloads.of(&s.a.health, e, os.unix_time());
+        const transfer = s.a.downloads.of(&s.a.health, e, os.boot_s());
         s.list = book_actions.options(e, transfer, s.asking, offers, documents, &s.list_buffer);
         assert(s.list.len <= s.list_buffer.len);
         const subtitle = s.subtitle_of(transfer);
@@ -335,7 +335,7 @@ pub const Sheet = struct {
         const buf = &s.subtitle_buffer;
         if (transfer != null) assert(!s.e.is_local());
         if (s.asking == null) if (transfer) |t| {
-            return book_actions.transfer_note(buf, t, s.a.quick.utc_offset_s, platform.offers);
+            return book_actions.transfer_note(buf, t, &s.a.clock_now(), platform.offers);
         };
         return book_actions.subtitle(buf, s.e, s.asking, platform.offers);
     }

@@ -103,12 +103,12 @@ const list_failed: sync_health.Event = .{ .sync_failed = .timed_out };
 
 /// Timed out, to be tried again after `after_s`.
 fn timed_out(after_s: u32) sync_health.Event {
-    const retry: sync_health.Retry = .{ .at_s = 0, .after_s = after_s };
+    const retry: sync_health.Retry = .{ .after_s = after_s };
     return try_ended(.{ .put_off = .{ .why = .{ .network = .timed_out }, .retry = retry } });
 }
 
 /// A sync asked for once `before` was said, all of it read at `at_s`, then `events` heard.
-fn asked(before: []const sync_health.Event, events: []const sync_health.Event, at_s: i64) Health {
+fn asked(before: []const sync_health.Event, events: []const sync_health.Event, at_s: u64) Health {
     var h: Health = .{};
     h.watched();
     h.sync_asked();
@@ -151,6 +151,13 @@ test "what failed before the sync asked, behind transfers carried, or not noface
     const behind = asked(&.{}, &.{ down, list_failed }, 0);
     try testing.expectEqual(sync_health.Problem.sync_failing, behind.problem);
     try testing.expectEqual(none, r.due(&behind, old, 0));
+    // Nor later, with nothing more said
+    var quiet = behind;
+    quiet.caught_up(2 * sync_health.quiet_s_max);
+    try testing.expectEqual(none, r.due(&quiet, old, 0));
+    // Carried only after it failed, the services get through too
+    const through = asked(&.{}, &.{ timed_out(10), list_failed, down }, 0);
+    try testing.expectEqual(none, r.due(&through, old, 0));
     // One of noface's that failed under an earlier watch
     var later = asked(&.{}, &.{ timed_out(10), list_failed }, 0);
     try testing.expectEqual(Cause.sync_failed, r.due(&later, old, 0).?);

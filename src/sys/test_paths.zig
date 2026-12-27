@@ -38,6 +38,14 @@ pub fn remove_folder(path: [:0]const u8) void {
     _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
 }
 
+/// The file at `path` last changed at `modified_s`, since 1970, whatever the time is.
+pub fn date_file(path: [:0]const u8, modified_s: u64) error{CantDate}!void {
+    assert(path[0] == '/');
+    const at: std.c.timespec = .{ .sec = @intCast(modified_s), .nsec = 0 };
+    const times = [2]std.c.timespec{ at, at }; // Read, and changed
+    if (std.c.utimensat(std.c.AT.FDCWD, path, &times, 0) != 0) return error.CantDate;
+}
+
 fn named(buffer: []u8, name: []const u8) ![:0]u8 {
     assert(name.len > 0);
     assert(std.mem.indexOfScalar(u8, name, '/') == null); // One name, in /tmp itself

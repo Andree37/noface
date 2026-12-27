@@ -61,6 +61,15 @@ fn needs(o: Option, e: *const catalog.Entry) ?Feature {
     };
 }
 
+/// Whether book `e` is offered `o`, of what the family `offers`: the one rule, for its
+/// card here and the reader's menu (screens/reader/more.zig).
+pub fn is_offered(o: Option, e: *const catalog.Entry, comptime offers: Offers) bool {
+    const feature = needs(o, e) orelse return true;
+    if (!offers.has.contains(feature)) return false;
+    // The store acts on a book by its key: with none, it's asked nothing of it
+    return feature != .store or e.in_store();
+}
+
 /// What hiding book `e` says it does: it shows only among the hidden books; and for a
 /// book of the store, what it doesn't do: deleting it from the store's library is the
 /// device's own screens'.
@@ -111,11 +120,11 @@ const longest_note = "Asked for at 00:00. The 's downloads are waiting: next try
 
 /// What a book in the store's cloud says of its download, under its title on its card:
 /// the one wording for it, from a tap or a hold alike. Written in `buf` where it says a
-/// time, as the status strip's clock does, `utc_offset_s` east of UTC.
+/// time, as the status strip's clock does.
 pub fn transfer_note(
     buf: []u8,
     t: Transfer,
-    utc_offset_s: i64,
+    now: *const clock.Now,
     comptime offers: Offers,
 ) []const u8 {
     assert(offers.has.contains(.store)); // Only a store's book is brought down
@@ -123,29 +132,29 @@ pub fn transfer_note(
     const device = "the " ++ offers.device_word;
     const store = "your " ++ offers.store_library;
     var w: std.Io.Writer = .fixed(buf);
-    var next: ?i64 = null;
+    var next: ?u64 = null;
     switch (t) {
         .downloading => |just_asked| {
             add(&w, "Downloading\u{2026}");
             if (just_asked) |asked| {
                 add(&w, " Asked for at ");
-                add_time(&w, asked.at_s, utc_offset_s);
+                add_time(&w, asked.at_s, now);
                 add(&w, ".");
                 // The others' wait isn't this one's, whose transfer isn't known
                 if (asked.next_s) |next_s| {
                     add(&w, " Others are waiting: next try ");
-                    add_time(&w, next_s, utc_offset_s);
+                    add_time(&w, next_s, now);
                     add(&w, ".");
                 }
             }
         },
         .asked => |asked| {
             add(&w, "Asked for at ");
-            add_time(&w, asked.at_s, utc_offset_s);
+            add_time(&w, asked.at_s, now);
             // How it's doing isn't known: what is, of the device's downloads together
             if (asked.next_s) |next_s| {
                 add(&w, ". The " ++ offers.device_word ++ "'s downloads are waiting: next try ");
-                add_time(&w, next_s, utc_offset_s);
+                add_time(&w, next_s, now);
                 add(&w, ".");
             } else {
                 add(&w, ". How it's doing isn't known.");
@@ -170,7 +179,7 @@ pub fn transfer_note(
     }
     if (next) |next_s| {
         add(&w, " Next try ");
-        add_time(&w, next_s, utc_offset_s);
+        add_time(&w, next_s, now);
         add(&w, ".");
     }
     const note = w.buffered();
@@ -184,9 +193,9 @@ fn add(w: *std.Io.Writer, text: []const u8) void {
     w.writeAll(text) catch unreachable; // Ignored: its buffer holds any note
 }
 
-fn add_time(w: *std.Io.Writer, at_s: i64, utc_offset_s: i64) void {
+fn add_time(w: *std.Io.Writer, at_s: u64, now: *const clock.Now) void {
     var buf: ["HH:MM".len]u8 = undefined;
-    const time = clock.format_clock(&buf, at_s, utc_offset_s);
+    const time = now.format(&buf, at_s);
     assert(time.len == buf.len);
     add(w, time);
 }
@@ -261,11 +270,7 @@ pub fn options(
     const all = every_option(e, transfer, asking, documents, out);
     var kept: u32 = 0;
     for (all) |o| {
-        if (needs(o, e)) |feature| {
-            if (!offers.has.contains(feature)) continue;
-            // The store acts on a book by its key: with none, it's asked nothing of it
-            if (feature == .store and !e.in_store()) continue;
-        }
+        if (!is_offered(o, e, offers)) continue;
         out[kept] = o;
         kept += 1;
     }
@@ -436,8 +441,12 @@ test "a book is asked for again unless the device is bringing it, wherever it's 
 
 /// Every note there is, and what each says at 23:50 an hour east of UTC, ten minutes
 /// before the next midnight.
-const test_offset_s = std.time.s_per_hour;
-const test_at_s = 22 * std.time.s_per_hour + 50 * std.time.s_per_min;
+const test_now: clock.Now = .{
+    .boot_s = test_at_s,
+    .unix_s = 22 * std.time.s_per_hour + 50 * std.time.s_per_min,
+    .utc_offset_s = std.time.s_per_hour,
+};
+const test_at_s = std.time.s_per_day;
 const test_next_s = test_at_s + 15 * std.time.s_per_min;
 const test_notes = [_]struct { Transfer, []const u8 }{
     .{ .{ .downloading = null }, "Downloading\u{2026}" },
@@ -492,7 +501,7 @@ const test_notes = [_]struct { Transfer, []const u8 }{
 test "a book's card says how its download is getting on, its times past midnight too" {
     var buf: [transfer_note_bytes_max(every)]u8 = undefined;
     for (test_notes) |case| {
-        const note = transfer_note(&buf, case[0], test_offset_s, every);
+        const note = transfer_note(&buf, case[0], &test_now, every);
         try std.testing.expectEqualStrings(case[1], note);
     }
 }
@@ -503,7 +512,7 @@ test "every note of a download fits the line it's on, whole" {
     var buf: [transfer_note_bytes_max(every)]u8 = undefined;
     const room: f32 = style.screen_width - 2 * style.margin;
     for (test_notes) |case| {
-        const note = transfer_note(&buf, case[0], test_offset_s, every);
+        const note = transfer_note(&buf, case[0], &test_now, every);
         try std.testing.expect(try test_fonts.fonts().caption.measure(note) <= room);
     }
 }

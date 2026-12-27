@@ -174,4 +174,29 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a book the Kindle lists without a key of the store's, open, has a menu " ++
+            "without Mark as read, which nothing would keep",
+        .needs = .initMany(&.{ .catalog, .store }),
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                var keyless = sent_listed;
+                keyless[0].key = "";
+                keyless[0].kind = "";
+                var world = library_with_sent(arena.allocator(), .at_once);
+                world.device.catalog.books = &keyless;
+                world.snapshot = .@"menu-no-mark";
+                const open = [_]taps.Step{ taps.tap_in(library_ui.hero_rect(taps.width)), settle };
+                const r = try play_on(world, &(open ++ [_]taps.Step{
+                    taps.top,
+                    taps.tool(.more),
+                    settle,
+                }));
+                try expect(r.opened[0], "the book wasn't opened");
+                try expect(r.looks_right, "the menu without a mark looks different");
+            }
+        }.run,
+    },
 };

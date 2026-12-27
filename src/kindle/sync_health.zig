@@ -424,6 +424,26 @@ test "the lines of 2026-12-26, their transfers of no book, say downloads that ke
     try testing.expectEqual(Reason.timed_out, h.stuck.?);
 }
 
+test "a book down whose request is then taken back isn't one that failed" {
+    // As a Kindle wrote them on 2026-12-27, ids and names made up: 10 ms apart
+    const again = tmd ++ "end_transfer:COMPLETED:id=858,dir=down,net=wan,on=wifi,curl=0," ++
+        "err=0,srv=200,len=64\n" ++
+        "260101:120000.133 tmd[77]: I end_transfer:FAILED:id=858,dir=down,net=wan,on=wifi," ++
+        "curl=0,err=10,srv=200,len=64\n" ++
+        "260101:120000.133 tmd[77]: I moreinfo:FAILED:id=858,curl=0 \"No error\",err=10 " ++
+        "(The specified transfer request has been obliterated by the client)\n";
+    var p: Parser = .{};
+    var h: model.Health = .{};
+    var each = std.mem.tokenizeScalar(u8, manifest_path ++ manifest_asked ++ again, '\n');
+    while (each.next()) |line| h.hear(p.event_of(line) orelse continue, p.at_s);
+    h.caught_up(p.at_s);
+    const heard = h.heard_of("TESTKEY0001", "", p.at_s);
+    try testing.expectEqual(@as(?model.Heard, null), heard);
+    try testing.expectEqual(@as(u32, 1), h.landed);
+    try testing.expectEqual(model.Problem.none, h.problem);
+    try testing.expectEqual(@as(?i64, null), h.failing_since_s);
+}
+
 test "a try that ended is told apart by its error: given up, refused, or put off" {
     var p: Parser = .{};
     const given_up = tmd ++ "end_transfer:FAILED:id=1,dir=down,pri=1200,net=wan,on=none,curl=0," ++

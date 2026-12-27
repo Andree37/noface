@@ -397,9 +397,9 @@ pub const Button = union(enum) { none, offered: []const u8, done: []const u8 };
 /// A two-line row's button: a word's width, a fingertip tall, at the row's right end,
 /// centred down it. It takes the row's taps from its left edge to the screen's.
 pub const row_button = struct {
-    pub const width = style.button_width;
-    pub const height = style.fingertip;
-    pub const left = style.screen_width - style.margin - width;
+    const width = style.button_width;
+    const height = style.fingertip;
+    const left = style.screen_width - style.margin - width;
     /// Between a row's label and its button.
     const gap = style.space.wide;
 
@@ -442,12 +442,8 @@ pub fn render_entries(
     for (shown, 0..) |e, i| {
         const y: u32 = list_top + @as(u32, @intCast(i)) * height;
         const middle = fonts.small.centred_baseline(@intCast(y), height);
-        const edge = page.width - style.margin;
-        const text_right = switch (e.button) {
-            .none => edge,
-            .offered, .done => row_button.left - row_button.gap,
-        };
-        const avail: f32 = @floatFromInt(text_right - style.margin);
+        const avail = entry_room(e.button);
+        const text_right = style.margin + @as(u32, @intFromFloat(avail));
         const label_y = if (e.about.len > 0) middle - step / 2 else middle;
         const aside_width = try aside_drawn(fonts, page, text_right, label_y, e.aside);
         const label_avail = avail - aside_width;
@@ -458,23 +454,96 @@ pub fn render_entries(
             fonts.caption.fade(page, style.margin, about_y, @intFromFloat(avail), style.quiet);
         }
         const top_y = y + (height - row_button.height) / 2;
-        const centre: f32 = @floatFromInt(row_button.left + row_button.width / 2);
-        const baseline = fonts.small.centred_baseline(@intCast(top_y), row_button.height);
-        switch (e.button) {
-            .none => {},
-            .offered => |name| {
-                draw.box(page, row_button.left, top_y, row_button.width, row_button.height);
-                try draw.centered(fonts.small, page, centre, baseline, name);
-            },
-            .done => |word| {
-                try draw.centered(fonts.small, page, centre, baseline, word);
-                const fade_width = row_button.width;
-                fonts.small.fade(page, row_button.left, baseline, fade_width, style.quiet);
-            },
-        }
+        try render_button(fonts, page, row_button.left, top_y, e.button);
     }
     try pager.render(fonts, page, list_page, two_lines.page_count(count));
 }
+
+/// How wide a two-line row's texts may be, beside what stands in its button's place.
+pub fn entry_room(button: Button) f32 {
+    const right: u32 = switch (button) {
+        .none => style.screen_width - style.margin,
+        .offered, .done => row_button.left - row_button.gap,
+    };
+    assert(right > style.margin);
+    return @floatFromInt(right - style.margin);
+}
+
+/// What stands in the place of a button, a row's or the heading's, whose left is `left`
+/// and top `top_y`.
+fn render_button(fonts: Fonts, page: Page, left: u32, top_y: u32, button: Button) !void {
+    const width = style.button_width;
+    const height = style.fingertip;
+    assert(left + width <= page.width);
+    const centre: f32 = @floatFromInt(left + width / 2);
+    const baseline = fonts.small.centred_baseline(@intCast(top_y), height);
+    switch (button) {
+        .none => {},
+        .offered => |name| {
+            draw.box(page, left, top_y, width, height);
+            try draw.centered(fonts.small, page, centre, baseline, name);
+        },
+        .done => |word| {
+            try draw.centered(fonts.small, page, centre, baseline, word);
+            fonts.small.fade(page, left, baseline, width, style.quiet);
+        },
+    }
+}
+
+/// The buttons on the heading's line of a list page of its own (`render_header`), from
+/// the screen's right edge, the first at it: each a word's width and a fingertip tall.
+pub const heading_buttons = struct {
+    const gap = style.space.small;
+    /// Their bottom, a gap over the band under the heading, which holds the line about
+    /// the list.
+    const bottom = top - style.space.small;
+    const top_y = bottom - style.fingertip;
+    /// The most there's room for beside a heading's word.
+    const count_max = 2;
+
+    comptime {
+        assert(top_y > 0);
+        assert(bottom < list_top);
+        assert(left_of(count_max - 1) > style.margin);
+    }
+
+    fn left_of(i: u32) u32 {
+        assert(i < count_max);
+        return style.screen_width - style.margin - (i + 1) * style.button_width - i * gap;
+    }
+
+    /// Which of `count` buttons a tap at `x`, `y` is on, if it's on one.
+    pub fn hit(x: i32, y: i32, count: u32) ?u32 {
+        assert(count <= count_max);
+        if (y < top_y or y >= bottom) return null;
+        for (0..count) |i| {
+            const left: i32 = @intCast(left_of(@intCast(i)));
+            if (x >= left and x < left + style.button_width) return @intCast(i);
+        }
+        return null;
+    }
+
+    /// The middle of button `i`'s taps.
+    pub fn place(i: u32) style.Point {
+        const point: style.Point = .{
+            .x = @intCast(left_of(i) + style.button_width / 2),
+            .y = top_y + style.fingertip / 2,
+        };
+        assert(hit(point.x, point.y, count_max) == i);
+        return point;
+    }
+
+    /// `buttons` drawn, the first at the edge, beside `heading`, drawn by `render_header`.
+    pub fn render(fonts: Fonts, page: Page, heading: []const u8, buttons: []const Button) !void {
+        assert(buttons.len > 0);
+        const last_left: f32 = @floatFromInt(left_of(@intCast(buttons.len - 1)));
+        // The heading, short, ends well before them on its line
+        assert(style.margin + try fonts.hero.measure(heading) < last_left);
+        for (buttons, 0..) |button, i| {
+            try render_button(fonts, page, left_of(@intCast(i)), top_y, button);
+        }
+    }
+};
 
 /// A two-line row's note `aside`, drawn quiet on its label's line `baseline`, ending at
 /// `right`. Returns the room it takes from the label, the gap between them with it:

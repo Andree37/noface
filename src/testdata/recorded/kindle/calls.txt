@@ -1829,6 +1829,10 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /mnt/us/noface/noface-launch export
 ## however a restart of the Kindle's sync services goes, refused, never ending or leaving them stopped or not answering, all run after it, and a sync is asked
@@ -2979,6 +2983,35 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl restart tmd
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Sync tapped on the panel in a book with Wi-Fi off for reading is asked once, when Wi-Fi has connected, its tile showing it till it's over, or till Wi-Fi is given up on
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## Sync tapped on the panel in the reader's airplane mode or without Wi-Fi asks nothing, and its tile shows none under way
+-- run
+-- run
+-- run
+-- run
 ## a restart asked on the page is shown under way, and goes on to its sync with the page closed, a book opened or the Kindle locked
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
@@ -3186,25 +3219,41 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export

@@ -76,9 +76,10 @@ const Known = struct {
     }
 };
 
-/// Where the device's sync has got to at `now_s`.
-fn syncing(a: *const app.App, now_s: u64) ui.Syncing {
-    assert(online.syncs); // The page is offered only with one
+/// Where the device's sync has got to at `now_s`: for the page, and for the quick panel's
+/// tile while it shows one under way (panel.zig).
+pub fn syncing(a: *const app.App, now_s: u64) ui.Syncing {
+    assert(online.syncs); // The page and the tile are offered only with one
     if (a.restart_look_us != null) return .after_restart;
     if (a.sync_wait.looks.next_look_us() != null) return .waiting;
     return .{ .last = a.downloads.sync_of(&a.health, now_s) };

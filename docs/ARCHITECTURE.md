@@ -333,7 +333,8 @@ the device says too (`online.look_for_page`), leaving Wi-Fi as it is and restart
 nothing, as it asked for nothing: less often while nothing changes (`model/looks.zig`
 `Spaced`), and the device's own lock ends it. The books listed are gone through again
 only once what's known of one changed, or its time may have run out. Its Sync now is the
-tile's sync, waiting for Wi-Fi as on a wake; Retry restarts the transfer service alone,
+tile's sync (`online.reader_sync`), waiting for Wi-Fi as on a wake, and the tile shows it
+under way from the tap, till it's over or can't be asked (`syncing`); Retry restarts the transfer service alone,
 seeing that the one that asks for the transfers runs, and Restart, once agreed to, them
 all. Both go through the restart above (`begin_restart`), as does noface's own, one at a
 time. The day's limit is on noface's own alone, but a reader's restart counts as the

@@ -67,7 +67,7 @@ pub const syncs = platform.offers.has.contains(.cloud_sync);
 /// (a sync, a download, a restart), if it's on: kept off while Wi-Fi connects, then for as
 /// long as what was asked is given (`Pause.download_until`), and then made again. Only the
 /// reader's own tap on the Wi-Fi tile, or airplane mode's, keeps it off for the book.
-pub fn lift_pause(a: *app.App, now: u64) void {
+fn lift_pause(a: *app.App, now: u64) void {
     assert(a.wifi_note.len > 0);
     assert(now > 0);
     if (!wifi_saver.marked(&a.wifi_note)) return;
@@ -121,11 +121,11 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 
-/// A sync asked by the reader at `now` from the page of syncs and downloads
-/// (screens/sync_page.zig): the one the quick panel's tile asks, once Wi-Fi is connected,
-/// which it's waited for a while where noface had it paused. Why not, if it can't be.
+/// A sync asked by the reader at `now`, by the quick panel's tile (screens/panel.zig) or on
+/// the page of syncs and downloads (screens/sync_page.zig): at once with Wi-Fi connected,
+/// else once it is, waited for a while where it's still to connect. Why not, if it can't be.
 pub fn reader_sync(a: *app.App, now: u64) ?sync_repair.Refusal {
-    assert(syncs); // The page is offered only with one
+    assert(syncs); // The tile and the page are offered only with one
     if (reach(a, now)) |refusal| return refusal;
     a.sync_wait.want(now);
     look_to_sync(a, now);
@@ -150,11 +150,20 @@ fn reach(a: *app.App, now: u64) ?sync_repair.Refusal {
     assert(a.wifi_note.len > 0);
     assert(syncs); // What's asked needs one
     if (wifi_saver.airplane(&a.wifi_note) == .reader) return .airplane;
-    const paused = wifi_saver.marked(&a.wifi_note);
+    // Paused till now, or waited for already, it's still to connect: the sync waits for it
+    const to_connect = wifi_saver.marked(&a.wifi_note) or awaits_wifi(a);
     lift_pause(a, now);
-    // Just lifted, it's still to connect: the sync waits for it
-    if (!paused and !(platform.status.wifi_connected() orelse !radio_read)) return .no_wifi;
+    if (!to_connect and !(platform.status.wifi_connected() orelse !radio_read)) return .no_wifi;
     return null;
+}
+
+/// Whether Wi-Fi is being given its time to connect: for a sync, for the downloads held, or
+/// once the restart under way is over, for the sync after it.
+fn awaits_wifi(a: *const app.App) bool {
+    if (a.restart_look_us != null) assert(a.repairs.last.?.ended == null); // Under way
+    if (a.download_wait.looks.next_look_us() != null) assert(a.downloads_held.count > 0);
+    return a.restart_look_us != null or a.sync_wait.looks.next_look_us() != null or
+        a.download_wait.looks.next_look_us() != null;
 }
 
 /// Book `e`, not here, asked for by the reader at `now`: the store asked by the names its

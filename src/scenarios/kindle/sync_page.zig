@@ -406,6 +406,83 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "Sync tapped on the panel in a book with Wi-Fi off for reading is asked once, " ++
+            "when Wi-Fi has connected, its tile showing it till it's over, or till Wi-Fi " ++
+            "is given up on",
+        .needs = needs,
+        .run = struct {
+            const second_ms = std.time.ms_per_s;
+            const looks_ms = panel.sync_checks_max * panel.sync_check_us / std.time.us_per_ms;
+            const given_up_ms = wifi_pause.connect_us_max / std.time.us_per_ms;
+            /// Longer than the tile's looks at a sync asked for, and not given up on.
+            const lag_ms = 2 * looks_ms;
+            const tapped = [_]Step{
+                taps.past_wifi_pause,               taps.pull_down, settle,
+                tap_on(sync_tile(panel.over_book)), settle,
+            };
+
+            fn run() !void {
+                comptime std.debug.assert(lag_ms + taps.settle_ms < given_up_ms);
+                var world: World = .{};
+                world.device.radio.connects = .after_a_while;
+                world.device.radio.lag_us = lag_ms * std.time.us_per_ms;
+                const at_once = try asked(world, &tapped);
+                try expect(at_once.syncs == 0, "asked before Wi-Fi connected");
+                const again = [_]Step{ tap_on(sync_tile(panel.over_book)), settle };
+                for ([_][]const Step{ &.{}, &again }) |more| {
+                    const waiting = try after(world, more, lag_ms - 2 * taps.settle_ms - second_ms);
+                    try expect(waiting.syncs == 0, "asked before Wi-Fi connected");
+                    try expect(same(waiting, at_once), "turned back before it was asked");
+                    const over = try after(world, more, given_up_ms + looks_ms);
+                    try expect(over.syncs == 1, "not asked once");
+                    try expect(!same(over, at_once), "the tile didn't turn back");
+                }
+                world.device.radio.lag_us = std.time.us_per_hour; // Never, as far as it waits
+                const trying = try after(world, &.{}, given_up_ms - taps.settle_ms - second_ms);
+                try expect(same(trying, at_once), "turned back while Wi-Fi was waited for");
+                const never = try after(world, &.{}, given_up_ms);
+                try expect(never.syncs == 0, "asked without Wi-Fi");
+                try expect(!same(never, at_once), "left turning though Wi-Fi never came");
+            }
+
+            fn after(world: World, more: []const Step, ms: u32) !Asked {
+                var steps: [tapped.len + 3]Step = undefined;
+                steps[0..tapped.len].* = tapped;
+                @memcpy(steps[tapped.len..][0..more.len], more);
+                steps[tapped.len + more.len] = taps.wait(ms);
+                return asked(world, steps[0 .. tapped.len + more.len + 1]);
+            }
+
+            fn same(a: Asked, b: Asked) bool {
+                return a.r.screen_hash == b.r.screen_hash;
+            }
+        }.run,
+    },
+    .{
+        .name = "Sync tapped on the panel in the reader's airplane mode or without Wi-Fi asks " ++
+            "nothing, and its tile shows none under way",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const opened_panel = [_]Step{ taps.pull_down, settle };
+                const tapped = opened_panel ++
+                    [_]Step{ tap_on(sync_tile(panel.over_book)), settle };
+                const radios = [_]@FieldType(World.Device, "radio"){
+                    .{ .off = true },
+                    .{ .connects = .never },
+                };
+                for (radios) |radio| {
+                    const world: World = .{ .device = .{ .radio = radio } };
+                    const before = try play_on(world, &opened_panel);
+                    const r = try asked(world, &tapped);
+                    try expect(r.syncs == 0, "a sync was asked");
+                    try expect(r.r.screen_hash == before.screen_hash, "shown as under way");
+                    try expect(r.r.seen.radio.off_at_end == radio.off, "airplane mode switched");
+                }
+            }
+        }.run,
+    },
+    .{
         .name = "a restart asked on the page is shown under way, and goes on to its sync with " ++
             "the page closed, a book opened or the Kindle locked",
         .needs = needs,
@@ -730,8 +807,7 @@ pub const all = [_]Scenario{
                     try expect(r.r.seen.store.downloads_asked == 1, "not asked for once");
                     try expect(r.r.seen.store.asked_unconnected == 0, "asked unconnected");
                 }
-                try expect(restarts > 0, "never restarted while it waited");
-                try expect(restarts < moments, "restarted before Wi-Fi was back");
+                try expect(restarts == moments, "refused though Wi-Fi was on its way");
                 // Two of them; then off again, as for a book; and with no Wi-Fi to be had
                 const both = page_in_a_book ++ again_there(0) ++ .{settle} ++ again_there(1) ++
                     .{ half_a_minute, close, taps.past_sync_downloads };

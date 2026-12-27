@@ -76,7 +76,7 @@ pub const Pause = struct {
     }
 
     /// The device woke: off again a couple of minutes from now, as when a book opens, so
-    /// the sync asked on waking (`SyncWait`) has Wi-Fi for that long; the reader's own
+    /// the sync asked on waking (`WifiWait`) has Wi-Fi for that long; the reader's own
     /// charge of airplane mode in this book kept. Only a book reads it (`due`), and one
     /// opening sets its own (`book_opened`).
     pub fn woke(p: *Pause, now_us: u64) void {
@@ -128,33 +128,33 @@ pub const Pause = struct {
     }
 };
 
-/// What looking at Wi-Fi for a sync waiting on it came to (`SyncWait.looked`).
+/// What looking at Wi-Fi for what waits on it came to (`WifiWait.looked`).
 pub const Look = enum {
-    ask, // Connected: the sync is asked for now
+    ask, // Connected: what waited is asked for now
     wait, // Not yet: looked at again a look's time later
-    given_up, // Not connected in `connect_us_max`: a sync then would do nothing
+    given_up, // Not connected in `connect_us_max`: asked then, it would do nothing
 };
 
-/// A sync with the device's maker, asked for once Wi-Fi has connected: asked before,
-/// it may do nothing. Wanted as the device wakes, and as a book closes; Wi-Fi is looked
-/// at as often as the device answers (`looked`'s `look_us`), for `connect_us_max` at
-/// most. Its verbs touch nothing of the device's: the screen loop asks `due`, looks at
-/// Wi-Fi, then says what it saw with `looked`.
-pub const SyncWait = struct {
-    /// When Wi-Fi is looked at: none while no sync is wanted.
+/// Something to ask of the device's maker once Wi-Fi has connected, as asked before it may
+/// do nothing: a sync, wanted as the device wakes and as a book closes, or the downloads
+/// the reader asked for. Wi-Fi is looked at as often as the device answers (`looked`'s
+/// `look_us`), for `connect_us_max` at most. Its verbs touch nothing of the device's: the
+/// screen loop asks `due`, looks at Wi-Fi, then says what it saw with `looked`.
+pub const WifiWait = struct {
+    /// When Wi-Fi is looked at: none while nothing waits for it.
     looks: Looks = .{},
 
-    /// A sync wanted, from `now_us`: Wi-Fi looked at at once, and for `connect_us_max`.
+    /// Something to ask, from `now_us`: Wi-Fi looked at at once, and for `connect_us_max`.
     /// One wanted already waits as long again.
-    pub fn want(w: *SyncWait, now_us: u64) void {
+    pub fn want(w: *WifiWait, now_us: u64) void {
         w.looks.start(now_us, connect_us_max);
         assert(w.looks.due(now_us));
     }
 
     /// What Wi-Fi seen `connected`, or not, at `now_us` comes to: asked for or given up
-    /// on, the sync is no longer wanted; else looked at again `look_us` later, the time
+    /// on, nothing waits any more; else looked at again `look_us` later, the time
     /// the device takes to answer, as each look asks it; never past giving up.
-    pub fn looked(w: *SyncWait, connected: bool, now_us: u64, look_us: u64) Look {
+    pub fn looked(w: *WifiWait, connected: bool, now_us: u64, look_us: u64) Look {
         assert(w.looks.due(now_us));
         assert(look_us < connect_us_max); // Looked at more than once before giving up
         if (connected or w.looks.last(now_us)) {
@@ -195,7 +195,7 @@ test "the radio goes off a couple of minutes into a book, unless the reader took
 }
 
 test "a sync waits for Wi-Fi to connect, looked at now and then, and is given up on after a while" {
-    var w: SyncWait = .{};
+    var w: WifiWait = .{};
     try std.testing.expectEqual(@as(?u64, null), w.looks.next_look_us());
     try std.testing.expect(!w.looks.due(0));
     // Wanted: looked at at once, not connected yet, then again a look's time later

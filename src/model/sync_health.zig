@@ -25,6 +25,7 @@ pub const Reason = enum {
     no_connection, // Nothing took the connection
     refused, // The other end answered, and refused it
     given_up, // Taken back by whoever asked for it, as one that waited too long for its turn
+    unconnected, // Never asked of the store: no Wi-Fi (book_downloads.zig), not the device's word
     other,
 };
 
@@ -111,13 +112,14 @@ const Transfer = struct {
 
     /// How long after it was last heard of what was heard is out of date: as long as a
     /// download is given, from its next try for one waiting. Null for one whose state
-    /// doesn't pass: how it's doing not known already, or failed, till it's asked again.
+    /// doesn't pass: how it's doing not known already, or failed or all down, till it's
+    /// asked again.
     /// One waiting with no time given is taken to wait as long as the longest seen, but one
     /// giving its turn to others, which the device says each time, not at all.
     fn known_s(t: *const Transfer) ?u32 {
         assert(t.book.len > 0);
         const result: ?u32 = switch (t.state) {
-            .downloading, .here => quiet_s_max,
+            .downloading => quiet_s_max,
             .waiting => |w| waiting: {
                 if (w.retry) |retry| break :waiting quiet_s_max + retry.after_s;
                 break :waiting switch (w.why) {
@@ -125,7 +127,7 @@ const Transfer = struct {
                     .network, .server, .other => quiet_s_max + retry_s_max,
                 };
             },
-            .asked, .failed => null,
+            .asked, .failed, .here => null,
         };
         if (result) |known| assert(known >= quiet_s_max);
         return result;
@@ -169,8 +171,10 @@ pub const Heard = struct {
 /// tried, still to come, if the device said.
 pub const Waiting = struct { count: u32, next_s: ?u64 };
 
-/// What one look at what the device said came to: all of it read, or more to read.
-pub const Look = enum { caught_up, behind };
+/// What one look at what the device said came to: all of it read; more to read; or nothing
+/// there to read, as its account is moved aside for a fresh one, which settles nothing
+/// heard before.
+pub const Look = enum { caught_up, behind, unread };
 
 /// How the last sync heard of went.
 pub const Sync = union(enum) {
@@ -598,6 +602,7 @@ pub const Health = struct {
                 },
                 .refused => h.network_carries(at_s),
                 .given_up, .other => {},
+                .unconnected => unreachable, // No transfer's
             },
         }
     }
@@ -767,9 +772,10 @@ test "a book's transfer goes from asked for to waiting to here, matched by its n
     // Asked for again, and here
     hear_all(&h, 4, &.{ requested(9, "GUID1"), ended(9, .completed) });
     try testing.expectEqual(@as(?State, null), state_of(&h, "GUID1"));
-    // That it's here is known as long as a download is
-    try testing.expect(h.heard_here("KEY1", "GUID1"));
+    // That it's here stays known, till it's asked for again
     hear_all(&h, 3 + quiet_s_max, &.{});
+    try testing.expect(h.heard_here("KEY1", "GUID1"));
+    h.asked_afresh("KEY1", "GUID1", 4 + quiet_s_max);
     try testing.expectEqual(@as(u32, 0), h.count);
 }
 

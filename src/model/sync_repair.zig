@@ -82,16 +82,16 @@ pub const Repairs = struct {
     }
 };
 
-/// The books asked of the store while the services are being restarted, which may be
-/// stopping: held, copied, and asked for once they're back (screens/online.zig
-/// `look_at_restart`).
+/// The books the reader asked for that the store can't be asked for yet, as Wi-Fi isn't
+/// connected, or the services are being restarted, and may be stopping: held, copied, and
+/// asked for once it can (screens/online.zig `look_to_downloads`).
 pub const Held = struct {
     books: [held_max]Book = undefined,
     count: u32 = 0,
 
     const Book = struct { key: catalog.Id, kind: catalog.Id };
 
-    /// More than are tapped in the few seconds a restart takes, each asked about first.
+    /// More than are tapped in the half minute they're held, each asked about first.
     const held_max = 8;
 
     /// Whether there was room for the book named by `key` and `kind`.

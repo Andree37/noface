@@ -197,6 +197,7 @@ pub fn why_failed(reason: Reason, comptime offers: Offers) []const u8 {
         .timed_out, .no_address, .no_connection => device ++ " couldn't reach " ++ store ++ ".",
         .refused => store ++ " refused it.",
         .given_up => device ++ " gave up waiting for its turn.",
+        .unconnected => "Wi-Fi didn't connect.",
         .other => device ++ " doesn't say why.",
     };
     assert(why.len > 0);
@@ -506,6 +507,7 @@ const test_notes = [_]struct { Transfer, []const u8 }{
         .{ .failed = .timed_out },
         "Couldn't download: the Kindle couldn't reach your Amazon library.",
     },
+    .{ .{ .failed = .unconnected }, "Couldn't download: Wi-Fi didn't connect." },
     .{ .{ .failed = .refused }, "Couldn't download: your Amazon library refused it." },
     .{
         .{ .failed = .given_up },

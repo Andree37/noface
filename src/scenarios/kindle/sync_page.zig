@@ -524,8 +524,10 @@ pub const all = [_]Scenario{
                 const own_book = taps.tap_in(library_ui.hero_rect(taps.width));
                 const asked_there = woken ++ .{ own_book, taps.past_sync_downloads } ++ over_book ++
                     .{ row_tapped(1), settle, taps.card_row(again_rows, 0), half_a_minute };
+                reading.device.radio.connects = .after_a_while; // Once it's back on
                 const r = try play_on(reading, &asked_there);
                 try expect(r.opened[0], "no book was opened");
+                try expect(r.seen.store.asked_unconnected == 0, "asked before Wi-Fi was back");
                 try expect(r.seen.store.downloads_asked == 1, "not asked for over a book");
                 const back_on: []const FakeKindle.WifiStep = &.{ .sync, .radio_off, .radio_on };
                 const seen_steps = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
@@ -625,6 +627,13 @@ pub const all = [_]Scenario{
                 // Then down, as the page left open says; the library lists it once back
                 const over = try play_on(world, &(open ++ .{ ten_minutes, minutes_later }));
                 try expect(over.screen_hash != shown.screen_hash, "still said to be coming");
+                // Listed as coming by the catalog, and down: the flag is old news from then on
+                const flagged = library_of(&one_flagged, &flagged_coming);
+                const coming = try play_on(flagged, &open);
+                const down = try play_on(flagged, &(open ++ .{half_a_minute}));
+                try expect(down.screen_hash != coming.screen_hash, "not seen to be down");
+                const long_down = try play_on(flagged, &(open ++ .{ten_minutes}));
+                try expect(long_down.screen_hash == down.screen_hash, "coming again");
                 var alone = library_of(&.{}, &.{});
                 alone.device.radio.connects = .never;
                 const refused = over_library ++ .{ button(.sync), settle };
@@ -635,6 +644,17 @@ pub const all = [_]Scenario{
                 try expect(later.screen_hash == before.screen_hash, "still said minutes later");
             }
 
+            /// The catalog's flag for it set, as it stays while the page is open.
+            const one_flagged = flagged: {
+                var book = downloads.in_cloud("C", "Crossing Book");
+                book.availability = .downloading;
+                break :flagged [_]catalog.Entry{book};
+            };
+            const flagged_coming = [_]Said{
+                log_goes_on,
+                said_at(14, kindle.list_taken_in(14) ++ downloads.progress(14, "C", 1)),
+                said_at(50, downloads.all_down(50, "C")),
+            };
             const one_coming = [_]catalog.Entry{downloads.in_cloud("C", "Crossing Book")};
             /// Down after 11 minutes, a little more of it said each minute till then.
             const long_coming = coming: {

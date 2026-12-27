@@ -133,7 +133,7 @@ pub fn download(a: *app.App, e: *const catalog.Entry) Change {
     assert(!e.is_local()); // Only a book not here is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
-    online.ask_download(a, e);
+    online.ask_download(a, e, os.now_us());
     log.info("download requested: {s}", .{e.title});
     return .downloading;
 }

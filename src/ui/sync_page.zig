@@ -352,7 +352,7 @@ fn sync_entry(s: *const State, label: *Line, line: *Line, comptime offers: Offer
 /// Why something failed, worded to end a sentence, as one of its own in `line`.
 fn as_sentence(line: *Line, why: []const u8) []const u8 {
     assert(why.len > 0);
-    assert(std.ascii.isLower(why[0]));
+    assert(std.ascii.isAlphabetic(why[0])); // Its first letter a byte
     return line_of(line, "{c}{s}", .{ std.ascii.toUpper(why[0]), why[1..] });
 }
 

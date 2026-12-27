@@ -660,9 +660,9 @@ const Stack = struct {
     }
 
     /// When the stack next has something of its own to do (`look`), on the monotonic
-    /// clock: the sync waiting for Wi-Fi, the downloads watched or the sync services being
-    /// restarted looked at, or the strip shown under the front (`strip_shown`) read, the
-    /// soonest; null for none.
+    /// clock: the sync, or the downloads, waiting for Wi-Fi, the downloads watched or the
+    /// sync services being restarted looked at, or the strip shown under the front
+    /// (`strip_shown`) read, the soonest; null for none.
     fn next_look_us(stack: *const Stack) ?u64 {
         assert(stack.depth > 0);
         // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
@@ -671,6 +671,7 @@ const Stack = struct {
         for ([_]?u64{
             stack.a.health_watch.next_look_us(),
             stack.a.restart_look_us,
+            stack.a.download_wait.looks.next_look_us(),
         }) |look_at| {
             if (look_at) |at| soonest = @min(at, soonest orelse at);
         }
@@ -681,10 +682,10 @@ const Stack = struct {
     }
 
     /// What the stack does by itself while the loop has nothing to hand on, as it falls
-    /// due (`next_look_us`): Wi-Fi looked at for the sync waiting on it
-    /// (screens/online.zig `look_to_sync`), what the device says of the downloads watched
-    /// (`look_at_downloads`), its services being restarted (`look_at_restart`), and a step
-    /// of reading the strip shown under the front.
+    /// due (`next_look_us`): Wi-Fi looked at for the downloads and the sync waiting on it
+    /// (screens/online.zig `look_to_downloads`, `look_to_sync`), what the device says of the
+    /// downloads watched (`look_at_downloads`), its services being restarted
+    /// (`look_at_restart`), and a step of reading the strip shown under the front.
     /// Never a tick of the front's, which hears nothing of it.
     fn look(stack: *Stack) !void {
         assert(stack.depth > 0);
@@ -692,6 +693,8 @@ const Stack = struct {
         const sent_before = stack.eink.sent();
         const now = os.now_us();
         if (stack.a.restart_look_us) |at| if (now >= at) online.look_at_restart(stack.a, now);
+        // The downloads first, asked before a sync that waits for the same Wi-Fi
+        if (stack.a.download_wait.looks.due(now)) online.look_to_downloads(stack.a, now);
         if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
         if (stack.a.health_watch.due(now)) online.look_at_downloads(stack.a, now);
         assert(stack.eink.sent() == sent_before); // None is a screen's: nothing drawn

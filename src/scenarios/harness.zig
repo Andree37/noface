@@ -486,6 +486,7 @@ pub const Snapshot = enum {
     @"download-waiting",
     @"download-failed",
     @"download-asked",
+    @"download-unconnected",
     @"menu-no-mark",
     @"sync-page",
     @"sync-page-problems",
@@ -533,6 +534,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .@"download-waiting",
         .@"download-failed",
         .@"download-asked",
+        .@"download-unconnected",
         => .initMany(&.{ .catalog, .store, .sync_health }),
         // Its syncs and downloads, and its services restarted
         .@"sync-page",

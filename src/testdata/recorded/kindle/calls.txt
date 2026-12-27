@@ -2757,6 +2757,24 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
+## a download asked for without Wi-Fi is never asked of the store: shown coming while Wi-Fi is given its time to connect, then as failed for want of it, its card saying so and offering it again; airplane mode is left on
+-- run
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
 ## Sync held on the quick panel opens the page of syncs and downloads and asks nothing, over the library or a book, which is back as it closes; tapped, it asks a sync as ever
 -- run
 -- run
@@ -3041,8 +3059,8 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
-/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
@@ -3086,6 +3104,18 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 ## the page of syncs and downloads left open goes on following a download, and says why a tap wasn't done only till something else is known
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export

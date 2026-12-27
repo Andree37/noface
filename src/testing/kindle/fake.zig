@@ -120,6 +120,7 @@ pub const FakeKindle = struct {
     download_mid_restart: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
+    asked_unconnected: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
     marks_read_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
@@ -324,6 +325,7 @@ pub const FakeKindle = struct {
             },
             .store = .{
                 .downloads_asked = k.downloads_asked,
+                .asked_unconnected = k.asked_unconnected,
                 .marks_read_asked = k.marks_read_asked,
             },
             .writes = k.writes,
@@ -486,6 +488,7 @@ pub const FakeKindle = struct {
             if (is_write(args[1])) k.writes += 1;
             if (std.mem.indexOf(u8, args[1], download_action) != null) {
                 k.downloads_asked += 1;
+                if (k.radio_off() or !k.joined()) k.asked_unconnected += 1;
                 if (k.mid_restart) k.download_mid_restart = true;
             }
             const marks = std.mem.indexOf(u8, args[1], mark_action) != null;

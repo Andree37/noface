@@ -261,7 +261,7 @@ launcher, which puts the radio back after the device's own screens, on every exi
 crash. On a family with a `cloud_sync` (`screens/online.zig` `syncs`), every wake
 (`screens/lock.zig` `wake`) and every book closed back to the library
 (`screens/reader.zig` `Leaving`, which looks at once) wants the sync, which waits for
-Wi-Fi to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks
+Wi-Fi to connect (`model/wifi_pause.zig` `WifiWait`, the app's): the screen loop looks
 by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a
 tick of the screen in front's, as often as the device answers, putting back a radio
 noface turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
@@ -290,26 +290,29 @@ Wi-Fi is neither. A sync that failed before the one noface asked is said only if
 ends in nothing by the watch's end. `Health.problem` is settled each time all of it is
 read; noface's log says when it changes.
 
-The services behind them can stop getting anything through once they've run for days, the
-network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't known.
-So noface restarts them itself when they fail (`model/sync_repair.zig` `Repairs`, the
-App's, in memory only; the restart is the family's `sync_services`). Each time all the
-device said is read (`screens/online.zig` `repair`), one of two things calls for it, heard
-since noface last asked for a sync or a download: the sync noface asked failed with no
-transfer carried meanwhile, or downloads are stuck. The limit is the services' own age:
-they're restarted only once the transfer service has been running for a day, by its
-process's start, so at most once a day however often noface is started; one whose age can't
-be read never is. Nor is any restarted without Wi-Fi, in airplane mode, while a book is
-coming down or was just asked for, or in a device test. A restart runs beside the screen
-loop, which looks at it (`look_at_restart`) as often as the family says and never waits for
-it. Each job is restarted, or started if it had stopped, and all are seen to run at the end.
-Each step has a time of its own, and a lock leaves the restart where it is for the wake to go
-on with. A sync or a download asked for meanwhile is held till it's over (`ask_sync`,
-`ask_download`), as services that are stopping may lose it. However it ends, the downloads
-held are asked for, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on till
-it has been asked and its downloads given their time. noface's log says why the services are
-restarted, and how it ended. The model keeps the last one: when, of what, why and how it
-ended.
+The services behind them can stop getting anything through once they've run for days,
+the network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't
+known. So noface restarts them itself when they fail (`model/sync_repair.zig` `Repairs`,
+the App's, in memory only; the restart is the family's `sync_services`). Each time all
+the device said is read (`screens/online.zig` `repair`), one of two things calls for it,
+heard since noface last asked for a sync or a download: the sync noface asked failed
+with no transfer carried meanwhile, or downloads are stuck. The limit is the services'
+own age: they're restarted only once the transfer service has been running for a day, by
+its process's start, so at most once a day however often noface is started; one whose
+age can't be read never is. Nor is any restarted without Wi-Fi, in airplane mode, while
+a book is coming down or was just asked for, or in a device test. A restart runs beside
+the screen loop, which looks at it (`look_at_restart`) as often as the family says and
+never waits for it. Each job is restarted, or started if it had stopped, and all are
+seen to run at the end. Each step has a time of its own, and a lock leaves the restart
+where it is for the wake to go on with. A sync or a download asked for meanwhile is held
+till it's over (`ask_sync`, `ask_download`), as services that are stopping may lose it.
+However it ends, the downloads held and a sync are wanted then as on a wake
+(`WifiWait`), and Wi-Fi stays on till they have been asked and given their time. Every
+download is asked for so (`ask_download`): held till Wi-Fi is connected, noface's own
+pause of it lifted, and given up on after `connect_us_max`, the book then said to have
+failed for want of it (`look_to_downloads`). Only as noface leaves are those held asked
+for as things are. noface's log says why the services are restarted, and how it ended.
+The model keeps the last one: when, of what, why and how it ended.
 
 The page of syncs and downloads (`screens/sync_page.zig`, drawn by `ui/sync_page.zig`)
 is opened over the library or a book by holding the quick panel's Sync tile, where the
@@ -342,13 +345,14 @@ How one book's download is getting on is worked out as it's shown
 the catalog's word for a book that's here; else what the device last said of either of
 its transfers, by its key or its GUID (`Health` keeps nothing from before the store was
 last asked for it, nor of a book seen here or taken off), that it's all down among it,
-till the catalog lists it here; else the catalog's flag for one coming; else that noface
-asked for it: shown as downloading at once, for as long as a download not heard of again
-is, then, for a day, only on its card, with when the device next tries those of its
-downloads that wait on the network. An ask held while the sync services restart counts
-from when the store hears of it. Every moment of a download is kept in seconds since the
-device booted, sleep included (`os.boot_s`), which nobody can set: noface's own as they
-come, and a line of the device's log turned into it once, as it's read
+shown as coming for as long as the catalog may take to list it, whose flag from before
+no longer counts; else the catalog's flag for one coming; else that noface asked for it:
+shown as downloading at once, for as long as a download not heard of again is, then, for
+a day, only on its card, with when the device next tries those of its downloads that
+wait on the network. An ask held while the sync services restart counts from when the
+store hears of it. Every moment of a download is kept in seconds since the device
+booted, sleep included (`os.boot_s`), which nobody can set: noface's own as they come,
+and a line of the device's log turned into it once, as it's read
 (`kindle/sync_health.zig` `Reader`), by the log's last line, written as its file last
 changed, so the zone it's written in needn't be known. A moment is turned into a time of
 day only to be shown (`base/clock.zig` `Now`), by how long ago or how far off it is, so

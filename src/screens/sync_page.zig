@@ -65,7 +65,6 @@ const Known = struct {
         const now_s = os.boot_s();
         // Under way, a restart is the last
         if (a.restart_look_us != null) assert(a.repairs.last.?.ended == null);
-        if (a.restart_look_us == null) assert(a.restart_ended == null);
         return .{
             .sync = syncing(a, now_s),
             .restarting = a.restart_look_us != null,
@@ -182,7 +181,7 @@ pub const SyncPage = struct {
         const found = online.look_for_page(p.a);
         const heard = p.a.downloads.print(&p.a.health) != before;
         const min_us = switch (found) {
-            .caught_up => platform.sync_health.look_us,
+            .caught_up, .unread => platform.sync_health.look_us,
             .behind => platform.sync_health.behind_us,
         };
         p.looks.looked(now, heard or found == .behind, min_us, @max(min_us, look_us_max));
@@ -437,7 +436,6 @@ pub const SyncPage = struct {
         switch (change) {
             .none, .redraw => {},
             .downloading => {
-                online.reader_downloads(p.a, os.now_us());
                 p.did.downloading = true;
                 p.did.changed = true;
             },

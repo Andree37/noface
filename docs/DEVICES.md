@@ -82,7 +82,8 @@ and number.
   at once, and once the Kindle says otherwise, that it's waiting for the Kindle to try it
   again, or failed. With nothing heard from the Kindle in 3 minutes, it's shown in the
   cloud again. A tap on it says more: when it was asked for, when the next try is, or why
-  it couldn't be downloaded, with a way to ask for it again.
+  it couldn't be downloaded, with a way to ask for it again. Without Wi-Fi, noface waits
+  half a minute for it to connect before it says so, and asks the Kindle for nothing.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open. Each time the Kindle wakes, noface turns Wi‑Fi
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi

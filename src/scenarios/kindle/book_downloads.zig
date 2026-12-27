@@ -379,4 +379,45 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a download asked for without Wi-Fi is never asked of the store: shown coming " ++
+            "while Wi-Fi is given its time to connect, then as failed for want of it, its " ++
+            "card saying so and offering it again; airplane mode is left on",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const tapped = [_]Step{
+                    settle,
+                    first_book,
+                    settle,
+                    card_row(card.download_rows.len, 0),
+                    settle,
+                };
+                const card_steps = [_]Step{ first_book, settle };
+                const radios = [_]@FieldType(World.Device, "radio"){
+                    .{ .connects = .never },
+                    .{ .off = true }, // The reader's airplane mode
+                };
+                for (radios) |radio| {
+                    var world = library_of(&one_book, &.{});
+                    world.device.radio = radio;
+                    const waiting = try play_on(world, &tapped);
+                    const given_up_on = tapped ++ [_]Step{half_a_minute};
+                    const failed = try play_on(world, &given_up_on);
+                    try expect(failed.screen_hash != waiting.screen_hash, "still shown coming");
+                    try expect(failed.seen.radio.off_at_end == radio.off, "airplane mode switched");
+                    world.snapshot = .@"download-unconnected";
+                    const said = try play_on(world, &(given_up_on ++ card_steps));
+                    try expect(said.looks_right, "the card of a book never asked for differs");
+                    try expect(said.seen.store.downloads_asked == 0, "the store was asked");
+                }
+                // Connected in time, it's asked for then, once
+                var world = library_of(&one_book, &.{});
+                world.device.radio.connects = .after_a_while;
+                const in_time = try play_on(world, &(tapped ++ [_]Step{half_a_minute}));
+                try expect(in_time.seen.store.downloads_asked == 1, "not asked for once");
+                try expect(in_time.seen.store.asked_unconnected == 0, "asked unconnected");
+            }
+        }.run,
+    },
 };

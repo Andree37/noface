@@ -119,6 +119,7 @@ test {
     _ = @import("base/arithmetic.zig");
     _ = @import("base/postscript.zig");
     _ = @import("base/calendar.zig");
+    _ = @import("base/clock.zig");
     _ = @import("base/path.zig");
     _ = @import("base/saved_file.zig");
     _ = @import("base/inflate.zig");
@@ -146,7 +147,6 @@ test {
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
     _ = @import("model/quick.zig");
-    _ = @import("sys/clock.zig");
     _ = @import("sys/zone.zig");
     _ = @import("screens/lock.zig");
     _ = @import("model/hidden.zig");

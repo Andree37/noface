@@ -19,6 +19,7 @@ const covers = @import("covers.zig");
 const digest = @import("../base/digest.zig");
 const memory = @import("../base/memory.zig");
 const search = @import("../model/search.zig");
+const Problem = @import("../model/sync_health.zig").Problem;
 const offers_model = @import("../model/offers.zig");
 const Offers = offers_model.Offers;
 const Feature = offers_model.Feature;
@@ -96,6 +97,26 @@ const hero_dots_bottom = hero_top + hero_dots_reach_below;
 const message_above_pager = style.space.roomy;
 const empty_drop = style.space.wider; // "No books here yet.", under the grid's top
 const message_baseline = footer.top - message_above_pager;
+/// The notice that something is wrong with the device's syncs or downloads, in the same
+/// place: a pill as tall as the tabs row's buttons, over the pager's middle, its words and
+/// then its cross. It stands on the pager's band, the furthest from the titles over it, and
+/// takes taps a fingertip tall up from there, over the foot of the last row's place, under
+/// its titles.
+const problem_pill = struct {
+    const width = 2 * style.button_width;
+    const left = (screen_width - width) / 2;
+    const right = left + width;
+    const top = footer.top - button_height;
+    const taps_top = footer.top - style.fingertip;
+    const close_left = right - style.fingertip; // The cross's taps, to its right end
+    const label_pad = style.space.wide;
+    const label_width = close_left - left - label_pad;
+};
+/// The baseline of the titles of the last row of `rows`, of the grid from `top`.
+fn last_titles(comptime top: comptime_int, comptime rows: comptime_int) comptime_int {
+    comptime assert(rows > 0);
+    return top + (rows - 1) * row_height + style.cover.height + cell.bar_gap + cell_title_below;
+}
 /// The menu takes taps left of here, in the status strip.
 const menu_right = style.space.band + style.space.tall;
 const status_menu_rise = style.space.small; // The menu's lines' top over it
@@ -174,6 +195,8 @@ pub const Hit = union(enum) {
     stats,
     heading_button,
     filter,
+    problem, // The notice that something is wrong (`Foot.problem`)
+    problem_close, // Its cross
 };
 
 // The round search button, a clear gap right of the filter button
@@ -203,6 +226,19 @@ comptime {
     assert(plain_grid_top + plain_rows * row_height < message_baseline);
     assert(message_baseline < footer.top);
     assert(footer.bottom <= style.screen_height);
+    // The notice of a problem, and its taps, are clear of the titles over it on every page,
+    // of the pager under it, and of the screen's sides
+    for ([_]comptime_int{
+        last_titles(hero_grid_top, hero_rows),
+        last_titles(plain_grid_top, plain_rows),
+    }) |titles| {
+        assert(titles < problem_pill.taps_top);
+        assert(titles + style.space.snug <= problem_pill.top); // Their letters' feet too
+    }
+    assert(problem_pill.taps_top <= problem_pill.top);
+    assert(problem_pill.left >= margin);
+    assert(problem_pill.close_left - problem_pill.left >= style.fingertip);
+    assert(button_height / 2 > draw.cross_arm); // The cross inside its round end
     // Each round button takes taps a fingertip across, its whole circle among them;
     // the filter's at the margin, then search and stats, their taps apart
     assert(2 * button_reach >= style.fingertip);
@@ -287,7 +323,16 @@ fn grid_top(hero: bool) i32 {
     return result;
 }
 
-/// What a tap on this library page lands on. While `headed`, the hero's place holds a
+/// What a tap lands on of the notice of a problem, on a page that shows one, whatever is
+/// under it: null for a tap off it.
+pub fn problem_hit(x: i32, y: i32) ?Hit {
+    if (y < problem_pill.taps_top or y >= footer.top) return null;
+    if (x < problem_pill.left or x >= problem_pill.right) return null;
+    return if (x < problem_pill.close_left) .problem else .problem_close;
+}
+
+/// What a tap on this library page lands on, its notice of a problem apart
+/// (`problem_hit`). While `headed`, the hero's place holds a
 /// heading (a search's, or the hidden books'), and tapping it goes back to all books.
 pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     const hero = page == 0;
@@ -678,6 +723,14 @@ pub fn place(h: Hit) style.Point {
         .book => |index| book: {
             const r = book_rect(index, 0);
             break :book .{ .x = @intCast(r.x + r.w / 2), .y = @intCast(r.y + r.h / 2) };
+        },
+        .problem => .{
+            .x = (problem_pill.left + problem_pill.close_left) / 2,
+            .y = (problem_pill.taps_top + footer.top) / 2,
+        },
+        .problem_close => .{
+            .x = (problem_pill.close_left + problem_pill.right) / 2,
+            .y = (problem_pill.taps_top + footer.top) / 2,
         },
         .none => unreachable, // Not a control
     };
@@ -1222,13 +1275,43 @@ pub const Books = struct {
     coming: [page_books_max]?Coming = @splat(null),
 };
 
+/// What the page says at its foot, between the grid and the pager: one thing at a time.
+pub const Foot = union(enum) {
+    none,
+    line: []const u8, // Said once, of what was just done or found; never empty
+    /// What's wrong with the device's syncs or downloads; never `.none`.
+    problem: Problem,
+};
+
+/// What the notice of `problem` says.
+fn problem_label(problem: Problem) []const u8 {
+    return switch (problem) {
+        .none => unreachable, // `Foot.problem` is one
+        .sync_failing => "Syncing isn't working",
+        .downloads_stuck => "Downloads are stuck",
+    };
+}
+
+/// The notice of `problem`, which a tap says more of, and its cross, which puts it away: in
+/// black and white, as the panel shows cleanly without a flash.
+fn draw_problem(fonts: Fonts, page: Page, problem: Problem) !void {
+    const label = problem_label(problem);
+    assert(try fonts.small.measure(label) <= problem_pill.label_width);
+    button_outline(page, problem_pill.left, problem_pill.right, problem_pill.top);
+    const baseline = fonts.small.centred_baseline(problem_pill.top, button_height);
+    const label_x: f32 = problem_pill.left + problem_pill.label_pad;
+    try fonts.small.draw(page, label_x, baseline, label);
+    const cross_x = problem_pill.right - button_height / 2;
+    draw.cross(page, cross_x, problem_pill.top + button_height / 2);
+}
+
 /// Which of the library's pages shows, and what's set over it.
 pub const View = struct {
     index: u32, // Which page: the first, with the hero, is 0
     /// The filter shown: the hidden books' (each offered to be shown again) or another.
     filter: catalog.Filter,
     query: []const u8 = "", // The search's words: a search's results show when set
-    notice: []const u8 = "", // A line said at the foot, if there's one
+    foot: Foot = .none,
     today: Day,
     /// The reading lists' items waiting, and how getting or checking them goes: what
     /// the Articles' heading says.
@@ -1316,8 +1399,13 @@ pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: 
         try fonts.small.draw(page, margin, @intCast(top + empty_drop), empty);
     }
     try footer.render(fonts, page, index, page_count(books.count));
-    if (view.notice.len > 0) {
-        try fonts.caption.draw(page, margin, message_baseline, view.notice);
+    switch (view.foot) {
+        .none => {},
+        .line => |line| {
+            assert(line.len > 0);
+            try fonts.caption.draw(page, margin, message_baseline, line);
+        },
+        .problem => |problem| try draw_problem(fonts, page, problem),
     }
 }
 
@@ -1427,7 +1515,7 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     digest.add(&h, view.index);
     digest.add(&h, view.filter);
     digest.add(&h, view.query);
-    digest.add(&h, view.notice);
+    digest.add(&h, view.foot);
     // Only the Articles' heading says what waits in the reading lists
     if (view.heading()) |heading| {
         if (heading == .articles) {
@@ -1499,6 +1587,45 @@ test "every control's place is a tap on it" {
         const searching = h == .heading_button;
         try std.testing.expectEqual(h, hit(p.x, p.y, 0, books, searching));
     }
+}
+
+test "the notice of a problem takes its own taps, a fingertip tall, and leaves the rest theirs" {
+    const words = place(.problem);
+    const close = place(.problem_close);
+    try std.testing.expectEqual(@as(?Hit, .problem), problem_hit(words.x, words.y));
+    try std.testing.expectEqual(@as(?Hit, .problem_close), problem_hit(close.x, close.y));
+    // Down to the pager's band and up a fingertip from it; as wide as it's drawn
+    for ([_]i32{ footer.top - 1, footer.top - style.fingertip }) |y| {
+        try std.testing.expectEqual(@as(?Hit, .problem), problem_hit(problem_pill.left, y));
+        const last = problem_pill.right - 1;
+        try std.testing.expectEqual(@as(?Hit, .problem_close), problem_hit(last, y));
+        const cross_end = last - style.fingertip;
+        try std.testing.expectEqual(@as(?Hit, .problem), problem_hit(cross_end, y));
+        try std.testing.expectEqual(@as(?Hit, null), problem_hit(problem_pill.left - 1, y));
+        try std.testing.expectEqual(@as(?Hit, null), problem_hit(problem_pill.right, y));
+    }
+    try std.testing.expectEqual(@as(?Hit, null), problem_hit(words.x, footer.top));
+    // Every cover on either kind of page, and its title, is over it
+    for ([_]bool{ true, false }) |hero| {
+        const at = cell_origin(grid_size(hero) - 1, hero);
+        const title_y: i32 = @intCast(at.y + style.cover.height + cell.bar_gap + cell_title_below);
+        try std.testing.expectEqual(@as(?Hit, null), problem_hit(words.x, title_y));
+    }
+}
+
+test "a notice of either problem fits its pill, and the titles over it hang clear of it" {
+    var test_fonts: covers.TestFonts = undefined;
+    try test_fonts.init();
+    const fonts = test_fonts.fonts();
+    for ([_]Problem{ .sync_failing, .downloads_stuck }) |problem| {
+        const width = try fonts.small.measure(problem_label(problem));
+        try std.testing.expect(width <= problem_pill.label_width);
+    }
+    const titles = @max(
+        last_titles(hero_grid_top, hero_rows),
+        last_titles(plain_grid_top, plain_rows),
+    );
+    try std.testing.expect(titles + fonts.caption.descent < problem_pill.top);
 }
 
 test "the list offers the filters the family has and every order, each row a tap on it" {
@@ -1689,8 +1816,13 @@ test "a page is drawn from everything it shows: a change to any of it is another
     try std.testing.expect(drawn.same(&drawn_as(books, later)));
     // A notice, and another filter
     var noticed = view;
-    noticed.notice = "Said once";
+    noticed.foot = .{ .line = "Said once" };
     try std.testing.expect(!drawn.same(&drawn_as(books, noticed)));
+    noticed.foot = .{ .problem = .sync_failing };
+    const failing = drawn_as(books, noticed);
+    try std.testing.expect(!drawn.same(&failing));
+    noticed.foot = .{ .problem = .downloads_stuck };
+    try std.testing.expect(!failing.same(&drawn_as(books, noticed)));
     var filtered = view;
     filtered.filter = .unread;
     try std.testing.expect(!drawn.same(&drawn_as(books, filtered)));

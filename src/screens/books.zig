@@ -523,12 +523,12 @@ pub const Library = struct {
         return l.hero();
     }
 
-    /// What's set over library page `page_index` of the books as arranged, saying
-    /// `notice`, on `today`: the one place a view is made from the look.
+    /// What's set over library page `page_index` of the books as arranged, `foot`
+    /// at its foot, on `today`: the one place a view is made from the look.
     pub fn view_of(
         l: *const Library,
         page_index: u32,
-        notice: []const u8,
+        foot: library_ui.Foot,
         today: library_ui.Day,
     ) library_ui.View {
         const look_now = l.look();
@@ -537,7 +537,7 @@ pub const Library = struct {
             .index = page_index,
             .filter = look_now.filter,
             .query = look_now.words.words(),
-            .notice = notice,
+            .foot = foot,
             .today = today,
             .list = switch (look_now.lists) {
                 .every => "",
@@ -1098,7 +1098,7 @@ fn mark_read_by_percent(ix: *const index.Index, state_dir: []const u8) void {
 fn test_view(library: *const Library, page_index: u32) library_ui.View {
     assert(page_index < library_ui.page_count(library.count()));
     const today: library_ui.Day = .of(std.time.s_per_day, 0);
-    return library.view_of(page_index, "", today);
+    return library.view_of(page_index, .none, today);
 }
 
 /// One cover of `library`'s page `page_index` made, as the library screen makes them.

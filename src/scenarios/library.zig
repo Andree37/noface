@@ -39,7 +39,6 @@ const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
 const panel = @import("../screens/panel.zig");
 const catalog = @import("../model/catalog.zig");
-const hidden_pin = @import("../model/hidden_pin.zig");
 const platform = @import("../platform.zig");
 const lock_it = taps.lock_it;
 const lock_shown = taps.lock_shown;
@@ -117,10 +116,12 @@ fn pin_typed(comptime digits: []const u8) [digits.len]Step {
 }
 
 /// `to_hidden`, then "1234" chosen as their PIN, typed twice: the hidden books shown.
-fn unlocked() [7 + to_pin_steps + 2 * (hidden_pin.digits_count + 1)]Step {
-    const twice = pin_typed("1234") ++ [_]Step{settle} ++ pin_typed("1234") ++ [_]Step{settle};
-    return to_hidden() ++ twice;
+fn unlocked() [7 + to_pin_steps + pin_chosen.len]Step {
+    return to_hidden() ++ pin_chosen;
 }
+const pin_chosen = pin_typed("1234") ++ [_]Step{settle} ++ pin_typed("1234") ++ [_]Step{settle};
+/// The hidden books shown, none hidden and no PIN chosen before.
+pub const none_hidden = to_pin() ++ pin_chosen;
 
 /// A device whose catalog lists one book in the cloud, not on it.
 const cloud: World.Device = .{ .catalog = .{ .books = &.{.{

@@ -45,7 +45,7 @@ fn opened_over(comptime set: menu_ui.Set) [5]Step {
     const at = sync_tile(set);
     return .{ taps.pull_down, settle, taps.hold(at.x, at.y), taps.lift, settle };
 }
-const over_library = opened_over(panel.over_library);
+pub const over_library = opened_over(panel.over_library);
 const over_book = opened_over(panel.over_book);
 const open_steps = over_library.len;
 
@@ -56,9 +56,9 @@ fn opened(library: bool) [open_steps]Step {
 fn button(b: page_ui.Button) Step {
     return tap_on(page_ui.place(b));
 }
-const close = tap_on(goto_ui.two_lines.place(.close));
+pub const close = tap_on(goto_ui.two_lines.place(.close));
 /// Restart tapped, and one of the rows of the card that asks.
-fn restart_and(comptime choice: page_ui.ask.Choice) [4]Step {
+pub fn restart_and(comptime choice: page_ui.ask.Choice) [4]Step {
     const row = std.mem.indexOfScalar(page_ui.ask.Choice, &page_ui.ask.choices, choice).?;
     const chosen = taps.card_row(page_ui.ask.rows.len, @intCast(row));
     return .{ button(.restart), settle, chosen, settle };

@@ -93,11 +93,12 @@ and number.
   heard of it for 3 minutes. Turned on by its own tile, Wi‑Fi stays on till you close the
   book. Airplane mode you turned on yourself is left on.
 - noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
-  system log, for the few minutes after it asks for one, for as long as a book is then
-  coming down, and while the page about them, below, is open. After those, a book's tile
-  goes on saying what was last read only while it can still be so: a wait till soon
-  after its next try, a failure till the book is asked for again. `noface.log` notes
-  when a sync fails or downloads are stuck, naming no book.
+  system log: for the few minutes after it asks for one, for as long as a book is then
+  coming down, while the page about them, below, is open, and, while something is wrong,
+  once a minute in the library till it's over. After those, a book's tile goes on saying
+  what was last read only while it can still be so: a wait till soon after its next try, a
+  failure till the book is asked for again. `noface.log` notes when a sync fails or
+  downloads are stuck, naming no book.
 - If a sync or download noface has just asked for fails, or downloads stay stuck, and the
   Kindle's download service has been running for a day or more, noface restarts the
   Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so
@@ -111,6 +112,11 @@ and number.
   a minute for it to connect, then the page says it wasn't asked for; a restart is done
   all the same, and its sync waits so. A tap on a book there opens the same card as its
   cover, to ask for it again. A tap on Sync still syncs.
+- When syncs keep failing or downloads stay stuck for a few minutes, and noface isn't
+  restarting the services for it, the library says so in a notice over its page arrows, on
+  every page of it and nowhere else. A tap on it opens the page above. Its cross puts it
+  away till everything has worked again and then fails, or something else is wrong, or
+  noface is started again. It goes by itself once all is well.
 - The warm light can follow the Kindle's own schedule.
 - The Kindle's own screens are paused while noface runs and come back however it ends.
 - Books with DRM open in the Kindle's own reader.

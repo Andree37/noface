@@ -159,7 +159,7 @@ pub fn list_taken_in(comptime at_s: u32) []const u8 {
 }
 
 /// A sync's list timed out, another transfer done on Wi-Fi just before.
-fn list_failed_at(comptime at_s: u32) Said {
+pub fn list_failed_at(comptime at_s: u32) Said {
     return said_at(at_s, comptime try_ended(at_s, "COMPLETED", "43", "srv=304") ++
         list_timed_out(at_s));
 }

@@ -296,6 +296,18 @@ pub const Pager = struct {
     }
 };
 
+/// The cross on a control that closes or puts away what it's on, its middle at (`cx`, `cy`).
+pub fn cross(page: Page, cx: f32, cy: f32) void {
+    const arm: f32 = cross_arm;
+    assert(cx >= arm);
+    assert(cy >= arm);
+    page.stroke(cx - arm, cy - arm, cx + arm, cy + arm, cross_stroke);
+    page.stroke(cx - arm, cy + arm, cx + arm, cy - arm, cross_stroke);
+}
+/// Half each of its strokes' length across and down, and their thickness.
+pub const cross_arm = style.space.snug;
+const cross_stroke = style.space.hair;
+
 /// Where every list's pager sits: near the bottom, taking taps right to the edge,
 /// so a thumb reaching low still turns the page.
 pub const bottom_pager = Pager{

@@ -10,6 +10,7 @@ const app = @import("../app.zig");
 const platform = @import("../platform.zig");
 const os = @import("../sys/os.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
+const catalog = @import("../model/catalog.zig");
 const sync_health = @import("../model/sync_health.zig");
 
 const wifi_saver = platform.wifi_saver;
@@ -101,17 +102,17 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 
-/// The book in the cloud the catalog names by `key` and `kind` asked of the store; while
+/// Book `e`, not here, asked of the store by the names its catalog has for it; while
 /// the services that bring it are being restarted, held till they're back
 /// (`look_at_restart`), and asked at once if more are held than there's room for.
-pub fn ask_download(a: *app.App, key: []const u8, kind: []const u8) void {
-    assert(key.len > 0);
-    a.downloads.asked(key, os.unix_time());
-    if (a.restart_look_us != null and a.downloads_held.hold(key, kind)) {
+pub fn ask_download(a: *app.App, e: *const catalog.Entry) void {
+    assert(e.in_store()); // Only a book with a key is offered it
+    a.downloads.asked(&a.health, e, os.unix_time());
+    if (a.restart_look_us != null and a.downloads_held.hold(e.key, e.kind)) {
         log.info("download: to be asked once the sync services are restarted", .{});
         return;
     }
-    ask_store(a, key, kind);
+    ask_store(a, e.key, e.kind);
 }
 
 /// The book named by `key` and `kind` asked of the store now, held till now or not: what
@@ -119,7 +120,7 @@ pub fn ask_download(a: *app.App, key: []const u8, kind: []const u8) void {
 fn ask_store(a: *app.App, key: []const u8, kind: []const u8) void {
     assert(key.len > 0);
     platform.store.download(key, kind);
-    a.downloads.sent(key, os.unix_time());
+    a.downloads.sent(&a.health, key, os.unix_time());
 }
 
 /// The downloads held asked of the store now, as noface leaves: with no screen loop after
@@ -161,9 +162,9 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const last = watch.last(now);
     const before = a.health.problem;
     const look = platform.sync_health.look(&a.health_reader, &a.health);
+    a.downloads.looked(&a.health, look == .caught_up, os.unix_time(), os.boot_s());
     const every_us = switch (look) {
         .caught_up => caught_up: {
-            a.downloads.caught_up(a.health.now_s, os.unix_time());
             if (last) a.health.watch_over();
             break :caught_up platform.sync_health.look_us;
         },

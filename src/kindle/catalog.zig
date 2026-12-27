@@ -232,6 +232,18 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     };
 }
 
+test "a book coming down is listed without a key of the store's, one in the cloud isn't" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const coming = "/mnt/us/documents/A.kfx\tA\tB\t0\t0\t0\t\t0\t2\t\t\tCR!A\t0\t\t";
+    const row = (try parse_row(alloc, coming)).?;
+    try std.testing.expectEqual(library.Availability.downloading, row.availability);
+    try std.testing.expect(!row.in_store());
+    const cloud = "\tA\tB\t0\t0\t0\t\t0\t1\t\t\tCR!A\t0\t\t";
+    try std.testing.expectEqual(@as(?library.Entry, null), try parse_row(alloc, cloud));
+}
+
 test "titles lose filename junk" {
     const title = clean_title("Snow Crash -- Stephenson, Neal -- 2010");
     try std.testing.expectEqualStrings("Snow Crash", title);

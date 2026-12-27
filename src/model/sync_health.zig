@@ -87,6 +87,13 @@ const Transfer = struct {
     state: State,
     heard_s: i64,
 
+    /// Whether it's of the book of `key` and `guid`, by either.
+    fn is_of(t: *const Transfer, key: []const u8, guid: []const u8) bool {
+        assert(t.book.len > 0); // So a book with no key, or no GUID, matches none by it
+        const book = t.book.slice();
+        return std.mem.eql(u8, book, key) or std.mem.eql(u8, book, guid);
+    }
+
     /// Whether it waits on a network that failed it.
     fn waits_on_network(t: *const Transfer) bool {
         return t.state == .waiting and t.state.waiting.why == .network;
@@ -369,9 +376,7 @@ pub const Health = struct {
         h.invariants();
         var most: ?Heard = null;
         for (h.transfers[0..h.count]) |*t| {
-            assert(t.book.len > 0); // So a book with no key, or no GUID, matches none by it
-            const book = t.book.slice();
-            if (!std.mem.eql(u8, book, key) and !std.mem.eql(u8, book, guid)) continue;
+            if (!t.is_of(key, guid)) continue;
             const due_s = t.due_s();
             const heard: Heard = .{
                 .state = if (t.known_at(now_s)) t.state else .asked,
@@ -384,6 +389,33 @@ pub const Health = struct {
         if (most) |heard| if (heard.next_s) |next_s| assert(next_s > now_s);
         if (most == null) assert(h.of_book(&.of(key)) == null); // By its key alone, at least
         return most;
+    }
+
+    /// The store was asked afresh for the book of `key` and `guid`: how its transfers did up
+    /// to `before_s`, or all that was heard (null), says nothing of it any more. Their
+    /// numbers are kept, as the device may go on with one it has.
+    pub fn asked_afresh(h: *Health, key: []const u8, guid: []const u8, before_s: ?i64) void {
+        h.invariants();
+        var i = h.count;
+        while (i > 0) { // From the last, as in `caught_up`
+            i -= 1;
+            const t = &h.transfers[i];
+            if (!t.is_of(key, guid)) continue;
+            if (before_s) |s| if (t.heard_s > s) continue;
+            if (t.id == null) h.forget(i) else t.state = .asked;
+        }
+        h.invariants();
+    }
+
+    /// The book of `key` and `guid` is here, or was taken off: its transfers are over.
+    pub fn over(h: *Health, key: []const u8, guid: []const u8) void {
+        h.invariants();
+        var i = h.count;
+        while (i > 0) { // From the last, as in `caught_up`
+            i -= 1;
+            if (h.transfers[i].is_of(key, guid)) h.forget(i);
+        }
+        h.invariants();
     }
 
     /// What's wrong that the device's services may be at fault for, by what was heard since

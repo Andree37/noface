@@ -313,13 +313,16 @@ restarted, and how it ended.
 How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
 the catalog's word for a book that's here; else what the device last said of either of
-its transfers, by its key or its GUID, since the store was last asked for it; else the
+its transfers, by its key or its GUID (`Health` keeps nothing from before the store was
+last asked for it, nor of a book seen here or taken off); else the
 catalog's flag for one coming; else that noface asked for it: shown as downloading at once,
 for as long as a download not heard of again is, then, for a day, only on its card, with
 when the device next tries those of its downloads that wait on the network. An ask held
 while the sync services restart counts from when the store hears of it. What the device said is dated by
 its own account's clock, whose zone isn't known, so the times shown are worked out from
-how long a wait is and when it was said, joined to noface's clock as a look catches up.
+how long a wait is and when it was said, joined to noface's clock as a look catches up:
+only by what's said since a look before, the wall clock not set between, which is seen
+against the clock nothing sets (`os.boot_s`).
 Nobody looks once the watch is over, so what was heard is checked against the clock each
 time it's shown: a download is out of date after the time one is given, a wait that long
 after its next try; a failure lasts till the book is asked for again. The tile says it in

@@ -48,12 +48,15 @@ pub const Question = enum {
     }
 };
 
-/// The feature an option is offered with, or null for one every device has: the store's
-/// own actions. Any book is hidden, and shown again, on any device.
-fn needs(o: Option) ?Feature {
+/// The feature an option of book `e` is offered with, or null for one every device has:
+/// the store's own actions, a read mark among them for a book the device lists, as noface
+/// keeps one only with the place of a book it found itself. Any book is hidden, and shown
+/// again, on any device.
+fn needs(o: Option, e: *const catalog.Entry) ?Feature {
     return switch (o) {
         .download, .remove, .confirm_remove => .store,
-        .hide, .unhide, .confirm_hide, .mark_read, .mark_unread, .series, .cancel => null,
+        .mark_read, .mark_unread => if (e.origin == .walked) null else .store,
+        .hide, .unhide, .confirm_hide, .series, .cancel => null,
         .delete, .confirm_delete => null,
     };
 }
@@ -145,7 +148,7 @@ pub fn transfer_note(
                 add_time(&w, next_s, utc_offset_s);
                 add(&w, ".");
             } else {
-                add(&w, ". Nothing heard of it since.");
+                add(&w, ". How it's doing isn't known.");
             }
         },
         .waiting => |waiting| {
@@ -258,12 +261,11 @@ pub fn options(
     const all = every_option(e, transfer, asking, documents, out);
     var kept: u32 = 0;
     for (all) |o| {
-        const feature = needs(o) orelse {
-            out[kept] = o;
-            kept += 1;
-            continue;
-        };
-        if (!offers.has.contains(feature)) continue;
+        if (needs(o, e)) |feature| {
+            if (!offers.has.contains(feature)) continue;
+            // The store acts on a book by its key: with none, it's asked nothing of it
+            if (feature == .store and !e.in_store()) continue;
+        }
         out[kept] = o;
         kept += 1;
     }
@@ -311,16 +313,11 @@ fn every_option(
                 .downloading => return out[0..0],
             }
         },
-        // A series can be set for books on the device, which have a file to key it by;
-        // a download is removed only by the store, which knows only its own books
+        // A series can be set for books on the device, which have a file to key it by
         .local => {
             // An article, noface's own file, is deleted here; it's in no series
             if (catalog.is_article(e.path, documents)) {
                 out[0..3].* = .{ mark, curtain, .delete };
-                return out[0..3];
-            }
-            if (!e.in_store()) {
-                out[0..3].* = .{ mark, .series, curtain };
                 return out[0..3];
             }
             out.* = .{ .remove, mark, .series, curtain };
@@ -454,7 +451,7 @@ const test_notes = [_]struct { Transfer, []const u8 }{
     },
     .{
         .{ .asked = .{ .at_s = test_at_s, .next_s = null } },
-        "Asked for at 23:50. Nothing heard of it since.",
+        "Asked for at 23:50. How it's doing isn't known.",
     },
     .{
         .{ .asked = .{ .at_s = test_at_s, .next_s = test_next_s } },
@@ -511,6 +508,19 @@ test "every note of a download fits the line it's on, whole" {
     }
 }
 
+test "nothing that goes to the store is offered for a book it has no key for, wherever" {
+    var out: [4]Option = undefined;
+    const failed: Transfer = .{ .failed = .refused };
+    for ([_]catalog.Availability{ .cloud, .downloading, .local }) |availability| {
+        var keyless = entry(availability, 0); // As the catalog may list one coming down
+        keyless.key = "";
+        const transfer = if (availability == .local) null else failed;
+        for (options(&keyless, transfer, null, every, "/d", &out)) |o| {
+            try std.testing.expect(o == .hide or o == .series);
+        }
+    }
+}
+
 test "removal asks first" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
@@ -541,7 +551,9 @@ test "without a store, a book offers only what noface does itself" {
         .store_library = "",
         .home_name = "",
     };
-    const local = entry(.local, 0);
+    var local = entry(.local, 0);
+    local.origin = .{ .walked = .epub }; // As every book is there
+    local.key = "";
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, options(
         &local,
         null,

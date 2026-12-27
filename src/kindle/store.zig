@@ -10,7 +10,8 @@ const safe = @import("safe.zig");
 pub const library_name: []const u8 = "Amazon library";
 
 /// Whether the store keeps book `e`'s read mark: every book the Kindle lists, never one
-/// noface found itself, whose mark noface keeps with its place.
+/// noface found itself, whose mark noface keeps with its place. A book listed without a
+/// key can't be marked there, so it's offered no mark (ui/book_actions.zig `needs`).
 pub fn keeps_mark(e: *const catalog.Entry) bool {
     return e.origin != .walked;
 }

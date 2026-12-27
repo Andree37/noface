@@ -133,7 +133,7 @@ pub fn download(a: *app.App, e: *const catalog.Entry) Change {
     assert(!e.is_local()); // Only a book not here is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
-    online.ask_download(a, e.key, e.kind);
+    online.ask_download(a, e);
     log.info("download requested: {s}", .{e.title});
     return .downloading;
 }
@@ -436,7 +436,7 @@ pub const Sheet = struct {
                 assert(s.asking == .remove);
                 assert(e.in_store()); // Only a store's own book is offered it
                 platform.store.remove_download(e);
-                a.downloads.forget(e.key); // It came, whenever it was asked for
+                a.downloads.over(&a.health, e); // It came, whatever was heard of it
                 log.info("removed download: {s}", .{e.title});
                 return .{ .done = .other };
             },

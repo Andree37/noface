@@ -1497,7 +1497,10 @@ const Browser = struct {
         const page_index = b.pages.page;
         assert(page_index < library.page_count(b.lib.count()));
         const view = b.view_of(page_index, notice, now);
-        const books_shown = b.as_drawn(b.lib.read_page(view, b.shown_books), now);
+        const read = b.lib.read_page(view, b.shown_books);
+        // Seen here, a book's download is over, should it be in the cloud again later
+        for (read.shown) |*e| if (e.is_local()) a.downloads.over(&a.health, e);
+        const books_shown = b.as_drawn(read, now);
         // Said in the log, for a test to find what a page says
         if (notice.len > 0) log.info(notice_log.drawn ++ "{s}", .{notice});
         const want = library.drawn_as(books_shown, view);

@@ -17,6 +17,7 @@ const notes_model = @import("../../model/notes.zig");
 const catalog = @import("../../model/catalog.zig");
 const own_paths = @import("../../sys/paths.zig");
 const file = @import("../../sys/file.zig");
+const test_paths = @import("../../sys/test_paths.zig");
 const os = @import("../../sys/os.zig");
 const linux = @import("../../sys/calls.zig");
 
@@ -764,6 +765,10 @@ pub const FakeKindle = struct {
             if (os.now_us() < asked_us + said.after_sync_us) break; // In order
             if (said.log_afresh) _ = linux.unlink(k.log_path); // Ignored: none is as fresh
             file.append_file(k.log_path, said.lines);
+            // Written as they were said, by the test clock, not as they're read
+            const ago_us = os.now_us() - asked_us - said.after_sync_us;
+            const said_s = os.unix_time() - ago_us / std.time.us_per_s;
+            test_paths.date_file(k.log_path, said_s) catch return null;
             k.said_count += 1;
         }
         return k.log_path;

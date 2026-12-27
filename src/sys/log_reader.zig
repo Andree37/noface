@@ -34,8 +34,18 @@ pub const LogReader = struct {
     pub const Opened = struct {
         fd: i32,
         size: u64, // As it opened: what's written since waits for the next look
+        modified_s: i64, // When what's in it was last written, by the wall clock then
         /// A fresh file since the last look: the end of the one before may be lost.
         fresh: bool,
+
+        /// The end of the file, as much as `out` holds: its last lines, the first cut short.
+        pub fn tail(o: *const Opened, out: []u8) []const u8 {
+            assert(o.fd >= 0);
+            assert(out.len > 0);
+            const len: u32 = @intCast(@min(out.len, o.size));
+            const n = linux.pread(o.fd, out.ptr, len, @intCast(o.size - len));
+            return if (failed(n)) "" else out[0..n];
+        }
 
         pub fn close(o: *const Opened) void {
             assert(o.fd >= 0);
@@ -70,7 +80,12 @@ pub const LogReader = struct {
             r.in_long_line = false;
         }
         assert(r.offset <= facts.size);
-        return .{ .fd = fd, .size = facts.size, .fresh = !same };
+        return .{
+            .fd = fd,
+            .size = facts.size,
+            .modified_s = facts.modified_s,
+            .fresh = !same,
+        };
     }
 
     /// Whether more was there as it opened than has been read.

@@ -6,11 +6,13 @@
 //! after a sync or a download is asked for (screens/online.zig `look_at_downloads`).
 //! Plain data, nothing of it saved.
 //!
-//! Every time here is the device's own, in seconds, as it writes it by what it says: what
-//! was said while nobody looked is as old as it is, not as old as its reading. What it
-//! says is outside data, and some of it may be missed: everything here is what was last
-//! heard, and how a transfer is doing is no longer said once it's quiet, so a line missed
-//! leaves less known, never something wrong for good.
+//! Every time here is in seconds since the device booted, sleep included (sys/os.zig
+//! `boot_s`), which nobody can set: the family's reader turns the time the device wrote
+//! by what it says into it once, as it's read. It's a time of day only where it's shown
+//! (base/clock.zig `Now`). What the device says is outside data, and some of it may be
+//! missed: everything here is what was last heard, and how a transfer is doing is no
+//! longer said once it's quiet, so a line missed leaves less known, never something wrong
+//! for good.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("catalog.zig");
@@ -30,9 +32,8 @@ pub const Reason = enum {
 /// service, which may give the same number again once it's started again.
 pub const TransferId = struct { run: u32, number: u32 };
 
-/// When a transfer put off is tried again: the time of day the device gives, in seconds
-/// from its midnight, and how long that is from when it was put off.
-pub const Retry = struct { at_s: u32, after_s: u32 };
+/// When a transfer put off is tried again: how long after it was put off.
+pub const Retry = struct { after_s: u32 };
 
 /// Why a transfer was put off.
 pub const Why = union(enum) {
@@ -85,10 +86,7 @@ const Transfer = struct {
     /// named by each. Never empty.
     book: catalog.Id,
     state: State,
-    heard_s: i64,
-    /// Heard since the asks were last looked at (`asks_seen`): whether it was said before
-    /// the store was asked for its book is still to be told.
-    fresh: bool = true,
+    heard_s: u64,
 
     /// Whether it's of the book of `key` and `guid`, by either.
     fn is_of(t: *const Transfer, key: []const u8, guid: []const u8) bool {
@@ -103,7 +101,7 @@ const Transfer = struct {
     }
 
     /// When it's tried again, if it waits and the device said when.
-    fn due_s(t: *const Transfer) ?i64 {
+    fn due_s(t: *const Transfer) ?u64 {
         assert(t.book.len > 0);
         if (t.state != .waiting) return null;
         const retry = t.state.waiting.retry orelse return null;
@@ -132,20 +130,19 @@ const Transfer = struct {
         return result;
     }
 
-    /// Whether how it's doing, as last heard, is still known at `now_s`. Heard of in the
-    /// future it may not be either: the device's clock was set back.
-    fn known_at(t: *const Transfer, now_s: i64) bool {
+    /// Whether how it's doing, as last heard, is still known at `now_s`.
+    fn known_at(t: *const Transfer, now_s: u64) bool {
         assert(t.book.len > 0);
         const known = t.known_s() orelse return true;
-        return @abs(now_s - t.heard_s) < known;
+        return now_s -| t.heard_s < known;
     }
 };
 
 /// What was last heard of a book's download, of its two transfers.
 pub const Heard = struct {
     state: State,
-    at_s: i64, // When it was said
-    next_s: ?i64, // When it's tried again: still to come, if the device said
+    at_s: u64, // When it was said
+    next_s: ?u64, // When it's tried again: still to come, if the device said
 
     /// Whether this says more of the book's download than `other`, the other of its two
     /// transfers. One only asked for says nothing, but that the book is asked for again
@@ -163,6 +160,10 @@ pub const Heard = struct {
         return heard.state == .waiting and heard.state.waiting.why == .behind_others;
     }
 };
+
+/// The books' transfers waiting on a network that failed them, and when the soonest is next
+/// tried, still to come, if the device said.
+pub const Waiting = struct { count: u32, next_s: ?u64 };
 
 /// What one look at what the device said came to: all of it read, or more to read.
 pub const Look = enum { caught_up, behind };
@@ -216,18 +217,16 @@ pub const Health = struct {
     /// The network failing transfers, and how, until it carries one; null for not.
     stuck: ?Reason = null,
     /// When the network first failed a transfer since it last carried one; null for not.
-    failing_since_s: ?i64 = null,
+    failing_since_s: ?u64 = null,
     /// When it last carried one, if that's been heard.
-    carried_s: ?i64 = null,
+    carried_s: ?u64 = null,
     /// When a transfer was last tried on a network.
-    on_network_s: ?i64 = null,
+    on_network_s: ?u64 = null,
     /// What was said since the downloads were last watched (`watched`), all before that
     /// read: whether that's what is heard now, and which failures were.
     lately: struct { heard: bool = false, sync_failed: bool = false, stuck: bool = false } = .{},
-    /// The time of the last thing the device said, as last caught up with: as it wrote it,
-    /// and moved with the clock since (`clock_moved`).
-    said_s: i64 = 0,
-    now_s: i64 = 0,
+    /// When all the device had said was last read.
+    now_s: u64 = 0,
     /// How many times a book's transfer was heard to end with all of it here, going round
     /// past the most: it moving on says the device's catalog may list a book anew.
     landed: u32 = 0,
@@ -238,7 +237,7 @@ pub const Health = struct {
     run: ?u32 = null,
 
     /// Something the device said, at `at_s`, in the order it said it.
-    pub fn hear(h: *Health, event: Event, at_s: i64) void {
+    pub fn hear(h: *Health, event: Event, at_s: u64) void {
         h.invariants();
         switch (event) {
             .requested => |r| {
@@ -267,7 +266,7 @@ pub const Health = struct {
             // Without a network there's no list to get: a failure only when a transfer was
             // tried on one in the time a sync takes
             .sync_failed => |reason| if (h.on_network_s) |tried_s| {
-                if (@abs(at_s - tried_s) > quiet_s_max) return;
+                if (at_s -| tried_s > quiet_s_max) return;
                 h.sync = .{ .failed = .{ .reason = reason, .asked_here = h.ask == .under_way } };
                 // Another's failing after it, the device's own, doesn't undo it
                 if (h.ask == .under_way) h.lately.sync_failed = true;
@@ -308,15 +307,13 @@ pub const Health = struct {
         h.invariants();
     }
 
-    /// All the device has said is read, the last of it at `said_s`: how a quiet transfer is
+    /// All the device has said is read, at `now_s`: how a quiet transfer is
     /// doing is no longer known, though which book it's of is, till it ends, the device's
     /// transfer service is started again or there's no room; and whether something is
     /// wrong is settled.
-    pub fn caught_up(h: *Health, said_s: i64) void {
+    pub fn caught_up(h: *Health, now_s: u64) void {
         h.invariants();
-        if (said_s != h.said_s) h.now_s = said_s; // Else nothing new, and the clock may be set
-        h.said_s = said_s;
-        const now_s = h.now_s;
+        h.now_s = now_s;
         var i = h.count;
         while (i > 0) { // From the last, as `forget` puts the last where it takes one
             i -= 1;
@@ -342,44 +339,27 @@ pub const Health = struct {
         h.invariants();
     }
 
-    /// The books' transfers waiting on a network that failed them, and the soonest any of
-    /// them is still to be tried again, if the device said.
-    pub fn waiting_on_network(h: *const Health) struct { count: u32, next: ?Retry } {
+    /// The books' transfers waiting on a network that failed them, and when the soonest of
+    /// them is tried again, still to come at `now_s`: null with none the device said when of.
+    pub fn waiting_on_network(h: *const Health, now_s: u64) Waiting {
         h.invariants();
         var count: u32 = 0;
-        for (h.transfers[0..h.count]) |*t| {
-            if (t.waits_on_network()) count += 1;
-        }
-        assert(count <= h.count);
-        const next = h.next_tried(h.now_s) orelse return .{ .count = count, .next = null };
-        return .{ .count = count, .next = next.state.waiting.retry };
-    }
-
-    /// When the soonest of the books' transfers waiting on a network that failed them is
-    /// tried again, still to come at `now_s`; null with none the device said when of.
-    pub fn next_try_s(h: *const Health, now_s: i64) ?i64 {
-        const next = h.next_tried(now_s) orelse return null;
-        return next.due_s().?; // As `next_tried` picked it by
-    }
-
-    fn next_tried(h: *const Health, now_s: i64) ?*const Transfer {
-        h.invariants();
-        var soonest: ?*const Transfer = null;
+        var next_s: ?u64 = null;
         for (h.transfers[0..h.count]) |*t| {
             if (!t.waits_on_network()) continue;
+            count += 1;
             const due_s = t.due_s() orelse continue;
             if (due_s <= now_s) continue; // Tried since, or about to be
-            if (soonest) |s| if (s.due_s().? <= due_s) continue;
-            soonest = t;
+            next_s = @min(due_s, next_s orelse due_s);
         }
-        if (soonest) |s| assert(s.due_s().? > now_s);
-        return soonest;
+        assert(count <= h.count);
+        return .{ .count = count, .next_s = next_s };
     }
 
     /// What was last heard of the download of the book the catalog knows by `key` and
     /// `guid`, as it's known at `now_s`; null for one nothing was heard of. Asked between
     /// looks too: what was heard goes out of date by the clock, not only as it's read.
-    pub fn heard_of(h: *const Health, key: []const u8, guid: []const u8, now_s: i64) ?Heard {
+    pub fn heard_of(h: *const Health, key: []const u8, guid: []const u8, now_s: u64) ?Heard {
         h.invariants();
         var most: ?Heard = null;
         for (h.transfers[0..h.count]) |*t| {
@@ -398,36 +378,17 @@ pub const Health = struct {
         return most;
     }
 
-    /// The clock the device writes its account by was set, `moved_s` on, before anything of
-    /// it is read: every time heard moves with it, so each is as long ago as it was.
-    pub fn clock_moved(h: *Health, moved_s: i64) void {
-        h.invariants();
-        for (h.transfers[0..h.count]) |*t| t.heard_s += moved_s;
-        for ([_]*?i64{ &h.failing_since_s, &h.carried_s, &h.on_network_s }) |at| {
-            if (at.*) |at_s| at.* = at_s + moved_s;
-        }
-        h.now_s += moved_s;
-        h.invariants();
-    }
-
-    /// Every ask is weighed against what was heard: the rest is news, whatever the clocks
-    /// do after.
-    pub fn asks_seen(h: *Health) void {
-        h.invariants();
-        for (h.transfers[0..h.count]) |*t| t.fresh = false;
-    }
-
     /// The store was asked afresh for the book of `key` and `guid`: how its transfers did up
-    /// to `before_s`, of what's fresh, or all that was heard (null), says nothing of it any
-    /// more. Their numbers are kept, as the device may go on with one it has.
-    pub fn asked_afresh(h: *Health, key: []const u8, guid: []const u8, before_s: ?i64) void {
+    /// to `before_s` says nothing of it any more. Their numbers are kept, as the device may
+    /// go on with one it has.
+    pub fn asked_afresh(h: *Health, key: []const u8, guid: []const u8, before_s: u64) void {
         h.invariants();
         var i = h.count;
         while (i > 0) { // From the last, as in `caught_up`
             i -= 1;
             const t = &h.transfers[i];
             if (!t.is_of(key, guid)) continue;
-            if (before_s) |s| if (!t.fresh or t.heard_s > s) continue;
+            if (t.heard_s > before_s) continue;
             if (t.id == null) h.forget(i) else t.state = .asked;
         }
         h.invariants();
@@ -455,7 +416,7 @@ pub const Health = struct {
         if (!h.lately.sync_failed) return .none;
         if (h.sync != .failed) return .none; // One worked since
         const carried_s = h.carried_s orelse return .sync_failing;
-        return if (@abs(h.now_s - carried_s) < quiet_s_max) .none else .sync_failing;
+        return if (h.now_s -| carried_s < quiet_s_max) .none else .sync_failing;
     }
 
     /// Whether a book is on its way down, as last heard, or was just asked for.
@@ -465,7 +426,7 @@ pub const Health = struct {
             assert(t.book.len > 0);
             switch (t.state) {
                 .downloading => return true,
-                .asked => if (@abs(h.now_s - t.heard_s) < quiet_s_max) return true,
+                .asked => if (h.now_s -| t.heard_s < quiet_s_max) return true,
                 .waiting, .failed => {},
             }
         }
@@ -497,12 +458,11 @@ pub const Health = struct {
     }
 
     /// A try at the transfer `id` ended: its book's state, if it's a book's.
-    fn transfer_ended(h: *Health, id: TransferId, end: End, at_s: i64) void {
+    fn transfer_ended(h: *Health, id: TransferId, end: End, at_s: u64) void {
         assert(h.run.? == id.run); // Heard first
         const t = h.numbered(id) orelse return;
         assert(t.book.len > 0);
         t.heard_s = at_s;
-        t.fresh = true;
         switch (end) {
             .completed => { // Its book is the catalog's to list now
                 h.landed +%= 1;
@@ -514,7 +474,7 @@ pub const Health = struct {
     }
 
     /// What a try's end says of the network: whatever was answered was carried.
-    fn network_told(h: *Health, end: End, on_network: bool, at_s: i64) void {
+    fn network_told(h: *Health, end: End, on_network: bool, at_s: u64) void {
         if (on_network) assert(h.on_network_s.? == at_s); // Noted first
         switch (end) {
             .completed => h.network_carries(at_s),
@@ -536,7 +496,7 @@ pub const Health = struct {
         }
     }
 
-    fn network_carries(h: *Health, at_s: i64) void {
+    fn network_carries(h: *Health, at_s: u64) void {
         h.carried_s = at_s;
         h.failing_since_s = null;
         h.stuck = null;
@@ -561,7 +521,7 @@ pub const Health = struct {
         reason: Reason,
         on_network: bool,
         after_s: u32,
-        at_s: i64,
+        at_s: u64,
     ) void {
         if (!on_network) {
             h.on_network_s = null;
@@ -569,10 +529,10 @@ pub const Health = struct {
         }
         assert(h.on_network_s != null);
         const since_s = h.failing_since_s orelse at_s;
-        h.failing_since_s = @min(since_s, at_s); // The device's clock may be set back
-        const carried_lately = if (h.carried_s) |s| @abs(at_s - s) < retry_s_min else false;
+        h.failing_since_s = @min(since_s, at_s);
+        const carried_lately = if (h.carried_s) |s| at_s -| s < retry_s_min else false;
         const kept_failing = after_s > retry_s_min and !carried_lately;
-        if (kept_failing or at_s - since_s >= retry_s_min) h.stuck = reason;
+        if (kept_failing or at_s -| since_s >= retry_s_min) h.stuck = reason;
         if (h.stuck != null and h.lately.heard) h.lately.stuck = true;
         h.invariants();
     }
@@ -610,14 +570,13 @@ pub const Health = struct {
         assert(h.of_book(book) == null); // One a book's id
     }
 
-    fn progressed(h: *Health, book: catalog.Id, percent: u8, at_s: i64) void {
+    fn progressed(h: *Health, book: catalog.Id, percent: u8, at_s: u64) void {
         assert(book.len > 0);
         assert(percent <= 100);
         const state: State = .{ .downloading = percent };
         if (h.of_book(&book)) |i| {
             h.transfers[i].state = state;
             h.transfers[i].heard_s = at_s;
-            h.transfers[i].fresh = true;
             return;
         }
         h.keep(.{ .id = null, .book = book, .state = state, .heard_s = at_s });
@@ -664,14 +623,14 @@ fn ended(number: u32, end: End) Event {
 }
 
 fn put_off(number: u32, why: Why, after_s: u32) Event {
-    const retry: Retry = .{ .at_s = after_s, .after_s = after_s };
+    const retry: Retry = .{ .after_s = after_s };
     return ended(number, .{ .put_off = .{ .why = why, .retry = retry } });
 }
 
 const timed_out: Why = .{ .network = .timed_out };
 
 /// `events` said at `at_s`, and nothing more.
-fn hear_all(h: *Health, at_s: i64, events: []const Event) void {
+fn hear_all(h: *Health, at_s: u64, events: []const Event) void {
     for (events) |event| h.hear(event, at_s);
     h.caught_up(at_s);
 }
@@ -689,7 +648,7 @@ test "a book's transfer goes from asked for to waiting to here, matched by its n
     hear_all(&h, 1, &.{put_off(2, timed_out, minute)});
     const waiting = state_of(&h, "GUID1").?.waiting;
     try testing.expectEqual(Reason.timed_out, waiting.why.network);
-    try testing.expectEqual(@as(u32, minute), waiting.retry.?.at_s);
+    try testing.expectEqual(@as(u32, minute), waiting.retry.?.after_s);
     hear_all(&h, 2, &.{.{ .progress = .{ .book = .of("KEY1"), .percent = 40 } }});
     try testing.expectEqual(@as(u8, 40), state_of(&h, "KEY1").?.downloading);
     hear_all(&h, 3, &.{ .{ .arrived = .of("KEY1") }, ended(2, .{ .failed = .refused }) });
@@ -712,11 +671,11 @@ test "a book's download is told by the more telling of its two transfers, while 
     hear_all(&h, 1, &.{put_off(1, timed_out, minute)});
     const waiting = h.heard_of("KEY1", "GUID1", 1).?;
     try testing.expectEqual(Reason.timed_out, waiting.state.waiting.why.network);
-    try testing.expectEqual(@as(?i64, 1 + minute), waiting.next_s);
+    try testing.expectEqual(@as(?u64, 1 + minute), waiting.next_s);
     // Its next try begun, which says nothing yet; and long past, with nothing heard
     const due = h.heard_of("KEY1", "GUID1", 1 + minute).?;
     try testing.expect(due.state == .waiting);
-    try testing.expectEqual(@as(?i64, null), due.next_s);
+    try testing.expectEqual(@as(?u64, null), due.next_s);
     const quiet = h.heard_of("KEY1", "GUID1", 1 + minute + quiet_s_max).?;
     try testing.expectEqual(State.asked, quiet.state);
     // Coming down, its other transfer giving its turn to others or not
@@ -754,7 +713,7 @@ test "one moment without a connection is never stuck downloads, however many it 
 test "a transfer behind others, given up or never on a network is no failure of it" {
     var h: Health = .{};
     for (0..10) |i| {
-        const at_s: i64 = @intCast(i * retry_s_min);
+        const at_s: u64 = @intCast(i * retry_s_min);
         hear_all(&h, at_s, &.{ put_off(1, .behind_others, 0), ended(2, .{ .failed = .given_up }) });
         const alone: End = .{ .put_off = .{ .why = timed_out, .retry = null } };
         h.hear(.{ .ended = .{ .id = id_of(3), .end = alone, .on_network = false } }, at_s);
@@ -836,7 +795,7 @@ test "a transfer keeps its book through lines missed and a night asleep, not how
     try testing.expectEqual(State.asked, state_of(&h, "C").?);
     // And what's then heard is still theirs
     hear_all(&h, night + 1, &.{ put_off(1, timed_out, 300), ended(3, .completed) });
-    try testing.expectEqual(@as(u32, 1), h.waiting_on_network().count);
+    try testing.expectEqual(@as(u32, 1), h.waiting_on_network(night).count);
     try testing.expectEqual(@as(?State, null), state_of(&h, "C"));
 }
 
@@ -854,14 +813,13 @@ test "the next try is the soonest still to come, by when each was put off" {
     hear_all(&h, 0, &.{ put_off(1, timed_out, 30 * minute), put_off(3, timed_out, 5 * minute) });
     hear_all(&h, 25 * minute, &.{put_off(2, timed_out, 10 * minute)});
     // A in 5 minutes, B in 10; C's has passed
-    const waiting = h.waiting_on_network();
+    const waiting = h.waiting_on_network(25 * minute);
     try testing.expectEqual(@as(u32, 2), waiting.count);
-    try testing.expectEqual(@as(u32, 30 * minute), waiting.next.?.at_s);
-    hear_all(&h, 35 * minute, &.{});
-    try testing.expectEqual(@as(?Retry, null), h.waiting_on_network().next);
+    try testing.expectEqual(@as(?u64, 30 * minute), waiting.next_s);
+    try testing.expectEqual(@as(?u64, null), h.waiting_on_network(35 * minute).next_s);
 }
 
-test "how a quiet transfer does is out of date, by the device's clock, set back or not" {
+test "how a quiet transfer does is out of date" {
     var h: Health = .{};
     const progress: Event = .{ .progress = .{ .book = .of("A"), .percent = 3 } };
     const unnumbered: Event = .{ .progress = .{ .book = .of("C"), .percent = 3 } };
@@ -875,9 +833,6 @@ test "how a quiet transfer does is out of date, by the device's clock, set back 
     try testing.expect(state_of(&h, "B").? == .waiting); // Till after its next try
     hear_all(&h, quiet_s_max + 120, &.{});
     try testing.expectEqual(State.asked, state_of(&h, "B").?);
-    hear_all(&h, 0, &.{progress});
-    hear_all(&h, -std.time.s_per_day, &.{});
-    try testing.expectEqual(State.asked, state_of(&h, "A").?);
 }
 
 test "the device's service started again gives numbers anew: the old ones match nothing" {

@@ -307,6 +307,13 @@ pub const App = struct {
         a.clock_minute = now_s / std.time.s_per_min;
     }
 
+    /// Now by both clocks (base/clock.zig `Now`), to show moments by, local as the status was
+    /// last read.
+    pub fn clock_now(a: *const App) clock.Now {
+        const offset_s = a.quick.utc_offset_s;
+        return .{ .boot_s = os.boot_s(), .unix_s = unix_time(), .utc_offset_s = offset_s };
+    }
+
     /// Notes the battery level if it changed, for how long it will last.
     pub fn note_battery(a: *App) void {
         battery_log.note(a.battery_path, &a.battery_last);

@@ -486,6 +486,7 @@ pub const Snapshot = enum {
     @"download-waiting",
     @"download-failed",
     @"download-asked",
+    @"menu-no-mark",
     articles,
     follow,
     @"articles-waiting",
@@ -521,6 +522,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .downloading,
         .@"download-ask",
         .@"download-coming",
+        .@"menu-no-mark",
         => .initMany(&.{ .catalog, .store }),
         // How the device says downloads are getting on
         .downloads,
@@ -1009,14 +1011,6 @@ pub const Keep = struct {
 /// book sorts never hangs on the clock the scenario runs by.
 const book_modified_s = 0;
 
-/// The book at `path` dated `book_modified_s`.
-fn dated(path: [:0]const u8) !void {
-    const at: std.c.timespec = .{ .sec = book_modified_s, .nsec = 0 };
-    const times = [2]std.c.timespec{ at, at }; // Read, and changed
-    if (std.c.utimensat(std.c.AT.FDCWD, path, &times, 0) != 0) return error.CantDate;
-    assert(file.exists(path));
-}
-
 /// Fills a scenario's folder: its books, and the dictionary if asked for (the device's
 /// own list is its fake's). `book_paths` gets each book's path, the first the one opened.
 pub fn play_on_folder(
@@ -1032,7 +1026,7 @@ pub fn play_on_folder(
         if (world.real_book == null) {
             const bytes = world.custom_epub orelse try world.book.bytes(alloc);
             if (!file.write_small(book_paths[i], bytes)) return error.CantWrite;
-            try dated(book_paths[i]);
+            try test_paths.date_file(book_paths[i], book_modified_s);
         }
     }
     if (world.real_book) |real| book_paths[0] = real.path;

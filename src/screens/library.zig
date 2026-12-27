@@ -238,16 +238,18 @@ const FilterList = struct {
     }
 };
 
-/// The two clocks as one decision reads them, each once: the monotonic one for how long
-/// till what's due, and the wall clock for the minute the status strip shows and the
+/// The clocks as one decision reads them, each once: the monotonic one for how long till
+/// what's due, the time since the device booted, sleep included, for how long ago a
+/// download was heard of, and the wall clock for the minute the status strip shows and the
 /// day a page says. The wall clock can step either way (the network setting it), so
 /// nothing compares two readings of it: a decision reads it once and passes it on.
 const Now = struct {
     mono_us: u64,
+    boot_s: u64,
     unix_s: u64,
 
     fn read() Now {
-        return .{ .mono_us = now_us(), .unix_s = os.unix_time() };
+        return .{ .mono_us = now_us(), .boot_s = os.boot_s(), .unix_s = os.unix_time() };
     }
 
     /// The minute (since 1970) it is: the status strip's clock shows minutes, so it's
@@ -1444,7 +1446,7 @@ const Browser = struct {
         var result = read;
         result.hero_time_left = hero_time_left(read.hero, &a.user);
         for (read.shown, result.coming[0..read.shown.len]) |*e, *coming| {
-            const transfer = a.downloads.of(&a.health, e, now.unix_s);
+            const transfer = a.downloads.of(&a.health, e, now.boot_s);
             coming.* = if (transfer) |t| .of(t) else null;
         }
         assert(result.shown.len <= result.count);
@@ -1680,7 +1682,8 @@ const Browser = struct {
         const read_at: Now = .read();
         // Its clock is the minute the reading began in, however long the device took to
         // answer: one ending in the next minute is read again as that one begins
-        const begun: Now = .{ .mono_us = read_at.mono_us, .unix_s = begun_s };
+        var begun = read_at;
+        begun.unix_s = begun_s;
         b.status_stale = false;
         b.status_minute = begun.minute();
         b.status_read_us = read_at.mono_us;
@@ -1801,7 +1804,7 @@ const Browser = struct {
             a.display.flash(library.book_rect(i, b.pages.page));
             return b.open_book(chosen, "");
         }
-        if (a.downloads.of(&a.health, entry, os.unix_time()) != null) return b.act_on(entry);
+        if (a.downloads.of(&a.health, entry, os.boot_s()) != null) return b.act_on(entry);
         assert(entry.availability == .cloud); // One coming always has something to say
         // Asked first, its Download then doing what the sheet's does: a hidden one,
         // downloaded, is listed again
@@ -2536,12 +2539,20 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     try std.testing.expect(os.unix_time() / std.time.s_per_min > 2);
     // The last second of minute 1, the strip read in it: nothing due till the next
     // begins, a second on
-    const last: Now = .{ .mono_us = std.time.us_per_s, .unix_s = 2 * std.time.s_per_min - 1 };
+    const last: Now = .{
+        .mono_us = std.time.us_per_s,
+        .boot_s = 0,
+        .unix_s = 2 * std.time.s_per_min - 1,
+    };
     b.status_minute = last.minute();
     try std.testing.expectEqual(Chore.idle, b.due(last));
     try std.testing.expectEqual(@as(u64, std.time.us_per_s), b.until_due(last));
     // Its first second: the status is due, its clock to read again
-    const next: Now = .{ .mono_us = 2 * std.time.us_per_s, .unix_s = 2 * std.time.s_per_min };
+    const next: Now = .{
+        .mono_us = 2 * std.time.us_per_s,
+        .boot_s = 0,
+        .unix_s = 2 * std.time.s_per_min,
+    };
     try std.testing.expectEqual(Chore.status, b.due(next));
     // Read then: nothing due for a whole minute
     b.status_minute = next.minute();
@@ -2554,7 +2565,7 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     try std.testing.expectEqual(Chore.idle, b.due(next));
     // The wall clock set back a minute, as the network can: another minute, read again,
     // the monotonic clock going on as ever
-    const set_back: Now = .{ .mono_us = 3 * std.time.us_per_s, .unix_s = last.unix_s };
+    const set_back: Now = .{ .mono_us = 3 * std.time.us_per_s, .boot_s = 0, .unix_s = last.unix_s };
     try std.testing.expectEqual(Chore.status, b.due(set_back));
     // A cover made beside done between the decision and the wait, as the second core
     // can: the wait is the clocks' still, the cover's record written on the tick after

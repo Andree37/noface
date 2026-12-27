@@ -103,12 +103,12 @@ const list_failed: sync_health.Event = .{ .sync_failed = .timed_out };
 
 /// Timed out, to be tried again after `after_s`.
 fn timed_out(after_s: u32) sync_health.Event {
-    const retry: sync_health.Retry = .{ .at_s = 0, .after_s = after_s };
+    const retry: sync_health.Retry = .{ .after_s = after_s };
     return try_ended(.{ .put_off = .{ .why = .{ .network = .timed_out }, .retry = retry } });
 }
 
 /// A sync asked for once `before` was said, all of it read at `at_s`, then `events` heard.
-fn asked(before: []const sync_health.Event, events: []const sync_health.Event, at_s: i64) Health {
+fn asked(before: []const sync_health.Event, events: []const sync_health.Event, at_s: u64) Health {
     var h: Health = .{};
     h.watched();
     h.sync_asked();

@@ -107,7 +107,7 @@ pub fn ask_sync(a: *app.App, now: u64) void {
 /// (`look_at_restart`), and asked at once if more are held than there's room for.
 pub fn ask_download(a: *app.App, e: *const catalog.Entry) void {
     assert(e.in_store()); // Only a book with a key is offered it
-    a.downloads.asked(&a.health, e, os.unix_time());
+    a.downloads.asked(&a.health, e, os.boot_s());
     if (a.restart_look_us != null and a.downloads_held.hold(e.key, e.kind)) {
         log.info("download: to be asked once the sync services are restarted", .{});
         return;
@@ -120,7 +120,7 @@ pub fn ask_download(a: *app.App, e: *const catalog.Entry) void {
 fn ask_store(a: *app.App, key: []const u8, kind: []const u8) void {
     assert(key.len > 0);
     platform.store.download(key, kind);
-    a.downloads.sent(&a.health, key, os.unix_time());
+    a.downloads.sent(&a.health, key, os.boot_s());
 }
 
 /// The downloads held asked of the store now, as noface leaves: with no screen loop after
@@ -161,9 +161,8 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const watch = &a.health_watch;
     const last = watch.last(now);
     const before = a.health.problem;
-    a.downloads.clock_read(&a.health, os.unix_time(), os.boot_s());
     const look = platform.sync_health.look(&a.health_reader, &a.health);
-    a.downloads.looked(&a.health, look == .caught_up, os.unix_time());
+    a.downloads.looked(&a.health, os.boot_s());
     const every_us = switch (look) {
         .caught_up => caught_up: {
             if (last) a.health.watch_over();
@@ -172,7 +171,7 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
         .behind => platform.sync_health.behind_us,
     };
     if (last) watch.* = .{} else watch.next(now, every_us);
-    if (a.health.problem != before) log_health(&a.health);
+    if (a.health.problem != before) log_health(a);
     assert(!watch.due(now)); // Looked at again later, if at all
     if (look == .caught_up) repair(a, now);
 }
@@ -222,7 +221,8 @@ pub fn look_at_restart(a: *app.App, now: u64) void {
 }
 
 /// The line `health_log` starts for what's wrong now, with what's known of it.
-fn log_health(h: *const sync_health.Health) void {
+fn log_health(a: *const app.App) void {
+    const h = &a.health;
     switch (h.problem) {
         .none => log.info(health_log.none, .{}),
         .sync_failing => {
@@ -231,20 +231,14 @@ fn log_health(h: *const sync_health.Health) void {
             log.info(health_log.sync_failing ++ ": {s}{s}", .{ @tagName(failed.reason), which });
         },
         .downloads_stuck => {
-            const waiting = h.waiting_on_network();
-            var next_buffer: [", the next tried at 00:00".len]u8 = undefined;
-            const next = if (waiting.next) |retry| next: {
-                const minutes = retry.at_s / std.time.s_per_min;
-                const clock = .{ minutes / 60, minutes % 60 };
-                break :next std.fmt.bufPrint(
-                    &next_buffer,
-                    ", the next tried at {d:0>2}:{d:0>2}",
-                    clock,
-                ) catch unreachable; // Ignored: a time of day is five characters
-            } else "";
-            const format = health_log.downloads_stuck ++ ": {s}; {d} book transfers waiting{s}";
+            const now = a.clock_now();
+            const waiting = h.waiting_on_network(now.boot_s);
+            const format = health_log.downloads_stuck ++ ": {s}; {d} book transfers waiting";
             assert(h.stuck != null);
-            log.info(format, .{ @tagName(h.stuck.?), waiting.count, next });
+            const said = .{ @tagName(h.stuck.?), waiting.count };
+            const next_s = waiting.next_s orelse return log.info(format, said);
+            var time: ["HH:MM".len]u8 = undefined;
+            log.info(format ++ ", the next tried at {s}", said ++ .{now.format(&time, next_s)});
         },
     }
 }

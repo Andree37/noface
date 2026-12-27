@@ -314,23 +314,26 @@ How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
 the catalog's word for a book that's here; else what the device last said of either of
 its transfers, by its key or its GUID (`Health` keeps nothing from before the store was
-last asked for it, nor of a book seen here or taken off); else the
-catalog's flag for one coming; else that noface asked for it: shown as downloading at once,
-for as long as a download not heard of again is, then, for a day, only on its card, with
-when the device next tries those of its downloads that wait on the network. An ask held
-while the sync services restart counts from when the store hears of it. What the device said is dated by
-its own account's clock, whose zone isn't known, so the times shown are worked out from
-how long a wait is and when it was said, joined to noface's clock as a look catches up:
-only by what's said since a look before, the wall clock not set between, which is seen
-against the clock nothing sets (`os.boot_s`) before each look, which then moves every time
-asked and heard with it.
-Nobody looks once the watch is over, so what was heard is checked against the clock each
-time it's shown: a download is out of date after the time one is given, a wait that long
-after its next try; a failure lasts till the book is asked for again. The tile says it in
-one word (`ui/library.zig` `Coming`), part of what a page is drawn from (`Drawn`), so the
-page is drawn again only as a word changes, and only the part that then looks different is
-refreshed (`screens/library.zig` `show_moved_on`). A book's transfer heard to end
-(`Health.landed`) has the library look at the catalog then, not at its next look.
+last asked for it, nor of a book seen here or taken off); else the catalog's flag for
+one coming; else that noface asked for it: shown as downloading at once, for as long as
+a download not heard of again is, then, for a day, only on its card, with when the
+device next tries those of its downloads that wait on the network. An ask held while the
+sync services restart counts from when the store hears of it. Every moment of a download
+is kept in seconds since the device booted, sleep included (`os.boot_s`), which nobody
+can set: noface's own as they come, and a line of the device's log turned into it once,
+as it's read (`kindle/sync_health.zig` `Reader`), by the log's last line, written as its
+file last changed, so the zone it's written in needn't be known. A moment is turned into
+a time of day only to be shown (`base/clock.zig` `Now`), by how long ago or how far off
+it is, so the wall clock being set, or its zone, moves nothing. A line from before that,
+read only after it, is out by as much, but never placed before the look that last read
+it all, nor after now. Nobody looks once the watch is over, so what was heard is checked
+against the clock each time it's shown: a download is out of date after the time one is
+given, a wait that long after its next try; a failure lasts till the book is asked for
+again. The tile says it in one word (`ui/library.zig` `Coming`), part of what a page is
+drawn from (`Drawn`), so the page is drawn again only as a word changes, and only the
+part that then looks different is refreshed (`screens/library.zig` `show_moved_on`). A
+book's transfer heard to end (`Health.landed`) has the library look at the catalog then,
+not at its next look.
 
 ### Adding a family
 

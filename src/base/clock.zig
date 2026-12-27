@@ -33,6 +33,34 @@ pub fn format_clock(buffer: []u8, unix: i64, offset: i64) []const u8 {
     return text;
 }
 
+/// Now by both clocks, read together: the time since the device booted, sleep included,
+/// which nobody can set and every moment is kept by, and the wall clock, by which a moment
+/// is shown as a time of day. Shown so, it's as long ago, or as far off, as it is, whatever
+/// the wall clock was set to since.
+pub const Now = struct {
+    boot_s: u64,
+    unix_s: u64,
+    utc_offset_s: i64,
+
+    /// "HH:MM" for the moment `at_s` since the device booted.
+    pub fn format(now: *const Now, buffer: *["HH:MM".len]u8, at_s: u64) []const u8 {
+        const off_s = @as(i64, @intCast(at_s)) - @as(i64, @intCast(now.boot_s));
+        return format_clock(buffer, @as(i64, @intCast(now.unix_s)) + off_s, now.utc_offset_s);
+    }
+};
+
+test "a moment is shown by how long ago it was, wherever the wall clock was set to" {
+    var buf: ["HH:MM".len]u8 = undefined;
+    const minute = std.time.s_per_min;
+    // Half an hour ago and ten minutes off, at 00:15 an hour east; then set to 1970
+    var now: Now = .{ .boot_s = 9000, .unix_s = 86_400 - 45 * minute, .utc_offset_s = 3600 };
+    try std.testing.expectEqualStrings("23:45", now.format(&buf, 9000 - 30 * minute));
+    try std.testing.expectEqualStrings("00:25", now.format(&buf, 9000 + 10 * minute));
+    now.unix_s = 0;
+    now.utc_offset_s = 0;
+    try std.testing.expectEqualStrings("23:30", now.format(&buf, 9000 - 30 * minute));
+}
+
 test "clock formats local time" {
     var buf: [8]u8 = undefined;
     try std.testing.expectEqualStrings("00:00", format_clock(&buf, 0, 0));

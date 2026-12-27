@@ -18,10 +18,12 @@
 //! another form says nothing.
 const std = @import("std");
 const assert = std.debug.assert;
+const book_downloads = @import("../model/book_downloads.zig");
 const catalog = @import("../model/catalog.zig");
 const model = @import("../model/sync_health.zig");
 const dry_run = @import("../sys/dry_run.zig");
 const log_reader = @import("../sys/log_reader.zig");
+const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
 const zone = @import("../sys/zone.zig");
 const paths = @import("paths.zig");
@@ -62,9 +64,19 @@ comptime {
 pub const Reader = struct {
     log: log_reader.LogReader = .{},
     parser: Parser = .{},
+    /// When all of it was last read, since the device booted.
+    caught_up_s: u64 = 0,
 
-    /// What's new in the log at `path`, up to a look's worth, into `health`.
-    fn read(r: *Reader, path: [:0]const u8, health: *model.Health) model.Look {
+    /// What's new in the log at `path`, up to a look's worth, into `health`, at `boot_s`
+    /// since the device booted and `unix_s` by the wall clock.
+    fn read(
+        r: *Reader,
+        path: [:0]const u8,
+        health: *model.Health,
+        boot_s: u64,
+        unix_s: u64,
+    ) model.Look {
+        assert(boot_s >= r.caught_up_s); // A clock that only goes on
         const opened = r.log.open(path) orelse return .caught_up; // Nothing to read
         defer opened.close();
         const from = r.log.offset;
@@ -72,21 +84,53 @@ pub const Reader = struct {
             r.parser.named = null; // The number after a name may be another's
             health.missed_some();
         }
+        // The last line was written as the file last changed, so the log is by a clock this
+        // far ahead of the one since the device booted, whatever zone it's in
+        const written_ago_s = @as(i64, @intCast(unix_s)) - opened.modified_s;
+        const written_s = @as(i64, @intCast(boot_s)) - written_ago_s;
+        const ahead_s: ?i64 = if (last_time(&opened)) |last_s| last_s - written_s else null;
         for (0..look_pieces) |_| {
             const piece = r.log.next(&opened) orelse break;
             var lines = std.mem.tokenizeScalar(u8, piece, '\n');
             while (lines.next()) |line| {
                 const event = r.parser.event_of(line) orelse continue;
-                health.hear(event, r.parser.at_s);
+                health.hear(event, r.since_boot(r.parser.at_s, ahead_s, boot_s));
             }
         }
         assert(r.log.offset - from <= look_bytes);
-        assert(r.parser.at_s >= 0); // Since 2000, or none read yet
         if (r.log.behind(&opened)) return .behind;
-        health.caught_up(r.parser.at_s);
+        r.caught_up_s = boot_s;
+        health.caught_up(boot_s);
         return .caught_up;
     }
+
+    /// When a line that says `said_s` was written, since the device booted, the log's clock
+    /// `ahead_s` of that one, or not known, at `boot_s`. A line from before the wall clock was
+    /// set, or its zone changed, comes out wrong by as much, but never as from before all
+    /// was last read, when it wasn't there, nor from after now.
+    fn since_boot(r: *const Reader, said_s: i64, ahead_s: ?i64, boot_s: u64) u64 {
+        assert(r.caught_up_s <= boot_s);
+        const at_s = said_s - (ahead_s orelse return boot_s);
+        if (at_s <= 0) return r.caught_up_s;
+        return std.math.clamp(@as(u64, @intCast(at_s)), r.caught_up_s, boot_s);
+    }
 };
+
+/// When the last line of the log was written, as it says; null for none that says.
+// Assertions: it reads the log's end, outside data.
+fn last_time(opened: *const log_reader.LogReader.Opened) ?i64 {
+    var buffer: [tail_bytes]u8 = undefined;
+    var lines = std.mem.splitBackwardsScalar(u8, opened.tail(&buffer), '\n');
+    // Bounded: each pass takes a line off the tail
+    while (lines.next()) |line| {
+        const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+        return time_of(line[0..space]) orelse continue;
+    }
+    return null;
+}
+
+/// The end of the log its last line is looked for in: many lines.
+const tail_bytes = 4 << 10;
 
 /// Reads what's new in the log into `health`. In device tests, which ask nothing of the
 /// Kindle, its log is left alone too.
@@ -94,15 +138,15 @@ pub fn look(reader: *Reader, health: *model.Health) model.Look {
     if (dry_run.on()) return .caught_up;
     const path = process.device_file(paths.system_log) orelse return .caught_up;
     assert(path[0] == '/');
-    return reader.read(path, health);
+    return reader.read(path, health, os.boot_s(), os.unix_time());
 }
 
 /// Reads the log a line at a time, keeping between them the name tmd has given whose
 /// number is still to come, and the time the last line was written.
 const Parser = struct {
     named: ?catalog.Id = null,
-    /// In seconds since 1970 by the Kindle's own clock, its zone's: compared only with
-    /// other lines' times.
+    /// In seconds since 1970 as the Kindle wrote it, in its zone or UTC, which isn't known:
+    /// compared only with other lines' times (`Reader.read`).
     at_s: i64 = 0,
 
     const path_mark = "TMD download request:received:";
@@ -252,17 +296,13 @@ fn reason_of(fields: []const u8) Reason {
     };
 }
 
-/// When a transfer put off is tried again: "retry=@<HHMMSS.ss>,intvl=<how long>". Null
-/// for one put off for no time, behind others, whose time of day says nothing.
-// Assertions: it reads a line of the log, outside data.
+/// When a transfer put off is tried again, by how long tmd leaves it, "intvl=<how long>": its
+/// "retry=@<HHMMSS.ss>" is by a clock whose zone isn't known. Null for one put off for no
+/// time, behind others.
 fn retry_of(fields: []const u8) ?model.Retry {
-    const at = field(fields, "retry") orelse return null;
-    if (at.len < "@HHMMSS".len) return null;
-    if (at[0] != '@') return null;
-    const at_s = clock_s(at[1.."@HHMMSS".len]) orelse return null;
     const after_s = duration_s(field(fields, "intvl") orelse return null) orelse return null;
     if (after_s == 0) return null;
-    return .{ .at_s = at_s, .after_s = after_s };
+    return .{ .after_s = after_s };
 }
 
 /// A length of time as tmd writes one, "5m" or "0m32s", in seconds; null for another
@@ -392,7 +432,6 @@ test "each line read says what it says, and when" {
     try testing.expectEqual(Reason.timed_out, off.end.put_off.why.network);
     const retry = off.end.put_off.retry.?;
     try testing.expectEqual(@as(u32, 5 * std.time.s_per_min), retry.after_s);
-    try testing.expectEqual(@as(u32, std.time.s_per_day - 30), retry.at_s);
     const done = (try only_event(&p, completed)).?.ended;
     try testing.expectEqual(asked.id, done.id);
     try testing.expectEqual(model.End.completed, done.end);
@@ -417,8 +456,8 @@ test "the lines of 2026-12-26, their transfers of no book, say downloads that ke
         const event = p.event_of(each.next().?).?;
         const retry = event.ended.end.put_off.retry.?;
         try testing.expectEqual(minutes * std.time.s_per_min, retry.after_s);
-        h.hear(event, p.at_s);
-        h.caught_up(p.at_s);
+        h.hear(event, @intCast(p.at_s));
+        h.caught_up(@intCast(p.at_s));
         try testing.expectEqual(model.Problem.downloads_stuck, h.problem);
     }
     try testing.expectEqual(Reason.timed_out, h.stuck.?);
@@ -435,13 +474,13 @@ test "a book down whose request is then taken back isn't one that failed" {
     var p: Parser = .{};
     var h: model.Health = .{};
     var each = std.mem.tokenizeScalar(u8, manifest_path ++ manifest_asked ++ again, '\n');
-    while (each.next()) |line| h.hear(p.event_of(line) orelse continue, p.at_s);
-    h.caught_up(p.at_s);
-    const heard = h.heard_of("TESTKEY0001", "", p.at_s);
+    while (each.next()) |line| h.hear(p.event_of(line) orelse continue, @intCast(p.at_s));
+    h.caught_up(@intCast(p.at_s));
+    const heard = h.heard_of("TESTKEY0001", "", @intCast(p.at_s));
     try testing.expectEqual(@as(?model.Heard, null), heard);
     try testing.expectEqual(@as(u32, 1), h.landed);
     try testing.expectEqual(model.Problem.none, h.problem);
-    try testing.expectEqual(@as(?i64, null), h.failing_since_s);
+    try testing.expectEqual(@as(?u64, null), h.failing_since_s);
 }
 
 test "a try that ended is told apart by its error: given up, refused, or put off" {
@@ -506,12 +545,10 @@ test "lines of another form or program, or damaged, say nothing" {
         app ++ "DownloadState[|B] Status:COMPLETED ",
     };
     for (nothing) |line| try testing.expectEqual(@as(?Event, null), p.event_of(line));
-    // A retry of no time, or of no length, is none
+    // A retry after no length of time is none
     const retries = [_][]const u8{
-        "retry=@250000.00,intvl=5m",  "retry=@126100.00,intvl=5m",       "retry=@12,intvl=5m",
-        "retry=120000.00,intvl=5m",   "retry=@120000.00,intvl=5d",       "retry=@120000.00,intvl=",
-        "retry=@120000.00",           "retry=@120000.00,intvl=9h99999h", "retry=@120000.00,intvl=m",
-        "retry=@120000.00,intvl=5m3",
+        "retry=@120000.00",         "retry=@120000.00,intvl=",    "retry=@120000.00,intvl=5d",
+        "retry=@120000.00,intvl=m", "retry=@120000.00,intvl=5m3", "retry=@120000.00,intvl=9h99999h",
     };
     for (retries) |fields| try testing.expectEqual(@as(?model.Retry, null), retry_of(fields));
 }
@@ -524,7 +561,7 @@ test "every cut of every line, and lines with any bytes changed, are read withou
     while (lines.next()) |line| {
         for (0..line.len) |cut| {
             for ([_][]const u8{ line[0..cut], line[cut..] }) |part| {
-                if (p.event_of(part)) |event| h.hear(event, p.at_s);
+                if (p.event_of(part)) |event| h.hear(event, @intCast(p.at_s));
             }
         }
         var changed: [512]u8 = undefined;
@@ -534,10 +571,10 @@ test "every cut of every line, and lines with any bytes changed, are read withou
                 changed[random.random().uintLessThan(u32, @intCast(line.len))] =
                     random.random().int(u8);
             }
-            if (p.event_of(changed[0..line.len])) |event| h.hear(event, p.at_s);
+            if (p.event_of(changed[0..line.len])) |event| h.hear(event, @intCast(p.at_s));
         }
     }
-    h.caught_up(p.at_s);
+    h.caught_up(@intCast(p.at_s));
 }
 
 test "the log is read on from the last look, a large one over several, and a fresh one" {
@@ -546,29 +583,213 @@ test "the log is read on from the last look, a large one over several, and a fre
     defer _ = calls.unlink(path);
     var r: Reader = .{};
     var h: model.Health = .{};
-    try testing.expectEqual(model.Look.caught_up, r.read(path, &h)); // No log
+    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000)); // No log
     // A name read in one look, its number in the next
     file.append_file(path, manifest_path);
-    try testing.expectEqual(model.Look.caught_up, r.read(path, &h));
+    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000));
     file.append_file(path, manifest_asked);
-    try testing.expectEqual(model.Look.caught_up, r.read(path, &h));
+    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000));
     try testing.expectEqual(@as(u32, 1), h.count);
     // More than a look reads: nothing is settled till it's all read
     const chatter = start ++ "java[9]: I something else\n";
     file.append_file(path, completed ++ list_failed);
     for (0..2 * look_bytes / chatter.len) |_| file.append_file(path, chatter);
-    try testing.expectEqual(model.Look.behind, r.read(path, &h));
+    try testing.expectEqual(model.Look.behind, r.read(path, &h, 5000, 1_800_000_000));
     try testing.expectEqual(model.Problem.none, h.problem);
-    for (0..2) |_| _ = r.read(path, &h);
+    for (0..2) |_| _ = r.read(path, &h, 5000, 1_800_000_000);
     try testing.expectEqual(model.Problem.sync_failing, h.problem);
     try testing.expectEqual(@as(u32, 0), h.count);
     // Moved aside as a name waits for its number, which is then not guessed; a success
     // in the fresh one still counts
     file.append_file(path, manifest_path);
-    _ = r.read(path, &h);
+    _ = r.read(path, &h, 5000, 1_800_000_000);
     _ = calls.unlink(path);
     file.append_file(path, manifest_asked ++ list_taken_in);
-    try testing.expectEqual(model.Look.caught_up, r.read(path, &h));
+    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000));
     try testing.expectEqual(@as(u32, 0), h.count);
     try testing.expectEqual(model.Problem.none, h.problem);
+}
+
+/// A Kindle's clocks and its log, and noface reading it, for the tests.
+const Kindle = struct {
+    path: [:0]const u8,
+    boot_s: u64 = 100_000,
+    wall_s: i64 = 1_800_000_000, // Of 2027
+    zone_s: i64 = 0, // What the log's times are east of the wall clock's UTC
+    reader: Reader = .{},
+    health: model.Health = .{},
+    downloads: book_downloads.Downloads = .{},
+
+    const book: catalog.Entry = .{
+        .path = "",
+        .title = "T",
+        .author = "",
+        .percent = 0,
+        .last = 0,
+        .availability = .cloud,
+        .key = "TESTKEY0001",
+    };
+
+    fn pass(k: *Kindle, for_s: u64) void {
+        k.boot_s += for_s;
+        k.wall_s += @intCast(for_s);
+    }
+
+    /// A line of tmd's saying `text`, written now.
+    // Assertions: a test's, its failures told as errors.
+    fn says(k: *Kindle, text: []const u8) !void {
+        const local: std.time.epoch.EpochSeconds = .{ .secs = @intCast(k.wall_s + k.zone_s) };
+        const day = local.getEpochDay().calculateYearDay();
+        const month = day.calculateMonthDay();
+        const clock = local.getDaySeconds();
+        var line: [512]u8 = undefined;
+        file.append_file(k.path, try std.fmt.bufPrint(
+            &line,
+            "{d:0>2}{d:0>2}{d:0>2}:{d:0>2}{d:0>2}{d:0>2}.500 tmd[77]: I {s}\n",
+            .{
+                day.year % 100,          month.month.numeric(),      month.day_index + 1,
+                clock.getHoursIntoDay(), clock.getMinutesIntoHour(), clock.getSecondsIntoMinute(),
+                text,
+            },
+        ));
+        try test_paths.date_file(k.path, @intCast(k.wall_s));
+    }
+
+    /// The book's transfer asked for by tmd, then ended as `how`.
+    fn transfer(k: *Kindle, how: []const u8) !void {
+        try k.says(manifest_path[tmd.len .. manifest_path.len - 1]);
+        try k.says(manifest_asked[tmd.len .. manifest_asked.len - 1]);
+        try k.says(how);
+    }
+
+    fn look(k: *Kindle) void {
+        assert(k.wall_s >= 0);
+        const read = k.reader.read(k.path, &k.health, k.boot_s, @intCast(k.wall_s));
+        assert(read == .caught_up);
+        k.downloads.looked(&k.health, k.boot_s);
+    }
+
+    fn ask(k: *Kindle) void {
+        assert(k.downloads.count <= 1); // The one book
+        k.downloads.asked(&k.health, &book, k.boot_s);
+        k.downloads.sent(&k.health, book.key, k.boot_s);
+        k.look();
+    }
+
+    fn state(k: *const Kindle) ?book_downloads.Transfer {
+        return k.downloads.of(&k.health, &book, k.boot_s);
+    }
+};
+
+const refused = "end_transfer:FAILED:id=858,on=wifi,curl=0,err=5,srv=403,try=2:";
+const waits = "end_transfer:DEFERRED:id=858,curl=28,err=0,srv=0,on=wifi,defby=NETWORK_ERROR," ++
+    "retry=@031407.214,intvl=30m";
+
+test "the wall clock set, before anything is read or after, changes nothing that's known" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "sync-health-clock");
+    defer _ = calls.unlink(path);
+    // Nothing read, and the clock set back
+    var k: Kindle = .{ .path = path };
+    k.look();
+    k.wall_s -= 600;
+    k.look();
+    try testing.expectEqual(@as(?book_downloads.Transfer, null), k.state());
+    // Read, then set to 1970 with nothing said since, then on again
+    k.ask();
+    k.pass(10);
+    try k.transfer(refused);
+    k.pass(4);
+    k.look();
+    for ([_]i64{ 0, 60, 1_900_000_000 }) |wall_s| {
+        k.wall_s = wall_s;
+        k.pass(5);
+        k.look();
+        try testing.expect(k.state().? == .failed);
+    }
+    // A wait is as long from now as it was, however the clock is set
+    k.ask();
+    k.pass(10);
+    try k.says(waits);
+    const due_s = k.boot_s + 30 * std.time.s_per_min;
+    for ([_]i64{ 0, -900, 7200 }) |set_s| {
+        k.wall_s += set_s;
+        k.pass(5);
+        k.look();
+        const next_s = k.state().?.waiting.next_s.?;
+        try testing.expect(@max(next_s, due_s) - @min(next_s, due_s) <= 1); // Whole seconds
+    }
+}
+
+test "a book asked for after the clock was set, none looking, is told of as any" {
+    for ([_]i64{ 900, 30, -900 }) |set_s| {
+        var path_buffer: [64]u8 = undefined;
+        const path = try test_paths.file_path(&path_buffer, "sync-health-between");
+        defer _ = calls.unlink(path);
+        var k: Kindle = .{ .path = path };
+        try k.transfer(refused);
+        k.look();
+        k.pass(1000);
+        k.wall_s += set_s;
+        k.pass(std.time.s_per_hour);
+        k.ask();
+        const asked_s = k.boot_s;
+        k.pass(5);
+        k.look();
+        try testing.expectEqual(asked_s, k.state().?.downloading.?.at_s);
+        k.pass(3);
+        try k.says(refused);
+        k.pass(2);
+        k.look();
+        try testing.expect(k.state().? == .failed);
+    }
+}
+
+test "the log's zone changed, as summer time does, and a night asleep, leave times right" {
+    for ([_]i64{ 3600, -3600, 5 * 3600 + 1800 }) |zone_s| {
+        var path_buffer: [64]u8 = undefined;
+        const path = try test_paths.file_path(&path_buffer, "sync-health-zone");
+        defer _ = calls.unlink(path);
+        var k: Kindle = .{ .path = path };
+        k.ask();
+        k.pass(10);
+        try k.transfer(refused);
+        k.pass(2);
+        k.look();
+        k.zone_s += zone_s;
+        k.pass(2);
+        try k.says("something else");
+        k.look();
+        try testing.expect(k.state().? == .failed);
+        // Said in the new zone, and read a night later
+        k.ask();
+        k.pass(10);
+        try k.says(waits);
+        const said_s = k.boot_s;
+        k.pass(8 * std.time.s_per_hour);
+        k.look();
+        const heard = k.health.heard_of(Kindle.book.key, "", k.boot_s).?;
+        try testing.expectEqual(said_s, heard.at_s);
+        try testing.expect(heard.state == .asked); // Its next try long past
+    }
+}
+
+test "a line from before the clock was set, read after it, is from since the last look" {
+    for ([_]i64{ 900, -900 }) |set_s| {
+        var path_buffer: [64]u8 = undefined;
+        const path = try test_paths.file_path(&path_buffer, "sync-health-unread");
+        defer _ = calls.unlink(path);
+        var k: Kindle = .{ .path = path };
+        try k.says("something");
+        k.look();
+        const looked_s = k.boot_s;
+        k.pass(10);
+        try k.transfer(refused);
+        k.wall_s += set_s;
+        k.pass(10);
+        k.look();
+        const heard = k.health.heard_of(Kindle.book.key, "", k.boot_s).?;
+        try testing.expect(heard.at_s >= looked_s);
+        try testing.expect(heard.at_s <= k.boot_s);
+    }
 }

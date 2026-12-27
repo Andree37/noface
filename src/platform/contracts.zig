@@ -24,6 +24,7 @@ const quick = @import("../model/quick.zig");
 const power = @import("../model/power.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
 const sync_health = @import("../model/sync_health.zig");
+const sync_repair = @import("../model/sync_repair.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const report = @import("../sys/report.zig");
 const fetched = @import("../model/fetched.zig");
@@ -55,6 +56,7 @@ pub const Features = struct {
     store: ?type,
     cloud_sync: ?type,
     sync_health: ?type,
+    sync_services: ?type,
     radio: ?type,
     bluetooth: ?type,
     warmth_schedule: ?type,
@@ -396,7 +398,7 @@ pub fn reading_place_invariants(comptime M: type) void {
 /// (screens/reader/note_store.zig). `read` gives a book's notes of one kind into the
 /// caller's allocator, which owns the slice and its ids; `Unavailable` is no whole
 /// answer, never taken for none. `put` replaces a note with the same id; `remove` is
-/// true once it's gone, there or not. `send` asks the device to send what was written.
+/// true once it's gone, there or not. The device's own sync sends what was written.
 /// Every note made here is named `<kind's prefix><number>` (model/highlights.zig
 /// `free_id`), in noface's own file too.
 pub fn Notes(comptime M: type) type {
@@ -411,7 +413,6 @@ pub fn Notes(comptime M: type) type {
         ) notes.ReadError![]const highlights.Note;
         pub const put = fn (*const M.Book, notes.Kind, []const u8, notes.Point, notes.Point) bool;
         pub const remove = fn (*const M.Book, notes.Kind, []const u8) bool;
-        pub const send = fn () void;
         pub const highlight_prefix = []const u8;
         pub const bookmark_prefix = []const u8;
     };
@@ -463,15 +464,16 @@ pub fn catalog_invariants(comptime M: type) void {
 /// The store the device's books are bought from and kept in, by the catalog's names
 /// for them: `library_name` what the screens call the reader's books there;
 /// `keeps_mark` whether it keeps a book's read mark, else noface keeps it with the
-/// book's place; `mark_read` tells it; `download` asks for a book in the cloud;
-/// `remove_download` takes a book's copy off the device, leaving it in the store.
+/// book's place; `mark_read` tells it; `download` asks for a book in the cloud, by its
+/// key and its kind; `remove_download` takes a book's copy off the device, leaving it in
+/// the store.
 pub fn Store(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const library_name = []const u8;
         pub const keeps_mark = fn (*const catalog.Entry) bool;
         pub const mark_read = fn (*const catalog.Entry, bool) void;
-        pub const download = fn (*const catalog.Entry) void;
+        pub const download = fn (key: []const u8, kind: []const u8) void;
         pub const remove_download = fn (*const catalog.Entry) void;
     };
 }
@@ -522,6 +524,35 @@ pub fn sync_health_invariants(comptime M: type) void {
         assert(M.look_us <= wifi_pause.download_watch_us);
         const new: M.Reader = .{};
         assert(@TypeOf(new) == M.Reader);
+    }
+}
+
+/// The device's services a sync is done by, restarted when they fail it
+/// (model/sync_repair.zig). `running_s` is how long its transfer service has been running,
+/// in the run its transfers are numbered by (model/sync_health.zig `TransferId`), null when
+/// that can't be read. A `Restart`, the App's, restarts them, never keeping the screen loop
+/// waiting: its `begin` starts it, false when it won't (device tests); its `look`, made
+/// every `look_us`, or later, says how it ended, null while under way. Each of its steps
+/// has a time of its own, so it ends. It's the account a family gives of its syncs that
+/// calls for one, so a family with it has that (checked in src/platform.zig).
+pub fn SyncServices(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(@typeInfo(M.Restart) == .@"struct");
+    comptime assert(@TypeOf(M.Restart.begin) == fn (*M.Restart) bool);
+    comptime assert(@TypeOf(M.Restart.look) == fn (*M.Restart) ?sync_repair.Ended);
+    return struct {
+        pub const running_s = fn (u32) ?u64;
+        pub const look_us = u64;
+    };
+}
+
+/// Looked at far more often than Wi-Fi is kept on for it; its restart new as it's declared.
+pub fn sync_services_invariants(comptime M: type) void {
+    comptime {
+        assert(M.look_us > 0);
+        assert(M.look_us < wifi_pause.connect_us_max);
+        const new: M.Restart = .{};
+        assert(@TypeOf(new) == M.Restart);
     }
 }
 

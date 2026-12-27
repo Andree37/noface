@@ -571,6 +571,7 @@ pub fn run_library(a: *app.App) !void {
         .lists_waiting = reading_lists.waiting_count(a.state_dir, &.every), // All shown first
     };
     defer b.lib.deinit();
+    defer online.ask_held(a);
     // A check's or a getting's fetch stopped as the library ends, never left running:
     // a cover made beside let go of first, as a pause may read the library again
     defer {

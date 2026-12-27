@@ -22,6 +22,8 @@ pub const Feature = enum {
     cloud_sync,
     /// The device's own account of its downloads and syncs: which wait, and which failed.
     sync_health,
+    /// The device's services a sync is done by, restarted when they fail it.
+    sync_services,
     /// A switch for the wireless radio: airplane mode.
     radio,
     /// A switch for Bluetooth.

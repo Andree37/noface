@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const sync_health = @import("model/sync_health.zig");
+const sync_repair = @import("model/sync_repair.zig");
 const Looks = @import("model/looks.zig").Looks;
 const memory = @import("base/memory.zig");
 const Worker = @import("sys/worker.zig").Worker;
@@ -119,6 +120,14 @@ pub const App = struct {
     health: sync_health.Health = .{},
     health_watch: Looks = .{},
     health_reader: platform.sync_health.Reader = .{},
+    /// The device's sync services restarted by noface: when it last did, the restart under
+    /// way, and when that's next looked at, null for none (screens/online.zig `repair`).
+    repairs: sync_repair.Repairs = .{},
+    restart: platform.sync_services.Restart = .{},
+    restart_look_us: ?u64 = null,
+    /// How it ended, while the downloads asked for meanwhile, held, are asked of the store.
+    restart_ended: ?sync_repair.Ended = null,
+    downloads_held: sync_repair.Held = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

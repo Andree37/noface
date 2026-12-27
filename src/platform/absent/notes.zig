@@ -1,8 +1,8 @@
 //! The notes of a device family that keeps none of its own: conforms to
 //! platform/contracts.zig `Notes`. `name` names no book, so every book's notes are
-//! noface's own file (screens/reader/note_store.zig) and `send` does nothing: both are
-//! reached from every book's opening and every note saved, so both are neutral. `read`,
-//! `put` and `remove` take a `Book`, which is never made: they panic, never reached.
+//! noface's own file (screens/reader/note_store.zig): reached from every book's opening, so
+//! neutral. `read`, `put` and `remove` take a `Book`, which is never made: they panic, never
+//! reached.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../../model/catalog.zig");
@@ -58,9 +58,4 @@ pub fn remove(book: *const Book, kind: notes.Kind, id: []const u8) bool {
     _ = kind;
     _ = id;
     @panic("notes not offered");
-}
-
-/// Nothing is the device's, so nothing is sent.
-pub fn send() void {
-    comptime assert(@sizeOf(Book) == 0); // Holds nothing
 }

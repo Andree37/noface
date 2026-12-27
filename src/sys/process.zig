@@ -263,13 +263,16 @@ pub const Batch = struct {
 
     /// What's been printed read, waiting for more until `wait_until_us` at most (now,
     /// for a look that never waits): true while any command may print more before the
-    /// deadline, false once all are done printing or time has run out.
+    /// deadline, false once all are done printing or time has run out. What was printed by
+    /// then is read, however long after it's looked at.
     pub fn step(b: *Batch, wait_until_us: u64) bool {
         assert(b.count <= run_all_commands_max);
-        if (os.now_us() >= b.deadline) return false;
         const until = @min(wait_until_us, b.deadline);
         const n = b.count;
-        run_all_read(b.children[0..n], b.open[0..n], b.outs, b.lens, until);
+        var read = run_all_read(b.children[0..n], b.open[0..n], b.outs, b.lens, until);
+        // And all that's there with it, its end too. Bounded: each pass that read took some
+        // of the room left in the buffers, or closed one
+        while (read) read = run_all_read(b.children[0..n], b.open[0..n], b.outs, b.lens, 0);
         const printing = std.mem.indexOfScalar(bool, b.open[0..n], true) != null;
         return printing and os.now_us() < b.deadline;
     }
@@ -290,13 +293,51 @@ pub const Batch = struct {
     }
 };
 
+/// One command run beside other work: started, then looked at now and then without
+/// waiting for it (`look`). What it prints goes in a buffer of its own, lent to the
+/// command, so it stays where it is from `begin` until it has ended.
+pub const Running = struct {
+    out: [printed_bytes_max]u8,
+    outs: [1][]u8,
+    lengths: [1]?u32,
+    batch: Batch,
+
+    /// The most kept of what it prints.
+    const printed_bytes_max = 512;
+
+    /// How it ended: done, with what it printed, or not started or not done in time, and
+    /// ended here.
+    pub const Ended = union(enum) { printed: []const u8, failed };
+
+    /// Starts `argv`, to be done by `deadline`.
+    pub fn begin(r: *Running, argv: [*:null]const ?[*:0]const u8, deadline: u64) void {
+        assert(argv[0] != null); // A command names its program
+        r.outs = .{&r.out};
+        r.batch.start(&.{argv}, &r.outs, &r.lengths, deadline);
+        assert(r.batch.count == 1);
+    }
+
+    /// How it ended; null while it's under way, never once its deadline has passed. What
+    /// it printed is this one's, till it begins another.
+    pub fn look(r: *Running) ?Ended {
+        assert(r.batch.count == 1); // Begun, and not ended yet
+        if (r.batch.step(os.now_us())) return null;
+        r.batch.finish();
+        assert(r.batch.count == 0);
+        const printed = r.lengths[0] orelse return .failed;
+        return .{ .printed = r.out[0..printed] };
+    }
+};
+
+/// Reads once what the commands still `open` have printed, waited for till `until`:
+/// whether there was any, or an end.
 fn run_all_read(
     children: []const ?Child,
     open: []bool,
     outs: [][]u8,
     lens: []?u32,
     until: u64,
-) void {
+) bool {
     assert(children.len <= run_all_commands_max);
     assert(open.len == children.len);
     var fds: [run_all_commands_max]linux.pollfd = undefined;
@@ -308,14 +349,14 @@ fn run_all_read(
         which[fds_count] = @intCast(index);
         fds_count += 1;
     }
-    if (fds_count == 0) return;
+    if (fds_count == 0) return false;
     // Waited for till `until`, rounded up to the poll's milliseconds; not at all once
     // it's passed, which a look that never waits asks
     const now = os.now_us();
     const wait_ms: i32 = if (until > now) @intCast((until - now) / 1000 + 1) else 0;
     const waited = linux.poll(&fds, fds_count, wait_ms);
-    if (failed(waited)) return; // Interrupted by a signal: looked at again by the caller
-    if (waited == 0) return;
+    if (failed(waited)) return false; // Interrupted by a signal: looked at again by the caller
+    if (waited == 0) return false;
     for (fds[0..fds_count], which[0..fds_count]) |f, index| {
         if (f.revents == 0) continue;
         const buffer = outs[index][lens[index].?..];
@@ -327,6 +368,7 @@ fn run_all_read(
         lens[index] = lens[index].? + @as(u32, @intCast(got)); // At most the buffer left
         assert(lens[index].? <= outs[index].len);
     }
+    return true;
 }
 
 /// Waits for a child to end until `deadline` (microseconds, monotonic): its exit code,
@@ -480,6 +522,31 @@ test "a command still printing at the deadline is killed and reaped" {
     try std.testing.expectEqualStrings("done\n", buffers[1][0..lens[1].?]);
     // The sleeper is gone, not left running or as a zombie
     try std.testing.expect(failed(linux.waitpid(-1, &status, linux.W.NOHANG)));
+}
+
+test "a command run beside is looked at without waiting, and ended at its deadline" {
+    var running: Running = undefined;
+    const says = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "echo done" };
+    running.begin(&says, os.now_us() + 10 * std.time.us_per_s);
+    const said = for (0..10_000) |_| {
+        if (running.look()) |ended| break ended;
+        os.sleep_ms(1);
+    } else return error.NeverEnded;
+    try std.testing.expectEqualStrings("done\n", said.printed);
+    // Done in its time, but looked at long after it
+    running.begin(&says, os.now_us() + 5 * std.time.us_per_s);
+    os.sleep_ms(6 * std.time.ms_per_s);
+    try std.testing.expectEqualStrings("done\n", running.look().?.printed);
+    // One that hangs: each look comes back at once, till its time is over
+    const hangs = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "sleep 60" };
+    const deadline = os.now_us() + 200 * std.time.us_per_ms;
+    running.begin(&hangs, deadline);
+    const looked_us = os.now_us();
+    const none: ?Running.Ended = null;
+    if (looked_us < deadline) try std.testing.expectEqual(none, running.look());
+    os.sleep_ms(200);
+    try std.testing.expectEqual(Running.Ended.failed, running.look().?);
+    try std.testing.expect(os.now_us() < looked_us + 30 * std.time.us_per_s);
 }
 
 test "a check that hangs is ended at its deadline" {

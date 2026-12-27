@@ -11,6 +11,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const notes_model = @import("../../model/notes.zig");
+const app = @import("../../app.zig");
+const online = @import("../online.zig");
 const platform = @import("../../platform.zig");
 const dry_run = @import("../../sys/dry_run.zig");
 const catalog = @import("../../model/catalog.zig");
@@ -182,10 +184,11 @@ pub const NoteStore = union(enum) {
         };
     }
 
-    /// Asks the device to send what was just written: only its own notes go anywhere.
-    pub fn sync(store: NoteStore) void {
+    /// Asks the device to send what was just written, by its sync: only its own notes go
+    /// anywhere.
+    pub fn sync(store: NoteStore, a: *app.App) void {
         switch (store) {
-            .device => device_notes.send(),
+            .device => online.ask_sync(a, os.now_us()),
             .own_file, .off, .unreadable => {},
         }
     }

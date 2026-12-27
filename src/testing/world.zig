@@ -34,6 +34,7 @@ pub const Device = struct {
     catalog: CatalogStart = .{},
     cloud_sync: CloudSyncStart = .{},
     sync_health: SyncHealthStart = .{},
+    sync_services: SyncServicesStart = .{},
     reading_place: ReadingPlaceStart = .{},
     notes: NotesStart = .{},
 };
@@ -86,6 +87,19 @@ pub const SyncHealthStart = struct {
     };
 };
 
+/// The device's sync services: how long they've run as the scenario starts, long enough for
+/// noface to restart them, one of them found stopped, and how a restart goes.
+pub const SyncServicesStart = struct {
+    running_s: u64 = 12 * std.time.s_per_day,
+    restart: Restart = .works,
+    /// The one that asks for the transfers stopped as they're restarted.
+    asker_stopped: bool = false,
+
+    /// `unfinished` when the command never ends in its time, `unanswered` when the services
+    /// restart but don't answer, `left_stopped` when each is stopped and not started again.
+    pub const Restart = enum { works, refused, unfinished, unanswered, left_stopped };
+};
+
 /// The device's own places for the first book, as its database answers as the book
 /// opens, in its family's format: on a Kindle "<dataset>|<position>|<time ms>|<device>"
 /// lines (kindle/reading_place.zig).
@@ -108,6 +122,7 @@ pub const NotesStart = struct {
 pub const Seen = struct {
     radio: RadioSeen = .{},
     cloud_sync: CloudSyncSeen = .{},
+    sync_services: SyncServicesSeen = .{},
     store: StoreSeen = .{},
     /// Writes queued for the device's own sync: a place kept outside noface, or a note.
     writes: u32 = 0,
@@ -122,6 +137,14 @@ pub const RadioSeen = struct { asked_off: bool = false, off_at_end: bool = false
 
 /// Whether noface started the job a sync needs, found stopped.
 pub const CloudSyncSeen = struct { restarted: bool = false };
+
+/// How often noface asked for the sync services' restart, whether all of them run at the
+/// end, and whether a book was asked of the store while they were being restarted.
+pub const SyncServicesSeen = struct {
+    restarts: u32 = 0,
+    all_run: bool = false,
+    download_meanwhile: bool = false,
+};
 
 /// Books asked of the store to download, and to mark read.
 pub const StoreSeen = struct { downloads_asked: u32 = 0, marks_read_asked: u32 = 0 };

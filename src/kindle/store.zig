@@ -35,10 +35,10 @@ fn read_now_action(comptime prop: []const u8, comptime fields: []const u8, args:
     _ = process.run(&argv, &out);
 }
 
-/// Queues book `e`, in the cloud, for download.
-pub fn download(e: *const catalog.Entry) void {
-    if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return;
-    read_now_action("kppDownloadAction", "kppItems = \"{s},{s}\"", .{ e.key, e.kind });
+/// Queues the book in the cloud the catalog names by `key` and `kind` for download.
+pub fn download(key: []const u8, kind: []const u8) void {
+    if (!safe.safe_id(key) or !safe.safe_id(kind)) return;
+    read_now_action("kppDownloadAction", "kppItems = \"{s},{s}\"", .{ key, kind });
 }
 
 /// Removes book `e`'s copy on the Kindle. Never sets kppFrom: "cloud" there revokes

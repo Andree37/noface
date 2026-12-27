@@ -693,9 +693,10 @@ const Stack = struct {
         const sent_before = stack.eink.sent();
         const now = os.now_us();
         if (stack.a.restart_look_us) |at| if (now >= at) online.look_at_restart(stack.a, now);
-        // The downloads first, asked before a sync that waits for the same Wi-Fi
-        if (stack.a.download_wait.looks.due(now)) online.look_to_downloads(stack.a, now);
-        if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
+        // The downloads first, all asked before a sync that waits for the same Wi-Fi
+        if (stack.a.download_wait.looks.due(now)) {
+            online.look_to_downloads(stack.a, now);
+        } else if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
         if (stack.a.health_watch.due(now)) online.look_at_downloads(stack.a, now);
         assert(stack.eink.sent() == sent_before); // None is a screen's: nothing drawn
         const shown = stack.strip_shown() orelse return;

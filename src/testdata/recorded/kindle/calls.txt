@@ -2772,9 +2772,6 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 -- run
 /mnt/us/noface/noface-launch export
--- run
-/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
-/mnt/us/noface/noface-launch export
 ## Sync held on the quick panel opens the page of syncs and downloads and asks nothing, over the library or a book, which is back as it closes; tapped, it asks a sync as ever
 -- run
 -- run
@@ -3131,3 +3128,204 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 -- run
 -- run
+## downloads asked for over a book with Wi-Fi off for reading are each asked of the store once it's back, never in the middle of a restart agreed to meanwhile, and it's off again after, connected or not
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1

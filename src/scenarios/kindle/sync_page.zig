@@ -103,6 +103,16 @@ const waiting_rows = 2;
 /// The question whether to hide: Hide it, then Cancel.
 const hide_rows = 2;
 
+/// The page over the book to continue, Wi-Fi paused for reading.
+const page_in_a_book = woken ++ [_]Step{
+    taps.tap_in(library_ui.hero_rect(taps.width)),
+    taps.past_sync_downloads,
+} ++ over_book;
+/// Download on the card of the book of row `below`, one that failed.
+fn again_there(below: u32) [3]Step {
+    return .{ row_tapped(below), settle, taps.card_row(again_rows, 0) };
+}
+
 /// What a run asked of the Kindle: its syncs, and how often its services were restarted.
 const Asked = struct { r: Outcome, syncs: u32, restarts: u32, whole: u32 };
 
@@ -521,9 +531,7 @@ pub const all = [_]Scenario{
                 var reading = library_of(&downloads.each_way, &problems);
                 reading.sets_into = arena.allocator();
                 reading.read_before = .{}; // The book to continue
-                const own_book = taps.tap_in(library_ui.hero_rect(taps.width));
-                const asked_there = woken ++ .{ own_book, taps.past_sync_downloads } ++ over_book ++
-                    .{ row_tapped(1), settle, taps.card_row(again_rows, 0), half_a_minute };
+                const asked_there = page_in_a_book ++ again_there(1) ++ .{half_a_minute};
                 reading.device.radio.connects = .after_a_while; // Once it's back on
                 const r = try play_on(reading, &asked_there);
                 try expect(r.opened[0], "no book was opened");
@@ -669,6 +677,68 @@ pub const all = [_]Scenario{
                 const here_s = minutes * std.time.s_per_min;
                 said[minutes + 1] = said_at(here_s, downloads.all_down(here_s, "C"));
                 break :coming said;
+            };
+        }.run,
+    },
+    .{
+        .name = "downloads asked for over a book with Wi-Fi off for reading are each asked of " ++
+            "the store once it's back, never in the middle of a restart agreed to meanwhile, " ++
+            "and it's off again after, connected or not",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                var world = library_of(downloads.each_way[0..2], &both_refused);
+                world.read_before = .{}; // The book to continue
+                world.device.radio.connects = .after_a_while;
+                // Connected between two looks at Wi-Fi, by the time a restart is agreed to
+                world.device.radio.lag_us = lag_ms * std.time.us_per_ms;
+                var restarts: u32 = 0;
+                for (0..moments) |i| {
+                    const agreed_ms = first_ms + i * moment_ms;
+                    const r = try asked(world, &(page_in_a_book ++ again_there(0) ++ .{
+                        settle,               button(.restart),                       settle,
+                        taps.wait(agreed_ms), taps.card_row(page_ui.ask.rows.len, 0), half_a_minute,
+                    }));
+                    restarts += r.restarts;
+                    const meanwhile = r.r.seen.sync_services.download_meanwhile;
+                    try expect(!meanwhile, "asked of services being restarted");
+                    try expect(r.r.seen.store.downloads_asked == 1, "not asked for once");
+                    try expect(r.r.seen.store.asked_unconnected == 0, "asked unconnected");
+                }
+                try expect(restarts > 0, "never restarted while it waited");
+                try expect(restarts < moments, "restarted before Wi-Fi was back");
+                // Two of them; then off again, as for a book; and with no Wi-Fi to be had
+                const both = page_in_a_book ++ again_there(0) ++ .{settle} ++ again_there(1) ++
+                    .{ half_a_minute, close, taps.past_sync_downloads };
+                world.sets_into = arena.allocator();
+                const r = try play_on(world, &both);
+                try expect(r.seen.store.downloads_asked == 2, "not both asked for");
+                try expect(r.seen.store.asked_unconnected == 0, "asked unconnected");
+                const Wifi = FakeKindle.WifiStep;
+                const paused_again: []const Wifi =
+                    &.{ .sync, .radio_off, .radio_on, .radio_off, .radio_on };
+                const steps = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
+                try expect(std.mem.eql(Wifi, steps, paused_again), "not off again after");
+                world.device.radio.lag_us = std.time.us_per_hour; // Never, as far as it waits
+                const without = try play_on(world, &both);
+                const left = try FakeKindle.wifi_steps_in(arena.allocator(), without.seen.sets);
+                try expect(std.mem.eql(Wifi, left, paused_again), "left on for nothing");
+            }
+
+            const lag_ms = 13 * std.time.ms_per_s;
+            /// Agreed to from before Wi-Fi is back till after the look that sees it is, from
+            /// Download on: the two settles the taps between take come off.
+            const first_ms = lag_ms - 2 * taps.settle_ms - std.time.ms_per_s;
+            const moment_ms = 250;
+            const moments = 20;
+
+            /// Both books' transfers refused, soon after a look.
+            const both_refused = [_]Said{
+                downloads.each_way_said[0],
+                log_goes_on_after,
+                said_at(18, downloads.refused(18, 41) ++ downloads.refused(18, 51)),
             };
         }.run,
     },

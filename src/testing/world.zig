@@ -47,13 +47,15 @@ pub const RadioStart = struct {
     slow: bool = false,
     online: bool = false,
     connects: Connects = .at_once,
+    /// The while it takes to `after_a_while`.
+    lag_us: u64 = connect_lag_us,
 };
 
 /// How soon Wi-Fi connects once the radio is turned back on: at once, after a while (as
 /// a network takes to be found), or never (none in reach).
 pub const Connects = enum { at_once, after_a_while, never };
 
-/// The while Wi-Fi takes to connect `after_a_while`: well within what noface gives it.
+/// The while Wi-Fi takes to connect `after_a_while`, by default: well within what noface gives it.
 pub const connect_lag_us: u64 = wifi_pause.connect_us_max / 2;
 
 /// Bluetooth on.

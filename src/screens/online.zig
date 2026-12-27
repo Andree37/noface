@@ -173,18 +173,26 @@ pub fn wait_for_downloads(a: *app.App, now: u64) void {
 }
 
 /// The downloads held, looked at `now` as it's due, as a sync waiting for Wi-Fi is
-/// (`look_to_sync`): asked of the store once it's connected, given their time, Wi-Fi staying
-/// on for them; or given up on, each then said not to have been asked for.
+/// (`look_to_sync`): asked of the store once it's connected, one a look, as each keeps a
+/// touch waiting, and given their time, Wi-Fi staying on for them; or given up on, each
+/// then said not to have been asked for. Noface's own pause, lifted for them, is made again
+/// after, however it went, unless the reader has taken charge of Wi-Fi in this book.
 pub fn look_to_downloads(a: *app.App, now: u64) void {
     assert(a.download_wait.looks.due(now));
     assert(a.downloads_held.count > 0);
-    wifi_saver.restore(&a.wifi_note);
+    assert(a.restart_look_us == null); // Held for its end (`begin_restart`)
+    if (wifi_saver.marked(&a.wifi_note)) {
+        wifi_saver.restore(&a.wifi_note);
+        a.wifi_pause.resume_soon(now); // Once `download_until` lets it
+    }
     a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
     const connected = platform.status.wifi_connected() orelse !radio_read;
     switch (a.download_wait.looked(connected, now, wifi_saver.check_us)) {
         .ask => {
-            ask_held(a);
+            const book = a.downloads_held.next().?; // One at least, as asserted
+            ask_store(a, book.key.slice(), book.kind.slice());
             watch_downloads(a, now);
+            wait_for_downloads(a, now); // The next, if there's one, at the loop's next turn
         },
         .wait => {},
         .given_up => {
@@ -195,7 +203,7 @@ pub fn look_to_downloads(a: *app.App, now: u64) void {
             log.info("download: not asked, Wi-Fi didn't connect", .{});
         },
     }
-    assert(!a.download_wait.looks.due(now)); // Looked at again later, if at all
+    if (a.downloads_held.count == 0) assert(!a.download_wait.looks.due(now));
 }
 
 /// The book named by `key` and `kind` asked of the store now, held till now or not: what
@@ -206,8 +214,8 @@ fn ask_store(a: *app.App, key: []const u8, kind: []const u8) void {
     a.downloads.sent(&a.health, key, os.boot_s());
 }
 
-/// The downloads held asked of the store now: as it can be, or as noface leaves, with no
-/// screen loop after it to wait any longer.
+/// The downloads held asked of the store now, as noface leaves: with no screen loop after
+/// it, they can't wait any longer.
 pub fn ask_held(a: *app.App) void {
     // Bounded: each pass takes one of those held
     while (a.downloads_held.next()) |book| {
@@ -303,6 +311,7 @@ fn begin_restart(a: *app.App, what: sync_repair.What, cause: sync_repair.Cause, 
     assert(a.restart_look_us == null); // One at a time
     if (!a.restart.begin(what)) return false;
     a.repairs.began(what, cause, os.boot_s());
+    a.download_wait = .{}; // Those held wait for its end now, which has Wi-Fi waited for anew
     const said = switch (what) {
         .downloads => "the download service",
         .all => "the sync services",

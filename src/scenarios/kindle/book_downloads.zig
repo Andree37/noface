@@ -61,7 +61,7 @@ fn number(comptime n: u32) []const u8 {
     return std.fmt.comptimePrint("{d}", .{n});
 }
 
-fn refused(comptime at_s: u32, comptime id: u32) []const u8 {
+pub fn refused(comptime at_s: u32, comptime id: u32) []const u8 {
     return try_ended(at_s, "FAILED", number(id), "curl=0,err=5,srv=403,try=2");
 }
 
@@ -411,12 +411,6 @@ pub const all = [_]Scenario{
                     try expect(said.looks_right, "the card of a book never asked for differs");
                     try expect(said.seen.store.downloads_asked == 0, "the store was asked");
                 }
-                // Connected in time, it's asked for then, once
-                var world = library_of(&one_book, &.{});
-                world.device.radio.connects = .after_a_while;
-                const in_time = try play_on(world, &(tapped ++ [_]Step{half_a_minute}));
-                try expect(in_time.seen.store.downloads_asked == 1, "not asked for once");
-                try expect(in_time.seen.store.asked_unconnected == 0, "asked unconnected");
             }
         }.run,
     },

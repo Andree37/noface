@@ -310,9 +310,10 @@ However it ends, the downloads held and a sync are wanted then as on a wake
 (`WifiWait`), and Wi-Fi stays on till they have been asked and given their time. Every
 download is asked for so (`ask_download`): held till Wi-Fi is connected, noface's own
 pause of it lifted, and given up on after `connect_us_max`, the book then said to have
-failed for want of it (`look_to_downloads`). Only as noface leaves are those held asked
-for as things are. noface's log says why the services are restarted, and how it ended.
-The model keeps the last one: when, of what, why and how it ended.
+failed for want of it (`look_to_downloads`). They're asked for one a look, before the
+sync, and in a book noface's pause is made again after. Only as noface leaves are those
+held asked for as things are. noface's log says why the services are restarted, and how
+it ended. The model keeps the last one: when, of what, why and how it ended.
 
 The page of syncs and downloads (`screens/sync_page.zig`, drawn by `ui/sync_page.zig`)
 is opened over the library or a book by holding the quick panel's Sync tile, where the

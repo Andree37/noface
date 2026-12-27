@@ -74,6 +74,7 @@ pub const FakeKindle = struct {
     /// How soon Wi-Fi connects once the radio is turned back on, and when it was, on the
     /// test clock: null while it hasn't been since the start.
     connects: world.Connects = .at_once,
+    connect_lag_us: u64 = world.connect_lag_us,
     radio_on_us: ?u64 = null,
     /// The annotation database's answers for the book opened, as "id|start|end" lines
     /// (annotation_db.read_lines): none unless a test gives some.
@@ -228,7 +229,7 @@ pub const FakeKindle = struct {
         const on_us = k.radio_on_us orelse return k.connects != .never;
         return switch (k.connects) {
             .at_once => true,
-            .after_a_while => os.now_us() >= on_us + world.connect_lag_us,
+            .after_a_while => os.now_us() >= on_us + k.connect_lag_us,
             .never => false,
         };
     }
@@ -263,6 +264,7 @@ pub const FakeKindle = struct {
         if (device.bluetooth.on) try k.start_with_bluetooth();
         if (device.radio.slow) k.radio_slow();
         k.connects = device.radio.connects;
+        k.connect_lag_us = device.radio.lag_us;
         if (device.radio.online) try k.put(wifi_state_key, wifi_state_connected);
         k.places = device.reading_place.places;
         k.archive_stopped = device.cloud_sync.stopped;

@@ -80,7 +80,10 @@ const book_picture = @import("book_picture.zig");
 ///    of clipped fills is drawn whole where it stopped, and one of gradients stops
 ///    where it ran on past its time. A page of more tiling patterns of a size than its
 ///    memory for tiles held, or of one whose box starts inside the page, painted in
-///    them, not in the pattern gray (render/tile.zig).
+///    them, not in the pattern gray (render/tile.zig). And Wingdings and Webdings a
+///    file doesn't carry drawn as their own signs (pdf/encodings.zig), where they were
+///    letters; and what blends on bare paper laid as itself (render/transparency.zig
+///    `paper_told`), where it was blended with white.
 pub const drawn_by: u32 = 4;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

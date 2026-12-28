@@ -193,6 +193,10 @@ fn draw_lent(
         .draw_picture = draw_picture,
     };
     const page = doc.pages[page_index];
+    if (try transparency.paper_told(doc, work, lent.budget, page.resources)) {
+        const alphas = try work.alloc(u8, @as(u32, target.stride) * target.height);
+        drawing.painter.surface = .of_clear_page(target, alphas);
+    }
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
     const stream = try walk.page_contents(doc, work, page);
     const graphics: State = .{ .ctm = device, .paint = .{ .clip = whole } };
@@ -931,20 +935,7 @@ fn parameters_set(doc: *Document, state: *Paint, parameters: Dict) Error!void {
             set_dash(state, .of(dash.array[0], dash.array[1]));
         }
     }
-    if (parameters.get("BM")) |value| state.blend = try blend_of(doc, value);
-}
-
-/// The blend mode `/BM` gives (11.6.3): a name, or an array of names, the first a
-/// reader knows taken; `Normal` for none it knows.
-// Assertions: it only reads the file's own object, which may hold anything.
-fn blend_of(doc: *Document, given: Object) Error!painter_mod.Blend {
-    const value = try doc.deref(given);
-    const names: []const Object = if (value == .array) value.array else &.{value};
-    for (names) |item| {
-        const name = (try doc.deref(item)).as_name() orelse continue;
-        if (painter_mod.Blend.named(name)) |blend| return blend;
-    }
-    return .normal;
+    if (parameters.get("BM")) |value| state.blend = try transparency.blend_of(doc, value);
 }
 
 fn opacity(value: Object) f32 {
@@ -2652,4 +2643,83 @@ test "blend modes, a group's alpha and soft masks paint as transparency asks" {
     try std.testing.expectEqual(@as(u8, 0), at(pixels, 75, 45));
     try std.testing.expectEqual(@as(u8, 192), at(pixels, 90, 15)); // Screened
     try std.testing.expectEqual(@as(u8, 128), at(pixels, 90, 45)); // The page around
+}
+
+test "what blends on bare paper is laid as itself, as a page is a group of its own" {
+    // Drawn on white, black by Difference left white: a crop mark, a drawing's lines and a
+    // logo's highlights were lost (pdf.js corpus: issue269_2, transparency_group,
+    // issue13520)
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const resources = "/Resources << /ExtGState << /Dif << /BM /Difference >> >> >> ";
+    const box = "/Subtype /Form /BBox [0 0 40 40] ";
+    const pages = [_]struct { []const u8, []const u8, []const u8 }{
+        // Named by the page, and by a form drawn in a form it draws
+        .{ resources, "/Dif gs 0 g 0 0 20 40 re f 1 g 0 0 20 20 re f", "" },
+        .{ "", "/In Do", "/Dif gs 0 g 0 0 20 40 re f 1 g 0 0 20 20 re f" },
+    };
+    for (pages) |page| {
+        const pdf = try test_files.pdf(alloc, &.{
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            try std.mem.concat(alloc, u8, &.{
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R ",
+                if (page[0].len > 0) page[0] else "/Resources << /XObject << /In 5 0 R >> >> ",
+                ">>",
+            }),
+            try test_files.stream(alloc, "", page[1]),
+            // Its resources name itself too, looked at once
+            try test_files.stream(
+                alloc,
+                box ++ "/Resources << /XObject << /In 6 0 R /Self 5 0 R >> >>",
+                "/In Do",
+            ),
+            try test_files.stream(alloc, box ++ resources, page[2]),
+        });
+        const pixels = try drawn(alloc, pdf);
+        try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 100, 10, 29)); // On nothing
+        try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 100, 10, 49)); // On black
+        try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 100, 30, 29)); // Paper
+    }
+}
+
+test "layers that leave most of the page as it was cost it little of its time" {
+    // Each charged as if its group had painted all of it, a page of many small groups ran
+    // out of time and lost its last ones (pdf.js corpus: bug1721218_reduced, images)
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const sheet: Sheet = .{ .width = 100, .height = 100, .pixels_per_unit = 10 };
+    const groups = 40;
+    const small = "0 g 0 0 1 1 re f";
+    const whole = "0 g 0 0 100 100 re f";
+    var painted: std.ArrayList(u8) = .empty;
+    try painted.appendSlice(alloc, "/H gs ");
+    for (0..groups) |_| try painted.appendSlice(alloc, "/G Do ");
+    try painted.appendSlice(alloc, "0 g 99 99 1 1 re f"); // Last, in the far corner
+    for ([_][]const u8{ "/I true", "" }) |isolated| { // Laid by itself, and joined
+        var spent: [2]u64 = undefined;
+        for ([_][]const u8{ small, whole }, &spent) |content, *of| {
+            const pdf = try test_files.pdf(alloc, &.{
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R " ++
+                    "/Resources << /ExtGState << /H << /ca 0.5 >> >> " ++
+                    "/XObject << /G 5 0 R >> >> >>",
+                try test_files.stream(alloc, "", painted.items),
+                try test_files.stream(alloc, try std.fmt.allocPrint(
+                    alloc,
+                    "/Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency {s} >>",
+                    .{isolated},
+                ), content),
+            });
+            const page = try drawn_in_page_memory(alloc, pdf, sheet);
+            try std.testing.expectEqual(null, page.failed);
+            of.* = page_work_max - page.left;
+            try std.testing.expect(pixel_at(page.pixels, 1000, 995, 5) < 255); // Its last
+        }
+        try std.testing.expect(spent[0] < page_work_max / 2);
+        try std.testing.expect(spent[1] > 2 * spent[0]);
+    }
 }

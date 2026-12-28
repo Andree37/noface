@@ -1722,19 +1722,21 @@ fn blit(
     if (alpha) |masking| read += footprint_samples(masking.gray, placed.reach);
     if (ctm.b == 0 and ctm.c == 0) {
         const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
-        const putting: u64 = if (stored) stored_pixel_work else upright_pixel_work;
-        if (!blit_paid(painter, &laying, placed, putting, read)) return;
+        const putting: u64 = if (stored)
+            stored_pixel_work
+        else
+            laying.put_work(upright_pixel_work);
+        if (!blit_paid(painter, placed, putting, read)) return;
         return blit_upright(painter, &laying, stored, paint, info, gray, alpha, placed);
     }
-    if (!blit_paid(painter, &laying, placed, turned_pixel_work, read)) return;
+    if (!blit_paid(painter, placed, laying.put_work(turned_pixel_work), read)) return;
     blit_each(&laying, paint, info, gray, alpha, placed);
 }
 
 /// Whether the page's budget pays for a picture's pixels, taken from it when it does:
-/// each `putting` work to put, more when `laying` composites it, and `read` samples read.
+/// each `putting` work to put, and `read` samples read.
 fn blit_paid(
     painter: *Painter,
-    laying: *const Laying,
     placed: Placed,
     putting: u64,
     read: u64,
@@ -1744,8 +1746,7 @@ fn blit_paid(
     assert(held.x0 < held.x1);
     assert(held.y0 < held.y1);
     const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);
-    const compositing: u64 = if (laying.plain) 0 else painter_mod.composited_work;
-    return painter.budget.spend(area * (putting + compositing + read * footprint_sample_work));
+    return painter.budget.spend(area * (putting + read * footprint_sample_work));
 }
 
 /// What stands where a picture the page's memory can't hold goes: its unit square
@@ -1757,7 +1758,7 @@ fn placeholder(painter: *Painter, ctm: Matrix, paint: *const Paint) void {
     const gray: Gray = .{ .pixels = &placeholder_pixels, .width = 1, .height = 1 };
     var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
     const read = placeholder_pixels.len; // One sample is all its footprints cover
-    if (!blit_paid(painter, &laying, placed, turned_pixel_work, read)) return;
+    if (!blit_paid(painter, placed, laying.put_work(turned_pixel_work), read)) return;
     blit_each(&laying, paint, placeholder_info, gray, null, placed);
 }
 
@@ -1860,10 +1861,10 @@ fn blit_upright(
         }
         if (stored) {
             // The pixel columns inside the picture, one run as an upright one's are
-            const surface = &laying.surface;
-            const line = surface.grays[surface.index(held.x0, @intCast(y))..][0..picture.means.len];
             const inside = picture.inside;
-            @memcpy(line[inside.first..inside.end], picture.means[inside.first..inside.end]);
+            if (inside.first == inside.end) continue;
+            const means = picture.means[inside.first..inside.end];
+            laying.surface.set_grays(held.x0 + inside.first, @intCast(y), means);
             continue;
         }
         for (picture.columns, picture.means, held.x0.., 0..) |across, value, x, index| {

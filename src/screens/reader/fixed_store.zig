@@ -182,8 +182,11 @@ const workspace = @import("../../gfx/workspace.zig");
 /// kind of drawing and reading charged the time it takes on the device
 /// (gfx/work_budget.zig), so a page that ran out of time before its last pictures inks
 /// more, and one that ran on past it inks less. A page of many tiling patterns of a size
-/// painted in each, not in the pattern gray (render/tile.zig). The test PDFs' print moves with the
-/// header alone.
+/// painted in each, not in the pattern gray (render/tile.zig). Text in Wingdings and
+/// Webdings read as their own signs (pdf/encodings.zig), and drawn as them where the file
+/// doesn't carry the font; and what blends on bare paper laid as itself
+/// (render/transparency.zig `paper_told`), so such a page's ink differs. The test PDFs'
+/// print moves with the header alone.
 const version: u32 = 16;
 
 /// A saved file's kind and version, keyed by `key`.

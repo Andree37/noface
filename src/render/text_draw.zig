@@ -427,7 +427,7 @@ fn put_letter(
     assert(uses.fills or uses.clips); // Drawn somewhere
     const x = place.x + coverage.x;
     const y = place.y + coverage.y;
-    const filling = if (uses.fills) painter.text_area_work(set.paint).whole else 0;
+    const filling = if (uses.fills) painter.letter_work(set.paint) else 0;
     const clipping = if (uses.clips) raster.AreaWork.stored.whole else 0;
     const putting = coverage.bytes.len * (@as(u64, filling) + clipping);
     if (!painter.budget.spend(putting)) return; // Time spent

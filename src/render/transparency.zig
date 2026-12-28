@@ -22,6 +22,11 @@
 //! layer that doesn't fit is drawn without: a group straight onto its backdrop, each of
 //! its elements under the alpha, mask and blend mode the group's painted with; a mask's
 //! group drawn nowhere, the state left without a mask.
+//!
+//! The page itself is an isolated group put on white paper once it's drawn (11.4.7): one
+//! whose blending can tell the bare paper from white painted on it (`paper_told`) is
+//! drawn transparent, its pixels' alphas kept, and any other straight on white, which
+//! gives the same.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -32,6 +37,7 @@ const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -44,8 +50,15 @@ const Laying = painter_mod.Laying;
 /// The most memory a page's layers take at once (page_work.zig's share).
 const layer_bytes_max: u32 = page_work.layer_bytes_max;
 
-/// The work a byte of a layer's planes takes, made and put back or made into a mask.
-const layer_byte_work = 34;
+/// The work a pixel of a layer takes, made and gone through as it's put back, or made
+/// into a mask.
+const layer_pixel_work = 10;
+/// The work a pixel of an isolated group's layer put back takes, laid plainly; one of
+/// each plane of another's, moved toward it; and one's soft mask read: more than all else
+/// a layer takes, and none for the pixels the group left as they were.
+const isolated_work = 70;
+const joined_plane_work = 45;
+const masked_work: u32 = 30;
 const byte_full = raster.byte_full;
 /// The entries of a mask's transfer table: one for each value a byte takes.
 const byte_values = raster.byte_values;
@@ -84,14 +97,15 @@ const Asked = struct {
 pub const Asking = struct { asked: Asked, group: pdf_object.Ref };
 
 /// A layer being drawn: what was painted on before it began, put back as it ends; its
-/// own surface, in the room from `mark` on, null for none; and what it is: a group, or a
-/// soft mask, none when its box reaches no pixel, and `unfit` when it didn't fit.
+/// own surface, in the room from `mark` on, null for none; and what it is: a group, each
+/// pixel's putting back paid for at `pixel_work`, or a soft mask, none when its box
+/// reaches no pixel, and `unfit` when it didn't fit.
 const Layer = struct {
     under: Surface,
     own: ?Surface,
     mark: u32,
     kind: union(enum) {
-        group: struct { isolated: bool },
+        group: struct { isolated: bool, pixel_work: u32 = 0 },
         mask: struct { asked: Asked, unfit: bool },
     },
 };
@@ -141,7 +155,11 @@ pub const Layers = struct {
         const box = paint.clip.box();
         if (box.x0 == box.x1 or box.y0 == box.y1) return; // Nothing of it can show
         const planes: u32 = if (isolated or under.alphas != null) 2 else 1;
-        const own = try layers.made(painter, box, planes) orelse return;
+        const pixel_work: u32 = if (isolated)
+            Laying.of(under, paint.fill_alpha, paint).put_work(isolated_work)
+        else
+            planes * joined_plane_work + (if (paint.soft_mask == null) 0 else masked_work);
+        const own = try layers.made(painter, box, planes, pixel_work) orelse return;
         if (isolated) {
             @memset(own.grays, byte_full);
             @memset(own.alphas.?, 0);
@@ -149,14 +167,15 @@ pub const Layers = struct {
             copy_planes(own, &under);
         }
         layer.own = own;
-        layer.kind.group.isolated = isolated;
+        layer.kind.group = .{ .isolated = isolated, .pixel_work = pixel_work };
         begun_initial(paint);
         painter.surface = own;
         assert(painter.surface.box.x1 <= under.box.x1);
     }
 
     /// The innermost group begun has ended: its layer, if it had one, put back onto what
-    /// it was painted over as `under`, the state that painted it, lays it, and let go of.
+    /// it was painted over as `under`, the state that painted it, lays it, and let go of;
+    /// the page's time given back what was paid for the pixels it left as they were.
     pub fn group_ended(layers: *Layers, painter: *Painter, under: *const Paint) void {
         assert(layers.count > 0); // The walk ends only the groups it began
         layers.count -= 1;
@@ -166,11 +185,12 @@ pub const Layers = struct {
         defer layers.room.rewind(layer.mark);
         // Put back whatever the page's time left drawn in it, paid for as it was made
         const own = layer.own orelse return;
-        if (layer.kind.group.isolated) {
-            put_isolated(painter.surface, &own, under);
-        } else {
+        const put = if (layer.kind.group.isolated)
+            put_isolated(painter.surface, &own, under)
+        else
             put_back(&painter.surface, &own, under);
-        }
+        assert(put <= own.grays.len);
+        painter.budget.give_back((own.grays.len - put) * layer.kind.group.pixel_work);
     }
 
     /// The group of the soft mask asked for last begun by the walk, in `paint`, its
@@ -194,7 +214,7 @@ pub const Layers = struct {
             .luminosity => 1,
             .alpha => 2,
         };
-        const own = try layers.made(painter, box, planes) orelse {
+        const own = try layers.made(painter, box, planes, 0) orelse {
             layer.kind.mask.unfit = true;
             paint.clip.x1 = paint.clip.x0; // Drawn nowhere
             return;
@@ -249,9 +269,9 @@ pub const Layers = struct {
     }
 
     /// A layer over `box`, `planes` bytes a pixel, its grays and, for two, its alphas,
-    /// from the room, its making and its putting back or making into a mask, a
-    /// byte's work each (`layer_byte_work`), charged to the page's budget as it's made, so a
-    /// layer begun is always put back: null for one the room, or the page's time, can't hold.
+    /// from the room, its making, its going through and `putting` for each pixel, the most
+    /// its putting back takes, charged to the page's budget as it's made, so a layer
+    /// begun is always put back: null for one the room, or the page's time, can't hold.
     /// The room is made, while empty, to hold twice what's asked, so one drawn inside it
     /// as large fits too; one deeper or larger than that is drawn without its layer.
     fn made(
@@ -259,6 +279,7 @@ pub const Layers = struct {
         painter: *Painter,
         box: raster.Box,
         planes: u32,
+        putting: u32,
     ) error{OutOfMemory}!?Surface {
         assert(planes >= 1);
         assert(planes <= 2);
@@ -275,7 +296,7 @@ pub const Layers = struct {
             if (!try room.grown(painter.work, wanted)) return null;
         }
         // The page's time spent
-        if (!painter.budget.spend((size + area) * layer_byte_work)) return null;
+        if (!painter.budget.spend(area * (layer_pixel_work + putting))) return null;
         const bytes = room.take(@intCast(size));
         const pixels: u32 = @intCast(area);
         return .{
@@ -347,6 +368,109 @@ fn transfer_of(
     return table;
 }
 
+/// The blend mode `/BM` gives (11.6.3): a name, or an array of names, the first a
+/// reader knows taken; `Normal` for none it knows, or once `budget` can't pay for
+/// another name looked at.
+// Assertions: it only reads the file's own object, which may hold anything.
+pub fn blend_of(doc: *Document, budget: *Budget, given: Object) Error!painter_mod.Blend {
+    const value = try doc.deref(given);
+    const names: []const Object = if (value == .array) value.array else &.{value};
+    for (names) |item| {
+        if (!budget.spend(resource_work)) return .normal;
+        const name = (try doc.deref(item)).as_name() orelse continue;
+        if (painter_mod.Blend.named(name)) |blend| return blend;
+    }
+    return .normal;
+}
+
+/// The work looking at one resource, or one name of a blend mode's, takes: a turn of the
+/// walk's, which finds and reads its resources as this does.
+const resource_work = walk.turn_work;
+
+/// Whether what a page of `resources` draws onto itself may blend by a mode that tells
+/// its bare paper from white (painter.zig `Blend.tells_paper`): one a graphics state
+/// names in its resources, or in those of a form or a Type 3 font they name, or of one
+/// named in those. Not in an isolated group's, which blends in a layer of its own, nor
+/// in a pattern's cell, drawn in its tile. Each resource is charged to `budget`: false
+/// once it can't pay, the page then drawing nothing either.
+pub fn paper_told(
+    doc: *Document,
+    work: std.mem.Allocator,
+    budget: *Budget,
+    resources: Dict,
+) Error!bool {
+    assert(doc.is_open());
+    var search: PaperSearch = .{ .doc = doc, .work = work, .budget = budget };
+    defer search.seen.deinit(work);
+    defer search.waiting.deinit(work);
+    try search.waiting.append(work, resources);
+    // Ends: each turn takes one, and what puts one in is looked at once
+    while (search.waiting.pop()) |named| {
+        if (try search.states_tell(named)) return true;
+        for ([_][]const u8{ "XObject", "Font" }) |kind| {
+            const holders = try search.unseen(named.get(kind)) orelse continue;
+            for (holders.entries) |entry| {
+                if (!budget.spend(resource_work)) return false;
+                try search.holder_found(entry.value);
+            }
+        }
+    }
+    assert(search.waiting.items.len == 0);
+    return false;
+}
+
+/// `paper_told`'s way through a page's resources: those still to look through, and each
+/// object looked at, by its number, so what many name is looked at once.
+const PaperSearch = struct {
+    doc: *Document,
+    work: std.mem.Allocator,
+    budget: *Budget,
+    seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    waiting: std.ArrayList(Dict) = .empty,
+
+    /// The dictionary `given` is or refers to; null for none, or for one referred to
+    /// before.
+    // Assertions: it reads the file's own object, which may hold anything.
+    fn unseen(search: *PaperSearch, given: ?Object) Error!?Dict {
+        const value = given orelse return null;
+        if (value == .ref) {
+            const slot = try search.seen.getOrPut(search.work, value.ref.num);
+            if (slot.found_existing) return null;
+        }
+        return search.doc.dict_of(value);
+    }
+
+    /// Whether a graphics state `named` names blends by a mode that tells bare paper; the
+    /// font each sets (8.4.5, table 58) looked at too. False once the budget can't pay.
+    // Assertions: it reads the file's own dictionaries, whatever they hold.
+    fn states_tell(search: *PaperSearch, named: Dict) Error!bool {
+        const doc = search.doc;
+        const states = try search.unseen(named.get("ExtGState")) orelse return false;
+        for (states.entries) |entry| {
+            if (!search.budget.spend(resource_work)) return false;
+            const parameters = try search.unseen(entry.value) orelse continue;
+            if (parameters.get("BM")) |mode| {
+                if ((try blend_of(doc, search.budget, mode)).tells_paper()) return true;
+            }
+            const font = try doc.deref(parameters.get("Font") orelse continue);
+            if (font == .array and font.array.len > 0) try search.holder_found(font.array[0]);
+        }
+        return false;
+    }
+
+    /// The resources of `given`, an external object or a font, wait to be looked through,
+    /// unless it's an isolated group, a layer of its own.
+    // Assertions: it reads the file's own dictionary, whatever it holds.
+    fn holder_found(search: *PaperSearch, given: Object) Error!void {
+        const holder = try search.unseen(given) orelse return;
+        if (try walk.transparency_group(search.doc, holder)) |group| {
+            if (try isolated_flag(search.doc, group)) return;
+        }
+        const own = try search.unseen(holder.get("Resources")) orelse return;
+        try search.waiting.append(search.work, own);
+    }
+};
+
 /// Whether a transparency group is isolated (`/I`, 11.6.6, table 147): false unless
 /// it says so.
 pub fn isolated_flag(doc: *Document, group: Dict) Error!bool {
@@ -381,51 +505,68 @@ fn copy_planes(own: Surface, under: *const Surface) void {
 /// An isolated group's layer `own` laid onto `surface` as `under`, the state that
 /// painted it, lays a paint (11.4.8): each pixel its own colour, its gray over white
 /// taken back off the white, `alpha` of it, inside the layer's box, its content
-/// clipped already.
-fn put_isolated(surface: Surface, own: *const Surface, under: *const Paint) void {
+/// clipped already. Returns how many pixels the group painted, each laid.
+fn put_isolated(surface: Surface, own: *const Surface, under: *const Paint) u64 {
     assert(own.alphas != null);
     const box = own.box;
     var through = under.*;
     through.clip = .{ .x0 = box.x0, .y0 = box.y0, .x1 = box.x1, .y1 = box.y1 };
     var laying: Laying = .of(surface, under.fill_alpha, &through);
     const alphas = own.alphas.?;
+    const width = box.x1 - box.x0;
+    var put: u64 = 0;
     for (box.y0..box.y1) |y_index| {
         const y: u32 = @intCast(y_index);
-        for (box.x0..box.x1) |x_index| {
-            const x: u32 = @intCast(x_index);
-            const at = own.index(x, y);
-            if (alphas[at] == 0) continue; // Nothing of the group here
-            const alpha = @as(f32, @floatFromInt(alphas[at])) / byte_full;
-            const over_white = @as(f32, @floatFromInt(own.grays[at])) / byte_full;
+        const from = own.index(box.x0, y);
+        const row_alphas = alphas[from..][0..width];
+        for (row_alphas, own.grays[from..][0..width], box.x0..) |alpha_byte, gray, x| {
+            if (alpha_byte == 0) continue; // Nothing of the group here
+            const alpha = @as(f32, @floatFromInt(alpha_byte)) / byte_full;
+            const over_white = @as(f32, @floatFromInt(gray)) / byte_full;
             const colour = raster.most(1 - (1 - over_white) / alpha, 0);
-            laying.put(x, y, alpha, @intCast(raster.round_whole(colour * byte_full)));
+            const own_gray: u8 = @intCast(raster.round_whole(colour * byte_full));
+            laying.put(@intCast(x), y, alpha, own_gray);
+            put += 1;
         }
     }
     assert(laying.surface.grays.ptr == surface.grays.ptr);
+    return put;
 }
 
 /// A non-isolated group's layer `own`, begun as its backdrop, put back onto `surface`
 /// (11.4.8): each pixel's gray and alpha moved from the backdrop's toward the layer's
-/// by the group's opacity there, `under`'s alpha under its soft mask.
-fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) void {
+/// by the group's opacity there, `under`'s alpha under its soft mask. Returns how many
+/// pixels the group changed, each moved: one it left as its backdrop is moved nowhere.
+fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) u64 {
     assert(under.blend == .normal); // Blended otherwise, a group is drawn as isolated
     assert((own.alphas == null) == (surface.alphas == null));
     const box = own.box;
+    const width = box.x1 - box.x0;
+    var put: u64 = 0;
     for (box.y0..box.y1) |y_index| {
         const y: u32 = @intCast(y_index);
-        for (box.x0..box.x1) |x_index| {
-            const x: u32 = @intCast(x_index);
+        const at = surface.index(box.x0, y);
+        const from = own.index(box.x0, y);
+        const grays = surface.grays[at..][0..width];
+        const own_grays = own.grays[from..][0..width];
+        const alphas = if (surface.alphas) |all| all[at..][0..width] else null;
+        const own_alphas = if (own.alphas) |all| all[from..][0..width] else null;
+        const grays_kept = std.mem.eql(u8, grays, own_grays);
+        const alphas_kept = alphas == null or std.mem.eql(u8, alphas.?, own_alphas.?);
+        if (grays_kept and alphas_kept) continue; // Nothing of the group in the row
+        for (grays, own_grays, 0..) |*gray, own_gray, column| {
+            const alpha_kept = alphas == null or alphas.?[column] == own_alphas.?[column];
+            if (gray.* == own_gray and alpha_kept) continue;
+            put += 1;
+            const x: u32 = @intCast(box.x0 + column);
             const masked = if (under.soft_mask) |mask| mask.coverage(x, y) else 1;
             const opacity = under.fill_alpha * masked;
             if (!(opacity > 0)) continue;
-            const at = surface.index(x, y);
-            const from = own.index(x, y);
-            surface.grays[at] = moved(surface.grays[at], own.grays[from], opacity);
-            if (surface.alphas) |alphas| {
-                alphas[at] = moved(alphas[at], own.alphas.?[from], opacity);
-            }
+            gray.* = moved(gray.*, own_gray, opacity);
+            if (alphas) |all| all[column] = moved(all[column], own_alphas.?[column], opacity);
         }
     }
+    return put;
 }
 
 /// Byte `below` moved toward `toward` by `share`.

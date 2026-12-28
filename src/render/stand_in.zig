@@ -17,13 +17,15 @@
 //! read in place as its glyphs are drawn (`Faces`); without its file those characters
 //! are left out.
 //!
-//! A font of dingbats, the standard ZapfDingbats (9.6.2.2) or one named for it, is drawn
-//! in a face of symbols: Noto Sans Symbols 2 Regular (Google's, SIL Open Font License
+//! A font of dingbats, the standard ZapfDingbats (9.6.2.2) or one named for it, or one of
+//! Microsoft's symbol fonts (Webdings, Wingdings, Wingdings 2 and 3), is drawn in a face
+//! of symbols: Noto Sans Symbols 2 Regular (Google's, SIL Open Font License
 //! 1.1, stand_in/symbols/LICENSE.txt), whose glyphs draw Unicode's dingbats, arrows,
 //! card suits and other signs. It is carried beside the program as the CJK face is, and
 //! read the same way; without its file those fonts' glyphs are left out. It hasn't
 //! every dingbat: ZapfDingbats' circled digits, its three arrows and its crosses from
-//! U+271D on are in none of these faces, and are left out too.
+//! U+271D on, and Wingdings' circled digits, smileys, crosses and zodiac, are in none of
+//! these faces, and are left out too.
 const std = @import("std");
 const assert = std.debug.assert;
 const truetype = @import("../gfx/truetype.zig");
@@ -175,9 +177,10 @@ pub fn choose(described: *const Described, available: *const Faces) *const truet
     return chosen;
 }
 
-/// The part of the standard ZapfDingbats font's name its copies' names share
-/// (`ITC Zapf Dingbats`, `ZapfDingbatsITC`).
-const dingbats_names = [_][]const u8{"Dingbats"};
+/// The parts of the names of the fonts of dingbats: the one the standard ZapfDingbats
+/// font's copies share (`ITC Zapf Dingbats`, `ZapfDingbatsITC`), and Microsoft's symbol
+/// fonts' (`Wingdings-Regular`, `Wingdings 2`), whose signs Unicode has too.
+const dingbats_names = [_][]const u8{ "Dingbats", "Wingdings", "Webdings" };
 
 test "a face is chosen by the standard fonts' names, with no descriptor" {
     try std.testing.expectEqual(face(.serif, .{ .bold = false, .italic = false }), choose(&.{
@@ -199,6 +202,8 @@ test "a font of dingbats is drawn in the symbols face, when there is one" {
     const with_symbols: Faces = .{ .symbols = faces[1][0] };
     const dingbats: Described = .{ .font = .{ .name = "ZapfDingbats" } };
     try std.testing.expectEqual(&with_symbols.symbols.?, choose(&dingbats, &with_symbols));
+    const signs: Described = .{ .font = .{ .name = "ABCDEF+Wingdings-Regular" } };
+    try std.testing.expectEqual(&with_symbols.symbols.?, choose(&signs, &with_symbols));
     const sans = face(.sans, .{ .bold = false, .italic = false });
     try std.testing.expectEqual(sans, choose(&dingbats, &.{})); // None: as before it
     const letters: Described = .{ .font = .{ .name = "Helvetica" } };
@@ -213,6 +218,16 @@ test "the symbols face draws ZapfDingbats' card suits, checks, crosses, stars an
     const codes = [_]u8{ 0xa8, 0xa9, 0xaa, 0xab, 0x33, 0x34, 0x37, 0x38, 0x48, 0xa4, 0x6c, 0x6e };
     for (codes) |code| {
         const char = encodings.zapf_dingbats[code];
+        assert(char != 0); // Each a glyph of the font
+        try std.testing.expect(truetype.glyph_index(&symbols, char) != 0);
+    }
+    // And Wingdings' boxes, checks, bullets and arrows, the signs a form or list is set in
+    const signs = [_]u8{
+        0x6C, 0x6E, 0x6F, 0x71, 0x76, 0xA7, 0xA8, // Discs, squares, boxes, a diamond
+        0xD8, 0xE0, 0xFB, 0xFC, 0xFD, 0xFE, // Arrows, crosses and checks
+    };
+    for (signs) |code| {
+        const char = encodings.wingdings[code];
         assert(char != 0); // Each a glyph of the font
         try std.testing.expect(truetype.glyph_index(&symbols, char) != 0);
     }

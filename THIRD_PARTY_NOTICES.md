@@ -371,8 +371,8 @@ noface carries Noto Sans Symbols 2 Regular 2.008, unhinted TrueType
 <https://github.com/notofonts/symbols/releases/download/NotoSansSymbols2-v2.008/NotoSansSymbols2-v2.008.zip>,
 `NotoSansSymbols2/unhinted/ttf/NotoSansSymbols2-Regular.ttf`), as
 `src/render/stand_in/symbols/NotoSansSymbols2-Regular.ttf`, unchanged, beside the
-program as `noface/NotoSansSymbols2-Regular.ttf`. A PDF's ZapfDingbats text, in a font
-the file doesn't carry, is drawn in it. It is under the SIL Open Font License 1.1, the
+program as `noface/NotoSansSymbols2-Regular.ttf`. A PDF's text in ZapfDingbats, Webdings or
+Wingdings, in a font the file doesn't carry, is drawn in it. It is under the SIL Open Font License 1.1, the
 same licence whose full text is given above for the Liberation fonts, and is also in
 `src/render/stand_in/symbols/LICENSE.txt`:
 

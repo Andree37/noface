@@ -31,6 +31,14 @@ pub const Budget = struct {
         budget.left = if (fits) budget.left - cost else 0;
         return fits;
     }
+
+    /// `cost` pieces, spent before as the most some work may take, that it didn't take:
+    /// left again, unless the budget is spent since, which then stays spent.
+    pub fn give_back(budget: *Budget, cost: u64) void {
+        if (budget.left == 0) return;
+        budget.left += cost; // No more than was spent of it, so no more than it began with
+        assert(budget.left >= cost);
+    }
 };
 
 test "a budget pays what fits, and nothing more once something doesn't" {
@@ -39,5 +47,15 @@ test "a budget pays what fits, and nothing more once something doesn't" {
     try std.testing.expectEqual(@as(u64, 6), budget.left);
     try std.testing.expect(!budget.spend(7));
     try std.testing.expectEqual(@as(u64, 0), budget.left);
+    try std.testing.expect(!budget.spend(1));
+}
+
+test "a budget is given back what work set aside didn't take, but not once it's spent" {
+    var budget: Budget = .{ .left = 10 };
+    try std.testing.expect(budget.spend(8));
+    budget.give_back(5);
+    try std.testing.expectEqual(@as(u64, 7), budget.left);
+    try std.testing.expect(!budget.spend(8));
+    budget.give_back(5);
     try std.testing.expect(!budget.spend(1));
 }

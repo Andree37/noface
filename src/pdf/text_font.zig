@@ -838,8 +838,62 @@ pub const Encoding = struct {
     pub const Base = enum { standard, win_ansi, mac_roman };
 
     /// A font's own encoding, as far as it's known without its program: the standard
-    /// Symbol and ZapfDingbats fonts' (9.6.2.2), else taken for Standard.
-    pub const Own = enum { standard, symbol, zapf_dingbats };
+    /// Symbol and ZapfDingbats fonts' (9.6.2.2), Microsoft's symbol fonts', else taken
+    /// for Standard.
+    pub const Own = enum {
+        standard,
+        symbol,
+        zapf_dingbats,
+        webdings,
+        wingdings,
+        wingdings_2,
+        wingdings_3,
+
+        /// The names Microsoft's symbol fonts' begin with (`Wingdings-Regular`,
+        /// `Wingdings 2,Bold`), one that begins another after it.
+        const microsoft = [_]struct { []const u8, Own }{
+            .{ "Wingdings2", .wingdings_2 },
+            .{ "Wingdings3", .wingdings_3 },
+            .{ "Wingdings", .wingdings },
+            .{ "Webdings", .webdings },
+        };
+
+        /// The own encoding of the font named `name` (its `/BaseFont`).
+        // Assertions: it compares a name the file gives, whatever it is.
+        fn named(name: []const u8) Own {
+            const untagged = without_subset_tag(name);
+            if (std.mem.eql(u8, untagged, "Symbol")) return .symbol;
+            if (std.mem.eql(u8, untagged, "ZapfDingbats")) return .zapf_dingbats;
+            var compact_bytes: [name_compact_max]u8 = undefined;
+            const compact = name_compact(name, &compact_bytes);
+            for (microsoft) |font| {
+                if (std.mem.startsWith(u8, compact, font[0])) return font[1];
+            }
+            return .standard;
+        }
+
+        /// Whether the font has none of a base encoding's characters: Microsoft's symbol
+        /// fonts, whose every glyph is a sign. A base named for one, as writers name one
+        /// for any font, says nothing of its codes.
+        fn only_signs(own: Own) bool {
+            return switch (own) {
+                .standard, .symbol, .zapf_dingbats => false,
+                .webdings, .wingdings, .wingdings_2, .wingdings_3 => true,
+            };
+        }
+
+        fn table(own: Own) encodings.Table {
+            return switch (own) {
+                .standard => encodings.standard,
+                .symbol => encodings.symbol,
+                .zapf_dingbats => encodings.zapf_dingbats,
+                .webdings => encodings.webdings,
+                .wingdings => encodings.wingdings,
+                .wingdings_2 => encodings.wingdings_2,
+                .wingdings_3 => encodings.wingdings_3,
+            };
+        }
+    };
 
     /// The encoding of simple font `dict`: its `/Encoding` name, or its dictionary's
     /// `/BaseEncoding` and `/Differences`; and its own, by its `/BaseFont`.
@@ -847,16 +901,16 @@ pub const Encoding = struct {
         assert(doc.is_open());
         var encoding: Encoding = .{};
         const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
-        const font_name = without_subset_tag(base_font.as_name() orelse "");
-        if (std.mem.eql(u8, font_name, "Symbol")) encoding.own = .symbol;
-        if (std.mem.eql(u8, font_name, "ZapfDingbats")) encoding.own = .zapf_dingbats;
+        encoding.own = .named(base_font.as_name() orelse "");
         const given = try doc.deref(dict.get("Encoding") orelse return encoding);
         const base_name: ?[]const u8 = switch (given) {
             .name => |name| name,
             .dict => |d| if (d.get("BaseEncoding")) |named| named.as_name() else null,
             .null, .boolean, .integer, .real, .string, .array, .ref => null,
         };
-        if (base_name) |name| encoding.base = base_named(name);
+        if (base_name) |name| {
+            if (!encoding.own.only_signs()) encoding.base = base_named(name);
+        }
         if (given != .dict) return encoding;
         const differences = try doc.deref(given.dict.get("Differences") orelse return encoding);
         if (differences != .array) return encoding;
@@ -880,11 +934,7 @@ pub const Encoding = struct {
 
     /// The characters of the base encoding named, the font's own when none is.
     pub fn base_chars(encoding: *const Encoding) [simple_codes]u21 {
-        const named = encoding.base orelse return switch (encoding.own) {
-            .standard => encodings.standard,
-            .symbol => encodings.symbol,
-            .zapf_dingbats => encodings.zapf_dingbats,
-        };
+        const named = encoding.base orelse return encoding.own.table();
         const table = switch (named) {
             .standard => encodings.standard,
             .win_ansi => encodings.win_ansi,
@@ -1424,6 +1474,41 @@ test "the standard ZapfDingbats font's codes are its own encoding's dingbats, it
     const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expectEqual(@as(u21, 0x2660), named.kind.simple.chars[1]);
     try std.testing.expectEqual(@as(u21, 0x2663), named.kind.simple.chars[2]);
+}
+
+test "Microsoft's symbol fonts' codes are their own signs, whatever base their file names" {
+    // Once read as the base's letters: a form's check boxes were drawn as ® and an ogonek
+    // (pdf.js corpus: issue7454)
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const fonts = [_]struct { []const u8, u8, u21 }{
+        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xA8, 0x1F78E }, // An empty box
+        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xFE, 0x1F5F9 }, // Checked
+        .{ "/ABCDEF+Wingdings,Bold /Encoding /WinAnsiEncoding", 0xFC, 0x2713 }, // A check
+        .{ "/Wingdings#202", 0x52, 0x2611 }, // Its name spaced
+        .{ "/Wingdings3", 0x67, 0x1F852 }, // An arrow
+        .{ "/Webdings", 0x61, 0x2714 },
+        .{ "/Wingdings /Encoding << /Differences [1 /a] >>", 1, 'a' }, // A name still names
+        .{ "/Helvetica /Encoding /MacRomanEncoding", 0xA8, 0xAE },
+    };
+    for (fonts) |font| {
+        const pdf = try test_files.pdf(alloc, &.{
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+            try std.fmt.allocPrint(
+                alloc,
+                "<< /Type /Font /Subtype /TrueType /BaseFont {s} >>",
+                .{font[0]},
+            ),
+        });
+        var doc = try Document.open(alloc, pdf, "");
+        const listed_fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
+        const read = try Font.of(&doc, alloc, (try doc.dict_of(listed_fonts.get("F1"))).?);
+        try std.testing.expectEqual(font[2], read.kind.simple.chars[font[1]]);
+        try std.testing.expectEqual(@as(u21, ' '), read.kind.simple.chars[' ']);
+    }
 }
 
 test "a Type 3 font's widths are in its glyph space, a code they don't cover none wide" {

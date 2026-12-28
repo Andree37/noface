@@ -5,8 +5,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 
-/// Bytes `start` to `end`, and how many bytes the cuts before it take, once settled.
-const Cut = struct { start: u32, end: u32, gone_before: u32 = 0 };
+/// Bytes `start` to `end`; once settled, the characters they are, and how many bytes the
+/// cuts before it take.
+const Cut = struct { start: u32, end: u32, characters: u32 = 0, gone_before: u32 = 0 };
 
 pub const Cuts = struct {
     items: std.ArrayList(Cut) = .empty, // In order, none touching another
@@ -38,47 +39,22 @@ pub const Cuts = struct {
         if (last.end != at + 1) return;
         last.end -= 1;
         if (last.end == last.start) c.items.shrinkRetainingCapacity(c.items.items.len - 1);
-        assert(!c.holds(at));
     }
 
     pub fn clear(c: *Cuts) void {
         c.items.clearRetainingCapacity();
     }
 
-    /// Whether byte `at` is left out.
-    pub fn holds(c: *const Cuts, at: u32) bool {
-        const after = std.sort.partitionPoint(Cut, c.items.items, at + 1, starts_before);
-        if (after == 0) return false;
-        const last = c.items.items[after - 1];
-        assert(last.start <= at);
-        return at < last.end;
-    }
-
     fn starts_before(at: u32, cut: Cut) bool {
         return cut.start < at;
     }
 
-    /// Whether they leave nothing of `text` to show: no more than its spaces.
-    pub fn hide_all(c: *const Cuts, text: []const u8) bool {
-        assert(text.len > 0);
-        var from: u32 = 0;
-        for (c.items.items) |cut| {
-            const start = @min(cut.start, text.len);
-            assert(from <= start or start == text.len);
-            if (from < start and !book.is_blank(text[from..start])) return false;
-            from = cut.end;
-        }
-        return from >= text.len or book.is_blank(text[from..]);
-    }
-
     /// Makes them ready to be taken out of `text`, which has ended, and been trimmed,
-    /// since they were noted: one between two spaces takes the second too. Returns how
-    /// many characters they take.
-    pub fn settle(c: *Cuts, text: []const u8) u32 {
-        assert(!c.hide_all(text)); // Something is left
+    /// since they were noted, and which they leave something of: one between two spaces
+    /// takes the second too. Whether any is left to take.
+    pub fn settle(c: *Cuts, text: []const u8) bool {
         var kept: u32 = 0;
         var gone: u32 = 0;
-        var characters: u32 = 0;
         for (c.items.items) |noted| {
             var cut = noted;
             // The one before may have taken the space this one starts with
@@ -90,14 +66,34 @@ pub const Cuts = struct {
             cut.gone_before = gone;
             gone += cut.end - cut.start;
             const part = text[cut.start..cut.end];
-            characters += book.char_offset(part, @intCast(part.len));
+            cut.characters = book.char_offset(part, @intCast(part.len));
+            assert(cut.characters > 0);
             c.items.items[kept] = cut;
             kept += 1;
         }
         c.items.shrinkRetainingCapacity(kept);
         assert(gone < text.len);
-        assert(characters <= gone);
-        return characters;
+        return kept > 0;
+    }
+
+    /// What they leave out, settled, as the paragraph keeps it: each where it was in the
+    /// text once they're out of it, `length` long once trimmed of `trimmed` characters.
+    pub fn left_out(
+        c: *const Cuts,
+        alloc: std.mem.Allocator,
+        length: u32,
+        trimmed: u32,
+    ) ![]const book.Cut {
+        const all = c.items.items;
+        assert(all.len > 0);
+        const out = try alloc.alloc(book.Cut, all.len + 1);
+        for (all, out[0..all.len]) |cut, *kept| {
+            const at = @min(cut.start - cut.gone_before, length);
+            kept.* = .{ .at = at, .characters = cut.characters };
+        }
+        assert(out[all.len - 1].at <= length);
+        out[all.len] = .{ .at = length, .characters = trimmed };
+        return out;
     }
 
     /// Where byte `at` of the text is once they're out of it; settled.
@@ -137,16 +133,11 @@ test "cuts leave a text with one space where they were, and move places with it"
     try cuts.add(alloc, 3, 9);
     try cuts.add(alloc, 15, 16); // The space after "words", given back
     cuts.give_back(15);
-    try std.testing.expect(cuts.holds(3));
-    try std.testing.expect(!cuts.holds(9));
-    try std.testing.expect(!cuts.hide_all(&text));
-    try std.testing.expectEqual(@as(u32, "hidden ".len), cuts.settle(&text));
+    try std.testing.expect(cuts.settle(&text));
     try std.testing.expectEqual(@as(u32, 3), cuts.moved(3));
     try std.testing.expectEqual(@as(u32, 3), cuts.moved(10)); // "words"
     try std.testing.expectEqualStrings("\u{e9} words here.", text[0..cuts.take(&text)]);
-    // Every word cut: nothing to show, however it's spaced
-    cuts.clear();
-    try cuts.add(alloc, 0, 1);
-    try cuts.add(alloc, 2, 3);
-    try std.testing.expect(cuts.hide_all("a b "));
+    const left_out = try cuts.left_out(alloc, "\u{e9} words here.".len, 0);
+    defer alloc.free(left_out);
+    try std.testing.expectEqual(book.Cut{ .at = 3, .characters = "hidden ".len }, left_out[0]);
 }

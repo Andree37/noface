@@ -603,6 +603,9 @@ const Shelves = struct {
     }
 };
 
+/// An insert noted as its paragraph is read, and whether the book hides it.
+const Shown = struct { insert: book.Insert, hidden: bool };
+
 /// Whether the book hides what `tag` holds: HTML's `hidden` (6.1), or its own style.
 fn hides(tag: *const xml.Tag) bool {
     if (eql_any(tag.name, &annotation_names)) return true;
@@ -657,11 +660,16 @@ const Builder = struct {
     /// Preformatted elements open (`<pre>`): their text keeps its lines and indents.
     preformatted: u32 = 0,
     /// What the markup shows beside the paragraph's text so far (book.zig `Insert`).
-    inserts: std.ArrayList(book.Insert) = .empty,
+    inserts: std.ArrayList(Shown) = .empty,
+    /// Where the paragraph's last character with ink ends, and its last that's shown:
+    /// nothing, or only spaces, comes after them.
+    inked_end: u32 = 0,
+    shown_end: u32 = 0,
     cuts: cuts.Cuts = .{}, // The paragraph's text left out of it as it ends
     /// The element whose contents the book hides: its name, how many of that name are
-    /// open from it on, and where in this paragraph's text what it hides starts.
-    hidden: ?struct { name: []const u8, open: u32, start: u32 } = null,
+    /// open from it on, the blocks open inside it, and where in this paragraph's text
+    /// what it hides starts.
+    hidden: ?struct { name: []const u8, open: u32, blocks: u32, start: u32 } = null,
     lists: lists.Lists = .{}, // Those open
     marker: ?list_marker.Marker = null, // For the first paragraph of the item just opened
     quotations: u32 = 0, // How many `<q>` are open
@@ -717,27 +725,38 @@ const Builder = struct {
         // Decoded onto the paragraph's text, then squeezed where it lies: no copy
         const start = b.text_length();
         try xml.decode(&b.text, b.alloc, raw);
-        if (b.preformatted > 0) return b.keep_lines(start);
-        // Whitespace in markup is layout, not text: runs of it become one space
-        b.text.shrinkRetainingCapacity(collapse_whitespace(b.text.items, start));
-        if (b.text.items.len > 0) assert(b.text.items[0] != ' ');
-        if (b.formula.inside()) try b.cut_formula_space(start);
+        if (b.preformatted > 0) {
+            try b.keep_lines(start);
+        } else {
+            const written = b.text.items[start..];
+            const spaced = written.len > 0 and
+                std.mem.indexOfScalar(u8, xml.whitespace, written[0]) != null;
+            // Whitespace in markup is layout, not text: runs of it become one space
+            b.text.shrinkRetainingCapacity(collapse_whitespace(b.text.items, start));
+            if (b.text.items.len > 0) assert(b.text.items[0] != ' ');
+            try b.cut_space(start, spaced);
+        }
+        if (book.is_blank(b.text.items[start..])) return;
+        b.inked_end = b.text_length();
+        if (b.hidden == null) b.shown_end = b.inked_end;
     }
 
-    /// Leaves out the white space in a formula's text from `start` that's its markup's.
-    fn cut_formula_space(b: *Builder, start: u32) !void {
-        assert(b.formula.inside());
+    /// Leaves out the white space in the text from `start` that's a formula's markup. One
+    /// left out just before it is shown after all when this text was `spaced` from what
+    /// came before, its own space having gone into that one, or is an operator's.
+    fn cut_space(b: *Builder, start: u32, spaced: bool) !void {
         assert(start <= b.text.items.len);
         const written = b.text.items[start..];
-        switch (b.formula.space_in(written)) {
-            .kept => {},
-            // The space before the operator, left out before it was known to follow
-            .kept_before => if (start > 0 and b.text.items[start - 1] == ' ') {
-                b.cuts.give_back(start - 1);
-            },
-            .dropped => for (written, start..) |byte, at| {
-                if (byte == ' ') try b.cuts.add(b.alloc, @intCast(at), @intCast(at + 1));
-            },
+        const space: math.Space = if (b.formula.inside()) b.formula.space_in(written) else .kept;
+        const wanted = switch (space) {
+            .kept => spaced and b.hidden == null,
+            .kept_before => true,
+            .dropped => false,
+        };
+        if (wanted and start > 0 and b.text.items[start - 1] == ' ') b.cuts.give_back(start - 1);
+        if (space != .dropped) return;
+        for (written, start..) |byte, at| {
+            if (byte == ' ') try b.cuts.add(b.alloc, @intCast(at), @intCast(at + 1));
         }
     }
 
@@ -748,7 +767,10 @@ const Builder = struct {
         if (text.len == 0) return;
         const at = b.text_length();
         const kept = try b.alloc.dupe(u8, text);
-        try b.inserts.append(b.alloc, .{ .at = at, .side = side, .text = kept });
+        try b.inserts.append(b.alloc, .{
+            .insert = .{ .at = at, .side = side, .text = kept },
+            .hidden = b.hidden != null,
+        });
         assert(b.inserts.items.len > 0);
     }
 
@@ -757,13 +779,16 @@ const Builder = struct {
     fn insert_closing(b: *Builder, text: []const u8) !void {
         assert(b.in_body);
         if (text.len == 0) return;
-        if (b.inserts.items.len > 0) {
+        const end = if (b.hidden == null) b.shown_end else b.inked_end;
+        // Bounded: each turn takes one away
+        while (b.inserts.items.len > 0) {
             const last = b.inserts.items[b.inserts.items.len - 1];
-            assert(last.at <= b.text.items.len);
-            if (last.side == .before and book.is_blank(b.text.items[last.at..])) {
-                _ = b.inserts.pop();
-                return;
-            }
+            assert(last.insert.at <= b.text.items.len);
+            if (last.insert.at < end) break; // Something to show came after it
+            const hidden_inside = last.hidden and b.hidden == null;
+            if (!hidden_inside and last.insert.side == .after) break;
+            b.inserts.shrinkRetainingCapacity(b.inserts.items.len - 1);
+            if (!hidden_inside) return;
         }
         try b.insert(.after, text);
     }
@@ -811,6 +836,8 @@ const Builder = struct {
         b.runs.clearRetainingCapacity();
         b.inserts.clearRetainingCapacity();
         b.cuts.clear();
+        b.inked_end = 0;
+        b.shown_end = 0;
         b.start_run();
         assert(b.text.items.len == 0);
         assert(b.runs.items.len == 0);
@@ -832,10 +859,10 @@ const Builder = struct {
     }
 
     /// Takes the cuts out of the paragraph's text, its runs, links and inserts moved
-    /// with what's left; how many characters went.
-    fn take_cuts(b: *Builder) u32 {
-        const left_out = b.cuts.settle(b.text.items);
-        if (left_out == 0) return 0;
+    /// with what's left; what went, for the paragraph to keep.
+    fn take_cuts(b: *Builder) ![]const book.Cut {
+        assert(b.shown_end > 0); // Something is left
+        if (!b.cuts.settle(b.text.items)) return &.{};
         for (b.runs.items) |*run| b.move_range(&run.start, &run.end);
         var index = b.links.items.len;
         // This paragraph's links are the last ones added
@@ -844,12 +871,12 @@ const Builder = struct {
             const link = &b.links.items[index];
             b.move_range(&link.start, &link.end);
         }
-        for (b.inserts.items) |*shown| shown.at = b.cuts.moved(shown.at);
+        for (b.inserts.items) |*shown| shown.insert.at = b.cuts.moved(shown.insert.at);
         b.text.shrinkRetainingCapacity(b.cuts.take(b.text.items));
         // Spaces the last cut leaves at the end aren't its text either: a character each
         const trimmed = b.trim_end();
         assert(b.text.items.len > 0);
-        return left_out + trimmed;
+        return b.cuts.left_out(b.alloc, b.text_length(), trimmed);
     }
 
     fn move_range(b: *const Builder, start: *u32, end: *u32) void {
@@ -859,14 +886,17 @@ const Builder = struct {
         assert(start.* <= end.*);
     }
 
-    /// The paragraph's inserts, each against the character it's shown beside, not a
-    /// space between them, and in the order they're shown. One beside text that's cut, or
-    /// beside none, goes.
-    fn settle_inserts(b: *Builder) void {
+    /// The inserts of the paragraph, its text settled, each against the character it's
+    /// shown beside, not a space between them, and in the order they're shown. One beside
+    /// none goes, and one the book hides from a paragraph that isn't.
+    fn settle_inserts(b: *Builder, hidden: bool) ![]const book.Insert {
         const text = b.text.items;
         assert(text.len > 0);
+        const settled = try b.alloc.alloc(book.Insert, b.inserts.items.len);
         var kept: u32 = 0;
-        for (b.inserts.items) |shown| {
+        for (b.inserts.items) |*noted| {
+            if (noted.hidden and !hidden) continue;
+            const shown = noted.insert;
             var at: u32 = @min(shown.at, b.text_length());
             switch (shown.side) {
                 .before => while (at < text.len and text[at] == ' ') {
@@ -876,17 +906,13 @@ const Builder = struct {
                     at -= 1;
                 },
             }
-            const beside = switch (shown.side) {
-                .before => at,
-                .after => if (at == 0) continue else at - 1,
-            };
-            if (beside >= text.len or b.cuts.holds(beside)) continue;
-            b.inserts.items[kept] = .{ .at = at, .side = shown.side, .text = shown.text };
+            if (at == @as(u32, if (shown.side == .before) b.text_length() else 0)) continue;
+            settled[kept] = .{ .at = at, .side = shown.side, .text = shown.text };
             kept += 1;
         }
-        assert(kept <= b.inserts.items.len);
-        b.inserts.shrinkRetainingCapacity(kept);
-        std.sort.block(book.Insert, b.inserts.items, {}, comes_first);
+        assert(kept <= settled.len);
+        std.sort.block(book.Insert, settled[0..kept], {}, comes_first);
+        return settled[0..kept];
     }
 
     fn comes_first(_: void, a: book.Insert, b: book.Insert) bool {
@@ -926,19 +952,19 @@ const Builder = struct {
         assert(b.text.items.len > 0);
         assert(b.text.items[0] != ' ');
         // One the book hides whole keeps its text, as it's still a paragraph (book.zig)
-        const hidden = b.cuts.hide_all(b.text.items);
-        b.settle_inserts();
-        const left_out = if (hidden) 0 else b.take_cuts();
+        const hidden = b.shown_end == 0 and b.cuts.items.items.len > 0;
+        const left_out = if (b.shown_end > 0) try b.take_cuts() else &.{};
         assert(b.text.items.len > 0);
         const in_heading = b.heading_depth > 0;
         const index = try b.made.append(b.alloc, .{
             .text = try b.alloc.dupe(u8, b.text.items),
             .look = b.look,
             .runs = try b.alloc.dupe(book.Run, b.runs.items),
-            .inserts = try b.alloc.dupe(book.Insert, b.inserts.items),
-            .marker = b.take_marker(),
+            .inserts = try b.settle_inserts(hidden),
+            // An item's marker waits for the first of it that's shown
+            .marker = if (hidden) null else b.take_marker(),
             .list_depth = @intCast(@min(b.lists.depth, std.math.maxInt(u8))),
-            .left_out = left_out,
+            .cuts = left_out,
             .hidden = hidden,
             .section = b.section,
             // Hidden text starts no page: what's shown after it does
@@ -1253,28 +1279,32 @@ const Builder = struct {
         try b.end_hidden(name);
     }
 
-    /// Hides what `tag` holds when the book does (`hides`), up to where it closes.
+    /// Hides what `tag` holds when the book does (`hides`), up to where it closes, or the
+    /// block it's in does when it's left open.
     fn start_hidden(b: *Builder, tag: *const xml.Tag) void {
         assert(b.in_body);
         if (b.hidden) |*hidden| {
             assert(hidden.open > 0);
             if (std.mem.eql(u8, hidden.name, tag.name)) hidden.open += 1;
+            if (is_block(tag.name)) hidden.blocks += 1;
             return;
         }
         if (!hides(tag)) return;
-        b.hidden = .{ .name = tag.name, .open = 1, .start = b.text_length() };
+        b.hidden = .{ .name = tag.name, .open = 1, .blocks = 0, .start = b.text_length() };
         assert(b.hidden != null);
     }
 
-    /// Shows the text again once the element that hid it closes. A block's paragraphs
-    /// have ended first, so nothing of the next is left out.
+    /// Shows the text again once the element that hid it closes, as `name` does, or the
+    /// block it's in. A block's paragraphs have ended first, so nothing of the next is
+    /// left out.
     fn end_hidden(b: *Builder, name: []const u8) !void {
         const hidden = if (b.hidden) |*open| open else return;
         assert(b.in_body);
-        if (!std.mem.eql(u8, hidden.name, name)) return;
         assert(hidden.open > 0);
-        hidden.open -= 1;
-        if (hidden.open > 0) return;
+        if (std.mem.eql(u8, hidden.name, name)) hidden.open -= 1;
+        const closed = hidden.open == 0 or (is_block(name) and hidden.blocks == 0);
+        if (is_block(name)) hidden.blocks -|= 1;
+        if (!closed) return;
         try b.cuts.add(b.alloc, hidden.start, b.text_length());
         b.hidden = null;
     }
@@ -2868,6 +2898,9 @@ test "a formula is a line of text: powers raised, fractions and fences with thei
             "<mi>c</mi></mfenced>", "[a;b;c>" },
         .{ "<mfenced></mfenced><mi>x</mi><mtext> if it is </mtext><mi>y</mi>", "x if it is y" },
         .{ "<semantics><mi>x</mi><annotation>\\TeX x</annotation></semantics>", "x" },
+        .{ "<mfrac><semantics><mi>a</mi><annotation>a b</annotation></semantics>" ++
+            "<mi>b</mi></mfrac>", "(a)/b" },
+        .{ "<mi>x</mi> <mtext> if </mtext> <mi>y</mi>", "x if y" },
         .{ "<mtable><mtr><mtd><mn>1</mn></mtd> <mtd><mn>0</mn></mtd></mtr></mtable>", "1 0" },
     };
     for (cases) |case| {
@@ -2875,11 +2908,13 @@ test "a formula is a line of text: powers raised, fractions and fences with thei
         try t.init();
         defer t.deinit();
         const markup = try std.mem.concat(t.builder.alloc, u8, &.{
-            "<html><body><p><math>", case[0], "</math></p><p>After</p></body></html>",
+            "<html><body><p>Let <math>\n",                 case[0],
+            "\n</math> be.</p><p>After</p></body></html>",
         });
         const paragraphs = try t.read(markup);
         try std.testing.expectEqual(@as(usize, 2), paragraphs.len);
-        try std.testing.expectEqualStrings(case[1], try t.shown(&paragraphs[0]));
+        const want = try std.mem.concat(t.builder.alloc, u8, &.{ "Let ", case[1], " be." });
+        try std.testing.expectEqualStrings(want, try t.shown(&paragraphs[0]));
         try std.testing.expectEqualStrings("After", try t.shown(&paragraphs[1]));
     }
 }
@@ -2896,7 +2931,10 @@ test "hidden text is out of what's shown, and every place after it where it was"
     // "Seen not bold H2O." once, its places counted so still
     try std.testing.expectEqualStrings("Seen bold H2O.", paragraphs[1].text);
     try std.testing.expectEqualStrings("Seen bold H_2O.", try t.shown(&paragraphs[1]));
-    try std.testing.expectEqual(@as(u32, "not ".len), paragraphs[1].left_out);
+    // "bold" is found where a book that showed it all had it
+    const bold_at: u32 = "Seen not ".len;
+    try std.testing.expectEqual(@as(u32, "Seen ".len), paragraphs[1].byte_at(bold_at));
+    try std.testing.expectEqual(bold_at, paragraphs[1].characters_before("Seen ".len));
     const bold = paragraphs[1].runs[0];
     try std.testing.expectEqualStrings("bold", paragraphs[1].text[bold.start..bold.end]);
     const want = [_]struct { []const u8, bool }{
@@ -2911,6 +2949,28 @@ test "hidden text is out of what's shown, and every place after it where it was"
         try std.testing.expectEqual(@as(?u32, @intCast(position)), p.position);
         position += p.text.len + 1;
     }
+}
+
+test "what's hidden takes no space, mark or number with it, and no more than its block" {
+    var t: TestChapter = undefined;
+    try t.init();
+    defer t.deinit();
+    const paragraphs = try t.read("<html><body><p>one<span hidden=\"\"> gone </span> two</p>" ++
+        "<p><q><b hidden=\"\">12</b>Hello</q> <q><i hidden=\"\"><q>x</q></i></q>there</p>" ++
+        "<p>A <span hidden=\"\">x</p><p>Next <span>one</span></p>" ++
+        "<ol><li><p hidden=\"\"><q>h</q></p><p>shown</p></li><li>two</li></ol></body></html>");
+    const want = [_][]const u8{
+        "one two",           "\u{201c}Hello\u{201d} there", "A",   "Next one",
+        "\u{201c}h\u{201d}", "shown",                       "two",
+    };
+    try std.testing.expectEqual(want.len, paragraphs.len);
+    for (want, paragraphs) |expected, *p| {
+        try std.testing.expectEqualStrings(expected, try t.shown(p));
+    }
+    try std.testing.expect(paragraphs[4].hidden);
+    try std.testing.expectEqual(@as(?list_marker.Marker, null), paragraphs[4].marker);
+    try std.testing.expectEqual(@as(i32, 1), paragraphs[5].marker.?.number);
+    try std.testing.expectEqual(@as(i32, 2), paragraphs[6].marker.?.number);
 }
 
 test "a picture the book hides is kept but not shown, and hides nothing after it" {
@@ -2932,14 +2992,16 @@ test "markup of any shape keeps its marks beside its text and its places in it" 
     // Every tag that styles, lists, quotes, hides or makes a formula, opened and closed
     // in any order: what's made holds the ranges the layout asserts
     const parts = [_][]const u8{
-        "<p>",             "</p>",       "<b>",     "</b>",              "<sup>",     "</sup>",
-        "<sub>",           "</sub>",     "<q>",     "</q>",              "<ol>",      "</ol>",
-        "<li>",            "</li>",      "<ul>",    "</ul>",             "<math>",    "</math>",
-        "<msup>",          "</msup>",    "<mfrac>", "</mfrac>",          "<mfenced>", "</mfenced>",
-        "<mo>",            "</mo>",      "<mi>",    "</mi>",             "<mrow/>",   "<msqrt>",
-        "</msqrt>",        "<i hidden>", "</i>",    "<div hidden=\"\">", "</div>",    "<br/>",
-        " ",               "a",          "bc d",    "+",                 "=",         "\u{e9} ",
-        "<a href=\"#x\">", "</a>",       "<pre>",   "</pre>",            "\n",        "<h1>",
+        "<p>",      "</p>",            "<b>",             "</b>",              "<sup>",
+        "</sup>",   "<sub>",           "</sub>",          "<q>",               "</q>",
+        "<ol>",     "</ol>",           "<li>",            "</li>",             "<ul>",
+        "</ul>",    "<math>",          "</math>",         "<msup>",            "</msup>",
+        "<mfrac>",  "</mfrac>",        "<mfenced>",       "</mfenced>",        "<mo>",
+        "</mo>",    "<mi>",            "</mi>",           "<mrow/>",           "<msqrt>",
+        "</msqrt>", "<i hidden=\"\">", "</i>",            "<div hidden=\"\">", "</div>",
+        "<br/>",    " ",               "a",               "bc d",              "+",
+        "=",        "\u{e9} ",         "<a href=\"#x\">", "</a>",              "<pre>",
+        "</pre>",   "\n",              "<h1>",
     };
     var prng = std.Random.DefaultPrng.init(0x7365656e);
     const random = prng.random();
@@ -2960,6 +3022,12 @@ test "markup of any shape keeps its marks beside its text and its places in it" 
                 try std.testing.expect(run.start < run.end);
                 try std.testing.expect(run.end <= p.text.len);
             }
+            const length: u32 = @intCast(p.text.len);
+            for (p.cuts) |cut| {
+                try std.testing.expect(cut.at <= length);
+                try std.testing.expectEqual(cut.at, p.byte_at(p.characters_before(cut.at)));
+            }
+            try std.testing.expectEqual(length, p.byte_at(p.characters_before(length)));
             for (p.inserts) |shown| switch (shown.side) {
                 .before => try std.testing.expect(p.text[shown.at] != ' '),
                 .after => try std.testing.expect(p.text[shown.at - 1] != ' '),

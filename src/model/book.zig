@@ -116,6 +116,10 @@ pub const Part = struct {
     image: Image,
 };
 
+/// Characters of the book's text left out of a paragraph's (hidden, or a formula's
+/// markup), before its byte `at`.
+pub const Cut = struct { at: u32, characters: u32 };
+
 pub const Paragraph = struct {
     image: ?Image = null, // A picture standing alone, in place of text
     text: []const u8,
@@ -128,9 +132,8 @@ pub const Paragraph = struct {
     /// Its list's marker, on its first line; its paragraph is a list item's first.
     marker: ?list_marker.Marker = null,
     list_depth: u8 = 0, // How many lists it's inside: how far in it's set
-    /// The characters of the book's text left out of `text`, which its places and the
-    /// next paragraph's still count, as when it held them.
-    left_out: u32 = 0,
+    /// The book's text left out of `text`, in order, which its places still count.
+    cuts: []const Cut = &.{},
     section: u32 = 0,
     element: u32 = 0, // Position IDs Amazon uses for this text
     position: ?u32 = null, // Amazon's number for its first character; null if it has none
@@ -155,7 +158,36 @@ pub const Paragraph = struct {
 
     /// The characters it's numbered by: its text's, and those left out of it.
     fn numbered(p: *const Paragraph) u32 {
-        return char_offset(p.text, @intCast(p.text.len)) + p.left_out;
+        return p.characters_before(@intCast(p.text.len));
+    }
+
+    /// The characters of the book's text before `byte` of this one's: those left out of
+    /// it too, so a place counts the same whatever is left out. `byte_at` turns it back.
+    pub fn characters_before(p: *const Paragraph, byte: u32) u32 {
+        assert(byte <= p.text.len);
+        var characters = char_offset(p.text, byte);
+        for (p.cuts) |cut| {
+            if (cut.at > byte) break;
+            characters += cut.characters;
+        }
+        return characters;
+    }
+
+    /// The byte with `characters` of the book's text before it: for a character left
+    /// out, where it was.
+    pub fn byte_at(p: *const Paragraph, characters: u64) u32 {
+        var from: u32 = 0; // Where the last cut passed was
+        var before: u64 = 0; // The characters up to it, its own too
+        for (p.cuts) |cut| {
+            assert(cut.at >= from);
+            const until = before + char_offset(p.text[from..], cut.at - from);
+            if (characters < until) break;
+            if (characters < until + cut.characters) return cut.at;
+            from = cut.at;
+            before = until + cut.characters;
+        }
+        assert(before <= characters);
+        return from + byte_offset(p.text[from..], characters - before);
     }
 };
 
@@ -632,3 +664,23 @@ pub fn number_positions(paragraphs: []Paragraph) void {
 
 /// Part of a paragraph with a highlight on it.
 pub const Mark = struct { para: u32, start: u32, end: u32 };
+
+test "a place counts the characters left out before it, and is found again by them" {
+    // "é gone two hidden." with "gone " and ", hid" out of it, and a space at its end
+    const p: Paragraph = .{ .text = "\u{e9} two hidden.", .cuts = &.{
+        .{ .at = 3, .characters = 5 },
+        .{ .at = 7, .characters = 4 },
+        .{ .at = 7, .characters = 1 },
+        .{ .at = 14, .characters = 1 },
+    } };
+    try std.testing.expectEqual(@as(u32, 1), p.characters_before(2));
+    try std.testing.expectEqual(@as(u32, 7), p.characters_before(3)); // Past "gone "
+    try std.testing.expectEqual(@as(u32, 3), p.byte_at(4)); // Inside "gone "
+    var byte: u32 = 0;
+    while (byte < p.text.len) : (byte += position_step(p.text[byte])) {
+        try std.testing.expectEqual(byte, p.byte_at(p.characters_before(byte)));
+    }
+    const length: u32 = @intCast(p.text.len);
+    try std.testing.expectEqual(length, p.byte_at(p.numbered()));
+    try std.testing.expectEqual(length, p.byte_at(p.numbered() + 9));
+}

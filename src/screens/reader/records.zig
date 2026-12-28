@@ -19,7 +19,7 @@ pub fn point_for(s: *sess.Session, para: u32, byte: u32) ?notes.Point {
 fn point_in(p: *const book_model.Paragraph, byte: u32) ?notes.Point {
     assert(byte <= p.text.len);
     const short = highlights.short_at(p, byte) orelse return null;
-    const chars = book_model.char_offset(p.text, byte);
+    const chars = p.characters_before(byte);
     assert(short >= chars); // The paragraph's own position comes first
     return .{ .element = p.element, .offset = chars, .short = short };
 }

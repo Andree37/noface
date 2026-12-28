@@ -338,6 +338,8 @@ const Pieces = struct {
     end: u32,
     bold_end: u32,
     insert: u32, // The next of the paragraph's inserts
+    run: u32 = 0, // The first of its runs, and of its links, not passed yet
+    link: u32 = 0,
 
     fn init(source: *const Source, start: u32, end: u32) Pieces {
         const para = source.paragraph();
@@ -389,8 +391,8 @@ const Pieces = struct {
     }
 
     /// The text from byte `at` that's set as its first character is, to the word's end
-    /// at most.
-    fn styled(p: *const Pieces, at: u32) !Piece {
+    /// at most. Each call's is no earlier than the last's.
+    fn styled(p: *Pieces, at: u32) !Piece {
         const source = p.source;
         const para = source.paragraph();
         assert(at < p.end);
@@ -398,12 +400,13 @@ const Pieces = struct {
         var bold = para.look.bold;
         var italic = para.look.italic;
         var level: book_model.Level = .base;
-        for (para.runs) |run| {
-            if (at >= run.end) continue;
+        while (p.run < para.runs.len and para.runs[p.run].end <= at) p.run += 1;
+        for (para.runs[p.run..]) |run| {
             if (at < run.start) {
                 end = @min(end, run.start);
-                continue;
+                break; // They're in order, by where they start
             }
+            if (at >= run.end) continue;
             end = @min(end, run.end);
             bold = bold or run.bold;
             italic = italic or run.italic;
@@ -414,12 +417,13 @@ const Pieces = struct {
             bold = true;
         }
         var target: ?u32 = null;
-        for (para.links) |link| {
-            if (!is_reference(link, source.paras) or at >= link.end) continue;
+        while (p.link < para.links.len and para.links[p.link].end <= at) p.link += 1;
+        for (para.links[p.link..]) |link| {
             if (at < link.start) {
                 end = @min(end, link.start);
-                continue;
+                break; // As the runs are
             }
+            if (!is_reference(link, source.paras) or at >= link.end) continue;
             end = @min(end, link.end);
             target = link.target;
             level = .raised; // A note's mark, whether its markup raises it or not
@@ -666,7 +670,7 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     var marker = try PlacedMarker.of(para, lines.byte, paragraph_font, inset);
     var at = lines.byte;
     var indent: f32 = if (marker) |m|
-        @max(m.end + space - inset.text, 0)
+        m.text_start - inset.text
     else if (at == 0 and style.indented) layout.indent else 0;
     // Space above, below something: a carried-over blank line took no room, so only
     // the book's own spacing on a page it starts is above a title here
@@ -707,32 +711,35 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
 }
 
 /// How far in a list's text is set from the text's edge, and how far the list it's
-/// inside is: its marker stands between them.
-const Inset = struct { outer: f32, text: f32 };
+/// inside is: its marker stands between them. A longer one moves the text over, to
+/// `text_max` at most.
+const Inset = struct { outer: f32, text: f32, text_max: f32 };
 
 /// The inset of text `depth` lists deep: each list takes room for a two-figure number,
 /// its full stop and a space, so the text of a list's items lines up past ninety-nine.
 fn list_inset(font: *Font, depth: u8, line_width: f32) !Inset {
     assert(line_width > 0);
-    if (depth == 0) return .{ .outer = 0, .text = 0 };
+    if (depth == 0) return .{ .outer = 0, .text = 0, .text_max = 0 };
     const step = try font.measure("00. ");
     const inset_max = line_width / list_inset_parts;
     const deep: f32 = @floatFromInt(depth);
     const inset: Inset = .{
         .outer = @min(step * (deep - 1), inset_max),
         .text = @min(step * deep, inset_max),
+        .text_max = inset_max * 2, // As much again for a marker
     };
     assert(inset.outer <= inset.text);
     return inset;
 }
 
 /// A list's marker on its item's first line, and where it's drawn, from the text's edge:
-/// against the item's text, or from the outer list's when it takes more room than that.
+/// against the item's text, or from the outer list's when it takes more room than that;
+/// one with more than there is starts out in the margin, as CSS's outside markers do.
 const PlacedMarker = struct {
     buffer: [list_marker.bytes_max]u8,
     length: u32,
     start: f32,
-    end: f32,
+    text_start: f32, // Where the item's first line starts, a space after it
 
     /// The marker of `para`, set from byte `from` on, or null: it has none, or its first
     /// line is on the page before.
@@ -744,11 +751,12 @@ const PlacedMarker = struct {
         // A bullet is written in the module's own memory
         if (shown.ptr != &placed.buffer) @memcpy(placed.buffer[0..shown.len], shown);
         placed.length = @intCast(shown.len);
-        const width = try font.measure(shown);
-        placed.start = @max(inset.text - try font.measure(" ") - width, inset.outer);
-        placed.end = placed.start + width;
+        const room = try font.measure(shown) + try font.measure(" ");
+        placed.start = @min(@max(inset.text - room, inset.outer), inset.text_max - room);
+        // `start` plus `room` may round to just past the most
+        placed.text_start = @min(@max(placed.start + room, inset.text), inset.text_max);
         assert(placed.length > 0);
-        assert(placed.start >= 0);
+        assert(placed.text_start <= inset.text_max);
         return placed;
     }
 
@@ -1604,6 +1612,8 @@ test "a list's text is set in, its marker beside its first line, and hidden text
     const layout = faces.layout();
     const bullet: list_marker.Marker = .{ .style = .bullet, .number = 1 };
     const wide: list_marker.Marker = .{ .style = .decimal, .number = 1234567 };
+    // As long as a marker gets, in a heading's size: wider than the line
+    const longest: list_marker.Marker = .{ .style = .upper_roman, .number = 3888 };
     const paras = [_]Paragraph{
         .{ .text = "Body." },
         .{ .text = "Item one.", .marker = bullet, .list_depth = 1 },
@@ -1612,6 +1622,7 @@ test "a list's text is set in, its marker beside its first line, and hidden text
         .{ .text = "Inner.", .marker = bullet, .list_depth = 2 },
         .{ .text = "Far.", .marker = wide, .list_depth = 1 },
         .{ .text = "Deepest.", .list_depth = 200 },
+        .{ .text = "Longest.", .marker = longest, .list_depth = 1, .look = .{ .size = 4 } },
     };
     const out = try std.testing.allocator.create(TestPage);
     defer std.testing.allocator.destroy(out);
@@ -1630,6 +1641,7 @@ test "a list's text is set in, its marker beside its first line, and hidden text
     try std.testing.expect(first_x[5].? > first_x[1].?); // Moved over by its long number
     const third = @divTrunc(TestPage.test_width - 2 * layout.margin_x, list_inset_parts);
     try std.testing.expect(first_x[6].? <= layout.margin_x + third);
+    try std.testing.expect(first_x[7].? <= layout.margin_x + 2 * third + 1);
     // The bullet is drawn, left of its item's text, and nothing left of the plain part's
     const inked = struct {
         fn left_of(page: *const TestPage, x: i32, para: u32) bool {

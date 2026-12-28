@@ -357,6 +357,7 @@ const Parser = struct {
         const events = item.get(f_style_events) orelse return;
         var runs: std.ArrayList(book.Run) = .empty;
         defer p.paragraphs.items[para].runs = runs.items;
+        const links_start = p.raw_links.items.len;
         var it = events.items();
         while (it.next()) |event| {
             // Bold or italic over a stretch of the paragraph.
@@ -383,6 +384,17 @@ const Parser = struct {
                 .anchor = anchor,
             });
         }
+        // As the layout takes them: in the order they start
+        std.sort.block(book.Run, runs.items, {}, run_first);
+        std.sort.block(RawLink, p.raw_links.items[links_start..], {}, link_first);
+    }
+
+    fn run_first(_: void, a: book.Run, b: book.Run) bool {
+        return a.start < b.start;
+    }
+
+    fn link_first(_: void, a: RawLink, b: RawLink) bool {
+        return a.start < b.start;
     }
 
     /// Turns anchors into paragraph indexes, now that every position is known.

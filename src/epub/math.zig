@@ -57,7 +57,20 @@ const Element = struct {
     bracketed: bool = false, // In a fraction, in brackets
     /// A fence's, as its attributes give them (MathML 3, 3.3.8).
     close: []const u8 = "",
-    separators: []const u8 = "",
+    separators: []const u8 = "", // Those not shown yet
+    separator: []const u8 = "", // The last shown, which shows again when none are left
+
+    /// The separator before a fence's next child, the first aside.
+    fn next_separator(e: *Element) []const u8 {
+        assert(e.kind == .fenced);
+        var characters = unicode.Characters{ .text = e.separators };
+        if (characters.next()) |_| {
+            e.separator = e.separators[0..characters.at];
+            e.separators = e.separators[characters.at..];
+            assert(e.separator.len > 0);
+        }
+        return e.separator;
+    }
 };
 
 /// What a step into an element shows: a sign after what came before it, and one before
@@ -110,7 +123,7 @@ pub const Math = struct {
                 if (element.bracketed) shown.before[0] = "(";
             }
             if (parent.kind == .fenced and index > 0) {
-                shown.after = separator(parent.separators, index - 1);
+                shown.after = parent.next_separator();
             }
         }
         switch (element.kind) {
@@ -216,21 +229,6 @@ fn fence(
     return std.mem.trim(u8, try xml.decoded(alloc, written), xml.whitespace);
 }
 
-/// The separator after a fence's `index`th child: `written`'s character there, its last
-/// for those past it, none when there's none.
-fn separator(written: []const u8, index: u32) []const u8 {
-    var characters = unicode.Characters{ .text = written };
-    var last: []const u8 = "";
-    var count: u32 = 0;
-    while (count <= index) : (count += 1) {
-        const character = characters.next() orelse break;
-        last = written[characters.at - character.len .. characters.at];
-    }
-    assert(last.len <= written.len);
-    if (written.len == 0) assert(last.len == 0);
-    return last;
-}
-
 /// Whether an operator is set with space round it between two parts (MathML 3, C.4: the
 /// operator dictionary's infix relations, sums, products and arrows).
 fn is_infix(operator: []const u8) bool {
@@ -249,8 +247,10 @@ fn is_infix(operator: []const u8) bool {
 }
 
 test "a fence's separators run on with their last, and none are none" {
-    try std.testing.expectEqualStrings(",", separator(",", 5));
-    try std.testing.expectEqualStrings(";", separator(";\u{b7}", 0));
-    try std.testing.expectEqualStrings("\u{b7}", separator(";\u{b7}", 9));
-    try std.testing.expectEqualStrings("", separator("", 0));
+    var fenced: Element = .{ .kind = .fenced, .separators = ";\u{b7}" };
+    for ([_][]const u8{ ";", "\u{b7}", "\u{b7}" }) |want| {
+        try std.testing.expectEqualStrings(want, fenced.next_separator());
+    }
+    var plain: Element = .{ .kind = .fenced };
+    try std.testing.expectEqualStrings("", plain.next_separator());
 }

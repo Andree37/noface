@@ -820,7 +820,7 @@ fn jbig2_gray(
     const ink = ink_of(info, false) orelse return null;
     var memory: jbig2.Memory = .init(painter.work, unpacked_bytes_max);
     defer memory.deinit();
-    const work_left = painter.budget.left / jbig2_work;
+    const work_left = painter.budget.left / jbig2.Work.piece_work;
     const kept_or_decoded: Kept.Entry = found: {
         if (keeping.kept.get(keeping.data)) |entry| {
             if (entry.pieces <= work_left) break :found entry; // Decoded whole here too
@@ -838,7 +838,7 @@ fn jbig2_gray(
         break :found .{ .data = keeping.data, .page = page, .pieces = work.done };
     };
     const page = kept_or_decoded.page;
-    const paid = painter.budget.spend(kept_or_decoded.pieces * jbig2_work);
+    const paid = painter.budget.spend(kept_or_decoded.pieces * jbig2.Work.piece_work);
     assert(paid); // Within what was left, as it was lent
     // As `made_for` keys them: the page's time spent is found as they're made
     const unpacking: Unpacking = .for_wanted(info, asked.wanted);
@@ -857,10 +857,6 @@ fn jbig2_gray(
     assert(count <= grays_max);
     return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
 }
-
-/// The work a piece of a JBIG2 decoding's own takes (pdf/jbig2.zig `Work`, an arithmetic
-/// decision's time).
-const jbig2_work = 25;
 
 /// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
 /// data, that stream's own filters undone; none when its `/DecodeParms` names none.

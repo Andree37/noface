@@ -78,9 +78,9 @@ const book_picture = @import("book_picture.zig");
 ///    pdf/encodings.zig), where neither was drawn; and each kind of drawing charged the
 ///    time it takes on the device (gfx/work_budget.zig), so a first page of pictures or
 ///    of clipped fills is drawn whole where it stopped, and one of gradients stops
-///    where it ran on past its time. A page of more tiling patterns than its memory for
-///    tiles held, or of one whose box starts inside the page, painted in them, not in
-///    the pattern gray (render/tile.zig).
+///    where it ran on past its time. A page of more tiling patterns of a size than its
+///    memory for tiles held, or of one whose box starts inside the page, painted in
+///    them, not in the pattern gray (render/tile.zig).
 pub const drawn_by: u32 = 4;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

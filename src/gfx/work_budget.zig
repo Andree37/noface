@@ -7,8 +7,8 @@
 //! A piece of work is a nanosecond on the Paperwhite (12th generation). Each kind of work
 //! has its price beside the code that does it, fitted together to pages each made of one
 //! kind of drawing and to the pdf.js corpus's slowest, drawn there by the app's own build
-//! with its safety checks: the least prices that charge no page less than it took, most
-//! within half as much again. So a change to one kind's code is measured there again.
+//! with its safety checks: most pages are charged what they took to half as much again,
+//! none far less. So a change to one kind's code is measured there again.
 const std = @import("std");
 const assert = std.debug.assert;
 

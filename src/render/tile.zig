@@ -603,8 +603,9 @@ pub const Tiles = struct {
     pub const Placed = struct { last: *const Tile, bytes: u64 };
 
     /// A tile for `plan`, made in `work` and kept, its memory taken from what's left, or
-    /// from a tile no longer in use; null when neither holds it. So a page of any number
-    /// of patterns, each painted in turn, draws them all.
+    /// from a tile no longer in use; null when neither holds it. So any number of
+    /// patterns painted in turn, their tiles no larger than those before, are all drawn;
+    /// one larger than every tile given up isn't, as their blocks are never joined.
     pub fn make(tiles: *Tiles, work: std.mem.Allocator, plan: Plan) error{OutOfMemory}!?*Tile {
         const size = plan.bytes();
         assert(size > 0);

@@ -181,8 +181,8 @@ const workspace = @import("../../gfx/workspace.zig");
 /// (render/glyphs.zig, pdf/encodings.zig), so such a page's text and ink differ. And each
 /// kind of drawing and reading charged the time it takes on the device
 /// (gfx/work_budget.zig), so a page that ran out of time before its last pictures inks
-/// more, and one that ran on past it inks less. A page of many tiling patterns painted in
-/// each, not in the pattern gray (render/tile.zig). The test PDFs' print moves with the
+/// more, and one that ran on past it inks less. A page of many tiling patterns of a size
+/// painted in each, not in the pattern gray (render/tile.zig). The test PDFs' print moves with the
 /// header alone.
 const version: u32 = 16;
 

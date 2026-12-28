@@ -52,7 +52,8 @@ const Pattern = struct {
     height: numbers.Length,
     /// `patternUnits`: whether those are shares of the element's box, or user units.
     in_box: bool,
-    /// `patternContentUnits`: whether its content's units are the element's box's.
+    /// `patternContentUnits`: whether its content's units are the element's box's. Never
+    /// so with a view box, which overrides it (13.3).
     content_in_box: bool,
     /// Its content's units from its view box instead, when it has one.
     view_box: ?svg_header.ViewBox,
@@ -67,18 +68,20 @@ const Pattern = struct {
         assert(doc.nodes[node].kind == .pattern);
         const none: numbers.Length = .{ .value = 0, .unit = .none };
         const viewed = doc.chain_attribute(node, "viewBox") orelse "";
+        const view_box = svg_header.view_box_of(viewed);
         const fit = doc.chain_attribute(node, "preserveAspectRatio") orelse "";
         const units = doc.chain_attribute(node, "patternUnits") orelse "";
         const content_units = doc.chain_attribute(node, "patternContentUnits") orelse "";
         const transform = doc.chain_attribute(node, "patternTransform") orelse "";
+        const in_content_box = std.mem.eql(u8, content_units, "objectBoundingBox");
         return .{
             .x = length(doc, node, "x") orelse none,
             .y = length(doc, node, "y") orelse none,
             .width = length(doc, node, "width") orelse none,
             .height = length(doc, node, "height") orelse none,
             .in_box = !std.mem.eql(u8, units, "userSpaceOnUse"),
-            .content_in_box = std.mem.eql(u8, content_units, "objectBoundingBox"),
-            .view_box = svg_header.view_box_of(viewed),
+            .content_in_box = in_content_box and view_box == null,
+            .view_box = view_box,
             .fit = svg_header.fit_of(fit),
             .transform = svg_path.transform_of(transform) orelse .{},
             .content = content_of(doc, node) orelse return null,
@@ -112,7 +115,8 @@ const Pattern = struct {
         // lays it
         var content: Matrix = .{};
         var inner = viewport;
-        if (pattern.view_box) |view| { // It overrides `patternContentUnits` (13.3)
+        if (pattern.view_box) |view| {
+            assert(!pattern.content_in_box);
             const placed = svg_header.placement(view, pattern.fit, width, height);
             content = svg_path.placement_matrix(placed);
             inner = .{ .width = view.width, .height = view.height };

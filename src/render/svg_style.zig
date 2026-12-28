@@ -27,7 +27,8 @@ const rules_max = 256;
 /// Where an SVG's rules come from at most: the chapter it's written into, and its own
 /// `<style>` elements.
 const sources_max = 2;
-/// The work reading a byte of a rule's declarations takes, for each element it matches.
+/// The work reading a byte of a style sheet takes, and one of a rule's declarations, for
+/// each element it matches.
 const declaration_byte_work = 120;
 /// The most classes a selector names at once, and an element's `class` read for.
 const selector_classes_max = 4;
@@ -244,10 +245,11 @@ pub const Sheet = struct {
     }
 
     /// The rules in a style sheet's `text` added after those before: what isn't a rule
-    /// of simple selectors passed over.
-    pub fn add(sheet: *Sheet, text: []const u8) void {
+    /// of simple selectors passed over. None once `budget` can't pay for reading it.
+    pub fn add(sheet: *Sheet, text: []const u8, budget: *Budget) void {
         assert(sheet.count_most > 0); // A source is begun
         assert(sheet.count <= sheet.count_most);
+        if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
         var at: u32 = 0;
         // Bounded: each pass moves past a rule or an at-rule, or ends
         while (at < text.len) {
@@ -834,10 +836,12 @@ test "colours are read in every way SVG writes them, made gray as RGB is" {
 }
 
 test "a style comes from its style attribute, the sheet's rules, its attributes, its parent" {
+    var budget: Budget = .unlimited;
     var sheet: Sheet = .{};
     sheet.source_begun();
     sheet.add("/* made */ @media print { .x { fill: blue } } .fil0 {fill:red} " ++
-        "path.fil0 { stroke: #00f } #a, g > p { stroke-width: 3 } .text{font-size:1500px}");
+        "path.fil0 { stroke: #00f } #a, g > p { stroke-width: 3 } " ++
+        ".text{font-size:1500px}", &budget);
     try std.testing.expectEqual(@as(u32, 4), sheet.count); // The combinator's passed over
     const parent: Style = .{ .fill_rule = .even_odd };
     const element: Element = .{
@@ -845,7 +849,6 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
         .attributes = " id='a' class='fil0 other' fill='green' stroke-width='2' " ++
             "style='stroke-width: 5; opacity: 0.5 !important'",
     };
-    var budget: Budget = .unlimited;
     const declared = Declared.of(element, &sheet, &budget);
     const style = computed(&parent, &declared, .{ .width = 100, .height = 100 });
     const red = color_of("red", black).?;
@@ -884,14 +887,14 @@ test "a source's rules past its room are passed over, never the next source's" {
     defer arena.deinit();
     var text: std.ArrayList(u8) = .empty;
     for (0..rules_max + 10) |_| try text.appendSlice(arena.allocator(), "g{margin:0}p{fill:red}");
+    var budget: Budget = .unlimited;
     var sheet: Sheet = .{};
     sheet.source_begun();
-    sheet.add(text.items);
+    sheet.add(text.items, &budget);
     try std.testing.expectEqual(@as(u32, rules_max), sheet.count); // No margin's among them
     sheet.source_begun();
-    sheet.add("p { fill: white }");
+    sheet.add("p { fill: white }", &budget);
     try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
-    var budget: Budget = .unlimited;
     const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
     const style = computed(&.{}, &declared, .{ .width = 1, .height = 1 });
     try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray); // Of two alike, the later
@@ -900,10 +903,16 @@ test "a source's rules past its room are passed over, never the next source's" {
 test "reading a rule's declarations stops once the picture's time is spent" {
     var sheet: Sheet = .{};
     sheet.source_begun();
-    sheet.add("p { fill: white } p { fill: red; stroke: red }");
-    var budget: Budget = .{ .left = "fill: white ".len * 2 * declaration_byte_work };
+    const rules = "p { fill: white } p { fill: red; stroke: red }";
+    const matched = "fill: white ".len * 2;
+    var budget: Budget = .{ .left = (rules.len + matched) * declaration_byte_work };
+    sheet.add(rules, &budget);
+    try std.testing.expectEqual(@as(u64, matched * declaration_byte_work), budget.left);
     const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
     try std.testing.expectEqualStrings("white", declared.get(.fill).?);
     try std.testing.expect(declared.get(.stroke) == null);
     try std.testing.expectEqual(@as(u64, 0), budget.left);
+    sheet.source_begun();
+    sheet.add(rules, &budget); // Nothing left to read another sheet with
+    try std.testing.expectEqual(@as(u32, 2), sheet.count);
 }

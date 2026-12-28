@@ -66,9 +66,9 @@ const work_bytes: u32 = page_work.page_work_bytes;
 /// The most `use`s drawn inside each other (5.6): past them, one draws nothing, so a
 /// `use` naming itself or an element around it ends.
 const uses_max = 4;
-/// The most elements drawn inside each other: the tree's depth, again for each `use` and
-/// each pattern's cell.
-const frames_max = svg_tree.depth_max * (uses_max + svg_pattern.cells_max + 1);
+/// The most elements drawn inside each other: the tree's depth, again for each `use`, and
+/// all of that again for each pattern's cell, whose `use`s are counted from its own first.
+const frames_max = svg_tree.depth_max * (uses_max + 1) * (svg_pattern.cells_max + 1);
 
 comptime {
     assert(frames_max >= svg_tree.depth_max);
@@ -150,10 +150,8 @@ pub fn draw(
     defer parent.free(block);
     var fixed: std.heap.FixedBufferAllocator = .init(block);
     const work = fixed.allocator();
-    const data = try svg_bytes(work, source);
-    // A tree past what its memory holds never fits
-    const parsed = svg_tree.parse(work, data, source.styles) catch return error.Undecodable;
-    const doc = parsed orelse return error.Undecodable;
+    var budget: Budget = .{ .left = page_work.page_work_max };
+    const doc = try document(work, source, &budget);
     const pixels = try out.alloc(u8, size.width * size.height);
     errdefer out.free(pixels);
     @memset(pixels, std.math.maxInt(u8));
@@ -167,7 +165,6 @@ pub fn draw(
         return error.OutOfMemory;
     defer lent.deinit(parent);
     lent.raster.resize(size.width, size.height); // Its band moves down the picture
-    var budget: Budget = .{ .left = page_work.page_work_max };
     var masks: painter_mod.Masks = .{};
     var painter = Painter.init(.{
         .page = page,
@@ -186,6 +183,7 @@ pub fn draw(
         .servers = .init(&doc),
         .parts = source.parts,
         .work = work,
+        .text_room = .init(work),
     };
     // Drawn as far as its memory went
     walk.run(size) catch |err| switch (err) {
@@ -193,6 +191,22 @@ pub fn draw(
     };
     assert(lent.raster.between_shapes());
     return pixels;
+}
+
+/// The SVG read into `work`, its rules and its chapter's charged to `budget`.
+fn document(
+    work: std.mem.Allocator,
+    source: *const Source,
+    budget: *Budget,
+) Error!svg_tree.Document {
+    const data = try svg_bytes(work, source);
+    // A tree past what its memory holds never fits
+    const parsed = svg_tree.parse(work, data, source.styles, budget) catch
+        return error.Undecodable;
+    const doc = parsed orelse return error.Undecodable;
+    assert(doc.nodes.len > 0);
+    assert(doc.nodes[0].kind == .svg);
+    return doc;
 }
 
 /// The SVG's own bytes: as they are, or inflated into `work`.
@@ -254,6 +268,10 @@ const Walk = struct {
     /// Each part's grays, made the first time it's drawn: null for one that won't decode.
     decoded: std.AutoHashMapUnmanaged(u32, ?decoded.Gray) = .empty,
     work: std.mem.Allocator,
+    /// What laying a text out takes, the same room for every text and each time one is
+    /// laid out again: `work` takes back only the last of what it lent, and a text's
+    /// patterns are kept in it past the text.
+    text_room: std.heap.ArenaAllocator,
     frames: [frames_max]Frame = undefined,
     count: u32 = 0,
 
@@ -357,7 +375,6 @@ const Walk = struct {
     fn cell_run(walk: *Walk, cell: *const svg_pattern.Cell) error{OutOfMemory}!void {
         if (walk.count == frames_max) return;
         const doc = walk.doc;
-        const uses = walk.top().uses;
         const style = walk.style_in_place(cell.content, cell.viewport) orelse return;
         try walk.servers.patterns.begun(walk.painter, cell);
         const page = walk.painter.page;
@@ -369,7 +386,7 @@ const Walk = struct {
             .style = style,
             .ctm = cell.to_pixels,
             .viewport = cell.viewport,
-            .uses = uses,
+            .uses = 0, // Its own, so its tile is the same wherever it's first painted
             .opened = .{ .clip = whole },
             .cell = cell.*,
         });
@@ -623,7 +640,7 @@ const Walk = struct {
         assert(walk.painter.raster.between_shapes());
     }
 
-    /// `text` `node` drawn by svg_text.zig, its memory let go of after: nothing of it,
+    /// `text` `node` drawn by svg_text.zig, laid out in the texts' room: nothing of it,
     /// but a pattern's cell handed back, where that's to be drawn first.
     fn text_drawn(
         walk: *Walk,
@@ -640,13 +657,13 @@ const Walk = struct {
             parent.viewport,
         );
         defer walk.close(&opened);
-        var scratch = std.heap.ArenaAllocator.init(walk.work);
-        defer scratch.deinit();
+        // The text before is drawn, or waits for its pattern and is laid out again
+        _ = walk.text_room.reset(.retain_capacity);
         const setting: svg_text.Setting = .{
             .doc = walk.doc,
             .painter = walk.painter,
             .servers = &walk.servers,
-            .scratch = scratch.allocator(),
+            .scratch = walk.text_room.allocator(),
             .clip = opened.clip,
             .ctm = placing.ctm,
             .viewport = parent.viewport,
@@ -1366,6 +1383,46 @@ test "patterns of sizes past any, or none, are bounded, what's after them drawn"
         try expect_gray(0, pixels, 20, 10, 18);
         try expect_gray(255, pixels, 20, 10, 13); // Never past its shape
     };
+}
+
+test "a text of hundreds of patterns' looks is drawn in the room of one, and what's after it" {
+    // Each `tspan` a box of its own, so a tile of its own, the text laid out again for each
+    const alloc = std.testing.allocator;
+    var svg: std.ArrayList(u8) = .empty;
+    defer svg.deinit(alloc);
+    try svg.appendSlice(alloc, "<svg width='600' height='100'><pattern id='p' width='1' " ++
+        "height='1'><rect width='600' height='100'/></pattern><text y='40'>");
+    for (0..300) |at| {
+        try svg.print(alloc, "<tspan x='{d}' fill='url(#p)'>ab</tspan>", .{at});
+    }
+    try svg.appendSlice(alloc, "</text><rect y='90' width='600' height='10'/></svg>");
+    const pixels = try test_drawn(svg.items, 600, 100, &.{});
+    defer alloc.free(pixels);
+    try expect_gray(0, pixels, 600, 300, 95);
+}
+
+test "a pattern first painted deep in uses is the same tile painted again outside them" {
+    const svg = "<svg width='20' height='20'><rect id='r' width='20' height='20'/>" ++
+        "<rect width='20' height='20' fill='white'/><pattern id='p' width='20' " ++
+        "height='20' patternUnits='userSpaceOnUse'><use href='#r'/></pattern><defs>" ++
+        "<rect id='a' width='20' height='5' fill='url(#p)'/><use id='b' href='#a'/>" ++
+        "<use id='c' href='#b'/><use id='d' href='#c'/></defs><use href='#d'/>" ++
+        "<rect y='10' width='20' height='5' fill='url(#p)'/></svg>";
+    const pixels = try test_drawn(svg, 20, 20, &.{});
+    defer std.testing.allocator.free(pixels);
+    try expect_gray(0, pixels, 20, 10, 2);
+    try expect_gray(255, pixels, 20, 10, 7);
+    try expect_gray(0, pixels, 20, 10, 12);
+}
+
+test "a pattern's view box overrides its content's units, on a line of no box too (13.3)" {
+    const svg = "<svg width='20' height='20'><pattern id='p' width='4' height='4' " ++
+        "patternUnits='userSpaceOnUse' patternContentUnits='objectBoundingBox' " ++
+        "viewBox='0 0 4 4'><rect width='4' height='4'/></pattern>" ++
+        "<path d='M0 10H20' stroke='url(#p)' stroke-width='4'/></svg>";
+    const pixels = try test_drawn(svg, 20, 20, &.{});
+    defer std.testing.allocator.free(pixels);
+    try expect_gray(0, pixels, 20, 10, 10);
 }
 
 test "a style sheet's text, however long, is charged to the picture's time" {

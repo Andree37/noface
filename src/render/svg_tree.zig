@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const svg_style = @import("svg_style.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 
 /// The most elements a document keeps, its runs of characters among them: a map's
 /// thousands of shapes, and far past any book's picture. Past it, the rest isn't drawn.
@@ -169,16 +170,18 @@ const Reading = struct {
 
 /// The document in `data`, read into `work`: null when it isn't an SVG (its first
 /// element isn't `svg`). `styles` is the style sheet of the chapter it's written into,
-/// its rules before the document's own; empty for one that's a file of its own.
+/// its rules before the document's own; empty for one that's a file of its own. Reading
+/// the rules is charged to `budget`, as a chapter's are read again for each SVG in it.
 pub fn parse(
     work: std.mem.Allocator,
     data: []const u8,
     styles: []const u8,
+    budget: *Budget,
 ) error{OutOfMemory}!?Document {
     const sheet = try work.create(svg_style.Sheet);
     sheet.* = .{};
     sheet.source_begun();
-    sheet.add(styles);
+    sheet.add(styles, budget);
     sheet.source_begun();
     var reading: Reading = .{ .nodes = .empty };
     // Each node a tag or the text after one at most: made once, never outgrown
@@ -193,7 +196,7 @@ pub fn parse(
             try opened(work, &reading, &ids, &tag);
         },
         .close => |name| closed(&reading, name),
-        .text => |text| try text_read(work, &reading, sheet, text),
+        .text => |text| try text_read(work, &reading, sheet, text, budget),
     };
     if (reading.nodes.items.len == 0) return null;
     const doc: Document = .{ .nodes = reading.nodes.items, .sheet = sheet, .ids = ids };
@@ -271,9 +274,10 @@ fn text_read(
     reading: *Reading,
     sheet: *svg_style.Sheet,
     text: []const u8,
+    budget: *Budget,
 ) error{OutOfMemory}!void {
     if (reading.passing > 0) return;
-    if (reading.in_style) return sheet.add(text);
+    if (reading.in_style) return sheet.add(text, budget);
     if (reading.open_count == 0) return;
     const parent = reading.nodes.items[reading.open[reading.open_count - 1]].kind;
     if (parent != .text and parent != .tspan) return;
@@ -317,7 +321,8 @@ test "a document is read into the elements drawn, those that aren't left out wit
         \\<g id="g1"><rect id="r"/><text>Hello <tspan>there</tspan></text></g>
         \\<path></svg>
     ;
-    const doc = (try parse(arena.allocator(), svg, "g { fill: blue }")).?;
+    var budget: Budget = .unlimited;
+    const doc = (try parse(arena.allocator(), svg, "g { fill: blue }", &budget)).?;
     try std.testing.expectEqual(@as(u32, 2), doc.sheet.count); // The chapter's, and its own
     try std.testing.expect(doc.by_id("blur") == null); // Inside a filter: not kept
     try std.testing.expect(doc.by_id("f") == null);
@@ -333,7 +338,8 @@ test "a document is read into the elements drawn, those that aren't left out wit
     try std.testing.expectEqual(Kind.tspan, doc.nodes[tspan].kind);
     // The path left open closes with the root, and is its last child
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
-    try std.testing.expect(try parse(arena.allocator(), "<html><svg/></html>", "") == null);
+    const page = "<html><svg/></html>";
+    try std.testing.expect(try parse(arena.allocator(), page, "", &budget) == null);
 }
 
 test "elements past the depth kept aren't, nor what's inside them" {
@@ -346,7 +352,8 @@ test "elements past the depth kept aren't, nor what's inside them" {
     try markup.appendSlice(alloc, "<rect id='deep'/>");
     for (0..depth_max + 10) |_| try markup.appendSlice(alloc, "</g>");
     try markup.appendSlice(alloc, "<rect id='after'/></svg>");
-    const doc = (try parse(alloc, markup.items, "")).?;
+    var budget: Budget = .unlimited;
+    const doc = (try parse(alloc, markup.items, "", &budget)).?;
     // The root and the groups inside it to the depth kept, and the rectangle after them
     try std.testing.expectEqual(@as(usize, depth_max + 1), doc.nodes.len);
     try std.testing.expect(doc.by_id("deep") == null);

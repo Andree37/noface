@@ -32,6 +32,17 @@ pub const text_marks = "<p>Water is H<sub>2</sub>O, and a square mile is 1 mi<su
     "<p>So <math><mi>y</mi> <mo>=</mo> <mfrac><mrow><mi>a</mi> <mo>+</mo> <mi>b</mi></mrow>" ++
     "<mn>2</mn></mfrac> <mo>\u{d7}</mo> <msup><mi>x</mi><mn>3</mn></msup></math>.</p>";
 
+/// A drawing with words in it, a chapter of its own: labels beside and in its shapes, one
+/// set along a slope, and room with none.
+pub const labelled_drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" " ++
+    "height=\"400\"><text x=\"30\" y=\"70\" font-size=\"40\">River and garden</text>" ++
+    "<path d=\"M30 300C150 220 250 380 380 290S520 260 570 300\" fill=\"none\" " ++
+    "stroke=\"black\" stroke-width=\"6\"/><rect x=\"360\" y=\"110\" width=\"200\" " ++
+    "height=\"90\" fill=\"#ddd\" stroke=\"black\"/><text x=\"460\" y=\"165\" " ++
+    "font-size=\"30\" text-anchor=\"middle\">quiet house</text>" ++
+    "<text font-size=\"30\" transform=\"translate(60 230) rotate(-12)\">evening walk</text>" ++
+    "</svg>";
+
 /// An EPUB 3 (EPUB 3.3) of `chapters`, each a body's inner XHTML, in its spine in
 /// order as c0.xhtml, c1.xhtml and on; its contents `nav`, the inner of its toc nav's
 /// top <ol> (EPUB 3.3, 7.4); a picture at "p.jpg". In `alloc`.

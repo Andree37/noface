@@ -1,6 +1,7 @@
 //! An SVG picture drawn into grays (SVG 1.1 Second Edition), the static part of it books
-//! use, through the painter a PDF's page is drawn through (painter.zig: the one
-//! rasterizer, its strokes, clips, shadings, transparency groups and pictures): `svg`,
+//! use, its elements as svg_walk.zig goes through them, drawn by the painter a PDF's page
+//! is drawn by (painter.zig: the one rasterizer, its strokes, clips, shadings,
+//! transparency groups and pictures): `svg`,
 //! `g`, `a`, `switch` (its first child noface draws, 5.8.2), `use` of an element or a
 //! `symbol` (5.6, 5.5), `defs`, the shapes and paths (8, 9), `text` (svg_text.zig),
 //! `image` of a picture noface decodes (5.7), each with its transform (7), its style
@@ -15,7 +16,7 @@
 //! the groups drawn inside each other (transparency.zig's depth) are drawn without.
 //!
 //! Untrusted, it's bounded: the document's elements and depth (svg_tree.zig), a path's
-//! commands (svg_path.zig), `use` inside `use` no more than `uses_max` deep, patterns
+//! commands (svg_path.zig), what's inside what (svg_walk.zig), patterns
 //! painted in inside patterns (svg_pattern.zig `cells_max`), the memory
 //! a page's drawing takes (`work_bytes`), and the work it does: a page's budget
 //! (page_work.zig), each element's attributes and style rules read charged to it with
@@ -37,7 +38,6 @@ const image = @import("../gfx/image.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
 const workspace = @import("../gfx/workspace.zig");
 const svg_header = @import("../gfx/svg_header.zig");
-const numbers = @import("../gfx/svg_numbers.zig");
 const page_work = @import("page_work.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
@@ -50,7 +50,10 @@ const svg_pattern = @import("svg_pattern.zig");
 const svg_style = @import("svg_style.zig");
 const svg_text = @import("svg_text.zig");
 const svg_tree = @import("svg_tree.zig");
+const svg_walk = @import("svg_walk.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
+const length_of = svg_walk.length_of;
+const own_transform = svg_walk.own_transform;
 const Painter = painter_mod.Painter;
 const Paint = painter_mod.Paint;
 const Clip = painter_mod.Clip;
@@ -63,15 +66,8 @@ const Node = svg_tree.Node;
 /// gradients, clips, layers and pictures. Made once a picture in the decoders' memory,
 /// as a picture is decoded there, and let go of whole as it's drawn.
 const work_bytes: u32 = page_work.page_work_bytes;
-/// The most `use`s drawn inside each other (5.6): past them, one draws nothing, so a
-/// `use` naming itself or an element around it ends.
-const uses_max = 4;
-/// The most elements drawn inside each other: the tree's depth, again for each `use`, and
-/// all of that again for each pattern's cell, whose `use`s are counted from its own first.
-const frames_max = svg_tree.depth_max * (uses_max + 1) * (svg_pattern.cells_max + 1);
 
 comptime {
-    assert(frames_max >= svg_tree.depth_max);
     // A screen's raster and rooms are made apart from it, so it's all a page's
     assert(work_bytes >= page_work.device_pixels_most);
 }
@@ -87,6 +83,18 @@ pub const Source = struct {
     inflate_to: ?u32 = null,
     parts: []const book.Part = &.{},
     styles: []const u8 = "",
+
+    /// An SVG among a book's pictures.
+    pub fn of(kept: *const book.Image) Source {
+        assert(kept.svg);
+        assert(kept.width > 0); // As the book read its size
+        return .{
+            .bytes = kept.data,
+            .inflate_to = kept.inflate_to,
+            .parts = kept.parts,
+            .styles = kept.styles,
+        };
+    }
 };
 
 /// The memory `draw` takes for itself drawing a picture `width` wide, besides the
@@ -151,7 +159,7 @@ pub fn draw(
     var fixed: std.heap.FixedBufferAllocator = .init(block);
     const work = fixed.allocator();
     var budget: Budget = .{ .left = page_work.page_work_max };
-    const doc = try document(work, source, &budget);
+    const doc = try document(work, try markup(work, source), source.styles, &budget);
     const pixels = try out.alloc(u8, size.width * size.height);
     errdefer out.free(pixels);
     @memset(pixels, std.math.maxInt(u8));
@@ -176,8 +184,11 @@ pub fn draw(
         .budget = &budget,
     }) catch return pixels; // No room for its rows' counts: blank, as drawn so far
     // Its frames, a few hundred kilobytes, in its own memory rather than on the stack
-    const walk = work.create(Walk) catch return pixels;
-    walk.* = .{
+    const walk = work.create(svg_walk.Walk) catch return pixels;
+    walk.* = .{ .doc = &doc, .budget = &budget };
+    const drawing = work.create(Drawing) catch return pixels;
+    drawing.* = .{
+        .walk = walk,
         .doc = &doc,
         .painter = &painter,
         .servers = .init(&doc),
@@ -186,22 +197,23 @@ pub fn draw(
         .text_room = .init(work),
     };
     // Drawn as far as its memory went
-    walk.run(size) catch |err| switch (err) {
+    drawing.run(size) catch |err| switch (err) {
         error.OutOfMemory => {},
     };
     assert(lent.raster.between_shapes());
     return pixels;
 }
 
-/// The SVG read into `work`, its rules and its chapter's charged to `budget`.
-fn document(
+/// The SVG in `data` read into `work`, its rules and its chapter's, `styles`, charged to
+/// `budget`.
+pub fn document(
     work: std.mem.Allocator,
-    source: *const Source,
+    data: []const u8,
+    styles: []const u8,
     budget: *Budget,
 ) Error!svg_tree.Document {
-    const data = try svg_bytes(work, source);
     // A tree past what its memory holds never fits
-    const parsed = svg_tree.parse(work, data, source.styles, budget) catch
+    const parsed = svg_tree.parse(work, data, styles, budget) catch
         return error.Undecodable;
     const doc = parsed orelse return error.Undecodable;
     assert(doc.nodes.len > 0);
@@ -210,7 +222,7 @@ fn document(
 }
 
 /// The SVG's own bytes: as they are, or inflated into `work`.
-fn svg_bytes(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
+pub fn markup(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
     assert(source.bytes.len <= std.math.maxInt(u32)); // A file of a book's, or a part of one
     const size = source.inflate_to orelse return source.bytes;
     if (size > work_bytes / 2) return error.Undecodable; // Past what a picture holds
@@ -221,45 +233,19 @@ fn svg_bytes(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
 }
 
 /// What an element drawn has set that's undone as it ends: the clip it narrowed, and
-/// the group it's drawn in, with the paint that lays it.
+/// the group it's drawn in, with the paint that lays it; and, for a pattern whose content is
+/// drawn into its tile, its cell.
 const Opened = struct {
     clip: Clip,
     clipped: bool = false,
     group: ?Paint = null,
-};
-
-/// An element whose children are being drawn: the element; the next to draw, or a
-/// `use`'s one element or a `switch`'s first, drawn once; its style, transform and
-/// viewport, which its children's are made from; how many `use`s it's inside; what it
-/// opened; and, for a pattern whose content is drawn into its tile, its cell.
-const Frame = struct {
-    element: u32,
-    next: u32,
-    only: bool = false,
-    style: Style,
-    ctm: Matrix,
-    viewport: Viewport,
-    uses: u32,
-    opened: Opened,
     cell: ?svg_pattern.Cell = null,
-
-    /// The clip its children are drawn in: what its own opening left.
-    fn opened_clip(frame: *const Frame) Clip {
-        assert(frame.opened.clip.x0 <= frame.opened.clip.x1);
-        assert(frame.opened.clip.y0 <= frame.opened.clip.y1);
-        return frame.opened.clip;
-    }
 };
 
-/// Where an element is drawn: its style, its transform to the page, and the frame it's
-/// drawn in, its parent's.
-const Placing = struct {
-    style: *const Style,
-    ctm: Matrix,
-    parent: *const Frame,
-};
+/// Where a shape, a text or an image is drawn, and the clip it's drawn in: its parent's.
+const Placing = struct { placed: *const svg_walk.Placed, within: Clip };
 
-const Walk = struct {
+const Drawing = struct {
     doc: *const svg_tree.Document,
     painter: *Painter,
     servers: svg_paint.Servers,
@@ -272,330 +258,153 @@ const Walk = struct {
     /// laid out again: `work` takes back only the last of what it lent, and a text's
     /// patterns are kept in it past the text.
     text_room: std.heap.ArenaAllocator,
-    frames: [frames_max]Frame = undefined,
-    count: u32 = 0,
+    /// The walk whose steps it draws, and what each element entered in it opened.
+    walk: *svg_walk.Walk,
+    kept: [svg_walk.frames_max]Opened = undefined,
 
-    /// The document drawn from its root, filling `size`.
-    fn run(walk: *Walk, size: rows.Size) error{OutOfMemory}!void {
+    /// The document drawn from its root, filling `size`: each element entered, its clip
+    /// and opacity opened, those entered in it, its shapes, texts and images drawn, and
+    /// what it opened closed as it ends.
+    fn run(drawing: *Drawing, size: rows.Size) error{OutOfMemory}!void {
+        const walk = drawing.walk;
+        const root = walk.start(size) orelse return;
+        drawing.kept[0] = try drawing.enter(&root, drawing.page_clip());
+        // Bounded: each step is an element, which spends some of the budget, or its end
+        while (walk.next()) |step| switch (step) {
+            .entered => |*entered| {
+                const at = walk.count - 1;
+                assert(at > 0); // In another, the root at least
+                drawing.kept[at] = try drawing.enter(entered, drawing.kept[at - 1].clip);
+            },
+            .leaf => |*leaf| try drawing.draw_leaf(leaf, drawing.kept[walk.count - 1].clip),
+            .ended => try drawing.ended(&drawing.kept[walk.count]),
+        };
         assert(walk.count == 0);
-        const root = &walk.doc.nodes[0];
-        assert(root.kind == .svg);
-        const header = svg_header.root_of(root.attributes);
-        const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = size.width, .y1 = size.height };
-        // Without a view box, its own size in user units stretched to the picture's,
-        // which has its shape (svg_header.zig `size`)
-        const own = svg_header.size_of(&header);
-        const view = header.view_box orelse svg_header.ViewBox{
-            .x = 0,
-            .y = 0,
-            .width = @floatFromInt(own.width),
-            .height = @floatFromInt(own.height),
-        };
-        const fit: svg_header.Fit = if (header.view_box != null) header.fit else .{
-            .stretch = true,
-        };
-        const width: f32 = @floatFromInt(size.width);
-        const height: f32 = @floatFromInt(size.height);
-        const ctm = svg_path.placement_matrix(svg_header.placement(view, fit, width, height));
-        const viewport: Viewport = .{ .width = view.width, .height = view.height };
-        const declared: svg_style.Declared =
-            .of(root.element(), walk.doc.sheet, walk.painter.budget);
-        const style = svg_style.computed(&.{}, &declared, viewport);
-        if (!style.displayed) return;
-        const opened = try walk.open(&style, null, whole, ctm, viewport);
-        walk.push(.{
-            .element = 0,
-            .next = root.first_child,
-            .style = style,
-            .ctm = ctm,
-            .viewport = viewport,
-            .uses = 0,
-            .opened = opened,
-        });
-        try walk.steps();
     }
 
-    /// Draws the elements until every one open has ended, or the picture's time is spent:
-    /// each step one element, work the budget pays.
-    fn steps(walk: *Walk) error{OutOfMemory}!void {
-        assert(walk.count == 1); // The root's
-        assert(walk.frames[0].element == 0);
-        for (0..page_work.page_work_max + 1) |_| {
-            // The elements whose children are all drawn end
-            for (0..frames_max) |_| {
-                if (walk.count == 0) return;
-                if (walk.top().next != svg_tree.none) break;
-                try walk.pop();
-            }
-            assert(walk.top().next != svg_tree.none); // A cell's end leaves what it's for next
-            const frame = &walk.frames[walk.count - 1];
-            const child = frame.next;
-            frame.next = if (frame.only) svg_tree.none else walk.doc.nodes[child].next_sibling;
-            if (!walk.painter.budget.spend(walk.doc.element_work(child))) {
-                // The picture's time spent: what's open ends, and nothing more is drawn
-                for (0..walk.count) |_| try walk.pop();
-                return;
-            }
-            try walk.visit(child);
+    /// What an element entered opens in the clip `within`: its own clip and opacity, and
+    /// its viewport's bounds.
+    fn enter(
+        drawing: *Drawing,
+        entered: *const svg_walk.Entered,
+        within: Clip,
+    ) error{OutOfMemory}!Opened {
+        const placed = &entered.placed;
+        assert(placed.style.displayed);
+        const opened = try drawing.open(&placed.style, null, within, placed.ctm, placed.viewport);
+        const bounds = entered.clipped orelse return opened;
+        return drawing.clip_box(opened, bounds.box, bounds.ctm);
+    }
+
+    /// An element's children have ended: what it opened is closed, and a pattern's cell
+    /// drawn again for its next run while the picture's time lasts.
+    fn ended(drawing: *Drawing, opened: *const Opened) error{OutOfMemory}!void {
+        assert(drawing.painter.raster.between_shapes());
+        const cell = opened.cell != null;
+        drawing.close(opened);
+        if (!cell) return;
+        const next = drawing.servers.patterns.ended(drawing.painter) orelse return;
+        assert(next.run > 0);
+        try drawing.cell_run(&next);
+    }
+
+    /// A shape, a text or an image drawn in the clip `within`.
+    fn draw_leaf(
+        drawing: *Drawing,
+        leaf: *const svg_walk.Leaf,
+        within: Clip,
+    ) error{OutOfMemory}!void {
+        const element = leaf.element;
+        const node = &drawing.doc.nodes[element];
+        const placing: Placing = .{ .placed = &leaf.placed, .within = within };
+        switch (node.kind) {
+            .text => try drawing.text(element, &placing),
+            .image => try drawing.placed_image(node, &placing),
+            .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => {
+                try drawing.shape(element, &placing);
+            },
+            // Entered, or never drawn alone: no leaf is one
+            .svg, .g, .a, .@"switch", .symbol, .defs, .use, .tspan => unreachable,
+            .clip_path, .linear_gradient, .radial_gradient, .stop => unreachable,
+            .pattern, .chars => unreachable,
         }
-        unreachable; // Each step spends some of the budget
+        assert(drawing.painter.raster.between_shapes());
     }
 
-    fn push(walk: *Walk, frame: Frame) void {
-        assert(walk.count < frames_max);
-        walk.frames[walk.count] = frame;
-        walk.count += 1;
-    }
-
-    fn pop(walk: *Walk) error{OutOfMemory}!void {
-        assert(walk.count > 0);
-        walk.count -= 1;
-        const frame = &walk.frames[walk.count];
-        walk.close(&frame.opened);
-        if (frame.cell == null) return;
-        // A pattern's cell, drawn again for its next run while the picture's time lasts
-        const next = walk.servers.patterns.ended(walk.painter) orelse return;
-        try walk.cell_run(&next);
+    /// The clip of all of the page the painter paints into.
+    fn page_clip(drawing: *const Drawing) Clip {
+        const page = drawing.painter.page;
+        assert(page.width > 0);
+        assert(page.height > 0);
+        return .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
     }
 
     /// Element `child` of the frame on top is painted in a pattern whose `cell` isn't
     /// drawn yet: the cell drawn next, by a frame of its own, then the element, from its
     /// start.
-    fn cell_first(walk: *Walk, child: u32, cell: *const svg_pattern.Cell) error{OutOfMemory}!void {
+    fn cell_first(
+        drawing: *Drawing,
+        child: u32,
+        cell: *const svg_pattern.Cell,
+    ) error{OutOfMemory}!void {
+        const walk = drawing.walk;
         assert(walk.count > 0);
         assert(cell.run == 0);
-        walk.frames[walk.count - 1].next = child;
-        try walk.cell_run(cell);
+        walk.repeat(child);
+        try drawing.cell_run(cell);
     }
 
     /// A run of a pattern's cell (13.3): its content's children drawn into its tile's
     /// pixels, in the style of where the pattern is written, not where it's painted
     /// (13.3: "inherit from their ancestors"). Not begun, its tile left unmade and
     /// painting nothing, past the frames or the picture's time.
-    fn cell_run(walk: *Walk, cell: *const svg_pattern.Cell) error{OutOfMemory}!void {
-        if (walk.count == frames_max) return;
-        const doc = walk.doc;
-        const style = walk.style_in_place(cell.content, cell.viewport) orelse return;
-        try walk.servers.patterns.begun(walk.painter, cell);
-        const page = walk.painter.page;
-        const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
-        assert(doc.nodes[cell.content].kind == .pattern);
-        walk.push(.{
-            .element = cell.content,
-            .next = doc.nodes[cell.content].first_child,
-            .style = style,
-            .ctm = cell.to_pixels,
-            .viewport = cell.viewport,
-            .uses = 0, // Its own, so its tile is the same wherever it's first painted
-            .opened = .{ .clip = whole },
-            .cell = cell.*,
-        });
-    }
-
-    /// The style of `element` where it's written: inherited from each element it's in,
-    /// the outermost first, their lengths' percentages of `viewport`: the root, or, in a
-    /// damaged file, one written after the root's end. Null once reading them spends the
-    /// picture's time.
-    fn style_in_place(walk: *Walk, element: u32, viewport: Viewport) ?Style {
-        const doc = walk.doc;
-        const budget = walk.painter.budget;
-        var around: [svg_tree.depth_max]u32 = undefined;
-        var count: u32 = 0;
-        var at = element;
-        for (0..svg_tree.depth_max + 1) |_| {
-            if (at == svg_tree.none) break;
-            around[count] = at;
-            count += 1;
-            at = doc.nodes[at].parent;
-        } else unreachable; // No element is kept deeper
-        assert(count > 0); // Itself, at least
-        var style: Style = .{};
-        for (0..count) |inside| {
-            const index = around[count - 1 - inside];
-            if (!budget.spend(doc.element_work(index))) return null;
-            const declared: svg_style.Declared =
-                .of(doc.nodes[index].element(), doc.sheet, budget);
-            style = svg_style.computed(&style, &declared, viewport);
-        }
-        return style;
-    }
-
-    /// The frame drawing now: its children's parent's.
-    fn top(walk: *Walk) *const Frame {
-        assert(walk.count > 0);
-        return &walk.frames[walk.count - 1];
-    }
-
-    /// Draws element `child` of the frame on top: a container's children after it, by a
-    /// frame of its own; anything else at once.
-    fn visit(walk: *Walk, child: u32) error{OutOfMemory}!void {
-        assert(child < walk.doc.nodes.len);
-        const node = &walk.doc.nodes[child];
-        const parent = walk.top();
-        if (!drawn_alone(node.kind, walk.doc.nodes[parent.element].kind)) return;
-        const declared: svg_style.Declared =
-            .of(node.element(), walk.doc.sheet, walk.painter.budget);
-        const style = svg_style.computed(&parent.style, &declared, parent.viewport);
-        if (!style.displayed) return;
-        const placing: Placing = .{
-            .style = &style,
-            .ctm = own_transform(node).then(parent.ctm),
-            .parent = parent,
-        };
-        switch (node.kind) {
-            .g, .a, .@"switch" => try walk.enter(child, &placing),
-            .svg, .symbol => try walk.viewport_of(child, &placing),
-            .use => try walk.use(child, &placing),
-            .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => {
-                try walk.shape(child, &placing);
-            },
-            .text => try walk.text(child, &placing),
-            .image => try walk.placed_image(node, &placing),
-            // Never drawn alone, as checked above
-            .defs, .tspan, .clip_path, .linear_gradient, .radial_gradient => unreachable,
-            .stop, .pattern, .chars => unreachable,
-        }
-        assert(walk.count <= frames_max);
-    }
-
-    /// A group's children drawn by a frame of its own, its clip and opacity opened
-    /// first: all of them, or a `switch`'s first (5.8.2: noface supports no feature or
-    /// extension a child may test for, and `foreignObject` isn't kept, so the first
-    /// kept is the one whose test passes).
-    fn enter(walk: *Walk, element: u32, placing: *const Placing) error{OutOfMemory}!void {
-        if (walk.count == frames_max) return;
-        const parent = placing.parent;
-        const node = &walk.doc.nodes[element];
-        assert(node.kind == .g or node.kind == .a or node.kind == .@"switch");
-        const opened = try walk.open(
-            placing.style,
-            null,
-            parent.opened_clip(),
-            placing.ctm,
-            parent.viewport,
-        );
-        walk.push(.{
-            .element = element,
-            .next = node.first_child,
-            .only = node.kind == .@"switch",
-            .style = placing.style.*,
-            .ctm = placing.ctm,
-            .viewport = parent.viewport,
-            .uses = parent.uses,
-            .opened = opened,
-        });
-        assert(walk.top().element == element);
-    }
-
-    /// `use` (5.6): the element it names drawn as its one child, moved by its `x` and
-    /// `y`, its style inherited from the `use`; none past `uses_max` deep.
-    fn use(walk: *Walk, element: u32, placing: *const Placing) error{OutOfMemory}!void {
-        const parent = placing.parent;
-        if (parent.uses == uses_max) return;
-        if (walk.count == frames_max) return;
-        const node = &walk.doc.nodes[element];
-        assert(node.kind == .use);
-        const target = walk.doc.by_href(node) orelse return;
-        const x = length_of(node, "x", placing.style, parent.viewport.width, 0);
-        const y = length_of(node, "y", placing.style, parent.viewport.height, 0);
-        const moved = (Matrix{ .e = x, .f = y }).then(placing.ctm);
-        const opened = try walk.open(
-            placing.style,
-            null,
-            parent.opened_clip(),
-            moved,
-            parent.viewport,
-        );
-        walk.push(.{
-            .element = element,
-            .next = target,
-            .only = true,
-            .style = placing.style.*,
-            .ctm = moved,
-            .viewport = parent.viewport,
-            .uses = parent.uses + 1,
-            .opened = opened,
-        });
-        assert(walk.top().uses <= uses_max);
-    }
-
-    /// A nested `svg`, or a `symbol` a `use` draws (5.1.2, 5.5): a viewport of its own at
-    /// its `x` and `y`, its size its `width` and `height` (a symbol's its `use`'s), all of
-    /// its parent's unless given, its view box placed in it, and clipped to it.
-    fn viewport_of(walk: *Walk, element: u32, placing: *const Placing) error{OutOfMemory}!void {
-        if (walk.count == frames_max) return;
-        const parent = placing.parent;
-        const style = placing.style;
-        const node = &walk.doc.nodes[element];
-        assert(node.kind == .svg or node.kind == .symbol);
-        // A symbol is drawn only by a `use`, the frame it's drawn in
-        const sized = if (node.kind == .symbol) &walk.doc.nodes[parent.element] else node;
-        const whole = parent.viewport;
-        const x = length_of(node, "x", style, whole.width, 0);
-        const y = length_of(node, "y", style, whole.height, 0);
-        const width = length_of(sized, "width", style, whole.width, whole.width);
-        const height = length_of(sized, "height", style, whole.height, whole.height);
-        if (!(width > 0) or !(height > 0)) return; // Drawn as nothing (5.1.2)
-        const header = svg_header.root_of(node.attributes);
-        const at = (Matrix{ .e = x, .f = y }).then(placing.ctm);
-        var inner = at;
-        var viewport: Viewport = .{ .width = width, .height = height };
-        if (header.view_box) |box| {
-            const fitted = svg_header.placement(box, header.fit, width, height);
-            inner = svg_path.placement_matrix(fitted).then(at);
-            viewport = .{ .width = box.width, .height = box.height };
-        }
-        const bounds: Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
-        var opened = try walk.open(style, null, parent.opened_clip(), placing.ctm, parent.viewport);
-        opened = try walk.clip_box(opened, bounds, at);
-        walk.push(.{
-            .element = element,
-            .next = node.first_child,
-            .style = style.*,
-            .ctm = inner,
-            .viewport = viewport,
-            .uses = parent.uses,
-            .opened = opened,
-        });
-        assert(walk.top().element == element);
+    fn cell_run(drawing: *Drawing, cell: *const svg_pattern.Cell) error{OutOfMemory}!void {
+        const walk = drawing.walk;
+        assert(walk.doc.nodes[cell.content].kind == .pattern);
+        if (!walk.enter_apart(cell.content, cell.to_pixels, cell.viewport)) return;
+        try drawing.servers.patterns.begun(drawing.painter, cell);
+        drawing.kept[walk.count - 1] = .{ .clip = drawing.page_clip(), .cell = cell.* };
+        assert(drawing.painter.raster.between_shapes());
     }
 
     /// A shape (8, 9): its geometry's box read first, for what its paint and clip may
     /// be in units of; then filled, then stroked, each as its style says. One painted in
     /// a pattern waits for the pattern's cell to be drawn (`cell_first`).
-    fn shape(walk: *Walk, element: u32, placing: *const Placing) error{OutOfMemory}!void {
-        const node = &walk.doc.nodes[element];
+    fn shape(drawing: *Drawing, element: u32, placing: *const Placing) error{OutOfMemory}!void {
+        const node = &drawing.doc.nodes[element];
         assert(is_shape(node.kind));
-        const style = placing.style;
+        const placed = placing.placed;
+        const style = &placed.style;
         if (!style.visible) return;
-        const viewport = placing.parent.viewport;
+        const viewport = placed.viewport;
         var bounds: svg_path.Bounds = .{};
         geometry(node, style, viewport, &bounds);
         const box = bounds.box();
-        const placed: svg_paint.Placed = .{ .box = box, .ctm = placing.ctm, .viewport = viewport };
-        const painter = walk.painter;
-        const servers = &walk.servers;
+        const painted: svg_paint.Placed = .{ .box = box, .ctm = placed.ctm, .viewport = viewport };
+        const painter = drawing.painter;
+        const servers = &drawing.servers;
         servers.patterns.element_begun();
-        const fill = switch (try servers.ready(painter, style.fill, style.fill_opacity, &placed)) {
+        const fill = switch (try servers.ready(painter, style.fill, style.fill_opacity, &painted)) {
             .ink => |inked| inked,
             .nothing => null,
-            .cell => |cell| return walk.cell_first(element, &cell),
+            .cell => |cell| return drawing.cell_first(element, &cell),
         };
         // A stroke of no width is none (11.4)
         const stroked: svg_style.Painting = if (style.stroke_width > 0) style.stroke else .none;
-        const stroke = switch (try servers.ready(painter, stroked, style.stroke_opacity, &placed)) {
+        const opacity = style.stroke_opacity;
+        const stroke = switch (try servers.ready(painter, stroked, opacity, &painted)) {
             .ink => |inked| inked,
             .nothing => null,
-            .cell => |cell| return walk.cell_first(element, &cell),
+            .cell => |cell| return drawing.cell_first(element, &cell),
         };
         if (fill == null and stroke == null) return;
-        const within = placing.parent.opened_clip();
-        const opened = try walk.open(style, box, within, placing.ctm, viewport);
-        defer walk.close(&opened);
+        const within = placing.within;
+        const opened = try drawing.open(style, box, within, placed.ctm, viewport);
+        defer drawing.close(&opened);
         var pen: svg_path.Pen = .{
             .path = painter.path,
             .budget = painter.budget,
-            .ctm = placing.ctm,
+            .ctm = placed.ctm,
         };
         geometry(node, style, viewport, &pen);
         var paint: Paint = .{ .clip = opened.clip, .line_width = style.stroke_width };
@@ -604,14 +413,14 @@ const Walk = struct {
             paint.fill_alpha = inked.alpha;
             painter.fill(style.fill_rule, &paint);
         }
-        if (stroke) |inked| walk.stroke_path(&paint, style, inked, placing.ctm);
+        if (stroke) |inked| drawing.stroke_path(&paint, style, inked, placed.ctm);
         painter.path.clear();
         assert(painter.raster.between_shapes());
     }
 
     /// The path built stroked in `inked`, as `style` draws its lines.
     fn stroke_path(
-        walk: *Walk,
+        drawing: *Drawing,
         paint: *Paint,
         style: *const Style,
         inked: svg_paint.Inked,
@@ -629,62 +438,61 @@ const Walk = struct {
         paint.dash_phase = style.dash_offset;
         var dashes: [path_mod.dash_max]f32 = undefined;
         const stroke = painter_mod.stroke_of(paint, ctm, &dashes);
-        walk.painter.stroke(walk.painter.path, stroke, paint);
+        drawing.painter.stroke(drawing.painter.path, stroke, paint);
     }
 
     /// `text` (10), once the patterns it's painted in have their cells drawn.
-    fn text(walk: *Walk, node: u32, placing: *const Placing) error{OutOfMemory}!void {
-        walk.servers.patterns.element_begun();
-        const cell = try walk.text_drawn(node, placing) orelse return;
-        try walk.cell_first(node, &cell);
-        assert(walk.painter.raster.between_shapes());
+    fn text(drawing: *Drawing, node: u32, placing: *const Placing) error{OutOfMemory}!void {
+        drawing.servers.patterns.element_begun();
+        const cell = try drawing.text_drawn(node, placing) orelse return;
+        try drawing.cell_first(node, &cell);
+        assert(drawing.painter.raster.between_shapes());
     }
 
     /// `text` `node` drawn by svg_text.zig, laid out in the texts' room: nothing of it,
     /// but a pattern's cell handed back, where that's to be drawn first.
     fn text_drawn(
-        walk: *Walk,
+        drawing: *Drawing,
         node: u32,
         placing: *const Placing,
     ) error{OutOfMemory}!?svg_pattern.Cell {
-        assert(walk.doc.nodes[node].kind == .text);
-        const parent = placing.parent;
-        const opened = try walk.open(
-            placing.style,
-            null,
-            parent.opened_clip(),
-            placing.ctm,
-            parent.viewport,
-        );
-        defer walk.close(&opened);
+        assert(drawing.doc.nodes[node].kind == .text);
+        const placed = placing.placed;
+        const style = &placed.style;
+        const within = placing.within;
+        const opened = try drawing.open(style, null, within, placed.ctm, placed.viewport);
+        defer drawing.close(&opened);
         // The text before is drawn, or waits for its pattern and is laid out again
-        _ = walk.text_room.reset(.retain_capacity);
-        const setting: svg_text.Setting = .{
-            .doc = walk.doc,
-            .painter = walk.painter,
-            .servers = &walk.servers,
-            .scratch = walk.text_room.allocator(),
+        _ = drawing.text_room.reset(.retain_capacity);
+        const painting: svg_text.Painting = .{
+            .setting = .{
+                .doc = drawing.doc,
+                .budget = drawing.painter.budget,
+                .scratch = drawing.text_room.allocator(),
+                .viewport = placed.viewport,
+            },
+            .painter = drawing.painter,
+            .servers = &drawing.servers,
             .clip = opened.clip,
-            .ctm = placing.ctm,
-            .viewport = parent.viewport,
+            .ctm = placed.ctm,
         };
-        return svg_text.draw(&setting, node, placing.style);
+        return svg_text.draw(&painting, node, style);
     }
 
     /// `image` (5.7): the part its `href` names, a decoded picture's grays, placed in its
     /// viewport as its `preserveAspectRatio` says, clipped to it when it covers it.
     fn placed_image(
-        walk: *Walk,
+        drawing: *Drawing,
         node: *const Node,
         placing: *const Placing,
     ) error{OutOfMemory}!void {
         assert(node.kind == .image);
-        const style = placing.style;
-        const ctm = placing.ctm;
-        const index = walk.part_of(node) orelse return;
-        const own = walk.parts[index].image;
+        const style = &placing.placed.style;
+        const ctm = placing.placed.ctm;
+        const index = drawing.part_of(node) orelse return;
+        const own = drawing.parts[index].image;
         assert(own.width > 0); // As the book read its size
-        const whole = placing.parent.viewport;
+        const whole = placing.placed.viewport;
         const own_width: f32 = @floatFromInt(own.width);
         const own_height: f32 = @floatFromInt(own.height);
         const x = length_of(node, "x", style, whole.width, 0);
@@ -693,12 +501,12 @@ const Walk = struct {
         const height = length_of(node, "height", style, whole.height, own_height);
         if (!(width > 0) or !(height > 0) or !style.visible) return;
         const scale = ctm.scale();
-        const gray = try walk.decoded_part(index, width * scale, height * scale) orelse return;
+        const gray = try drawing.decoded_part(index, width * scale, height * scale) orelse return;
         const box: Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
-        var opened = try walk.open(style, box, placing.parent.opened_clip(), ctm, whole);
-        defer walk.close(&opened);
+        var opened = try drawing.open(style, box, placing.within, ctm, whole);
+        defer drawing.close(&opened);
         const fit = svg_header.fit_of(node.attribute("preserveAspectRatio") orelse "");
-        if (fit.slice) opened = try walk.clip_box(opened, box, ctm);
+        if (fit.slice) opened = try drawing.clip_box(opened, box, ctm);
         const view: svg_header.ViewBox = .{
             .x = 0,
             .y = 0,
@@ -715,13 +523,13 @@ const Walk = struct {
         };
         const paint: Paint = .{ .clip = opened.clip };
         const at = unit.then(ctm);
-        try picture.draw_grays(walk.painter, at, &paint, gray.pixels, gray.width, gray.height);
+        try picture.draw_grays(drawing.painter, at, &paint, gray.pixels, gray.width, gray.height);
     }
 
     /// The part an `image`'s `href` names, as the book read it.
-    fn part_of(walk: *const Walk, node: *const Node) ?u32 {
+    fn part_of(drawing: *const Drawing, node: *const Node) ?u32 {
         const href = node.attribute("href") orelse return null;
-        for (walk.parts, 0..) |part, index| {
+        for (drawing.parts, 0..) |part, index| {
             if (std.mem.eql(u8, part.href, href)) return @intCast(index);
         }
         return null;
@@ -730,19 +538,19 @@ const Walk = struct {
     /// Part `index`'s grays, decoded the first time to fit `width` by `height` pixels,
     /// at least one each way: null for one that won't decode, another SVG among them.
     fn decoded_part(
-        walk: *Walk,
+        drawing: *Drawing,
         index: u32,
         width: f32,
         height: f32,
     ) error{OutOfMemory}!?decoded.Gray {
-        assert(index < walk.parts.len);
-        const found = try walk.decoded.getOrPut(walk.work, index);
+        assert(index < drawing.parts.len);
+        const found = try drawing.decoded.getOrPut(drawing.work, index);
         if (found.found_existing) return found.value_ptr.*;
         found.value_ptr.* = null;
-        const own = walk.parts[index].image;
+        const own = drawing.parts[index].image;
         const box: rows.Size = .{ .width = whole_pixels(width), .height = whole_pixels(height) };
         const encoded: image.Encoded = .{ .bytes = own.data, .inflate_to = own.inflate_to };
-        const decoding = image.decode_fitted(walk.work, walk.painter.decoders, encoded, box);
+        const decoding = image.decode_fitted(drawing.work, drawing.painter.decoders, encoded, box);
         const gray = decoding catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => return null,
@@ -756,34 +564,34 @@ const Walk = struct {
     /// clip `within`, its lengths of `viewport`, the one the element is in; then, its
     /// opacity less than whole, a group it's drawn in (14.5).
     fn open(
-        walk: *Walk,
+        drawing: *Drawing,
         style: *const Style,
         box: ?Box,
         within: Clip,
         ctm: Matrix,
         viewport: Viewport,
     ) error{OutOfMemory}!Opened {
-        assert(walk.painter.raster.between_shapes());
+        assert(drawing.painter.raster.between_shapes());
         var opened: Opened = .{ .clip = within };
-        if (style.clip_path) |id| opened = try walk.clip_path(opened, id, box, ctm, viewport);
-        const layers = &walk.layers;
+        if (style.clip_path) |id| opened = try drawing.clip_path(opened, id, box, ctm, viewport);
+        const layers = &drawing.layers;
         // Past the groups the layers hold, drawn straight, its opacity left out
         if (style.opacity < 1 and layers.holds_another()) {
             const under: Paint = .{ .clip = opened.clip, .fill_alpha = style.opacity };
             var inner = under;
-            try layers.group_begun(walk.painter, &inner, false);
+            try layers.group_begun(drawing.painter, &inner, false);
             opened.group = under;
         }
-        assert(opened.clip.x1 <= walk.painter.page.width);
+        assert(opened.clip.x1 <= drawing.painter.page.width);
         return opened;
     }
 
     /// What `open` opened, ended: the group put back, the clip's masks let go of.
-    fn close(walk: *Walk, opened: *const Opened) void {
-        assert(walk.painter.raster.between_shapes());
-        if (opened.group) |*under| walk.layers.group_ended(walk.painter, under);
-        if (opened.clipped) walk.painter.masks.restore();
-        assert(walk.painter.path.contours.items.len == 0);
+    fn close(drawing: *Drawing, opened: *const Opened) void {
+        assert(drawing.painter.raster.between_shapes());
+        if (opened.group) |*under| drawing.layers.group_ended(drawing.painter, under);
+        if (opened.clipped) drawing.painter.masks.restore();
+        assert(drawing.painter.path.contours.items.len == 0);
     }
 
     /// The clip narrowed by the `clipPath` `id` names (14.3.5): its shapes' union, each
@@ -791,7 +599,7 @@ const Walk = struct {
     /// box (`clipPathUnits`), their lengths of `viewport`; left as it is for one that
     /// names none, or of a box the element hasn't.
     fn clip_path(
-        walk: *Walk,
+        drawing: *Drawing,
         opened: Opened,
         id: []const u8,
         box: ?Box,
@@ -799,7 +607,7 @@ const Walk = struct {
         viewport: Viewport,
     ) error{OutOfMemory}!Opened {
         assert(id.len > 0);
-        const doc = walk.doc;
+        const doc = drawing.doc;
         const clip_node = doc.by_id(id) orelse return opened;
         const node = &doc.nodes[clip_node];
         if (node.kind != .clip_path) return opened;
@@ -815,16 +623,21 @@ const Walk = struct {
             };
         }
         const placed = own_transform(node).then(units).then(ctm);
-        const rule = walk.clip_shapes(clip_node, placed, viewport);
-        const made = try walk.narrowed(opened, rule);
+        const rule = drawing.clip_shapes(clip_node, placed, viewport);
+        const made = try drawing.narrowed(opened, rule);
         assert(made.clipped);
         return made;
     }
 
     /// The clip path's shapes made one path, each through its own transform and
     /// `placed`, their lengths of `viewport`: the clip rule of its first, or nonzero.
-    fn clip_shapes(walk: *Walk, clip_node: u32, placed: Matrix, viewport: Viewport) raster.Rule {
-        const doc = walk.doc;
+    fn clip_shapes(
+        drawing: *Drawing,
+        clip_node: u32,
+        placed: Matrix,
+        viewport: Viewport,
+    ) raster.Rule {
+        const doc = drawing.doc;
         assert(doc.nodes[clip_node].kind == .clip_path);
         var rule: ?raster.Rule = null;
         var child = doc.nodes[clip_node].first_child;
@@ -834,46 +647,46 @@ const Walk = struct {
             child = node.next_sibling;
             if (!is_shape(node.kind)) continue;
             const declared: svg_style.Declared =
-                .of(node.element(), doc.sheet, walk.painter.budget);
+                .of(node.element(), doc.sheet, drawing.painter.budget);
             const style = svg_style.computed(&.{}, &declared, viewport);
             if (!style.displayed) continue;
             var pen: svg_path.Pen = .{
-                .path = walk.painter.path,
-                .budget = walk.painter.budget,
+                .path = drawing.painter.path,
+                .budget = drawing.painter.budget,
                 .ctm = own_transform(node).then(placed),
             };
             geometry(node, &style, viewport, &pen);
             if (rule == null) rule = style.clip_rule;
         }
-        assert(walk.painter.raster.between_shapes());
+        assert(drawing.painter.raster.between_shapes());
         return rule orelse .nonzero;
     }
 
     /// The clip narrowed to the box `bounds` through `ctm`: a viewport's, or a picture's
     /// that covers it.
     fn clip_box(
-        walk: *Walk,
+        drawing: *Drawing,
         opened: Opened,
         bounds: Box,
         ctm: Matrix,
     ) error{OutOfMemory}!Opened {
         assert(bounds.x0 <= bounds.x1);
         var pen: svg_path.Pen = .{
-            .path = walk.painter.path,
-            .budget = walk.painter.budget,
+            .path = drawing.painter.path,
+            .budget = drawing.painter.budget,
             .ctm = ctm,
         };
         const size = [2]f32{ bounds.x1 - bounds.x0, bounds.y1 - bounds.y0 };
         svg_path.rectangle(&pen, .{ bounds.x0, bounds.y0 }, size, .{ 0, 0 });
-        const made = try walk.narrowed(opened, .nonzero);
+        const made = try drawing.narrowed(opened, .nonzero);
         assert(made.clipped);
         return made;
     }
 
     /// The clip narrowed by the path built, by `rule`, its masks saved to be let go of as
     /// the element ends.
-    fn narrowed(walk: *Walk, opened: Opened, rule: raster.Rule) error{OutOfMemory}!Opened {
-        const painter = walk.painter;
+    fn narrowed(drawing: *Drawing, opened: Opened, rule: raster.Rule) error{OutOfMemory}!Opened {
+        const painter = drawing.painter;
         var made = opened;
         if (!made.clipped) painter.masks.save();
         made.clipped = true;
@@ -886,46 +699,12 @@ const Walk = struct {
     }
 };
 
-/// Whether an element of `kind` is drawn as a child of an element of `parent`: what's
-/// only read for drawing others never is, and a `symbol` only by a `use` (5.5).
-// Assertions: it names each kind's part, and every kind is one.
-fn drawn_alone(kind: svg_tree.Kind, parent: svg_tree.Kind) bool {
-    return switch (kind) {
-        .g, .a, .@"switch", .svg, .use, .text, .image => true,
-        .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => true,
-        .symbol => parent == .use,
-        .defs, .tspan, .clip_path, .linear_gradient, .radial_gradient, .stop => false,
-        .pattern, .chars => false,
-    };
-}
-
 fn is_shape(kind: svg_tree.Kind) bool {
     return switch (kind) {
         .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => true,
         .svg, .g, .a, .@"switch", .symbol, .defs, .use, .text, .tspan, .image => false,
         .clip_path, .linear_gradient, .radial_gradient, .stop, .pattern, .chars => false,
     };
-}
-
-/// An element's own transform (7.6): none where it has none, or one that doesn't read.
-fn own_transform(node: *const Node) Matrix {
-    const said = node.attribute("transform") orelse return .{};
-    return svg_path.transform_of(said) orelse .{};
-}
-
-/// An element's length `name` in user units, its percentage of `whole`, its `em` of
-/// its font's size; `default` where it has none, or one that isn't a length.
-// Assertions: it reads the file's own attribute, which may hold anything.
-fn length_of(
-    node: *const Node,
-    name: []const u8,
-    style: *const Style,
-    whole: f32,
-    default: f32,
-) f32 {
-    const said = node.attribute(name) orelse return default;
-    const length = numbers.length_of(said) orelse return default;
-    return length.px(style.font_size, whole) orelse default;
 }
 
 /// A shape's geometry (8.3, 9) drawn with `pen`, its lengths' percentages of

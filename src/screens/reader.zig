@@ -1046,13 +1046,17 @@ pub const Reader = struct {
         return .{ .turn = direction };
     }
 
-    /// Holding a picture shows it whole; holding a highlight selects it; holding a word
-    /// looks it up; holding and dragging highlights.
+    /// Holding a picture shows it whole, but on a word in it, which is as any other;
+    /// holding a highlight selects it; holding a word looks it up; holding and dragging
+    /// highlights.
     fn hold_page(r: *Reader, x: i32, y: i32) !void {
         r.invariants();
         assert(r.view == .page);
         const a = r.a;
-        if (try r.s.picture_at(x, y)) |img| {
+        const held_picture = try r.s.picture_at(x, y);
+        const on_word = selection.word_under(r.s.page_words(), x, y) != null;
+        if (held_picture != null and !on_word) {
+            const img = held_picture.?;
             a.input.panel.end_drag();
             const f = try picture_view.begin(&r.picture, a, img) orelse return;
             return r.open_over(.picture, f);

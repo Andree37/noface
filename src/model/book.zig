@@ -110,6 +110,24 @@ pub const Image = struct {
     svg: bool = false,
     parts: []const Part = &.{},
     styles: []const u8 = "",
+    /// An SVG's words, in its paragraph's text, and where each is in it.
+    words: []const PictureWord = &.{},
+
+    /// The bytes it is as it's read, inflated if it's kept deflated.
+    pub fn stored_size(kept: *const Image) u32 {
+        return kept.inflate_to orelse @intCast(kept.data.len);
+    }
+};
+
+/// A word in a picture: its bytes of its paragraph's text, and its box in shares of the
+/// picture's width and height, from its top left.
+pub const PictureWord = struct {
+    start: u32,
+    end: u32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
 };
 
 /// A picture an SVG names: the `href` it's named by, as the SVG writes it, and the
@@ -124,7 +142,9 @@ pub const Part = struct {
 pub const Cut = struct { at: u32, characters: u32 };
 
 pub const Paragraph = struct {
-    image: ?Image = null, // A picture standing alone, in place of text
+    /// A picture standing alone, in place of text: `text` is then the words in it
+    /// (`Image.words`), which the layout never sets.
+    image: ?Image = null,
     text: []const u8,
     look: Look = .{},
     runs: []const Run = &.{},
@@ -140,6 +160,9 @@ pub const Paragraph = struct {
     section: u32 = 0,
     element: u32 = 0, // Position IDs Amazon uses for this text
     position: ?u32 = null, // Amazon's number for its first character; null if it has none
+    /// The number of the start of a picture's words (`number_picture_words`): null for
+    /// any other paragraph.
+    words_position: ?u32 = null,
     note: bool = false, // Part of a note, so hidden from the flow
     note_start: bool = false, // First paragraph of a note: what references point at
     /// Text the book hides (HTML's `hidden`): never shown, but still a paragraph, so
@@ -159,8 +182,10 @@ pub const Paragraph = struct {
         return !p.note and !p.hidden;
     }
 
-    /// The characters it's numbered by: its text's, and those left out of it.
+    /// The characters it's numbered by: its text's, and those left out of it; none for a
+    /// picture, whose words are numbered apart (`number_picture_words`).
     fn numbered(p: *const Paragraph) u32 {
+        if (p.image != null) return 0;
         return p.characters_before(@intCast(p.text.len));
     }
 
@@ -663,6 +688,27 @@ pub fn number_positions(paragraphs: []Paragraph) void {
     }
     assert(paragraphs[0].position.? == 1);
     assert(paragraphs[paragraphs.len - 1].position.? < position);
+}
+
+/// Numbers the words in `paragraphs`' SVGs, after every number `number_positions` gave:
+/// so what's saved in the text of a book read before its pictures' words were stays on
+/// its place. Each picture is given as many as its markup has bytes, which its text is
+/// never longer than, so its words' numbers don't change with what's read of another's.
+/// One past the largest number, only in a damaged book, has none.
+pub fn number_picture_words(paragraphs: []Paragraph) void {
+    assert(paragraphs.len > 0);
+    const last = &paragraphs[paragraphs.len - 1];
+    var after: u64 = @as(u64, last.position.?) + last.numbered() + 1;
+    for (paragraphs) |*p| {
+        const picture = if (p.image) |*image| image else continue;
+        if (!picture.svg) continue;
+        const size = picture.stored_size();
+        assert(p.text.len <= size);
+        if (after + size > std.math.maxInt(u32)) return;
+        p.words_position = @intCast(after);
+        after += @as(u64, size) + 1;
+    }
+    assert(after > last.position.?);
 }
 
 /// Part of a paragraph with a highlight on it.

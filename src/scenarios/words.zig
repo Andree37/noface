@@ -4,6 +4,7 @@ const std = @import("std");
 const goto_ui = @import("../ui/goto.zig");
 const selection = @import("../ui/selection.zig");
 const places = @import("../screens/places.zig");
+const made_book = @import("made_book.zig");
 const placed = @import("../screens/placed.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
@@ -43,6 +44,38 @@ pub const all = [_]Scenario{
                 });
                 try expect(r.looked_up, "the dictionary wasn't opened");
                 try expect(r.highlights == 1, "the word wasn't highlighted");
+            }
+        }.run,
+    },
+    .{
+        .name = "a word in a drawing is held, looked up and highlighted as the text's are, " ++
+            "and holding the drawing beside its words shows it whole",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(
+                    arena.allocator(),
+                    &.{ made_book.labelled_drawing, made_book.long_paragraph },
+                    made_book.one_entry,
+                );
+                const world: World = .{ .custom_epub = book, .dictionary = true };
+                const a_word = try word_held(world, &.{});
+                var marked = world;
+                marked.snapshot = .@"drawing-words";
+                // On a page and back, so the page is drawn again with what was saved
+                const steps = [_]Step{ a_word, lift, highlight_button, away_from_word };
+                const r = try play_on(marked, &(steps ++ .{ forward, swipe(-1) }));
+                try expect(r.looked_up, "the drawing's word wasn't looked up");
+                try expect(r.highlights == 1, "the drawing's word wasn't highlighted");
+                try expect(r.looks_right, "the drawing with its word highlighted looks different");
+                // Its middle, between its words
+                const first = try play_on(world, &.{});
+                const picture = first.placed[@backingInt(placed.What.picture)] orelse
+                    return error.PictureNotPlaced;
+                const held = try play_on(world, &.{ hold(picture.x, picture.y), lift });
+                try expect(!held.looked_up, "the drawing's middle was held as a word");
+                try expect(held.screen_hash != first.screen_hash, "the drawing wasn't shown whole");
             }
         }.run,
     },

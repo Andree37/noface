@@ -12,6 +12,7 @@ const book = @import("model/book.zig");
 const epub_format = @import("epub/format.zig");
 const zip = @import("epub/zip.zig");
 const pdf_format = @import("pdf/format.zig");
+const svg_words = @import("render/svg_words.zig");
 const platform = @import("platform.zig");
 
 const natives = platform.books.natives;
@@ -68,10 +69,25 @@ pub fn open(
     const opened: Opened = switch (k) {
         .device => .{ .flowing = try open_device(alloc, scratch, data) },
         .pdf => .{ .fixed = try pdf_format.parse_open(alloc, scratch, data, password) },
-        .epub => .{ .flowing = try epub_format.parse(alloc, scratch, data) },
+        .epub => .{ .flowing = try open_epub(alloc, scratch, data) },
     };
     assert((opened == .fixed) == k.fixed_layout());
     return opened;
+}
+
+/// The EPUB in `data`, and the words in its SVGs found where they're drawn.
+fn open_epub(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+) ParseError!book.Book {
+    const read = try epub_format.parse(alloc, scratch, data);
+    assert(read.paragraphs.len > 0);
+    const limit = scratch.bytes.len;
+    var pictures: memory.Budget = .{ .name = "words", .region = scratch, .limit = limit };
+    try svg_words.find_all(alloc, &pictures, read.paragraphs);
+    assert(!read.fixed_layout);
+    return read;
 }
 
 /// The book in `data` read by whichever of the device's own formats its magic says.

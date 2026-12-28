@@ -121,6 +121,7 @@ pub const pdf_fit = @import("render/fit.zig");
 pub const pdf_cover = @import("render/cover.zig");
 pub const book_picture = @import("render/book_picture.zig");
 pub const svg = @import("render/svg.zig");
+pub const svg_words = @import("render/svg_words.zig");
 pub const svg_header = @import("gfx/svg_header.zig");
 pub const page_ink = @import("model/page_ink.zig");
 /// What a PDF was read to hold, saved beside its state, as the reader saves it.

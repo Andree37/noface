@@ -671,7 +671,9 @@ const Builder = struct {
     /// what it hides starts.
     hidden: ?struct { name: []const u8, open: u32, blocks: u32, start: u32 } = null,
     lists: lists.Lists = .{}, // Those open
-    marker: ?list_marker.Marker = null, // For the first paragraph of the item just opened
+    /// The marker for the first paragraph shown of the item just opened, and how many
+    /// lists deep the item is.
+    marker: ?struct { marker: list_marker.Marker, depth: u32 } = null,
     quotations: u32 = 0, // How many `<q>` are open
     language: []const u8 = "", // The chapter's, as its `<html>` or `<body>` says
     formula: math.Math = .{},
@@ -976,9 +978,11 @@ const Builder = struct {
 
     /// The marker of the list item just opened, for its first paragraph alone.
     fn take_marker(b: *Builder) ?list_marker.Marker {
-        defer b.marker = null;
-        if (b.marker != null) assert(b.lists.depth > 0);
-        return b.marker;
+        const waiting = b.marker orelse return null;
+        assert(waiting.depth > 0);
+        assert(waiting.depth <= b.lists.depth); // Its list is open
+        b.marker = null;
+        return waiting.marker;
     }
 
     fn place_anchors(b: *Builder, index: u32) !void {
@@ -1276,7 +1280,7 @@ const Builder = struct {
             b.look = b.heading_look_open orelse if (b.preformatted > 0) preformatted_look else .{};
             assert(b.text.items.len == 0);
         }
-        try b.end_hidden(name);
+        if (!eql_any(name, &void_names)) try b.end_hidden(name); // It closed as it opened
     }
 
     /// Hides what `tag` holds when the book does (`hides`), up to where it closes, or the
@@ -1310,22 +1314,28 @@ const Builder = struct {
     }
 
     /// Goes into the list `tag` opens, or marks the item it does. A hidden item isn't
-    /// counted, having no place in the list (CSS Lists 3, 4.4).
+    /// counted, having no place in the list (CSS Lists 3, 4.4), and leaves the marker of
+    /// the one it's in for what's shown after it.
     fn start_list(b: *Builder, tag: *const xml.Tag) void {
         assert(!tag.self_closing);
         if (lists.is_list(tag.name)) return b.lists.open(tag);
         if (!std.mem.eql(u8, tag.name, "li")) return;
         assert(b.text.items.len == 0); // A block: the text before it has ended
-        b.marker = if (b.hidden == null) b.lists.item(tag) else null;
+        if (b.hidden != null) return;
+        b.marker = null;
+        if (b.lists.item(tag)) |marker| b.marker = .{ .marker = marker, .depth = b.lists.depth };
     }
 
     /// Comes out of the list `name` closes, or of an item: one with no text marks none.
     fn end_list(b: *Builder, name: []const u8) void {
         assert(is_block(name));
         assert(b.text.items.len == 0);
+        const depth = b.lists.depth; // Of the item `name` closes, or of the list's
         const list = lists.is_list(name);
         if (list) b.lists.close();
-        if (list or std.mem.eql(u8, name, "li")) b.marker = null;
+        if (!list and !std.mem.eql(u8, name, "li")) return;
+        const waiting = b.marker orelse return;
+        if (waiting.depth >= depth) b.marker = null;
     }
 
     /// Steps into a part of a formula, showing what its layout would (math.zig).
@@ -2958,10 +2968,14 @@ test "what's hidden takes no space, mark or number with it, and no more than its
     const paragraphs = try t.read("<html><body><p>one<span hidden=\"\"> gone </span> two</p>" ++
         "<p><q><b hidden=\"\">12</b>Hello</q> <q><i hidden=\"\"><q>x</q></i></q>there</p>" ++
         "<p>A <span hidden=\"\">x</p><p>Next <span>one</span></p>" ++
-        "<ol><li><p hidden=\"\"><q>h</q></p><p>shown</p></li><li>two</li></ol></body></html>");
+        "<ol><li><p hidden=\"\"><q>h</q></p><p>shown</p></li><li>two</li>" ++
+        "<li><ul hidden=\"\"><li>a<br></br>b</li></ul>three</li></ol></body></html>");
     const want = [_][]const u8{
-        "one two",           "\u{201c}Hello\u{201d} there", "A",   "Next one",
-        "\u{201c}h\u{201d}", "shown",                       "two",
+        "one two",           "\u{201c}Hello\u{201d} there",
+        "A",                 "Next one",
+        "\u{201c}h\u{201d}", "shown",
+        "two",               "a",
+        "b",                 "three",
     };
     try std.testing.expectEqual(want.len, paragraphs.len);
     for (want, paragraphs) |expected, *p| {
@@ -2971,6 +2985,8 @@ test "what's hidden takes no space, mark or number with it, and no more than its
     try std.testing.expectEqual(@as(?list_marker.Marker, null), paragraphs[4].marker);
     try std.testing.expectEqual(@as(i32, 1), paragraphs[5].marker.?.number);
     try std.testing.expectEqual(@as(i32, 2), paragraphs[6].marker.?.number);
+    for (paragraphs[7..9]) |*p| try std.testing.expect(p.hidden);
+    try std.testing.expectEqual(@as(i32, 3), paragraphs[9].marker.?.number);
 }
 
 test "a picture the book hides is kept but not shown, and hides nothing after it" {

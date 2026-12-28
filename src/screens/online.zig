@@ -118,8 +118,9 @@ pub fn ask_sync(a: *app.App, now: u64) void {
     platform.cloud_sync.sync_now();
     log.info("sync: asked", .{});
     watch_downloads(a, now);
-    a.health.sync_asked();
-    a.downloads.sync_asked(os.boot_s());
+    const now_s = os.boot_s();
+    a.health.sync_asked(now_s);
+    a.downloads.sync_asked(now_s);
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 
@@ -276,8 +277,6 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const looks_us = 2 * platform.sync_health.look_us;
     if (a.health.book_coming(os.boot_s())) give_time(a, now, looks_us);
     const last = watch.last(now);
-    // With nothing there to read, and nothing heard left unsettled, its time is over too
-    if (last and look != .behind and !a.health.unsettled) a.health.watch_over();
     if (last) watch.* = .{} else watch.next(now, look_again_us(look));
     if (a.health.problem != before) log_health(a);
     assert(!watch.due(now)); // Looked at again later, if at all
@@ -322,7 +321,10 @@ pub fn look_unasked(a: *app.App) sync_health.Look {
 /// What the device has said since the last look, or a piece of it, taken in.
 fn read_on(a: *app.App) sync_health.Look {
     const look = platform.sync_health.look(&a.health_reader, &a.health);
-    a.downloads.looked(&a.health, os.boot_s());
+    const now_s = os.boot_s();
+    // With nothing there to read, and nothing heard left unsettled, a sync's time is over too
+    if (look != .behind and !a.health.unsettled) a.health.sync_waited(now_s);
+    a.downloads.looked(&a.health, now_s);
     return look;
 }
 

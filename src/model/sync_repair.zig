@@ -138,7 +138,7 @@ fn timed_out(after_s: u32) sync_health.Event {
 fn asked(before: []const sync_health.Event, events: []const sync_health.Event, at_s: u64) Health {
     var h: Health = .{};
     h.watched();
-    h.sync_asked();
+    h.sync_asked(at_s);
     for (before) |event| h.hear(event, at_s);
     h.caught_up(at_s);
     assert(h.lately.heard); // What follows was said since

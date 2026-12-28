@@ -28,6 +28,7 @@ const decoder_memory = @import("../gfx/decoder_memory.zig");
 const goto = @import("reader/goto.zig");
 const more = @import("reader/more.zig");
 const book_actions = @import("book_actions.zig");
+const book_sheet = @import("../ui/book_actions.zig");
 const picture_view = @import("reader/picture.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const wifi_pause = @import("../model/wifi_pause.zig");
@@ -1112,7 +1113,7 @@ pub const Reader = struct {
 
     /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
     /// `take_turn`), stopping at either end, and saves the place every few turns.
-    /// Turns that, summed, run on past the last page finish a book not read yet
+    /// Turns that, summed, run on past the last page finish the book
     /// (`finish_book`), whichever way the first of them went.
     fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
@@ -1126,16 +1127,18 @@ pub const Reader = struct {
             assert(r.since_save < save_every);
         }
         // After the page, so its notice is drawn over it; a book read stays as it is
-        if (turn.past_last and !r.read_so_far.is_read()) r.finish_book();
+        if (turn.past_last) r.finish_book();
         assert(!turn.past_last or s.current + 1 == s.paging.pages.len);
     }
 
-    /// The book read, as a turn on past its last page says, or running on past its
-    /// last phrase: marked so, as the menu's Mark as read marks it, and said, as
-    /// nothing else on the page changes.
+    /// The book read to its end, as a turn on past its last page says, or running on past
+    /// its last phrase: marked read, where the menu offers Mark as read, as that marks it,
+    /// and said, as nothing else on the page changes. One read already, or whose mark
+    /// nothing would keep, stays as it is.
     fn finish_book(r: *Reader) void {
         assert(r.view == .page);
-        assert(!r.read_so_far.is_read());
+        if (r.read_so_far.is_read()) return;
+        if (!book_sheet.is_offered(.mark_read, r.entry, platform.offers)) return;
         const place: book_actions.Place = .{ .open = r.s };
         const marked = book_actions.mark_read(r.a, r.entry, &r.read_so_far, true, place);
         assert(r.read_so_far.is_read() == marked);
@@ -1184,8 +1187,8 @@ pub const Reader = struct {
 
     /// What running moved to shown: the reader's place at the phrase now on screen
     /// (Session.follow), saved every few pages, as turning saves it. Moved on past the
-    /// last phrase, to the book's end, it's a turn on past the last page: a book not
-    /// read yet is finished (`finish_book`), after what's shown, its notice over it.
+    /// last phrase, to the book's end, it's a turn on past the last page: the book is
+    /// finished (`finish_book`), after what's shown, its notice over it.
     fn phrase_moved(r: *Reader, at: book_model.Pos) !void {
         assert(r.reading());
         const run = &r.run.?;
@@ -1193,7 +1196,7 @@ pub const Reader = struct {
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);
         try run.show_moved(r.a, r.s);
-        if (!run.can_go_on() and !r.read_so_far.is_read()) r.finish_book();
+        if (!run.can_go_on()) r.finish_book();
     }
 
     /// A tap while running (run_mode.Run.tap): the card it asked for opened, or the

@@ -161,7 +161,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 // The page opened from the panel, so a run without the notice does the same
                 const restarted = woken ++ .{long_enough} ++ sync_page.over_library ++
-                    sync_page.restart_and(.restart) ++ .{ sync_page.close, settle };
+                    sync_page.restart_and(.agree) ++ .{ sync_page.close, settle };
                 const quiet = try play_on(world_of(&.{}), &restarted);
                 const mending = try play_on(world_of(&stuck), &restarted);
                 try expect(mending.screen_hash == quiet.screen_hash, "said while restarted");
@@ -191,7 +191,7 @@ pub const all = [_]Scenario{
 
             fn run() !void {
                 const restarted = woken ++ .{long_enough} ++ sync_page.over_library ++
-                    sync_page.restart_and(.restart) ++ .{ sync_page.close, settle };
+                    sync_page.restart_and(.agree) ++ .{ sync_page.close, settle };
                 const after = restarted ++ .{long_enough};
                 const well = world_of(&(.{log_there} ++ coming));
                 const wrong = world_of(&(stuck ++ coming));

@@ -278,23 +278,25 @@ refuses while it's on.
 
 How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`, the
 App's, kept in memory only) is looked at by the screen loop by itself too
-(`screens/screen.zig` `Stack.look`), only while downloads asked for are given
-their time (`screens/online.zig` `watch_downloads`), which goes on, Wi-Fi with it, while
-a book is heard to be coming down (`Health.book_coming`), as often as the family's reader
-says (`look_us`), and once at the end. The reader gives what the device said as events,
-each with the time it was said, and reads on from where the last look ended
+(`screens/screen.zig` `Stack.look`), only while downloads asked for are given their time
+(`screens/online.zig` `watch_downloads`), which goes on, Wi-Fi with it, while a book is
+heard to be coming down (`Health.book_coming`), as often as the family's reader says
+(`look_us`), and once at the end. The reader gives what the device said as events, each
+with the time it was said, and reads on from where the last look ended
 (`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
 more (`behind_us`); so what was said between watches counts in the next, unless the
 device moved its log aside unread, which loses it. The model keeps each book's transfer
 by the device's number for it, so a result is matched to its book long after the line
-that named it: till it ends, the device's transfer service is started again, or 128 newer
-ones need the room. How it's doing is said only while that's fresh. A network failure
-counts only for a transfer tried on a network. Downloads are stuck when one fails with
-its next try further off than the device leaves one at first, which one line tells, or
-when two fail apart enough to be two tries, with none lost between: one moment without
-Wi-Fi is neither. A sync that failed before the one noface asked is said only if that one
-ends in nothing by the watch's end. `Health.problem` is settled each time all of it is
-read; noface's log says when it changes.
+that named it: till it ends, the device's transfer service is started again, or 128
+newer ones need the room. How it's doing is said only while that's fresh. A network
+failure counts only for a transfer tried on a network. Downloads are stuck when one
+fails with its next try further off than the device leaves one at first, which one line
+tells, or when two fail apart enough to be two tries, with none lost between: one moment
+without Wi-Fi is neither. A sync that failed before the one noface asked is said only if
+that one ends in nothing in its 3 minutes, which are its own: a watch that goes on for a
+book coming down doesn't have a later sync, the device's own, taken for it.
+`Health.problem` is settled each time all of it is read; noface's log says when it
+changes.
 
 The services behind them can stop getting anything through once they've run for days,
 the network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't
@@ -331,25 +333,25 @@ while it's read (`screens/books.zig` `index_apart`), which gives only the books 
 so a hidden one is never named. It ticks as any of them moves on, or the minute does,
 composes the screen and refreshes only the part that looks different, never with a
 finger on the glass (`Touch.finger_down`). For as long as it's open it reads on in what
-the device says too (`online.look_for_page`), leaving Wi-Fi as it is and restarting
+the device says too (`online.look_unasked`), leaving Wi-Fi as it is and restarting
 nothing, as it asked for nothing: less often while nothing changes (`model/looks.zig`
 `Spaced`), and the device's own lock ends it. The books listed are gone through again
 only once what's known of one changed, or its time may have run out. Its Sync now is the
-tile's sync (`online.reader_sync`), waiting for Wi-Fi as on a wake, and the tile shows it
-under way from the tap, till it's over or can't be asked (`syncing`); Retry restarts the transfer service alone,
-seeing that the one that asks for the transfers runs, and Restart, once agreed to, them
-all. Both go through the restart above (`begin_restart`), as does noface's own, one at a
-time. The day's limit is on noface's own alone, but a reader's restart counts as the
-day's: what fails again sooner, it hasn't cured. Only the
-reader's airplane mode keeps a sync or a restart from being done for want of Wi-Fi: a
-restart needs none, and a sync, its own too, is given its time to connect. What can't be
-done is said on the page (`model/sync_repair.zig` `Refusal`). A book's row opens the
-card its cover does (`screens/book_actions.zig` `Sheet`), the book read back from the
-index first and checked still to be coming; no library is lent to it, as only a book
-here is offered
-anything of the library's. What it changed is told to the library as it's back (`Did`),
-which reads its list again; till then a book hidden there is told by the hidden books'
-file. What's wrong as a whole is said by `Health.problem` alone.
+tile's sync (`online.reader_sync`), waiting for Wi-Fi as on a wake, and the tile shows
+it under way from the tap, till it's over or can't be asked (`syncing`). Once agreed to,
+as either stops what's coming down, Retry restarts the transfer service alone, seeing
+that the one that asks for the transfers runs, and Restart them all. Both go through the
+restart above (`begin_restart`), as does noface's own, one at a time. The day's limit is
+on noface's own alone, but a reader's restart counts as the day's: what fails again
+sooner, it hasn't cured. Only the reader's airplane mode keeps a sync or a restart from
+being done for want of Wi-Fi: a restart needs none, and a sync, its own too, is given
+its time to connect. What can't be done is said on the page (`model/sync_repair.zig`
+`Refusal`). A book's row opens the card its cover does (`screens/book_actions.zig`
+`Sheet`), the book read back from the index first and checked still to be coming; no
+library is lent to it, as only a book here is offered anything of the library's. What it
+changed is told to the library as it's back (`Did`), which reads its list again; till
+then a book hidden there is told by the hidden books' file. What's wrong as a whole is
+said by `Health.problem` alone.
 
 The library says it too, at its foot, by the same rule: `Health.problem` decides what's
 wrong, and `model/sync_notice.zig` `Notice` (the App's, in memory only) only when it's said.

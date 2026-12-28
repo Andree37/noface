@@ -123,7 +123,7 @@ pub const Downloads = struct {
                 // The device may have slept through its time, nothing looking since
                 .asked, .under_way => {
                     assert(at_s <= now_s); // On a clock that only goes on
-                    const open = now_s - at_s < sync_health.quiet_s_max;
+                    const open = sync_health.sync_in_time(at_s, now_s);
                     return if (open) .{ .under_way = at_s } else .{ .unheard = at_s };
                 },
             },
@@ -404,28 +404,30 @@ test "a sync is under way till one is heard to end, or its time is over" {
     var d: Downloads = .{};
     const t = test_now_s;
     try testing.expectEqual(Sync.unknown, d.sync_of(&h, t));
-    h.sync_asked();
+    h.sync_asked(t);
     d.sync_asked(t);
     hear(&d, &h, t + 1, &.{});
     try testing.expectEqual(Sync{ .under_way = t }, d.sync_of(&h, t + quiet_s - 1));
     try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + quiet_s)); // Slept through
-    h.watch_over();
-    try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + 5));
-    hear(&d, &h, t + 10, &.{.sync_worked});
-    try testing.expectEqual(Sync{ .worked = t + 10 }, d.sync_of(&h, t + quiet_s));
+    h.sync_waited(t + quiet_s);
+    try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + quiet_s));
+    hear(&d, &h, t + quiet_s + 10, &.{.sync_worked});
+    const worked: Sync = .{ .worked = t + quiet_s + 10 };
+    try testing.expectEqual(worked, d.sync_of(&h, t + quiet_s + 10));
     // The next one fails
-    h.sync_asked();
-    d.sync_asked(t + 20);
-    hear(&d, &h, t + 21, &.{});
-    hear(&d, &h, t + 25, &.{ ended(1, .completed), .{ .sync_failed = .timed_out } });
-    const failed = d.sync_of(&h, t + 30).failed;
+    const again = t + 2 * quiet_s;
+    h.sync_asked(again);
+    d.sync_asked(again);
+    hear(&d, &h, again + 1, &.{});
+    hear(&d, &h, again + 5, &.{ ended(1, .completed), .{ .sync_failed = .timed_out } });
+    const failed = d.sync_of(&h, again + 10).failed;
     try testing.expectEqual(sync_health.Reason.timed_out, failed.reason);
-    try testing.expectEqual(@as(u64, t + 25), failed.at_s);
+    try testing.expectEqual(again + 5, failed.at_s);
     // One that never was asked for, for want of Wi-Fi
-    d.sync_unconnected(t + 200);
-    try testing.expectEqual(Sync.unconnected, d.sync_of(&h, t + 200));
-    hear(&d, &h, t + 300, &.{.sync_worked}); // The device's own, since
-    try testing.expectEqual(Sync{ .worked = t + 300 }, d.sync_of(&h, t + 301));
+    d.sync_unconnected(again + 200);
+    try testing.expectEqual(Sync.unconnected, d.sync_of(&h, again + 200));
+    hear(&d, &h, again + 300, &.{.sync_worked}); // The device's own, since
+    try testing.expectEqual(Sync{ .worked = again + 300 }, d.sync_of(&h, again + 301));
 }
 
 test "the first look tells a book that failed, and the print moves only as one would read anew" {

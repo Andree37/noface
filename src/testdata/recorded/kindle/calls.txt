@@ -165,6 +165,7 @@
 -- run
 -- run
 -- run
+-- run
 ## without a dictionary, holding a word asks once to get it, and Not now stops the asking
 -- run
 -- run

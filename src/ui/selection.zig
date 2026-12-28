@@ -4,7 +4,8 @@ const assert = std.debug.assert;
 const style = @import("style.zig");
 const geometry = @import("../base/geometry.zig");
 const book_model = @import("../model/book.zig");
-const Page = @import("../gfx/page.zig").Page;
+const page_mod = @import("../gfx/page.zig");
+const Page = page_mod.Page;
 
 /// The word exactly under a point, if any.
 pub fn word_under(words: []const book_model.Word, x: i32, y: i32) ?book_model.Word {
@@ -71,19 +72,22 @@ pub fn near_handle(h: Handle, x: i32, y: i32) bool {
     return @abs(x - h.x) < grab_distance and @abs(y - h.y) < grab_distance;
 }
 
-/// Underlines the selected words line by line, with a handle at each end.
+/// Underlines the selected words, each run of them along a line in one stroke, with a
+/// handle at each end. They're in reading order, which may go up the page or back along
+/// a line: a drawing's labels, or a PDF's, come in the order the file sets them.
 pub fn draw(page: Page, selected: []const book_model.Word) void {
     assert(selected.len > 0);
     var i: u32 = 0;
     while (i < selected.len) {
         var j = i;
-        while (j + 1 < selected.len and selected[j + 1].y == selected[i].y) j += 1;
+        while (j + 1 < selected.len and goes_on(selected[j], selected[j + 1])) j += 1;
         const first_on_line = selected[i];
         const last_on_line = selected[j];
         const left = first_on_line.x;
         const right = last_on_line.x + last_on_line.w;
         const underline_y = first_on_line.y + first_on_line.h - underline - style.stroke;
         const width = right - left;
+        assert(width > 0);
         const line_y: u32 = @intCast(underline_y);
         page.fill_rect(@intCast(left), line_y, @intCast(width), underline, style.black);
         i = j + 1;
@@ -107,16 +111,28 @@ pub fn draw(page: Page, selected: []const book_model.Word) void {
     page.disc(end.x, end.y, handle_radius, style.black);
 }
 
+/// Whether word `next` is after `before` along its line.
+fn goes_on(before: book_model.Word, next: book_model.Word) bool {
+    assert(before.w > 0);
+    assert(next.w > 0);
+    return next.y == before.y and next.h == before.h and next.x >= before.x + before.w;
+}
+
 pub const Band = struct { top: u32, height: u32 };
 
-/// Rows the selection and its handles touch.
+/// Rows the selection and its handles touch, wherever its words are on the page.
 pub fn band(selected: []const book_model.Word) Band {
     assert(selected.len > 0);
     const margin = handle_reach + handle_radius;
-    const top = @max(selected[0].y - margin, 0);
-    const last = selected[selected.len - 1];
-    const bottom = last.y + last.h + margin;
-    assert(bottom >= top); // Selected words run down the page
+    var highest = selected[0].y;
+    var lowest = selected[0].y + selected[0].h;
+    for (selected[1..]) |chosen| {
+        highest = @min(highest, chosen.y);
+        lowest = @max(lowest, chosen.y + chosen.h);
+    }
+    const top = @max(highest - margin, 0);
+    const bottom = lowest + margin;
+    assert(bottom > top);
     return .{ .top = @intCast(top), .height = @intCast(bottom - top) };
 }
 
@@ -155,6 +171,40 @@ test "band includes the handles" {
     const b = band(&words);
     try std.testing.expect(b.top < 100);
     try std.testing.expect(b.top + b.height > 200);
+}
+
+test "words chosen up the page and back along a line are each underlined, in the band" {
+    // Labels in the order a drawing sets them: the lowest first, then right before left
+    const apart = 2 * (handle_reach + handle_radius) + style.space.wide; // Room for handles
+    const words = [_]book_model.Word{
+        word(apart, 3 * apart), word(2 * apart, apart), word(apart, apart),
+    };
+    const side = 5 * apart;
+    const pixels = try std.testing.allocator.alloc(u8, side * side);
+    defer std.testing.allocator.free(pixels);
+    @memset(pixels, 0xff);
+    var shapes: page_mod.Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page: Page = .{
+        .buf = pixels,
+        .width = side,
+        .height = side,
+        .stride = side,
+        .shapes = &shapes,
+    };
+    draw(page, &words);
+    const b = band(&words);
+    for (words) |w| {
+        const row: u32 = @intCast(w.y + w.h - style.stroke - 1);
+        const column: u32 = @intCast(w.x + @divTrunc(w.w, 2));
+        try std.testing.expectEqual(@as(u8, 0), pixels[row * side + column]);
+    }
+    // Nothing is drawn out of it, so putting its rows back takes the selection away
+    for (0..side) |row| {
+        const inside = row >= b.top and row < b.top + b.height;
+        const inked = std.mem.indexOfScalar(u8, pixels[row * side ..][0..side], 0) != null;
+        if (inked) try std.testing.expect(inside);
+    }
 }
 
 test "a finger near a handle grabs it" {

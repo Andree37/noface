@@ -2,7 +2,8 @@
 //! and their words held and highlighted as its text is (model/book.zig `Image.words`).
 //! Its texts are laid out as they're drawn (svg_walk.zig, svg_text.zig), nothing drawn,
 //! and their characters joined into words as a PDF page's are (pdf/text.zig): by the gaps
-//! between them, as a drawing's words may each be a text of its own. One in a nested
+//! between them, as a drawing's words may each be a text of its own. Each is read along
+//! its own baseline, so an axis' label set up the page is words too. One in a nested
 //! viewport's clip or past the picture isn't seen, so it's left out; one a `clip-path`
 //! cuts away is found all the same.
 //!
@@ -34,6 +35,11 @@ const markup_byte_work = 60;
 /// found to say joined into words: small tags full of attributes take the most.
 const parsed_byte_work = 600;
 
+/// Characters one after another whose baselines run the same way, from `first` to the
+/// next run's: their boxes are turned by `level`, about the picture's corner, so their
+/// baselines run right, as text is joined into words.
+const Run = struct { level: Matrix, first: u32 };
+
 /// What a picture's words are found in.
 const Reading = struct {
     doc: *const svg_tree.Document,
@@ -43,6 +49,7 @@ const Reading = struct {
     upright: Matrix,
     characters_max: u32,
     chars: std.ArrayList(pdf_text.Char) = .empty,
+    runs: std.ArrayList(Run) = .empty,
     /// What each element entered is clipped to, upright.
     clips: [svg_walk.frames_max]Box = undefined,
 
@@ -106,20 +113,69 @@ const Reading = struct {
             .viewport = placed.viewport,
         };
         const ctm = placed.ctm.then(reading.upright);
-        try svg_text.characters_of(&setting, leaf.element, &placed.style, ctm, chars);
+        const level = level_of(ctm) orelse return;
+        const back = level.inverted() orelse return;
+        const levelled = ctm.then(level);
+        try svg_text.characters_of(&setting, leaf.element, &placed.style, levelled, chars);
         var kept = before;
         for (chars.items[before..]) |char| {
             if (kept == reading.characters_max) break;
-            const middle = [2]f32{ (char.x0 + char.x1) / 2, (char.y0 + char.y1) / 2 };
-            const across = middle[0] >= within.x0 and middle[0] <= within.x1;
-            if (!across or !(middle[1] >= within.y0 and middle[1] <= within.y1)) continue;
+            const x, const y = back.apply((char.x0 + char.x1) / 2, (char.y0 + char.y1) / 2);
+            const across = x >= within.x0 and x <= within.x1;
+            if (!across or !(y >= within.y0 and y <= within.y1)) continue;
             chars.items[kept] = char;
             kept += 1;
         }
         chars.shrinkRetainingCapacity(kept);
         assert(chars.items.len <= reading.characters_max);
+        if (kept == before) return;
+        if (reading.runs.getLastOrNull()) |last| {
+            if (std.meta.eql(last.level, level)) return; // The run goes on
+        }
+        try reading.runs.append(reading.scratch, .{ .level = level, .first = @intCast(before) });
+    }
+
+    /// The characters joined into the picture's text, a line end between runs, and its
+    /// words, `picture`'s: each its bytes of the text and its box.
+    fn joined(reading: *const Reading, picture: *const book.Image) error{OutOfMemory}!Found {
+        const chars = reading.chars.items;
+        const runs = reading.runs.items;
+        const scratch = reading.scratch;
+        assert((chars.len == 0) == (runs.len == 0));
+        var out: std.ArrayList(u8) = .empty;
+        var words: std.ArrayList(book.PictureWord) = .empty;
+        for (runs, 0..) |run, at| {
+            const end = if (at + 1 < runs.len) runs[at + 1].first else chars.len;
+            const of_run = chars[run.first..end];
+            assert(of_run.len > 0);
+            if (at > 0) try out.append(scratch, '\n');
+            const start: u32 = @intCast(out.items.len);
+            try out.appendSlice(scratch, try pdf_text.page_text(scratch, of_run));
+            const found = try scratch.alloc(pdf_text.Word, of_run.len);
+            // Each run's was turned by an invertible one, or it has no characters
+            const back = run.level.inverted().?;
+            for (found[0..pdf_text.words(of_run, found)]) |*word| {
+                try words.append(scratch, share_of(word, start, back, picture));
+            }
+        }
+        return .{ .text = out.items, .words = words.items };
     }
 };
+
+/// A picture's text and words, in the memory they're found in.
+const Found = struct { text: []const u8, words: []const book.PictureWord };
+
+/// What turns text set through `ctm` so its baseline runs right: null when it has none,
+/// its letters squeezed to nothing.
+fn level_of(ctm: Matrix) ?Matrix {
+    const length = std.math.hypot(ctm.a, ctm.b);
+    if (!(length > 0) or !std.math.isFinite(length)) return null;
+    const right = ctm.a / length;
+    const up = ctm.b / length;
+    assert(@abs(right) <= 1);
+    assert(@abs(up) <= 1);
+    return .{ .a = right, .b = -up, .c = up, .d = right };
+}
 
 /// The words of each SVG in `paragraphs` read into it: its paragraph's text, and where
 /// each is in the picture, in `alloc`, the book's memory; and numbered (model/book.zig
@@ -140,35 +196,29 @@ pub fn find_all(
         assert(p.text.len == 0); // Read once
         scratch.rewind(each);
         const work = scratch.allocator();
-        const chars = characters(work, picture, &budget) catch continue;
-        if (chars.len == 0) continue;
-        const text = pdf_text.page_text(work, chars) catch continue;
+        const found = found_in(work, picture, &budget) catch continue;
         // Its gaps between words may take it past its markup's bytes: then none
-        if (text.len > picture.stored_size()) continue;
-        const found = work.alloc(pdf_text.Word, chars.len) catch continue;
-        const count = pdf_text.words(chars, found);
-        const words = try alloc.alloc(book.PictureWord, count);
-        for (words, found[0..count]) |*word, *at| word.* = share_of(at, picture);
-        p.text = try alloc.dupe(u8, text);
-        picture.words = words;
+        if (found.text.len > picture.stored_size()) continue;
+        p.text = try alloc.dupe(u8, found.text);
+        picture.words = try alloc.dupe(book.PictureWord, found.words);
     }
     book.number_picture_words(paragraphs);
 }
 
-/// The characters seen of `picture`, in `work`, read on `budget`: none for one that
-/// can't be read, or that names no text.
-fn characters(
+/// The text and words of `picture`, in `work`, read on `budget`: none past it, or for
+/// one that names no text.
+fn found_in(
     work: std.mem.Allocator,
     picture: *const book.Image,
     budget: *Budget,
-) svg.Error![]const pdf_text.Char {
+) svg.Error!Found {
     assert(picture.svg);
     const size = picture.stored_size();
-    if (!budget.spend(@as(u64, size) * markup_byte_work)) return &.{};
+    if (!budget.spend(@as(u64, size) * markup_byte_work)) return .{ .text = "", .words = &.{} };
     const source: svg.Source = .of(picture);
     const markup = try svg.markup(work, &source);
-    if (std.mem.indexOf(u8, markup, "text") == null) return &.{};
-    if (!budget.spend(@as(u64, size) * parsed_byte_work)) return &.{};
+    if (std.mem.indexOf(u8, markup, "text") == null) return .{ .text = "", .words = &.{} };
+    if (!budget.spend(@as(u64, size) * parsed_byte_work)) return .{ .text = "", .words = &.{} };
     const doc = try svg.document(work, markup, source.styles, budget);
     const reading = try work.create(Reading);
     const height: f32 = @floatFromInt(picture.height);
@@ -181,22 +231,29 @@ fn characters(
     };
     try reading.read(picture);
     assert(reading.chars.items.len <= size);
-    return reading.chars.items;
+    return reading.joined(picture);
 }
 
-/// Word `at` of `picture`, its box in shares of the picture, y down.
-fn share_of(at: *const pdf_text.Word, picture: *const book.Image) book.PictureWord {
-    assert(at.start < at.end);
+/// Word `word` of `picture`, its bytes counted from `start`, the box round it as `back`
+/// turns it to where it's drawn, in shares of the picture, y down.
+fn share_of(
+    word: *const pdf_text.Word,
+    start: u32,
+    back: Matrix,
+    picture: *const book.Image,
+) book.PictureWord {
+    assert(word.start < word.end);
     const width: f32 = @floatFromInt(picture.width);
     const height: f32 = @floatFromInt(picture.height);
     assert(width > 0);
+    const box = back.bounds(.{ .x0 = word.x0, .y0 = word.y0, .x1 = word.x1, .y1 = word.y1 });
     return .{
-        .start = at.start,
-        .end = at.end,
-        .left = std.math.clamp(at.x0 / width, 0, 1),
-        .top = std.math.clamp(1 - at.y1 / height, 0, 1),
-        .right = std.math.clamp(at.x1 / width, 0, 1),
-        .bottom = std.math.clamp(1 - at.y0 / height, 0, 1),
+        .start = start + word.start,
+        .end = start + word.end,
+        .left = std.math.clamp(box.x0 / width, 0, 1),
+        .top = std.math.clamp(1 - box.y1 / height, 0, 1),
+        .right = std.math.clamp(box.x1 / width, 0, 1),
+        .bottom = std.math.clamp(1 - box.y0 / height, 0, 1),
     };
 }
 
@@ -238,6 +295,24 @@ test "a drawing's words are found where they're drawn, through its uses and tran
     try std.testing.expect(again.top > 0.7);
     try std.testing.expect(again.bottom <= 1);
     try std.testing.expect(words[0].right <= words[1].left);
+}
+
+test "a drawing's label set up the page or along a slope is read in words" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const p = try test_found(arena.allocator(), "<svg width='200' height='200'>" ++
+        "<text transform='translate(20 180) rotate(-90)'>Temperature axis</text>" ++
+        "<text transform='translate(60 180) rotate(-60)'>Rising trend</text>" ++
+        "<text transform='translate(180 20) rotate(180)'>Upside down</text>" ++
+        "<text x='100' y='190'>Time axis</text></svg>", 200, 200);
+    const text = "Temperature axis\nRising trend\nUpside down\nTime axis";
+    try std.testing.expectEqualStrings(text, p.text);
+    const words = p.image.?.words;
+    try std.testing.expectEqual(@as(usize, 8), words.len);
+    const first = words[0];
+    try std.testing.expect(first.bottom - first.top > first.right - first.left); // Up the page
+    try std.testing.expect(words[1].bottom <= first.top); // Its next word above it
+    try std.testing.expect(words[5].right <= words[4].left); // Upside down, to its left
 }
 
 test "a drawing's text repeated by its uses is bounded by its markup, and its time" {

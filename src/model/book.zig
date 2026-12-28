@@ -671,8 +671,9 @@ pub const Word = struct {
     start: u32,
     end: u32,
     /// Its box is its line's whole height, every letter inside it, as a book noface
-    /// lays out sets it. False for a PDF's word, whose box is its font's size
-    /// (pdf/walk.zig `below_share`), which a letter's tail or accent may reach past.
+    /// lays out sets it. False for a word in a PDF or in a picture, whose box is its
+    /// font's size (pdf/walk.zig `below_share`), which a letter's tail or accent may
+    /// reach past.
     box_is_line: bool = true,
 };
 

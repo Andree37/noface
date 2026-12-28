@@ -69,8 +69,21 @@ pub const all = [_]Scenario{
                 try expect(r.looked_up, "the drawing's word wasn't looked up");
                 try expect(r.highlights == 1, "the drawing's word wasn't highlighted");
                 try expect(r.looks_right, "the drawing with its word highlighted looks different");
+                // Held, then dragged to a word set after it, higher on the page, twice
+                var looked = world;
+                looked.pages_into = arena.allocator();
+                const first = try play_on(looked, &.{});
+                const words = shown_words(first.shown, 0);
+                try expect(words.len == 7, "the drawing's words aren't all on the page");
+                const last = words[words.len - 1];
+                const held_at = a_word.act.hold;
+                try expect(last.y + last.h < held_at.y, "the last word isn't over the one held");
+                const back: Step = .{ .act = .{ .drag = .{ .x = held_at.x, .y = held_at.y } } };
+                const dragged = try play_on(world, &.{
+                    a_word, drag_to(last), back, drag_to(last), lift,
+                });
+                try expect(dragged.highlights == 1, "the words dragged over weren't highlighted");
                 // Its middle, between its words
-                const first = try play_on(world, &.{});
                 const picture = first.placed[@backingInt(placed.What.picture)] orelse
                     return error.PictureNotPlaced;
                 const held = try play_on(world, &.{ hold(picture.x, picture.y), lift });

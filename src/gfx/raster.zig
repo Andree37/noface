@@ -77,17 +77,24 @@ const row_past: u32 = 2;
 /// 255th, so a product's own rounding can't carry it to a step.
 const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
 
-/// The work making an edge takes before any of its rows, as much as blending a dozen
-/// or so pixels, measured: so a pattern of millions of dashes, each a few edges, is
-/// work as much as it takes time. Its rows and columns are charged as it's stepped.
-const edge_work_made = 16;
+/// The work making an edge takes before any of its rows, with its share of beginning its
+/// shape: so a pattern of millions of dashes, each a few edges, is work as much as it
+/// takes time. Its rows and columns are charged as it's stepped.
+const edge_work_made = 330;
 /// The work looking at an edge that adds nothing: lying flat, outside the rows a shape
-/// is made for, held by a batch before, or counted. A piece, so a path of millions of
-/// edges past the page is work too, while a shape made again window by window pays
-/// mostly for what each holds.
-const edge_work_passed = 1;
-/// The work stepping an edge down a row takes, three times a pixel's blending, measured.
-const row_work = 3;
+/// is made for, held by a batch before, or counted. So a path of millions of edges past
+/// the page is work too, while a shape made again window by window pays mostly for what
+/// each holds.
+const edge_work_passed = 40;
+/// The work stepping an edge down a row takes, and across a column in it.
+const row_work = 115;
+const column_work = 10;
+/// The work reading a cell of a row takes.
+const cell_work = 16;
+/// The most cells read to pass over the empty ones before the next that isn't
+/// (`Raster.next_cell`): those of the chunk it starts in and a whole one after, past which
+/// the marks are looked at.
+const cells_passed_most = 2 * chunk_cells;
 comptime {
     assert(chunk_cells > 0);
     assert(std.math.isPowerOfTwo(chunk_cells)); // A chunk's place is a shift away
@@ -110,36 +117,70 @@ pub const Edge = struct {
     last: u32,
 };
 
-/// How a sink puts the pixels a shape covers, and so the work each takes: blended with
-/// what's under it, a piece of work each, or stored as it is, a run at a time where
-/// it's covered whole, the run set at once, about a sixteenth of that, measured.
-pub const AreaWork = enum { blended, stored };
+/// The work a sink takes putting each pixel a shape covers, one covered in part and one
+/// covered whole: blended with what's under it either way, or stored as it is where it's
+/// covered whole, a run set at once.
+pub const AreaWork = struct {
+    part: u32,
+    whole: u32,
 
-/// A sink handing each run on to `sink`, counting the work its pixels take as `area`
-/// says the sink puts them.
+    pub const blended: AreaWork = .{ .part = blended_work, .whole = blended_work };
+    pub const stored: AreaWork = .{ .part = blended_work, .whole = stored_work };
+    pub const masked: AreaWork = .{ .part = blended_work, .whole = masked_work };
+    pub const faded: AreaWork = .{ .part = blended_work, .whole = faded_work };
+
+    /// `area` with `more` work for each pixel, either way it's covered.
+    pub fn with(area: AreaWork, more: u32) AreaWork {
+        assert(area.whole <= area.part);
+        return .{ .part = area.part + more, .whole = area.whole + more };
+    }
+};
+
+/// The work moving a pixel toward a gray by its share takes, setting one of a run to a
+/// gray by a mask, moving one of a run toward a gray all by one share, and storing one of
+/// a run set at once.
+pub const blended_work = 50;
+const masked_work = 5;
+const faded_work = 22;
+const stored_work = 1;
+
+/// A sink handing each run on to `sink`, the part of it within the sink's bounds, as a
+/// page's shape under a clip reaches far past it, and counting the work its pixels take
+/// as `area` says the sink puts them.
 fn Counted(comptime SinkPointer: type) type {
     comptime assert(@typeInfo(SinkPointer).pointer.size == .one);
     return struct {
         sink: SinkPointer,
         area: AreaWork,
+        bounds: Box,
         work: u64 = 0,
+
+        fn of(sink: SinkPointer, area: AreaWork) @This() {
+            const bounds = sink.bounds();
+            assert(bounds.x0 <= bounds.x1);
+            assert(bounds.y0 <= bounds.y1);
+            return .{ .sink = sink, .area = area, .bounds = bounds };
+        }
 
         pub fn run(counted: *@This(), x0: u32, x1: u32, y: u32, coverage: f32) void {
             assert(x0 < x1);
             assert(coverage <= 1);
-            const pixels = x1 - x0;
-            // A run covered whole is stored at once by a sink that stores; any other
-            // pixel is blended
-            const stored = counted.area == .stored and coverage >= 1;
-            counted.work += if (stored) pixels / stored_pixels_per_work + 1 else pixels;
-            counted.sink.run(x0, x1, y, coverage);
+            counted.work += run_work;
+            const bounds = counted.bounds;
+            if (y < bounds.y0 or y >= bounds.y1) return;
+            const from = @max(x0, bounds.x0);
+            const to = @min(x1, bounds.x1);
+            if (from >= to) return;
+            const pixels: u64 = to - from;
+            const pixel_work = if (coverage >= 1) counted.area.whole else counted.area.part;
+            counted.work += pixels * pixel_work;
+            counted.sink.run(from, to, y, coverage);
         }
     };
 }
 
-/// The pixels stored at once a piece of work pays for: as a run of them is set at
-/// once, each takes a sixteenth of a blended pixel's time, measured on the device.
-const stored_pixels_per_work = 16;
+/// The work handing a sink a run of pixels takes, however short.
+const run_work = 170;
 
 /// Rows of a page: from `top` to one past `bottom`.
 pub const Rows = struct {
@@ -163,8 +204,9 @@ pub const Over = enum {
     edges_full,
 };
 
-/// How a shape's work is charged to the page's budget: edge by edge as it's made and
-/// stepped, or as a whole by whoever made it (a letter's, whose size bounds its work).
+/// How a shape's work is charged to the page's budget, edge by edge as it's made and
+/// stepped: the shape passed over once the budget can't pay, or drawn whole whatever's
+/// left, as a letter kept for the pages after is (its size bounds its work).
 const Charge = enum { each_edge, as_whole };
 
 /// What making a shape keeps: its edges, after the first `skip` of those in its rows
@@ -177,8 +219,7 @@ pub const Making = union(enum) {
 
 /// A shape as its edges, added once (`line`) and drawn band by band (`Raster.draw`), in
 /// room made once by whoever draws (render/painter.zig's for a page), emptied for each
-/// shape (`begin`). The work it takes is charged to its budget edge by edge, but a PDF
-/// letter's, charged as a whole by whoever made it.
+/// shape (`begin`). The work it takes is charged to its budget edge by edge (`Charge`).
 pub const Shape = struct {
     /// Its edges, in room made once (a page's, render/page_work.zig `shape_edges_max`): full,
     /// the shape is over.
@@ -272,7 +313,7 @@ pub const Shape = struct {
 
     /// Whether `cost` more pieces of work fit the page's budget, taken from it when
     /// they do, and the shape isn't over; when they don't, the shape is over, and with
-    /// the budget spent the rest of the page too. One charged as a whole costs nothing here.
+    /// the budget spent the rest of the page too. One drawn whole is never over for it.
     pub fn spend(shape: *Shape, cost: u64) bool {
         assert(shape.top <= shape.window.bottom);
         if (shape.over != null) return false;
@@ -280,18 +321,18 @@ pub const Shape = struct {
     }
 
     /// Whether the page's budget pays `cost`, whatever the shape's state: the work of
-    /// stepping edges already made. When it can't, the shape is over, its time spent.
+    /// stepping edges already made. When it can't, the shape is over, its time spent, but
+    /// one drawn whole.
     fn paid(shape: *Shape, cost: u64) bool {
-        if (shape.charge == .as_whole) return true;
         const budget = shape.budget;
         if (budget.spend(cost)) return true;
+        if (shape.charge == .as_whole) return true;
         shape.over = .work_spent;
         assert(budget.left == 0);
         return false;
     }
 
-    /// What's left of the page's budget for this shape: all there is for one not
-    /// charged edge by edge.
+    /// What's left of the page's budget for this shape: all there is for one drawn whole.
     fn work_left(shape: *const Shape) u64 {
         if (shape.charge == .as_whole) return std.math.maxInt(u64);
         return shape.budget.left;
@@ -301,7 +342,6 @@ pub const Shape = struct {
     /// more, so nothing after it is drawn. It was drawn whole all the same.
     fn charge_drawn(shape: *Shape, cost: u64) void {
         assert(shape.over == null);
-        if (shape.charge == .as_whole) return;
         const budget = shape.budget;
         if (!budget.spend(cost)) assert(budget.left == 0);
     }
@@ -310,7 +350,7 @@ pub const Shape = struct {
     /// sweeps no area there. One beside the page is kept: its winding is read across
     /// the row, and one past the right edge carries the row's reading to that edge. A
     /// point past `coordinate_most` either way is brought to it along the edge
-    /// (`line_cut`). Its making is a piece of work; its rows and columns are charged as
+    /// (`line_cut`). Its making is work; its rows and columns are charged as
     /// they're stepped (`Raster.draw`).
     pub fn line(shape: *Shape, from: Point, to: Point) void {
         if (shape.over != null) return;
@@ -579,13 +619,6 @@ pub const RowCounts = struct {
     }
 };
 
-/// The work making `count` edges takes, their rows and columns aside: a letter's, whose
-/// size bounds those (render/letters.zig), charged as a whole.
-pub fn edges_work(count: u64) u64 {
-    assert(count <= std.math.maxInt(u32)); // A shape's room's: the product fits
-    return count * edge_work_made;
-}
-
 pub const Raster = struct {
     /// The size set (`resize`): what the next shapes are drawn in. Any height: the
     /// band moves down it.
@@ -718,15 +751,15 @@ pub const Raster = struct {
     /// band by band as it's stepped: a band the budget can't pay for is dropped unread,
     /// with the rest of the shape, as the page's time is spent. The pixels handed to the
     /// sink are work too, as `area` says the sink puts them, charged once they're drawn
-    /// (a stroked frame's are its border's, not the box it reaches).
+    /// (a stroked frame's are its border's, not the box it reaches), with the cells read
+    /// to find them.
     pub fn draw(raster: *Raster, shape: *Shape, rule: Rule, area: AreaWork, sink: anytype) void {
         assert(raster.between_shapes());
         assert(shape.width == raster.width);
         assert(shape.height == raster.height);
         if (shape.over != null) return;
-        // Each row it reaches read, a piece of work, and each pixel handed on
-        const rows = shape.bottom -| shape.top;
-        var counted: Counted(@TypeOf(sink)) = .{ .sink = sink, .area = area, .work = rows };
+        var counted: Counted(@TypeOf(sink)) = .of(sink, area);
+        var cells_read: u64 = 0;
         var from = shape.top;
         // Each band at least a row further down: no more bands than rows
         for (0..raster.height) |_| {
@@ -734,12 +767,12 @@ pub const Raster = struct {
             raster.band_top = from;
             raster.band_end = from + @min(raster.band_rows, shape.bottom - from);
             if (!raster.step_edges(shape)) break; // The page's time spent: dropped
-            raster.read_band(rule, &counted);
+            cells_read += raster.read_band(rule, &counted);
             from = raster.band_end;
         } else assert(from >= shape.bottom);
         raster.band_top = 0;
         raster.band_end = 0;
-        if (shape.over == null) shape.charge_drawn(counted.work);
+        if (shape.over == null) shape.charge_drawn(counted.work + cells_read * cell_work);
         assert(raster.between_shapes());
     }
 
@@ -793,12 +826,11 @@ pub const Raster = struct {
     ) void {
         assert(raster.band_top < raster.band_end);
         assert(shape.over == null); // The last batch, holding the rest
-        const rows = raster.band_end - raster.band_top;
-        var counted: Counted(@TypeOf(sink)) = .{ .sink = sink, .area = area, .work = rows };
-        raster.read_band(rule, &counted);
+        var counted: Counted(@TypeOf(sink)) = .of(sink, area);
+        const cells_read = raster.read_band(rule, &counted);
         raster.band_top = 0;
         raster.band_end = 0;
-        shape.charge_drawn(counted.work);
+        shape.charge_drawn(counted.work + cells_read * cell_work);
         assert(raster.between_shapes());
     }
 
@@ -839,8 +871,8 @@ pub const Raster = struct {
 
     /// Edge `edge`'s share of the band's rows: down from the row it reached, as a
     /// whole page's buffer steps it, so its rows in the band get the same x. The work
-    /// it took: `row_work` a row, and a piece for the column it starts in and each it
-    /// crosses on the page, as it runs one way.
+    /// it took: `row_work` a row, and `column_work` for the column it starts in and each
+    /// it crosses on the page, as it runs one way.
     fn step(raster: *Raster, edge: *Edge) u64 {
         assert(edge.last <= raster.height);
         if (edge.row >= edge.last or edge.row >= raster.band_end) return 0; // Done, or below
@@ -883,7 +915,7 @@ pub const Raster = struct {
         const column_to = raster.column_of(edge.x);
         const columns = @max(column_from, column_to) - @min(column_from, column_to);
         assert(columns <= raster.width);
-        return rows * row_work + columns + 1;
+        return rows * row_work + (columns + 1) * column_work;
     }
 
     /// The column `x`, a number, falls in, held to the page as `step` holds it.
@@ -967,10 +999,11 @@ pub const Raster = struct {
     }
 
     /// The band's coverage, row by row into `sink`, each row's cells read and cleared,
-    /// then its columns untouched again for the next band.
-    fn read_band(raster: *Raster, rule: Rule, sink: anytype) void {
+    /// then its columns untouched again for the next band. The cells it read.
+    fn read_band(raster: *Raster, rule: Rule, sink: anytype) u64 {
         assert(raster.band_top < raster.band_end);
         assert(raster.band_end - raster.band_top <= raster.band_rows);
+        var cells_read: u64 = 0;
         if (raster.left < raster.right) {
             // Every cell an edge touched lies in these columns; a row's sum is nothing
             // left of them, and past them stays as it was at their end, nothing once a
@@ -981,7 +1014,7 @@ pub const Raster = struct {
             assert(raster.left <= end);
             for (raster.band_top..raster.band_end) |row| {
                 const at: u32 = @intCast((row - raster.band_top) * raster.stride());
-                raster.read_row(at, end, @intCast(row), rule, sink);
+                cells_read += raster.read_row(at, end, @intCast(row), rule, sink);
                 @memset(raster.cells[at + end .. at + right], 0);
             }
             // Every mark lies in the band's cells, the rest nothing already: the words
@@ -990,24 +1023,29 @@ pub const Raster = struct {
             @memset(raster.marks[0..@intCast(div_ceil(u64, count, chunk_cells * word_marks))], 0);
         }
         raster.untouched_columns();
+        return cells_read;
     }
 
     /// Row `row`'s cells, from `at` in `cells`, summed from the touched columns' left
-    /// to `end` into coverage, run by run into `sink`, each cleared as it's read.
-    fn read_row(raster: *Raster, at: u32, end: u32, row: u32, rule: Rule, sink: anytype) void {
+    /// to `end` into coverage, run by run into `sink`, each cleared as it's read. The
+    /// cells it read.
+    fn read_row(raster: *Raster, at: u32, end: u32, row: u32, rule: Rule, sink: anytype) u32 {
         assert(raster.left <= end);
         assert(end <= raster.width);
         const cells = raster.cells[at..][0..end];
         var sum: f32 = 0;
         var x = raster.next_cell(cells, at, raster.left);
+        var cells_read: u32 = @min(x - raster.left, cells_passed_most);
         while (x < end) {
             sum += cells[x];
             cells[x] = 0;
             const to = raster.next_cell(cells, at, x + 1);
+            cells_read += @min(to - x, cells_passed_most);
             const coverage = cover(sum, rule);
             if (coverage >= coverage_least) sink.run(x, to, row, coverage);
             x = to;
         }
+        return cells_read;
     }
 
     /// The first of `cells`, the row from `at`, from `from` on that isn't nothing,
@@ -1082,11 +1120,16 @@ pub const Capture = struct {
     pub fn run(capture: *Capture, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
         assert(coverage <= 1);
-        // Past the bitmap's right edge only a sum's rounding is left: it covers nothing
-        const end = @min(x1, capture.width);
-        if (x0 >= end) return;
         const byte: u8 = @intCast(round_whole(coverage * coverage_full));
-        @memset(capture.bytes[y * capture.width ..][x0..end], byte);
+        @memset(capture.bytes[y * capture.width ..][x0..x1], byte);
+    }
+
+    /// The bitmap's pixels: past its right edge only a sum's rounding is left, which covers
+    /// nothing. None for a letter that inks nothing, a space's.
+    pub fn bounds(capture: *const Capture) Box {
+        const height: u32 = @intCast(capture.bytes.len / @max(capture.width, 1));
+        assert(height * capture.width == capture.bytes.len);
+        return .{ .x0 = 0, .y0 = 0, .x1 = capture.width, .y1 = height };
     }
 };
 
@@ -1368,6 +1411,12 @@ const RunList = struct {
         list.coverages.append(std.testing.allocator, coverage) catch @panic("test memory");
     }
 
+    /// Every run's, wherever it lies.
+    pub fn bounds(_: *const RunList) Box {
+        const past = std.math.maxInt(u32);
+        return .{ .x0 = 0, .y0 = 0, .x1 = past, .y1 = past };
+    }
+
     fn deinit(list: *RunList) void {
         list.runs.deinit(std.testing.allocator);
         list.coverages.deinit(std.testing.allocator);
@@ -1445,7 +1494,7 @@ test "only the chunks edges added to are read, the runs those of every cell" {
         runs_of_every_cell(&raster, rule, &want);
         var got: RunList = .{};
         defer got.deinit();
-        raster.read_band(rule, &got);
+        _ = raster.read_band(rule, &got);
         raster.band_top = 0;
         raster.band_end = 0;
         try std.testing.expectEqualSlices([3]u32, want.runs.items, got.runs.items);
@@ -1541,20 +1590,21 @@ test "an edge's work is its making, then its rows and columns as it's stepped" {
     // From above the page to below it, across past its right edge: made, a few pieces
     shape.line(.{ .x = 10, .y = -10 }, .{ .x = 90, .y = 50 });
     try std.testing.expectEqual(@as(u64, edge_work_made), test_work_max - budget.left);
-    // Stepped, a piece for the column it starts in, its rows on the page, and the
+    // Stepped, the column it starts in, its rows on the page, and the
     // columns it crosses there: from 23 and a third, where it enters the page's rows,
     // to the page's right edge
     var pixels: [40 * 30]u8 = @splat(0);
     var sink: Capture = .{ .bytes = &pixels, .width = 40 };
-    var counted: Counted(*Capture) = .{ .sink = &sink, .area = .stored };
+    var counted: Counted(*Capture) = .of(&sink, .stored);
     raster.band_top = 0;
     raster.band_end = 30;
     const before = budget.left;
     try std.testing.expect(raster.step_edges(&shape));
     const stepped = before - budget.left;
-    raster.read_band(.nonzero, &counted);
+    _ = raster.read_band(.nonzero, &counted);
     raster.band_end = 0;
-    try std.testing.expectEqual(@as(u64, 1 + 30 * row_work + (40 - 23)), stepped);
+    const columns = 1 + (40 - 23);
+    try std.testing.expectEqual(@as(u64, 30 * row_work + columns * column_work), stepped);
     // A square's four edges, then its pixels as it's drawn
     shape.begin(shape.whole(), .each_edge);
     const square = [_]Point{
@@ -1564,19 +1614,21 @@ test "an edge's work is its making, then its rows and columns as it's stepped" {
     add_polygons(&shape, &.{&square});
     const made = start - budget.left;
     try std.testing.expectEqual(2 * edge_work_passed + 2 * edge_work_made, made);
-    // Its sides' rows, and its pixels as they're handed on: blended, a piece each, its
-    // 10 by 20 inside and the runs after each row's edges, and stored, a run at once
+    // Its sides' rows, and its pixels as they're handed on: blended, each its 10 by 20
+    // inside, in a run a row with its cells read, and stored, a run at once
     raster.draw(&shape, .nonzero, .blended, &sink);
-    const sides = 2 * (1 + 20 * row_work); // Upright: no column crossed
+    const sides = 2 * (column_work + 20 * row_work); // Upright: no column crossed
     const blended = start - budget.left - made - sides;
-    try std.testing.expect(blended >= 10 * 20);
-    try std.testing.expect(blended <= 40 * 20);
+    const reading = 20 * (run_work + 40 * cell_work);
+    try std.testing.expect(blended > 10 * 20 * blended_work);
+    try std.testing.expect(blended <= 10 * 20 * blended_work + reading);
     try std.testing.expectEqual(@as(u8, 255), pixels[10 * 40 + 5]);
     const again = budget.left;
     shape.begin(shape.whole(), .each_edge);
     add_polygons(&shape, &.{&square});
     raster.draw(&shape, .nonzero, .stored, &sink);
-    try std.testing.expect(again - budget.left - made - sides < blended / 4); // Far fewer
+    const stored = again - budget.left - made - sides;
+    try std.testing.expectEqual(10 * 20 * (blended_work - stored_work), blended - stored);
 }
 
 test "a row of more edges than a shape holds, drawn in batches, is drawn as in one" {

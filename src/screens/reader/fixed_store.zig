@@ -176,14 +176,22 @@ const workspace = @import("../../gfx/workspace.zig");
 /// (pdf/text.zig `text_work_max`) and its measure's drawing within the page's budget,
 /// so a page of more operators than its time pays for saves the text, and the ink
 /// measure, of what's read by then. The test PDFs' print moves with the header alone.
-const version: u32 = 15;
+/// 16: a code an embedded font has no glyph for drawing the font's own `.notdef`, and
+/// MacRomanEncoding's currency sign read and drawn as itself, not as a Mac map's euro
+/// (render/glyphs.zig, pdf/encodings.zig), so such a page's text and ink differ. And each
+/// kind of drawing and reading charged the time it takes on the device
+/// (gfx/work_budget.zig), so a page that ran out of time before its last pictures inks
+/// more, and one that ran on past it inks less. A page of many tiling patterns painted in
+/// each, not in the pattern gray (render/tile.zig). The test PDFs' print moves with the
+/// header alone.
+const version: u32 = 16;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0x1deff828d5c1819f;
+const made_by_print: u64 = 0xbb39d93f157001f4;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in faces its
 /// pages are measured in today (`stand_in_print`), how many of its pages the file on

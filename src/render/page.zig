@@ -438,6 +438,9 @@ const Drawing = struct {
         // content let go of
         if (drawing.pending) |refused| drawing.cell_room.rewind(refused.mark);
         drawing.pending = null;
+        // One of the page's own operators, not of a cell drawn for one: the tiles made
+        // for those before it are done with, found again or their memory given up
+        if (drawing.cells_drawn == 0) drawing.tiles.operator += 1;
         const state = &graphics.paint;
         const inks = [_]struct { *Ink, Painted }{
             .{ &state.fill, .filled },
@@ -2506,6 +2509,62 @@ test "shapes scattered over a page in one pattern are each painted, by a few til
         // Between the squares, nothing painted
         try std.testing.expectEqual(@as(u8, 255), pixels[(59 - y_up) * 100 + x + 3]);
     };
+}
+
+test "a pattern whose box starts inside the page takes a tile of what shows of it alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // The page reaches left of the box, into the step before it, and the box far past
+    // the page: once taken for a view gone round the cell, all of it asked for, too
+    // large, and the pattern gray stood in
+    const cell = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 90000 /YStep 90000 " ++
+        "/BBox [40 0 80000 80000]";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /P 5 0 R >> >> >>",
+        try test_files.stream(alloc, "", "/Pattern cs /P scn 0 0 100 60 re f"),
+        try test_files.stream(alloc, cell, "0 g 0 0 80 60 re f"),
+    });
+    const pixels = try drawn(alloc, pdf);
+    try std.testing.expectEqual(@as(u8, 255), pixels[30 * 100 + 20]); // Left of the box
+    try std.testing.expectEqual(@as(u8, 0), pixels[30 * 100 + 60]);
+    try std.testing.expectEqual(@as(u8, 255), pixels[30 * 100 + 90]); // Unpainted by it
+}
+
+test "a page of more patterns than its tiles' memory holds paints in every one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Each the page's size and painted once, all white but the last: once each kept its
+    // tile, and those after the memory ran out were painted in the pattern gray
+    const tile_bytes = 100 * 60 * 2; // A coloured cell's two runs
+    const count = page_work.tile_bytes_max / tile_bytes + 2;
+    const first = 5;
+    var content: std.ArrayList(u8) = .empty;
+    var patterns: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "/Pattern cs ");
+    var objects: std.ArrayList([]const u8) = .empty;
+    try objects.appendNTimes(alloc, "", first - 1);
+    const dict = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 100 /YStep 100 " ++
+        "/BBox [0 0 100 100]";
+    for (0..count) |index| {
+        try content.print(alloc, "/P{d} scn 0 0 100 60 re f ", .{index});
+        try patterns.print(alloc, "/P{d} {d} 0 R ", .{ index, first + index });
+        const cell = if (index + 1 == count) "0 g 0 0 100 100 re f" else "1 g 0 0 100 100 re f";
+        try objects.append(alloc, try test_files.stream(alloc, dict, cell));
+    }
+    objects.items[0] = "<< /Type /Catalog /Pages 2 0 R >>";
+    objects.items[1] = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    objects.items[2] = try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
+        "/MediaBox [0 0 100 60] /Contents 4 0 R /Resources << /Pattern << {s}>> >> >>", .{
+        patterns.items,
+    });
+    objects.items[3] = try test_files.stream(alloc, "", content.items);
+    const pixels = try drawn(alloc, try test_files.pdf(alloc, objects.items));
+    for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 0), pixel);
 }
 
 test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {

@@ -73,7 +73,15 @@ const book_picture = @import("book_picture.zig");
 ///    reads and each byte of content (pdf/walk.zig `turn_work`, `byte_work`), and
 ///    ended once it's spent: so a first page of more operators than its time pays for
 ///    stops there on its cover, where it read on to its end.
-pub const drawn_by: u32 = 3;
+/// 4: a code an embedded font has no glyph for drawing the font's own `.notdef`, and
+///    MacRomanEncoding's currency sign told from a Mac map's euro (render/glyphs.zig,
+///    pdf/encodings.zig), where neither was drawn; and each kind of drawing charged the
+///    time it takes on the device (gfx/work_budget.zig), so a first page of pictures or
+///    of clipped fills is drawn whole where it stopped, and one of gradients stops
+///    where it ran on past its time. A page of more tiling patterns than its memory for
+///    tiles held, or of one whose box starts inside the page, painted in them, not in
+///    the pattern gray (render/tile.zig).
+pub const drawn_by: u32 = 4;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
 pub const drawn_by_note: png_write.Note = .{ .kind = "nfDb", .data = &drawn_by_bytes };

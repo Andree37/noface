@@ -43,7 +43,7 @@ pub const Functions = struct {
     parts: []const Function,
     inputs: u32,
     outputs: u32,
-    /// The pieces of work one evaluation takes at most, for a page's budget.
+    /// The work one evaluation takes at most, for a page's budget (gfx/work_budget.zig).
     work: u32,
 
     /// The function or array of functions `given` is, each taking `inputs` values,
@@ -204,20 +204,24 @@ const Queue = struct {
 /// A function's dictionary as read (7.10.1): its domain, its range (none when it gives
 /// none), its outputs and what works them out.
 const Node = struct {
+    /// The work a calculator's operator takes, an output worked out, or a sample read
+    /// into one.
+    const step_work = 82;
+
     domain: []const [2]f64,
     range: []const [2]f64,
     outputs: u32,
     kind: Kind,
 
-    /// The pieces of work it takes to work out at most.
+    /// The work it takes to work out at most.
     fn work(node: *const Node) u32 {
-        const pieces: u32 = switch (node.kind) {
+        const steps: u32 = switch (node.kind) {
             .sampled => |sampled| (@as(u32, 1) << @intCast(sampled.size.len)) * node.outputs,
             .exponential, .stitching => node.outputs,
             .calculator => |calculator| @intCast(calculator.steps.len + node.outputs),
         };
-        assert(pieces >= 1);
-        return pieces;
+        assert(steps >= 1);
+        return steps * step_work;
     }
 };
 

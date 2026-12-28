@@ -158,15 +158,13 @@ pub fn refreshes(model: Model) Refreshes {
 }
 
 /// The work a model's processor does drawing a page in a millisecond, in the pieces a
-/// page's budget counts (gfx/work_budget.zig `Budget`: about a pixel blended), at the
-/// slowest: measured on the Paperwhite (12th generation) drawing pages made to be slow
-/// each a different way, the slowest a page of shapes as large as it blended with what's
-/// under them, 17.5 thousand a millisecond, taken a little lower to leave room. Every
-/// Kindle noface knows has a processor of that class; the pretend reader, which never
-/// ships, is taken as one.
+/// page's budget counts (gfx/work_budget.zig `Budget`): a piece is a nanosecond of the
+/// Paperwhite's (12th generation), on which every kind of work is priced. Every Kindle
+/// noface knows has a processor of that class; the pretend reader, which never ships, is
+/// taken as one.
 pub fn draw_work_per_ms(model: Model) u32 {
     const work: u32 = switch (model) {
-        .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => 16_000,
+        .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => std.time.ns_per_ms,
     };
     assert(work > 0);
     return work;

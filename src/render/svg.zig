@@ -289,7 +289,7 @@ const Walk = struct {
     }
 
     /// Draws the elements until every one open has ended, or the picture's time is spent:
-    /// each step one element, a piece of the budget at least.
+    /// each step one element, work the budget pays.
     fn steps(walk: *Walk) error{OutOfMemory}!void {
         assert(walk.count == 1); // The root's
         assert(walk.frames[0].element == 0);
@@ -310,7 +310,7 @@ const Walk = struct {
             }
             try walk.visit(child);
         }
-        unreachable; // Each step spends a piece of the budget at least
+        unreachable; // Each step spends some of the budget
     }
 
     fn push(walk: *Walk, frame: Frame) void {
@@ -797,14 +797,19 @@ fn own_transform(node: *const Node) Matrix {
     return svg_path.transform_of(said) orelse .{};
 }
 
+/// The work visiting an element takes, reading one of its attributes, and matching one of
+/// the style sheet's rules against it.
+const visit_work = 500;
+const attribute_work = 4_500;
+const rule_work = 300;
+
 /// The work an element's drawing takes before anything of it is painted: its
 /// attributes read, and the style sheet's rules matched against it.
 fn element_work(doc: *const svg_tree.Document, element: u32) u64 {
     assert(element < doc.nodes.len);
     const node = &doc.nodes[element];
-    const work = node.attributes.len + doc.sheet.count + 1;
-    assert(work > 0);
-    return work;
+    const read = node.attributes.len * attribute_work;
+    return visit_work + read + @as(u64, doc.sheet.count) * rule_work;
 }
 
 /// A view box's placement as a matrix: scaled, then moved.

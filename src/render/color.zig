@@ -140,16 +140,16 @@ pub const Space = union(enum) {
     }
 };
 
-/// The pieces of work making a colour's gray in `space` takes past reading its
-/// components, for a page's budget: a tint transform's; none for any other space.
+/// The work making a colour's gray in `space` takes past reading its components, for a
+/// page's budget: a tint transform's; none for any other space.
 pub fn work_of(space: Space) u32 {
-    const pieces: u32 = switch (space) {
+    const work: u32 = switch (space) {
         .tint => |tint| tint.transform.work,
         .gray, .rgb, .cmyk, .lab, .inks, .indexed, .pattern => 0,
     };
-    if (space != .tint) assert(pieces == 0);
-    if (space == .tint) assert(pieces >= 1); // Each output a piece at least
-    return pieces;
+    if (space != .tint) assert(work == 0);
+    if (space == .tint) assert(work >= 1); // Each output worked out
+    return work;
 }
 
 /// A space's initial colour (8.6.5, 8.6.6): black, the first index, or a separation's

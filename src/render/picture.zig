@@ -91,54 +91,46 @@ comptime {
     assert(pdf_content.operands_bytes_max <= unpacked_bytes_max);
     // A screen's worth of grays at least, so a picture filling it is never sampled down
     assert(grays_max >= page_work.device_pixels_most);
-    // Making each gray, and reading each unpacked byte, is work a page's budget pays:
-    // the most of either fits it
+    // Making each gray is work a page's budget pays: the most of them fits it
     assert(grays_max * gray_work <= page_work.page_work_max);
-    assert(unpacked_bytes_max <= page_work.page_work_max);
     // The fewest steps that make a picture's samples a page's grays (`Unpacking.of`) are
     // within the most: a step of the longest side over the side of a square of a page's
     // grays leaves no more than those
     assert(div_ceil(u32, side_max, std.math.sqrt(grays_max)) <= step_max);
 }
 
-/// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
-/// sample of any depth and space is read, measured.
-const gray_work = 2;
-/// The work making a gray of byte samples through a table, or of RGB bytes, takes
-/// (`samples`): measured against a piece's 1.74 ns (gfx/jpx.zig `pass_samples_per_work`),
-/// built with the app's own safety checks, as the pdf.js corpus's Flate pictures
-/// (images.pdf, issue12963, S2) are made grays, 0.37 ns a table's gray and 0.92 ns an
-/// RGB one: 0.53 pieces at most, rounded up.
-const byte_gray_work = 1;
-/// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
-/// each is placed through the inverse transform before it's blended, measured.
-const blit_work = 2;
-/// The samples read into pixels' means for a piece of the page's work: a picture's
-/// pixel, two pieces (`blit_work`), costs as much as four samples read and summed,
-/// measured as a page-sized scan is reduced and a screen of pixels blended.
-const samples_per_work = 2;
+/// The work making each of a picture's grays takes, as many as it's reduced to, past
+/// reading its samples.
+const gray_work = 60;
+/// The work decoding a JPEG takes besides, for each gray made of it.
+const jpeg_gray_work = 50;
+/// The work reading a pixel's samples takes: bytes read through a table, or RGB's
+/// (`samples`); of any other depth or space, for the pixel and for each component.
+const byte_pixel_work = 7;
+const pixel_work = 60;
+const component_work = 60;
+/// The work putting a picture's pixel on the page takes: an upright one's, stored in a
+/// row of them as it is, or else blended by itself; and a turned one's, placed through
+/// the inverse transform by itself too.
+const stored_pixel_work = 2;
+const upright_pixel_work = 250;
+const turned_pixel_work = 415;
+/// The work reading a sample into the mean of a pixel whose footprint covers it takes.
+const footprint_sample_work = 2;
 
 const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 
 /// The work making a picture's grays takes past its samples: a decoder made ready and its
-/// tables read, measured as a page of thousands of tiny pictures, each its own, drew.
-const picture_work_least = 1 << 11;
-/// The bytes of a picture's samples, inflated or as they are, read into its rows for a
-/// piece of the page's work, and the pieces each byte of the data Flate reads takes
-/// (`Decoded.packed_data`): measured against a piece's 1.74 ns (gfx/jpx.zig
-/// `pass_samples_per_work`), built with the app's own safety checks as the device runs it,
-/// as the pdf.js corpus's Flate pictures (images.pdf, issue12963, perf_images_masks) and
-/// page-sized pictures of a scan and of a photograph that hardly compresses are read,
-/// their rows made grays apart: 0.5 ns a byte of samples and 3.2 ns a byte of Flate's
-/// own, whose codes for single bytes take the time (perf_images_masks' photographs,
-/// base/inflate.zig). 0.29 and 1.8 pieces, rounded up to a third and to two, so the
-/// budget sees more than is done, never less: every picture of those within its charge.
-const unpacked_bytes_per_work = 3;
-const inflated_byte_work = 2;
-/// The pieces each byte the other general filters read takes, LZW's, run length's and
-/// the ASCII ones': Flate's as it was measured before its inflater was made faster
-/// (11.5 ns a byte), which they were charged with alike.
-const packed_byte_work = 7;
+/// tables read.
+const picture_work_least = 34_000;
+/// The work each byte of a picture's samples read into its rows takes, inflated or as
+/// they are.
+const unpacked_byte_work = 1;
+/// The work each byte its general filters read takes (`Decoded.packed_data`): Flate's,
+/// whose codes for single bytes take the time (base/inflate.zig), and LZW's, run
+/// length's and the ASCII ones'.
+const inflated_byte_work = 50;
+const packed_byte_work = 160;
 
 /// A page's pictures' grays, made once a page however often the page draws each: by
 /// where its data is, and, for a codec that decodes to the size it's drawn at, the most
@@ -683,7 +675,7 @@ fn colour_of(
 }
 
 /// The picture's grays, a codec's `wanted` at most: its making, each byte unpacked and
-/// each gray made pieces of the page's work, asked for before. Null for one passed
+/// each gray made work the page's budget pays, asked for before. Null for one passed
 /// over: a picture that can't be decoded, short data, or past the page's budget. `doc`
 /// holds what a codec's parameters name: a JBIG2 picture's globals; `keeping` where a
 /// JBIG2 picture decoded whole is kept, and found again.
@@ -702,7 +694,7 @@ fn gray_of(
     const samples_bytes = row_bytes_of(info) * info.height;
     const read_work = switch (data) {
         .coded => |unpacked| unpacked.bytes.len + packed_work(unpacked.packed_data),
-        .samples => |reading| div_ceil(u64, samples_bytes, unpacked_bytes_per_work) +
+        .samples => |reading| samples_bytes * unpacked_byte_work +
             packed_work(reading.packed_data),
     };
     const cost = picture_work_least + read_work;
@@ -749,7 +741,7 @@ fn packed_work(packed_data: pdf_document.Packed) u64 {
 /// as the picture draws that sample (`ink_of`). Rows past the last the data gives (its
 /// end, its end of block, a damaged row past those `/DamagedRowsBeforeError` stands in
 /// for) are white, as is a row past its `/Columns`: what the data gave is drawn. Each
-/// code read and each square a run reaches is a piece of the page's work, taken as it's
+/// code read and each square a run reaches is work the page's budget pays, taken as it's
 /// done. Null past what's left, for a colour space of more than one component, which a
 /// bit a pixel can't be, or for a `/Columns` no row may have.
 fn ccitt_gray(
@@ -782,7 +774,7 @@ fn ccitt_gray(
     return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
 }
 
-/// A CCITT picture's rows, decoded one at a time, each with the pieces of work its codes
+/// A CCITT picture's rows, decoded one at a time, each with the work its codes
 /// took.
 const CcittRows = struct {
     decoder: *ccitt.Decoder,
@@ -796,16 +788,12 @@ const CcittRows = struct {
     }
 };
 
-/// The pieces of the page's work each code a CCITT picture's rows are read by takes, as
-/// does each row begun: measured against a piece's 1.74 ns (gfx/jpx.zig
-/// `pass_samples_per_work`) as the pdf.js corpus's scans (perf_codecs_ccitt, issue1015,
-/// issue5747, issue8076, issue10880) and a page of text scanned at 600 dpi decode, 6 to
-/// 15 ns a code with the rows' making ready: 8.6 pieces at the most, rounded up, so the
-/// budget sees more than is done, never less.
-const ccitt_code_work = 9;
-/// The pieces each square of its grays a bilevel picture's row's black run reaches takes:
-/// under 0.3 ns, measured with a CCITT picture's codes, so a piece is more than it takes.
-const bilevel_square_work = 1;
+/// The work each code a CCITT picture's rows are read by takes, as does each row begun.
+const ccitt_code_work = 200;
+/// The work each changing element of a row of bits takes found (`changes_of`).
+const change_work = 32;
+/// The work each square of its grays a bilevel picture's row's black run reaches takes.
+const bilevel_square_work = 6;
 
 /// A JBIG2 picture's grays (7.4.7): its page decoded whole (pdf/jbig2.zig), the
 /// segments of its `/JBIG2Globals` stream first, in memory of its own counted against
@@ -832,7 +820,7 @@ fn jbig2_gray(
     const ink = ink_of(info, false) orelse return null;
     var memory: jbig2.Memory = .init(painter.work, unpacked_bytes_max);
     defer memory.deinit();
-    const work_left = painter.budget.left * jbig2_work_per / jbig2_work;
+    const work_left = painter.budget.left / jbig2_work;
     const kept_or_decoded: Kept.Entry = found: {
         if (keeping.kept.get(keeping.data)) |entry| {
             if (entry.pieces <= work_left) break :found entry; // Decoded whole here too
@@ -850,8 +838,8 @@ fn jbig2_gray(
         break :found .{ .data = keeping.data, .page = page, .pieces = work.done };
     };
     const page = kept_or_decoded.page;
-    const pieces = div_ceil(u64, kept_or_decoded.pieces * jbig2_work, jbig2_work_per);
-    if (!painter.budget.spend(pieces)) return null; // As counted
+    const paid = painter.budget.spend(kept_or_decoded.pieces * jbig2_work);
+    assert(paid); // Within what was left, as it was lent
     // As `made_for` keys them: the page's time spent is found as they're made
     const unpacking: Unpacking = .for_wanted(info, asked.wanted);
     const count = @as(u64, unpacking.width) * unpacking.height;
@@ -870,15 +858,9 @@ fn jbig2_gray(
     return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
 }
 
-/// The pieces of the page's work `jbig2_work_per` pieces of a JBIG2 decoding's take
-/// (pdf/jbig2.zig `Work`, an arithmetic decision's time): measured against a piece's
-/// 1.74 ns (gfx/jpx.zig `pass_samples_per_work`) as the pdf.js corpus's JBIG2 pictures (its
-/// bitmap-* suite, issue12963, perf_codecs_jbig2) and page-sized scans jbig2enc coded
-/// generic, typical and by symbols decode, built with the app's own safety checks as the
-/// device runs it: 2.0 to 2.86 ns a piece of theirs, 1.64 pieces at the most, rounded up
-/// to 5/3, so the budget sees more than is done, never less.
-const jbig2_work = 5;
-const jbig2_work_per = 3;
+/// The work a piece of a JBIG2 decoding's own takes (pdf/jbig2.zig `Work`, an arithmetic
+/// decision's time).
+const jbig2_work = 25;
 
 /// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
 /// data, that stream's own filters undone; none when its `/DecodeParms` names none.
@@ -896,7 +878,7 @@ fn jbig2_globals(painter: *Painter, doc: *Document, codec_params: ?Object) Error
 }
 
 /// A decoded JBIG2 page's rows, one at a time, each read into its changing elements:
-/// each byte read and each changing element found a piece of work.
+/// each byte read and each changing element found work the page's budget pays.
 const Jbig2Rows = struct {
     page: *const jbig2.Page,
     /// Room for a row's changing elements: one for each pixel at most.
@@ -908,7 +890,10 @@ const Jbig2Rows = struct {
         if (rows.y == page.height) return .{ .changes = null, .work = 0 };
         const count = changes_of(page.row(rows.y), page.width, rows.changes);
         rows.y += 1;
-        return .{ .changes = rows.changes[0..count], .work = page.stride + count };
+        return .{
+            .changes = rows.changes[0..count],
+            .work = page.stride * unpacked_byte_work + count * change_work,
+        };
     }
 };
 
@@ -1110,7 +1095,7 @@ const Asked = struct { wanted: u64, part: Part };
 /// small, as a page measured for its margins is. Its samples read as a PDF stores them
 /// (8.9.5.2): its components as they are, through `/Decode` (which a JPEG 2000's only
 /// go through as a stencil's, table 89), a CMYK picture's inks never taken as turned
-/// round unless `/Decode` says so. Each gray it makes is a piece of the page's work, and
+/// round unless `/Decode` says so. Each gray it makes is work the page's budget pays, and
 /// a JPEG 2000's decoding takes its own from the page's budget as it's done (gfx/jpx.zig
 /// `Reading`); past what's left, passed over, as is one that can't be decoded. One
 /// memory won't hold even made smaller goes up.
@@ -1123,7 +1108,12 @@ fn decoded(
 ) error{OutOfMemory}!?Gray {
     assert(asked.wanted > 0);
     if (asked.part == .opacity) assert(codec == .jpx);
-    const most = @min(asked.wanted, painter.budget.left / gray_work);
+    const made_work: u64 = switch (codec) {
+        .dct => gray_work + jpeg_gray_work,
+        .jpx => gray_work, // Its decoding takes its own
+        .ccitt, .jbig2 => unreachable, // Bilevel: `gray_of` makes their grays a row at a time
+    };
+    const most = @min(asked.wanted, painter.budget.left / made_work);
     if (most == 0) return null;
     const decoded_inverted = codec == .dct or info.samples == .stencil;
     const colour: ColourReading = if (info.inverted and decoded_inverted) .inverted else .raw;
@@ -1141,7 +1131,7 @@ fn decoded(
             .components = components_of(info, asked.part),
             .budget = &decoding,
         }, most),
-        .ccitt, .jbig2 => unreachable, // Bilevel: `gray_of` makes their grays a row at a time
+        .ccitt, .jbig2 => unreachable, // As above
     };
     assert(decoding.left <= for_decoding);
     const decoded_work = for_decoding - decoding.left;
@@ -1154,7 +1144,7 @@ fn decoded(
     assert(made.pixels.len == @as(u64, made.width) * made.height);
     assert(made.pixels.len <= most);
     // The page's time spent decoding it, its grays not made after all
-    if (!painter.budget.spend(made.pixels.len * gray_work)) return null;
+    if (!painter.budget.spend(made.pixels.len * made_work)) return null;
     switch (info.samples) {
         .stencil => stencil_of_gray(made.pixels),
         .colour => {},
@@ -1164,13 +1154,13 @@ fn decoded(
 
 /// The work making a picture's grays, `wanted` at most, and placing them takes: each
 /// gray made (`gray_work`), and each of the pixels it's drawn on (a fourth of them,
-/// `decoded_per_drawn`) placed (`blit_work`) reading the samples its footprint covers,
-/// three a side at the most when it's decoded to `wanted`.
+/// `decoded_per_drawn`) placed upright (`upright_pixel_work`) reading the samples its
+/// footprint covers, three a side at the most when it's decoded to `wanted`.
 fn placing_work(wanted: u64) u64 {
     assert(wanted > 0);
     const drawn = div_ceil(u64, wanted, decoded_per_drawn);
     const footprint_reads = 3 * 3;
-    const per_pixel = blit_work + div_ceil(u64, footprint_reads, samples_per_work);
+    const per_pixel = upright_pixel_work + footprint_reads * footprint_sample_work;
     const work = wanted * gray_work + drawn * per_pixel;
     assert(work >= wanted);
     return work;
@@ -1380,8 +1370,8 @@ fn raw_bilevel(
 }
 
 /// A bilevel picture's raw rows, one at a time, each read into its changing elements:
-/// each changing element found a piece of work, its bytes charged with the rest of the
-/// picture's data. Past the last its data holds, none.
+/// each changing element found work the page's budget pays, its bytes charged with the
+/// rest of the picture's data. Past the last its data holds, none.
 const RawBits = struct {
     rows: *SampleRows,
     width: u32,
@@ -1391,14 +1381,14 @@ const RawBits = struct {
         const row = bits.rows.next_row() orelse return .{ .changes = null, .work = 0 };
         const count = changes_of(row, bits.width, bits.changes);
         // Its bytes read are charged as the picture's data is (`gray_of`)
-        return .{ .changes = bits.changes[0..count], .work = count };
+        return .{ .changes = bits.changes[0..count], .work = count * change_work };
     }
 };
 
 /// Samples of any other depth or space made grays, each the mean of its square: each row's
 /// pixels made grays as its colour space makes them (`row_grays`), each added to its
 /// square's sum, a square's row of means written once its rows are in. Each pixel made a
-/// gray, a piece or more of the page's work, taken a row at a time. False past the
+/// gray is work the page's budget pays, taken a row at a time. False past the
 /// page's time; a row its data doesn't hold leaves `rows` short.
 fn raw_squares(
     painter: *Painter,
@@ -1415,12 +1405,13 @@ fn raw_squares(
     // space makes it, read through a table when a pixel is one byte, each byte the
     // other way round under `/Decode [1 0]` (`RowGrays.flip`)
     const read = reading_of(info.samples, info.bits() == 8);
+    const each_work = pixel_work + info.components() * component_work;
     const making: u64 = switch (sampled) {
         .grays => switch (read) {
-            .table, .rgb => byte_gray_work,
-            .each => |space| gray_work + color.work_of(space),
+            .table, .rgb => byte_pixel_work,
+            .each => |space| each_work + color.work_of(space),
         },
-        .keyed => gray_work, // Each component read and compared
+        .keyed => each_work, // Each component read and compared
     };
     const grays = try work.alloc(u8, info.width);
     defer work.free(grays);
@@ -1714,8 +1705,8 @@ fn any_samples(
 
 /// The picture drawn through the transform, under its own mask when it has one: its
 /// unit square's corners bound the pixels it may touch, and each of those is the box
-/// mean of the samples its footprint covers through the inverse, each a piece of the
-/// page's work and each sample it reads another.
+/// mean of the samples its footprint covers through the inverse, each pixel and each
+/// sample it reads work the page's budget pays.
 fn blit(
     painter: *Painter,
     ctm: Matrix,
@@ -1729,14 +1720,36 @@ fn blit(
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     if (alpha != null) assert(info.samples != .stencil); // A stencil is a mask itself
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
+    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
     // Each pixel reads the samples its footprint covers, its mask's too
     var read = footprint_samples(gray, placed.reach);
     if (alpha) |masking| read += footprint_samples(masking.gray, placed.reach);
-    const area = @as(u64, placed.held.x1 - placed.held.x0) * (placed.held.y1 - placed.held.y0);
-    // The page's time spent
-    if (!painter.budget.spend(div_ceil(u64, area * read, samples_per_work))) return;
-    if (ctm.b == 0 and ctm.c == 0) return blit_upright(painter, paint, info, gray, alpha, placed);
-    blit_each(painter, paint, info, gray, alpha, placed);
+    if (ctm.b == 0 and ctm.c == 0) {
+        const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
+        const putting: u64 = if (stored) stored_pixel_work else upright_pixel_work;
+        if (!blit_paid(painter, &laying, placed, putting, read)) return;
+        return blit_upright(painter, &laying, stored, paint, info, gray, alpha, placed);
+    }
+    if (!blit_paid(painter, &laying, placed, turned_pixel_work, read)) return;
+    blit_each(&laying, paint, info, gray, alpha, placed);
+}
+
+/// Whether the page's budget pays for a picture's pixels, taken from it when it does:
+/// each `putting` work to put, more when `laying` composites it, and `read` samples read.
+fn blit_paid(
+    painter: *Painter,
+    laying: *const Laying,
+    placed: Placed,
+    putting: u64,
+    read: u64,
+) bool {
+    assert(putting >= stored_pixel_work);
+    const held = placed.held;
+    assert(held.x0 < held.x1);
+    assert(held.y0 < held.y1);
+    const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);
+    const compositing: u64 = if (laying.plain) 0 else painter_mod.composited_work;
+    return painter.budget.spend(area * (putting + compositing + read * footprint_sample_work));
 }
 
 /// What stands where a picture the page's memory can't hold goes: its unit square
@@ -1746,7 +1759,10 @@ fn blit(
 fn placeholder(painter: *Painter, ctm: Matrix, paint: *const Paint) void {
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
     const gray: Gray = .{ .pixels = &placeholder_pixels, .width = 1, .height = 1 };
-    blit_each(painter, paint, placeholder_info, gray, null, placed);
+    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
+    const read = placeholder_pixels.len; // One sample is all its footprints cover
+    if (!blit_paid(painter, &laying, placed, turned_pixel_work, read)) return;
+    blit_each(&laying, paint, placeholder_info, gray, null, placed);
 }
 
 /// The placeholder as a picture: one sample of its gray.
@@ -1758,8 +1774,8 @@ const placeholder_info: Info = gray_info(placeholder_pixels.len, 1);
 /// how far a pixel's footprint reaches from its centre across and up the square.
 const Placed = struct { inverse: Matrix, held: raster.Box, reach: [2]f32 };
 
-/// Where a picture placed by `ctm` lands, its pixels' work paid from the page's budget.
-/// Null when it lands on none, is squashed to nothing, or the page's time is spent.
+/// Where a picture placed by `ctm` lands: null when it lands on none, or is squashed to
+/// nothing.
 fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
     if (!(ctm.area() > squashed_area)) return null; // Squashed to nothing: none drawn
     const inverse = ctm.inverted().?; // Not flat, as just checked
@@ -1775,8 +1791,6 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
         .y1 = @min(clip.y1, covered.y1),
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return null;
-    const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);
-    if (!painter.budget.spend(area * blit_work)) return null; // The page's time spent
     assert(held.x1 <= width);
     assert(held.y1 <= height);
     // A pixel's square through the inverse: half of how far its sides take the square
@@ -1791,7 +1805,7 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
 /// covers through the inverse, and its mask's share there when it has one, and blended
 /// into the clip.
 fn blit_each(
-    painter: *Painter,
+    laying: *Laying,
     paint: *const Paint,
     info: Info,
     gray: Gray,
@@ -1799,9 +1813,8 @@ fn blit_each(
     placed: Placed,
 ) void {
     const held = placed.held;
-    assert(held.x1 <= painter.page.width);
-    assert(held.y1 <= painter.page.height);
-    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
+    assert(held.x0 < held.x1);
+    assert(held.y0 < held.y1);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
             const across = placed.inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
@@ -1812,18 +1825,20 @@ fn blit_each(
                 masking.applied(value, across, placed.reach)
             else
                 .{ .value = value, .share = 1 };
-            put_sample(&laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
+            put_sample(laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
         }
     }
 }
 
 /// The picture upright (neither turned nor slanted), as most are, laid as `blit_each`
 /// lays it, each pixel the box mean `blit_each` gives, a row of them at a time
-/// (`Upright`). Each pixel is stored as it is where the picture is opaque, unmasked and
+/// (`Upright`). Each pixel is `stored` as it is where the picture is opaque, unmasked and
 /// not a stencil inside the clip's rectangle, which is what laying it gives with
 /// nothing to blend.
 fn blit_upright(
     painter: *Painter,
+    laying: *Laying,
+    stored: bool,
     paint: *const Paint,
     info: Info,
     gray: Gray,
@@ -1838,8 +1853,8 @@ fn blit_upright(
     defer picture.deinit(work);
     var mask: ?Upright = if (alpha) |masking| try .init(work, masking.gray, placed) else null;
     defer if (mask) |*masking| masking.deinit(work);
-    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
-    const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
+    if (stored) assert(laying.laid_opaque());
+    if (stored) assert(alpha == null);
     const any_x = centre(held.x0);
     for (held.y0..held.y1) |y| {
         const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
@@ -1862,7 +1877,7 @@ fn blit_upright(
                 if (reduced.columns[index] == null) continue; // Outside its mask
                 break :covering masking.covered(value, reduced.means[index]);
             } else .{ .value = value, .share = 1 };
-            put_sample(&laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
+            put_sample(laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
         }
     }
 }

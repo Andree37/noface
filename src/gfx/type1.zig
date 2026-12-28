@@ -641,7 +641,6 @@ const Ending = union(enum) { done, accented: Accent, failed };
 /// Runs glyph `glyph`'s charstring into `context`, and for an accented glyph its base
 /// and accent glyphs'. False for a damaged one.
 pub fn run(font: *const Font, glyph: u32, context: *cff.Context) bool {
-    assert(glyph > 0); // `.notdef`, 0, is never drawn
     assert(glyph < glyph_count(font));
     const accented = switch (run_charstring(font, glyph, .{ 0, 0 }, context)) {
         .done => return true,
@@ -659,7 +658,6 @@ pub fn run(font: *const Font, glyph: u32, context: *cff.Context) bool {
 
 /// Runs one charstring into `context`, its points placed from `origin`.
 fn run_charstring(font: *const Font, glyph: u32, origin: [2]f32, context: *cff.Context) Ending {
-    assert(glyph > 0);
     assert(glyph < font.glyphs.len);
     const charstring = font.glyphs[glyph].charstring.of(font.data);
     var machine: Machine = .{ .charstring = .{ .data = charstring }, .origin = origin };

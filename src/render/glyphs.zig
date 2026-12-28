@@ -197,10 +197,27 @@ pub const Program = struct {
         return matrix;
     }
 
-    /// The glyph for `text_glyph`: by a simple font's code, a composite font's CID; 0
-    /// (`.notdef`, drawn as nothing) for none.
+    /// The glyph drawn for `text_glyph`: by a simple font's code, a composite font's CID.
+    /// One the font's own program has none for is its `.notdef`, glyph 0, drawn as the
+    /// program draws it (9.6.6.4, 9.7.6.3). Null where there's no such glyph: a stand-in
+    /// face's `.notdef` isn't the font's, a Type 3 font has none (9.6.5), and a font
+    /// nothing is drawn from has no glyphs.
     // Assertions: a lookup in the maps `of` made; `outline` bounds the glyph it gives.
     pub fn glyph(
+        font_program: *const Program,
+        text_glyph: text_font.Glyph,
+        read_font: *const text_font.Font,
+    ) ?u32 {
+        const found = font_program.glyph_mapped(text_glyph, read_font);
+        return switch (font_program.outlines) {
+            .sfnt, .cff, .type1 => found,
+            .stand_in, .procs, .none => if (found == 0) null else found,
+        };
+    }
+
+    /// The glyph the font's maps give `text_glyph`, 0 for none.
+    // Assertions: a lookup in the maps `of` made; `outline` bounds the glyph it gives.
+    fn glyph_mapped(
         font_program: *const Program,
         text_glyph: text_font.Glyph,
         read_font: *const text_font.Font,
@@ -427,7 +444,7 @@ fn procs_of(doc: *Document, dict: Dict) error{OutOfMemory}!?Procs {
 }
 
 /// The glyph `name` names in `procs`: one past the place of its entry in
-/// `/CharProcs`, 0 (`.notdef`, drawn as nothing) for none.
+/// `/CharProcs`, 0 for none.
 fn procs_glyph(procs: *const Procs, name: []const u8) u32 {
     const entries = procs.char_procs.entries;
     // As many as a glyph, past them, may number: 16 bits, as the font's count is
@@ -581,10 +598,11 @@ fn in(info: *const truetype.Info, map: ?u32, code_point: u32) ?u32 {
     return if (found == 0) null else found;
 }
 
-/// The Mac Roman code of `char` (annex D), 0 for a character it has none for.
+/// The code of `char` in Mac OS's Roman encoding, a Mac map's own (9.6.6.4), 0 for a
+/// character it has none for.
 fn mac_roman_code(char: u21) u8 {
-    assert(encodings.mac_roman[0x41] == 0x41); // A Unicode table, ASCII where it is
-    for (encodings.mac_roman, 0..) |mac_char, code| {
+    assert(encodings.mac_os_roman[0x41] == 0x41); // A Unicode table, ASCII where it is
+    for (encodings.mac_os_roman, 0..) |mac_char, code| {
         if (mac_char == char) return @intCast(code);
     }
     return 0;
@@ -879,4 +897,39 @@ test "a font's name in an object stream may be longer than the file it was unpac
     } } };
     const described = try described_by(&doc, holder, null, &font);
     try std.testing.expectEqual(pdf.len * 2, described.font.name.len);
+}
+
+test "a code an embedded font has no glyph for draws its `.notdef`, a stand-in face's none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const data = try truetype.test_font(alloc, &.{ "", "", "" });
+    const info = truetype.init_embedded(data).?;
+    const simple: text_font.Font = .{ .kind = .{ .simple = .{
+        .chars = @splat(0),
+        .widths = @splat(0),
+    } } };
+    var by_code: [simple_codes]u32 = @splat(0);
+    by_code['A'] = 1;
+    var set = simple.glyphs("AB");
+    const mapped = set.next().?;
+    const unmapped = set.next().?;
+    const embedded_font: Program = .{
+        .outlines = .{ .sfnt = info },
+        .composite = false,
+        .by_code = by_code,
+    };
+    try std.testing.expectEqual(@as(?u32, 1), embedded_font.glyph(mapped, &simple));
+    try std.testing.expectEqual(@as(?u32, 0), embedded_font.glyph(unmapped, &simple));
+    var stand_in_font = embedded_font;
+    stand_in_font.outlines = .{ .stand_in = info };
+    try std.testing.expectEqual(@as(?u32, 1), stand_in_font.glyph(mapped, &simple));
+    try std.testing.expectEqual(@as(?u32, null), stand_in_font.glyph(unmapped, &simple));
+}
+
+test "MacRomanEncoding's currency sign and a Mac map's euro are one code" {
+    // Annex D gives 333 (octal) the currency sign, table 115 the euro
+    try std.testing.expectEqual(@as(u21, 0x00A4), encodings.mac_roman[0o333]);
+    try std.testing.expectEqual(@as(u8, 0o333), mac_roman_code(0x20AC));
+    try std.testing.expectEqual(@as(u8, 0), mac_roman_code(0x00A4));
 }

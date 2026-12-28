@@ -44,6 +44,8 @@ const Laying = painter_mod.Laying;
 /// The most memory a page's layers take at once (page_work.zig's share).
 const layer_bytes_max: u32 = page_work.layer_bytes_max;
 
+/// The work a byte of a layer's planes takes, made and put back or made into a mask.
+const layer_byte_work = 34;
 const byte_full = raster.byte_full;
 /// The entries of a mask's transfer table: one for each value a byte takes.
 const byte_values = raster.byte_values;
@@ -247,9 +249,9 @@ pub const Layers = struct {
     }
 
     /// A layer over `box`, `planes` bytes a pixel, its grays and, for two, its alphas,
-    /// from the room, its making and its putting back or making into a mask, a pixel's
-    /// work each, charged to the page's budget as it's made, so a layer begun is always
-    /// put back: null for one the room, or the page's time, can't hold.
+    /// from the room, its making and its putting back or making into a mask, a
+    /// byte's work each (`layer_byte_work`), charged to the page's budget as it's made, so a
+    /// layer begun is always put back: null for one the room, or the page's time, can't hold.
     /// The room is made, while empty, to hold twice what's asked, so one drawn inside it
     /// as large fits too; one deeper or larger than that is drawn without its layer.
     fn made(
@@ -272,7 +274,8 @@ pub const Layers = struct {
             const wanted: u32 = @intCast(@min(room.bytes_most, 2 * size));
             if (!try room.grown(painter.work, wanted)) return null;
         }
-        if (!painter.budget.spend(size + area)) return null; // The page's time spent
+        // The page's time spent
+        if (!painter.budget.spend((size + area) * layer_byte_work)) return null;
         const bytes = room.take(@intCast(size));
         const pixels: u32 = @intCast(area);
         return .{

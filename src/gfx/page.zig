@@ -254,6 +254,14 @@ const Blend = struct {
             pixel.* = @intCast(raster.round_whole(old + (v - old) * coverage));
         }
     }
+
+    /// The page's pixels from the shape's first on.
+    pub fn bounds(blend: *const Blend) raster.Box {
+        assert(blend.left <= blend.page.width);
+        assert(blend.top <= blend.page.height);
+        const width = blend.page.width - blend.left;
+        return .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = blend.page.height - blend.top };
+    }
 };
 
 /// A bar with round ends: the points within `radius` of the line from `from` to `to`.

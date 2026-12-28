@@ -106,21 +106,12 @@ fn walked_max(kind: Kind) u64 {
 }
 /// The work one turn of the walk takes, an operator read and done or a glyph placed,
 /// beside the bytes it reads (`byte_work`) and what a sink draws of it, which it charges
-/// itself: measured on the Paperwhite (12th generation), where a piece is 62.5 ns
-/// (`device.draw_work_per_ms`), by tools/walk_bench.zig, built with the app's own
-/// safety checks. Pages of 256 KB each of one kind of operator that draws nothing
-/// (`q Q`, `BT ET`, `cm`, `w`, `g`, `m n`, `m l n` of decimals, a word no PDF names,
-/// thirty-two numbers before a `q`, invisible glyphs), the slower of drawing each and
-/// reading its text: 401 ns a turn of 1.2 bytes (glyphs) to 6807 ns one of 89 (the
-/// numbers), 679 ns a `q` or a `Q`. Fitted with `byte_work` as the least that covers
-/// every kind, a whole piece a byte: 7 pieces (437.5 ns) a turn, `q Q` within 2% of it,
-/// so the budget sees more than is done, never less.
-pub const turn_work = 7;
+/// itself (gfx/work_budget.zig). tools/walk_bench.zig times it apart, over pages each of
+/// one kind of operator that draws nothing.
+pub const turn_work = 500;
 /// The work reading one byte of content takes, its numbers and names parsed into
-/// operands: in the same fit, 2 pieces (125 ns), a least-squares fit over the kinds
-/// giving 71 ns past a turn of 538, which a piece a byte would leave a `cm`'s and the
-/// numbers' turns short of; a comment's or white space's bytes are charged as much.
-pub const byte_work = 2;
+/// operands; a comment's or white space's bytes are charged as much.
+pub const byte_work = 98;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;

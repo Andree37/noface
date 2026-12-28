@@ -28,15 +28,12 @@ const Shape = raster.Shape;
 
 /// The most dash lengths a pattern may give; a longer one is drawn solid.
 pub const dash_max = 16;
-/// The work a step along a dash pattern takes, a dash begun or ended at each, as much
-/// as blending a dozen or so pixels, measured: its edges are work of their own.
-const dash_step_work = 16;
+/// The work a step along a dash pattern takes, a dash begun or ended at each: its edges
+/// are work of their own.
+const dash_step_work = 220;
 /// The work cutting a curve takes for each line it gives (gfx/flatten.zig `Cut`): a
-/// piece's halving and the tests of its flatness, measured against a piece's 1.74 ns
-/// (gfx/jpx.zig `pass_samples_per_work`), built with the app's own safety checks, as
-/// quarter circles of 10 to 1000 pixels and a curve cut to `flatten.depth_max` are
-/// cut: 9 to 12 ns a line, 5.3 to 6.9 pieces, rounded up.
-const cut_line_work = 7;
+/// piece's halving and the tests of its flatness.
+const cut_line_work = 100;
 /// Points around a round join or cap.
 const round_points = 16;
 /// Below this, half of one plus the cosine between two segments' normals, the corner

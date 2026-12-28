@@ -180,10 +180,10 @@ pub const Look = enum { caught_up, behind, unread };
 pub const Sync = union(enum) {
     unknown,
     worked: struct { at_s: u64 },
-    /// `asked_here` when it failed after noface asked for one (`Health.sync_asked`), and
-    /// before another ended: else one before that, which a lock may have cut short. The
-    /// device doesn't say which ask a sync answers, so one asked before it, and still
-    /// failing after, is taken for noface's.
+    /// `asked_here` when it failed after noface asked for one (`Health.sync_asked`), in the
+    /// time that one was given, and before another ended: else one before that, which a lock
+    /// may have cut short, or the device's own, later. The device doesn't say which ask a
+    /// sync answers, so one asked before it, and still failing after, is taken for noface's.
     failed: struct { reason: Reason, asked_here: bool, at_s: u64 },
 };
 

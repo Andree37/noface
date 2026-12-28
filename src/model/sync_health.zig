@@ -180,18 +180,25 @@ pub const Look = enum { caught_up, behind, unread };
 pub const Sync = union(enum) {
     unknown,
     worked: struct { at_s: u64 },
-    /// `asked_here` when it failed after noface asked for one (`Health.sync_asked`), and
-    /// before another ended: else one before that, which a lock may have cut short. The
-    /// device doesn't say which ask a sync answers, so one asked before it, and still
-    /// failing after, is taken for noface's.
+    /// `asked_here` when it failed after noface asked for one (`Health.sync_asked`), in the
+    /// time that one was given, and before another ended: else one before that, which a lock
+    /// may have cut short, or the device's own, later. The device doesn't say which ask a
+    /// sync answers, so one asked before it, and still failing after, is taken for noface's.
     failed: struct { reason: Reason, asked_here: bool, at_s: u64 },
 };
 
-/// Where the sync noface asked for has got to.
-const Ask = enum {
+/// Whether a sync asked for at `asked_s` still has some of its time at `now_s`: as long
+/// as a download is given, whatever else is looked at longer.
+pub fn sync_in_time(asked_s: u64, now_s: u64) bool {
+    return now_s -| asked_s < quiet_s_max;
+}
+
+/// Where the sync noface asked for has got to, and when it was asked, while its end is
+/// waited for.
+const Ask = union(enum) {
     none, // None asked, or a sync was heard to end since
-    asked, // Asked: what's read next was said before it
-    under_way, // All said before it is read: a sync ending now is taken for it
+    asked: u64, // What's read next was said before it
+    under_way: u64, // All said before it is read: a sync ending in its time is taken for it
     unheard, // Its time is over, no end of it heard
 
     /// Whether its end is still waited for.
@@ -289,7 +296,10 @@ pub const Health = struct {
             // tried on one in the time a sync takes
             .sync_failed => |reason| if (h.on_network_s) |tried_s| {
                 if (at_s -| tried_s > quiet_s_max) return;
-                const asked_here = h.ask == .under_way;
+                const asked_here = switch (h.ask) {
+                    .under_way => |asked_s| sync_in_time(asked_s, at_s),
+                    .none, .asked, .unheard => false,
+                };
                 h.sync = .{ .failed = .{
                     .reason = reason,
                     .asked_here = asked_here,
@@ -310,10 +320,10 @@ pub const Health = struct {
         h.lately = .{};
     }
 
-    /// Noface asked the device to sync: how it ends is what `problem` waits for.
-    pub fn sync_asked(h: *Health) void {
+    /// Noface asked the device to sync at `now_s`: how it ends is what `problem` waits for.
+    pub fn sync_asked(h: *Health, now_s: u64) void {
         h.invariants();
-        h.ask = .asked;
+        h.ask = .{ .asked = now_s };
     }
 
     /// Whether the end of the sync noface asked for is still waited for.
@@ -322,11 +332,17 @@ pub const Health = struct {
         return h.ask.open();
     }
 
-    /// The time the sync asked for was given is over, all said in it read: with no end
-    /// heard, the one before it is the last known again.
-    pub fn watch_over(h: *Health) void {
+    /// All said till `now_s` is read, or there's nothing there to read: a sync asked for
+    /// whose time is over by then, with no end heard, is waited for no more, and the one
+    /// before it is the last known again.
+    pub fn sync_waited(h: *Health, now_s: u64) void {
         h.invariants();
-        if (h.ask.open()) h.ask = .unheard;
+        assert(!h.unsettled);
+        switch (h.ask) {
+            .none, .unheard => return,
+            .asked, .under_way => |asked_s| if (sync_in_time(asked_s, now_s)) return,
+        }
+        h.ask = .unheard;
         h.settle();
         if (h.sync != .failed) assert(h.problem != .sync_failing);
     }
@@ -356,7 +372,10 @@ pub const Health = struct {
             if (t.id == null) h.forget(i) else t.state = .asked;
         }
         h.unsettled = false;
-        if (h.ask == .asked) h.ask = .under_way;
+        switch (h.ask) {
+            .asked => |asked_s| h.ask = .{ .under_way = asked_s },
+            .none, .under_way, .unheard => {},
+        }
         h.lately.heard = true;
         h.settle();
         assert(h.ask != .asked); // What's read next was said after the ask
@@ -908,20 +927,36 @@ test "a sync that failed before the one asked is said only if that one says noth
     };
     for (cases) |case| {
         var h: Health = .{};
-        h.sync_asked();
+        h.sync_asked(0);
         hear_all(&h, 0, &before); // Read once the sync was asked, said before
         try testing.expectEqual(Problem.none, h.problem);
         if (case[0]) |event| hear_all(&h, 1, &.{event});
         // Its own failure is said as it's heard, not at the end
         const own = case[0] != null and case[0].? == .sync_failed;
         try testing.expectEqual(own, h.problem == .sync_failing);
-        h.watch_over();
+        h.sync_waited(quiet_s_max - 1);
+        try testing.expectEqual(own, h.problem == .sync_failing);
+        h.sync_waited(quiet_s_max);
         try testing.expectEqual(case[1], h.problem);
         if (h.sync == .failed) try testing.expectEqual(own, h.sync.failed.asked_here);
         // Said, it stays so while the next is under way
-        h.sync_asked();
-        hear_all(&h, 2, &.{});
+        h.sync_asked(quiet_s_max);
+        hear_all(&h, quiet_s_max, &.{});
         try testing.expectEqual(case[1], h.problem);
+    }
+}
+
+test "a sync failing once the time of the one asked is over isn't taken for it" {
+    const events = [_]Event{ ended(1, .completed), .{ .sync_failed = .timed_out } };
+    for ([_]u64{ quiet_s_max - 1, quiet_s_max }) |failed_s| {
+        var h: Health = .{};
+        h.watched();
+        h.sync_asked(0);
+        hear_all(&h, 0, &.{});
+        // Read in one look, made late
+        for (events) |event| h.hear(event, failed_s);
+        h.caught_up(2 * quiet_s_max);
+        try testing.expectEqual(failed_s < quiet_s_max, h.sync.failed.asked_here);
     }
 }
 

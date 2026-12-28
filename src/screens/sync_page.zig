@@ -144,7 +144,8 @@ pub const SyncPage = struct {
     picked: index.Slot = .{},
     sheet: book_actions.Sheet = undefined,
     sheet_ending: ?screen.Ending(book_actions.Change) = null,
-    over: enum { asking, sheet } = .asking,
+    /// The card over it: the one asking before what it names is restarted, or a book's.
+    over: union(enum) { asking: sync_repair.What, sheet } = .sheet,
 
     /// A tap waits for the lift, so that a finger on the glass is known of and nothing is
     /// drawn under it: no tick while one is.
@@ -368,17 +369,24 @@ pub const SyncPage = struct {
         assert(now > 0);
         p.invariants();
         switch (button) {
-            .sync => p.answered(online.reader_sync(p.a, now)),
-            .retry => p.answered(online.reader_restart(p.a, .downloads, now)),
-            .restart => {
-                const ask = ui.ask;
-                p.under = p.a.display.keep_screen();
-                p.over = .asking;
-                p.asking = card_screen.over(p.a, p.under, ask.title, ask.note, &ask.rows, .{});
-                return .{ .push = screen.open(&p.asking, &p.asking_ending) };
+            .sync => {
+                p.answered(online.reader_sync(p.a, now));
+                return .{ .redraw = .changing };
             },
+            .retry => return p.ask_before(.downloads),
+            .restart => return p.ask_before(.all),
         }
-        return .{ .redraw = .changing };
+    }
+
+    /// The card asking whether to restart `what`, over the page.
+    fn ask_before(p: *SyncPage, what: sync_repair.What) screen.Step(void) {
+        assert(p.state.restarting == null);
+        const ask: ui.Ask = .of(what);
+        p.under = p.a.display.keep_screen();
+        assert(p.under.holds(&p.a.display));
+        p.over = .{ .asking = what };
+        p.asking = card_screen.over(p.a, p.under, ask.title, ui.Ask.note, ask.rows, .{});
+        return .{ .push = screen.open(&p.asking, &p.asking_ending) };
     }
 
     /// The card of book `i` of those counted, on the page shown: what its cover's opens,
@@ -413,12 +421,12 @@ pub const SyncPage = struct {
         return !book_actions.is_hidden(p.a, e);
     }
 
-    /// The card over it ended: the one asking before the services are restarted, or a
+    /// The card over it ended: the one asking before anything is restarted, or a
     /// book's.
     pub fn on_resume(p: *SyncPage) !screen.Step(void) {
         assert(p.under.holds(&p.a.display));
         return switch (p.over) {
-            .asking => p.restart_answered(),
+            .asking => |what| p.restart_answered(what),
             .sheet => p.card_ended(),
         };
     }
@@ -458,14 +466,14 @@ pub const SyncPage = struct {
         app.show_notice(p.a, notice);
     }
 
-    /// The card asking before the services are restarted ended: restarted, or not.
-    fn restart_answered(p: *SyncPage) screen.Step(void) {
-        assert(p.over == .asking);
+    /// The card asking before `what` is restarted ended: restarted, or not.
+    fn restart_answered(p: *SyncPage, what: sync_repair.What) screen.Step(void) {
+        assert(p.over.asking == what);
         assert(p.asking_ending != null);
         card_screen.closed_quietly(p.a, p.under);
-        switch (card_screen.picked(ui.ask.Choice, p.asking_ending.?, &ui.ask.choices) orelse
+        switch (card_screen.picked(ui.Ask.Choice, p.asking_ending.?, &ui.Ask.choices) orelse
             .cancel) {
-            .restart => p.answered(online.reader_restart(p.a, .all, os.now_us())),
+            .agree => p.answered(online.reader_restart(p.a, what, os.now_us())),
             .cancel => p.read(), // What's known went on under the card
         }
         return .{ .redraw = .all };

@@ -106,9 +106,9 @@ and number.
   in `noface.log` when it does.
 - Holding Sync in the quick panel opens a page that says how the last sync went, which
   books are coming or couldn't come and why, and when the services were last restarted, as
-  far as noface knows since it was started. From there you can ask for a sync, restart the
-  Kindle's download service, or, after a question, restart all three services; each restart
-  is followed by a sync. None is done in airplane mode. Without Wi-Fi, a sync waits half
+  far as noface knows since it was started. From there you can ask for a sync, or, after a
+  question, restart the Kindle's download service or all three services; each restart is
+  followed by a sync. None is done in airplane mode. Without Wi-Fi, a sync waits half
   a minute for it to connect, then the page says it wasn't asked for; a restart is done
   all the same, and its sync waits so. A tap on a book there opens the same card as its
   cover, to ask for it again. A tap on Sync still syncs.

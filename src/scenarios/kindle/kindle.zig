@@ -594,8 +594,11 @@ pub const all = [_]Scenario{
                     .{ .said = &.{ list_failed_at(late_s), worked }, .failing = 0, .none = 0 },
                     .{ .said = &.{ list_failed_at(60), worked }, .failing = 1, .none = 1 },
                 };
-                for (cases) |case| {
-                    const r = try play_on(library_with(case.said), &twice);
+                for (cases, 0..) |case, i| {
+                    var world = library_with(case.said);
+                    // The first with a Kindle that takes a while to answer as it's asked
+                    if (i == 0) world.device.cloud_sync.answers_us = std.time.us_per_s;
+                    const r = try play_on(world, &twice);
                     const failing = r.health_said.get(.sync_failing);
                     try expect(failing == case.failing, "the failure said, or not, wrongly");
                     const none = r.health_said.get(.none);

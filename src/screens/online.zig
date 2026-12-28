@@ -93,7 +93,7 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     a.wifi_pause.download_until(now + wifi_pause.connect_us_max); // Till it's asked
     const connected = platform.status.wifi_connected() orelse !radio_read;
     switch (a.sync_wait.looked(connected, now, wifi_saver.check_us)) {
-        .ask => ask_sync(a, now),
+        .ask => ask_sync(a),
         .wait => {},
         .given_up => {
             a.downloads.sync_unconnected(os.boot_s());
@@ -104,22 +104,24 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
     assert(!a.sync_wait.looks.due(now)); // Looked at again later, if at all
 }
 
-/// The device's sync asked for at `now`, and its downloads watched. While its services are
+/// The device's sync asked for now, and its downloads watched. While its services are
 /// being restarted it isn't: one is asked for after (`look_at_restart`), which this one
 /// then is. Every sync is asked here but the one as noface leaves, which can't wait
 /// (screens/reader.zig `finish_leaving`).
-pub fn ask_sync(a: *app.App, now: u64) void {
+pub fn ask_sync(a: *app.App) void {
     assert(syncs);
-    assert(now > 0);
     if (a.restart_look_us != null) {
         log.info("sync: to be asked once its services are restarted", .{});
         return;
     }
     platform.cloud_sync.sync_now();
     log.info("sync: asked", .{});
-    watch_downloads(a, now);
-    a.health.sync_asked();
-    a.downloads.sync_asked(os.boot_s());
+    // Dated before the watch begins, as asking takes a while, so that the watch's last look
+    // is never before the sync's time is over (`Health.sync_waited`)
+    const now_s = os.boot_s();
+    watch_downloads(a, os.now_us());
+    a.health.sync_asked(now_s);
+    a.downloads.sync_asked(now_s);
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 
@@ -276,8 +278,6 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     const looks_us = 2 * platform.sync_health.look_us;
     if (a.health.book_coming(os.boot_s())) give_time(a, now, looks_us);
     const last = watch.last(now);
-    // With nothing there to read, and nothing heard left unsettled, its time is over too
-    if (last and look != .behind and !a.health.unsettled) a.health.watch_over();
     if (last) watch.* = .{} else watch.next(now, look_again_us(look));
     if (a.health.problem != before) log_health(a);
     assert(!watch.due(now)); // Looked at again later, if at all
@@ -322,7 +322,10 @@ pub fn look_unasked(a: *app.App) sync_health.Look {
 /// What the device has said since the last look, or a piece of it, taken in.
 fn read_on(a: *app.App) sync_health.Look {
     const look = platform.sync_health.look(&a.health_reader, &a.health);
-    a.downloads.looked(&a.health, os.boot_s());
+    const now_s = os.boot_s();
+    // With nothing there to read, and nothing heard left unsettled, a sync's time is over too
+    if (look != .behind and !a.health.unsettled) a.health.sync_waited(now_s);
+    a.downloads.looked(&a.health, now_s);
     return look;
 }
 
@@ -398,7 +401,7 @@ fn log_health(a: *const app.App) void {
         .none => log.info(health_log.none, .{}),
         .sync_failing => {
             const failed = h.sync.failed;
-            const which = if (failed.asked_here) "" else ", before the one noface asked";
+            const which = if (failed.asked_here) "" else ", not one noface asked for";
             log.info(health_log.sync_failing ++ ": {s}{s}", .{ @tagName(failed.reason), which });
         },
         .downloads_stuck => {

@@ -57,11 +57,17 @@ fn button(b: page_ui.Button) Step {
     return tap_on(page_ui.place(b));
 }
 pub const close = tap_on(goto_ui.two_lines.place(.close));
-/// Restart tapped, and one of the rows of the card that asks.
-pub fn restart_and(comptime choice: page_ui.ask.Choice) [4]Step {
-    const row = std.mem.indexOfScalar(page_ui.ask.Choice, &page_ui.ask.choices, choice).?;
-    const chosen = taps.card_row(page_ui.ask.rows.len, @intCast(row));
-    return .{ button(.restart), settle, chosen, settle };
+/// The row of the card that asks before a restart, either one, that answers `choice`.
+fn answer(comptime choice: page_ui.Ask.Choice) Step {
+    const row = std.mem.indexOfScalar(page_ui.Ask.Choice, &page_ui.Ask.choices, choice).?;
+    return taps.card_row(page_ui.Ask.choices.len, @intCast(row));
+}
+/// Restart, or Retry, tapped, and the card that asks answered.
+pub fn restart_and(comptime choice: page_ui.Ask.Choice) [4]Step {
+    return .{ button(.restart), settle, answer(choice), settle };
+}
+fn retry_and(comptime choice: page_ui.Ask.Choice) [4]Step {
+    return .{ button(.retry), settle, answer(choice), settle };
 }
 
 /// A sync asked for by the wake, and the library left half a minute: long enough for what's
@@ -271,26 +277,30 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "Sync now asks one sync; Retry downloads restarts the Kindle's download " ++
-            "service alone, and Restart, once agreed to, them all, each then asking a sync",
+        .name = "Sync now asks one sync; once agreed to, Retry downloads restarts the Kindle's " ++
+            "download service alone, and Restart them all, each then asking a sync",
         .needs = needs,
         .run = struct {
             fn run() !void {
                 const cases = [_]struct { steps: []const Step, syncs: u32, one: u32, all: u32 }{
                     .{ .steps = &.{ button(.sync), settle }, .syncs = 1, .one = 0, .all = 0 },
-                    .{ .steps = &.{ button(.retry), settle }, .syncs = 1, .one = 1, .all = 0 },
-                    .{ .steps = &restart_and(.restart), .syncs = 1, .one = 1, .all = 1 },
+                    .{ .steps = &retry_and(.agree), .syncs = 1, .one = 1, .all = 0 },
+                    .{ .steps = &retry_and(.cancel), .syncs = 0, .one = 0, .all = 0 },
+                    .{ .steps = &restart_and(.agree), .syncs = 1, .one = 1, .all = 1 },
                     .{ .steps = &restart_and(.cancel), .syncs = 0, .one = 0, .all = 0 },
                     // Again at once: the first under way still, or its sync
                     .{
-                        .steps = &.{ button(.retry), button(.retry), button(.sync), settle },
+                        .steps = &.{
+                            button(.retry), settle,        answer(.agree),
+                            button(.retry), button(.sync), settle,
+                        },
                         .syncs = 1,
                         .one = 1,
                         .all = 0,
                     },
                     // Again the same day, as the reader may
                     .{
-                        .steps = &(.{ button(.retry), settle } ++ restart_and(.restart)),
+                        .steps = &(retry_and(.agree) ++ restart_and(.agree)),
                         .syncs = 2,
                         .one = 2,
                         .all = 1,
@@ -313,13 +323,20 @@ pub const all = [_]Scenario{
                 }
                 // Not agreed to, the page is as it was
                 var world = library_of(&.{}, &.{});
-                world.snapshot = .@"sync-page-ask";
-                const asks = try play_on(world, &(over_library ++ .{ button(.restart), settle }));
-                try expect(asks.looks_right, "the card that asks looks different");
-                world.snapshot = null;
                 const before = try play_on(world, &over_library);
-                const cancelled = try play_on(world, &(over_library ++ restart_and(.cancel)));
-                try expect(cancelled.screen_hash == before.screen_hash, "not back as it was");
+                const cards = [_]struct { harness.Snapshot, page_ui.Button, [4]Step }{
+                    .{ .@"sync-page-ask", .restart, restart_and(.cancel) },
+                    .{ .@"sync-page-ask-retry", .retry, retry_and(.cancel) },
+                };
+                for (cards) |card| {
+                    world.snapshot = card[0];
+                    const steps = over_library ++ .{ button(card[1]), settle };
+                    const asks = try play_on(world, &steps);
+                    try expect(asks.looks_right, "the card that asks looks different");
+                    world.snapshot = null;
+                    const cancelled = try play_on(world, &(over_library ++ card[2]));
+                    try expect(cancelled.screen_hash == before.screen_hash, "not back as it was");
+                }
             }
         }.run,
     },
@@ -332,8 +349,8 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const taps_each = [_][]const Step{
                     &.{ button(.sync), settle },
-                    &.{ button(.retry), settle },
-                    &restart_and(.restart),
+                    &retry_and(.agree),
+                    &restart_and(.agree),
                 };
                 for (taps_each, 0..) |tapped, i| {
                     var steps: [over_library.len + 5]Step = undefined;
@@ -383,7 +400,7 @@ pub const all = [_]Scenario{
                 const syncs = [_][]const Step{
                     &(on_panel ++ .{ settle, outside } ++ long_after),
                     &(over_book ++ .{ button(.sync), settle, close } ++ long_after),
-                    &(over_book ++ .{ button(.retry), settle, close } ++ long_after),
+                    &(over_book ++ retry_and(.agree) ++ .{close} ++ long_after),
                 };
                 for (syncs) |sync| {
                     const paused = [_]Step{taps.past_wifi_pause};
@@ -573,7 +590,7 @@ pub const all = [_]Scenario{
                 const agreed = over_library ++ .{
                     button(.restart),
                     settle,
-                    taps.card_row(page_ui.ask.rows.len, 0),
+                    answer(.agree),
                 };
                 world.snapshot = .@"sync-page-restarting";
                 const moment = taps.wait(std.time.ms_per_s / 2);
@@ -648,10 +665,14 @@ pub const all = [_]Scenario{
                 try expect(second.screen_hash != first.screen_hash, "not turned on");
                 const back = try play_on(world, &(open ++ .{ next, settle, prev, settle }));
                 try expect(back.screen_hash == first.screen_hash, "not turned back");
-                // Where Retry was is a book's row there
-                const there = [_]Step{ next, settle, button(.retry), settle };
-                const tapped = try asked(world, &(open ++ there));
-                try expect(tapped.restarts == 0, "a book's row retried");
+                // Where Retry was is a book's row there, like the rest of that row
+                const retry = page_ui.place(.retry);
+                const title = tap_on(.{ .x = style.margin, .y = retry.y });
+                const there = open ++ .{ next, settle };
+                const tapped = try play_on(world, &(there ++ .{ button(.retry), settle }));
+                const card = try play_on(world, &(there ++ .{ title, settle }));
+                try expect(card.screen_hash != second.screen_hash, "a book's row opened nothing");
+                try expect(tapped.screen_hash == card.screen_hash, "not that book's card");
             }
         }.run,
     },
@@ -878,8 +899,8 @@ pub const all = [_]Scenario{
                 for (0..moments) |i| {
                     const agreed_ms = first_ms + i * moment_ms;
                     const r = try asked(world, &(page_in_a_book ++ again_there(0) ++ .{
-                        settle,               button(.restart),                       settle,
-                        taps.wait(agreed_ms), taps.card_row(page_ui.ask.rows.len, 0), half_a_minute,
+                        settle,               button(.restart), settle,
+                        taps.wait(agreed_ms), answer(.agree),   half_a_minute,
                     }));
                     restarts += r.restarts;
                     const meanwhile = r.r.seen.sync_services.download_meanwhile;

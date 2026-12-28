@@ -491,6 +491,7 @@ pub const Snapshot = enum {
     @"sync-page",
     @"sync-page-problems",
     @"sync-page-ask",
+    @"sync-page-ask-retry",
     @"sync-page-book",
     @"sync-page-unseen",
     @"sync-page-restarting",
@@ -520,6 +521,10 @@ pub const Snapshot = enum {
     @"catalog-search-address",
 };
 
+/// What the page of syncs and downloads, and the library's notice of them, need.
+const syncs: std.EnumSet(offers_model.Feature) =
+    .initMany(&.{ .catalog, .store, .sync_services });
+
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
 /// need: a feature's own screens are recorded only for the models of a family with it.
 fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
@@ -539,15 +544,10 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .@"download-unconnected",
         => .initMany(&.{ .catalog, .store, .sync_health }),
         // Its syncs and downloads, and its services restarted
-        .@"sync-page",
-        .@"sync-page-problems",
-        .@"sync-page-ask",
-        .@"sync-page-book",
-        .@"sync-page-unseen",
-        .@"sync-page-restarting",
-        .@"sync-page-restarted",
-        => .initMany(&.{ .catalog, .store, .sync_services }),
-        .@"sync-notice", .@"sync-notice-later-page" => .initOne(.sync_services),
+        .@"sync-page", .@"sync-page-problems", .@"sync-page-unseen" => syncs,
+        .@"sync-page-ask", .@"sync-page-ask-retry", .@"sync-page-book" => syncs,
+        .@"sync-page-restarting", .@"sync-page-restarted" => syncs,
+        .@"sync-notice", .@"sync-notice-later-page" => syncs,
         .page,
         .toolbar,
         .@"aa-font",

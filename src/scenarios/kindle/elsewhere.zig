@@ -16,6 +16,7 @@ const taps = @import("../taps.zig");
 const card_row = taps.card_row;
 const settle = taps.settle;
 const library_ui = @import("../../ui/library.zig");
+const toolbar = @import("../../ui/toolbar.zig");
 const catalog = @import("../../model/catalog.zig");
 const device_book = @import("device_book.zig");
 const world_model = @import("../../testing/world.zig");
@@ -196,6 +197,35 @@ pub const all = [_]Scenario{
                 }));
                 try expect(r.opened[0], "the book wasn't opened");
                 try expect(r.looks_right, "the menu without a mark looks different");
+            }
+        }.run,
+    },
+    .{
+        .name = "a turn on past the last page marks a book the Kindle lists read, and says so, " ++
+            "but one it lists without a key of the store's, whose mark nothing would keep",
+        .needs = .initMany(&.{ .catalog, .store }),
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const last_page = taps.tap_on(toolbar.scrub_place(1, 1));
+                const open = [_]taps.Step{ taps.tap_in(library_ui.hero_rect(taps.width)), settle };
+                const to_last = open ++
+                    [_]taps.Step{ taps.top, last_page, taps.lift, taps.page_middle, settle };
+                for ([_]bool{ true, false }) |keyed| {
+                    var listed = sent_listed;
+                    if (!keyed) {
+                        listed[0].key = "";
+                        listed[0].kind = "";
+                    }
+                    var world = library_with_sent(arena.allocator(), .at_once);
+                    world.device.catalog.books = &listed;
+                    const there = try play_on(world, &to_last);
+                    const past = try play_on(world, &(to_last ++ .{ taps.forward, settle }));
+                    try expect(past.opened[0], "the book wasn't opened");
+                    const said = past.screen_hash != there.screen_hash;
+                    try expect(said == keyed, "said to be marked otherwise than it is");
+                }
             }
         }.run,
     },

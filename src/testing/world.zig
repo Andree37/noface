@@ -80,6 +80,8 @@ pub const CloudSyncStart = struct {
     base_stopped: bool = false,
     /// The device refuses to start the job.
     start_refused: bool = false,
+    /// How long the device takes to answer as it's asked to sync.
+    answers_us: u64 = 0,
 };
 
 /// What the device's own software says of its downloads and syncs, in its family's words

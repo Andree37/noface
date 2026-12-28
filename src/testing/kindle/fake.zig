@@ -97,6 +97,8 @@ pub const FakeKindle = struct {
     /// archive.
     dpmd_stopped: bool = false,
     archive_start_refused: bool = false,
+    /// How long it takes to answer as it's asked to sync.
+    sync_answers_us: u64 = 0,
     /// What its services say in its system log after a sync is asked for, and when, on the
     /// test clock, the first was: null till then.
     said: []const world.SyncHealthStart.Said = &.{},
@@ -270,6 +272,7 @@ pub const FakeKindle = struct {
         k.archive_stopped = device.cloud_sync.stopped;
         k.dpmd_stopped = device.cloud_sync.base_stopped;
         k.archive_start_refused = device.cloud_sync.start_refused;
+        k.sync_answers_us = device.cloud_sync.answers_us;
         // Upstart stops archive with dpmd, and only a stopped job's start is refused here
         assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
         k.said = device.sync_health.said;
@@ -619,6 +622,7 @@ pub const FakeKindle = struct {
         k.sets.append(k.alloc, call) catch return null;
         if (std.mem.eql(u8, call, sync_call)) {
             k.sync_asked_us = k.sync_asked_us orelse os.now_us();
+            if (k.sync_answers_us > 0) os.fake_us.? += k.sync_answers_us;
             k.mid_restart = false; // Asked only once one is over
         }
         assert(k.sets.items.len == sets_before + 1);

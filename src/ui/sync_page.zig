@@ -181,16 +181,32 @@ pub const idle: State = .{
     .now = .{ .boot_s = 0, .unix_s = 0, .utc_offset_s = 0 },
 };
 
-/// The card that asks before the services are restarted.
-pub const ask = struct {
-    pub const title = "Restart sync services?";
+/// The card that asks before anything is restarted, as either restart stops what's coming
+/// down.
+pub const Ask = struct {
     pub const note = "What's coming down now stops. A sync is asked for after.";
-    pub const rows = [_]card.Row{ .{ .label = "Restart" }, .{ .label = "Cancel" } };
-    pub const Choice = enum { restart, cancel };
-    pub const choices = [_]Choice{ .restart, .cancel };
+    pub const Choice = enum { agree, cancel };
+    pub const choices = [_]Choice{ .agree, .cancel };
 
-    comptime {
-        assert(rows.len == choices.len);
+    title: []const u8,
+    /// One for each of `choices`, the first named as the button that opened the card.
+    rows: *const [choices.len]card.Row,
+
+    /// What it asks before `what` is restarted.
+    pub fn of(what: sync_repair.What) Ask {
+        const result: Ask = switch (what) {
+            .downloads => .{
+                .title = "Retry downloads?",
+                .rows = &.{ .{ .label = "Retry" }, .{ .label = "Cancel" } },
+            },
+            .all => .{
+                .title = "Restart sync services?",
+                .rows = &.{ .{ .label = "Restart" }, .{ .label = "Cancel" } },
+            },
+        };
+        assert(result.title.len > 0);
+        assert(result.rows.len == choices.len);
+        return result;
     }
 };
 
@@ -453,6 +469,7 @@ fn with_restarted(
 ) State {
     assert(cause == .reader or what == .all); // As noface's own is
     var s = quiet;
+    assert(s.restarting == null); // One ended isn't told while another is under way
     s.restarted = .{
         .at_s = test_boot_s - std.time.s_per_day,
         .what = what,
@@ -564,7 +581,7 @@ test "every line of the page fits where it's drawn, whole" {
             },
         };
     }
-    try testing.expect(try fonts.caption.measure(ask.note) <= whole);
+    try testing.expect(try fonts.caption.measure(Ask.note) <= whole);
 }
 
 test "all is well only when the last sync worked and nothing is left to come" {

@@ -2593,6 +2593,22 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 ## a book the Kindle lists without a key of the store's, open, has a menu without Mark as read, which nothing would keep
 -- run
+## a turn on past the last page marks a book the Kindle lists read, and says so, but one it lists without a key of the store's, whose mark nothing would keep
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)"; [ -n "$db" ] || { echo none; exit 0; }; sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
+/bin/sh -c echo '{ kppCdeKey = "SENTBOOK0001", kppCdeType = "PDOC", kppMAR = "actionRead" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppMarkAsReadAction
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+-- run
 ## a sent book's highlight goes to the Kindle's own notes, or to noface's own file on a Kindle that keeps none
 -- run
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
@@ -2842,7 +2858,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-## Sync now asks one sync; Retry downloads restarts the Kindle's download service alone, and Restart, once agreed to, them all, each then asking a sync
+## Sync now asks one sync; once agreed to, Retry downloads restarts the Kindle's download service alone, and Restart them all, each then asking a sync
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
@@ -2850,6 +2866,37 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl restart tmd
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl restart tmd
@@ -2872,31 +2919,8 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/sbin/initctl restart tmd
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
--- run
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/sbin/initctl restart tmd
-/sbin/initctl restart todo
-/sbin/initctl restart archive
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
--- run
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
--- run
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/sbin/initctl restart tmd
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
--- run
-/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
-/sbin/initctl restart tmd
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
-/sbin/initctl restart tmd
-/sbin/initctl restart todo
-/sbin/initctl restart archive
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
@@ -3139,6 +3163,10 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 ## more books coming than fit are on pages of their own, turned on and back
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export

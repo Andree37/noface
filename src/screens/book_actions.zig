@@ -50,7 +50,8 @@ pub const Place = union(enum) { closed, open: *sess.Session };
 /// stays unread until it's marked read or turned on past its last page (`Progress`
 /// `finished`). Whether it was marked: not when its place, needed for it,
 /// can't be saved, and then nothing changes, its journal neither. `progress` is the
-/// book's, which it changes.
+/// book's, which it changes. Only for a book offered the mark, which something keeps
+/// (ui/book_actions.zig `is_offered`).
 pub fn mark_read(
     a: *app.App,
     e: *const catalog.Entry,
@@ -58,6 +59,8 @@ pub fn mark_read(
     done: bool,
     place: Place,
 ) bool {
+    const mark: book_actions.Option = if (done) .mark_read else .mark_unread;
+    assert(book_actions.is_offered(mark, e, platform.offers));
     const counted = progress.finished; // The journal counts a book while it's finished
     // Read, a mark the store keeps is the store's alone; anything else needs its place
     if (!platform.store.keeps_mark(e) or (!done and e.is_local())) {

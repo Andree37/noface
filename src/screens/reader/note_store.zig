@@ -188,7 +188,7 @@ pub const NoteStore = union(enum) {
     /// anywhere.
     pub fn sync(store: NoteStore, a: *app.App) void {
         switch (store) {
-            .device => online.ask_sync(a, os.now_us()),
+            .device => online.ask_sync(a),
             .own_file, .off, .unreadable => {},
         }
     }

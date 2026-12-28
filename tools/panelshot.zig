@@ -332,11 +332,28 @@ fn render_library_search(shot: *const Shot) !void {
     try write_image(shot.page.buf, screen_width, screen_height);
 }
 
+/// The page's fonts for `render_notes`: its body's, and the smaller its marks are set in.
+const NoteFaces = struct {
+    body: Font,
+    mark: Font,
+
+    fn pick(ctx: *anyopaque, bold: bool, italic: bool, size: u8) anyerror!*Font {
+        const faces: *NoteFaces = @ptrCast(@alignCast(ctx));
+        assert(!bold); // The sample has neither
+        assert(!italic);
+        return if (size < book_model.normal_size) &faces.mark else &faces.body;
+    }
+};
+
 /// A page with both shapes of note reference, and a note's panel open over it.
 fn render_notes(shot: *const Shot) !void {
-    var body = try Font.init(shot.book_regular, 46, 1.35);
+    const body_px = 46;
+    const mark_px = body_px * book_model.size_scales[book_model.normal_size - 1];
+    var faces: NoteFaces = .{
+        .body = try Font.init(shot.book_regular, body_px, 1.35),
+        .mark = try Font.init(shot.book_regular, mark_px, 1.35),
+    };
     var note_font = try Font.init(shot.book_regular, 36, 1.3);
-    var mark = try Font.init(shot.book_regular, 28, 1.2);
     const links = [_]book_model.Link{
         .{ .start = word_reference, .end = word_reference + word_reference_size, .target = 1 },
         .{ .start = mark_reference, .end = mark_reference + mark_reference_size, .target = 2 },
@@ -347,8 +364,8 @@ fn render_notes(shot: *const Shot) !void {
         .{ .text = sample_note, .note = true, .note_start = true },
     };
     var layout = body_layout;
-    layout.reference = &mark;
-    _ = try text.render_page(&body, shot.page, &paragraphs, .{}, &layout, null);
+    layout.faces = .{ .ctx = &faces, .pick = NoteFaces.pick };
+    _ = try text.render_page(&faces.body, shot.page, &paragraphs, .{}, &layout, null);
     const parts = [_]book_model.Paragraph{.{ .text = sample_note }};
     const fitted = try notes.fit(&note_font, &parts, .{}, screen_width, screen_width, null);
     assert(fitted.height > 0);

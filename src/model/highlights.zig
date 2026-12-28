@@ -111,8 +111,7 @@ pub fn excerpt(s: []const u8, max: u32) []const u8 {
 pub fn short_at(p: *const book_model.Paragraph, byte: u32) ?u32 {
     assert(byte <= p.text.len);
     const position = p.position orelse return null; // Not numbered
-    const chars = book_model.char_offset(p.text, byte);
-    assert(chars <= byte); // A character takes at least a byte
+    const chars = p.characters_before(byte);
     // A KFX's positions are sums of its own numbers, which stop at the largest
     const short = std.math.add(u32, position, chars) catch return null;
     assert(short >= position);
@@ -133,9 +132,8 @@ pub fn locate(
     const f = found orelse return null;
     assert(f.para < paragraphs.len);
     assert(f.position <= short);
-    const text = paragraphs[f.para].text;
-    const byte = book_model.byte_offset(text, short - f.position);
-    assert(byte <= text.len);
+    const byte = paragraphs[f.para].byte_at(short - f.position);
+    assert(byte <= paragraphs[f.para].text.len);
     return .{ .para = f.para, .byte = byte };
 }
 

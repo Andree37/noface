@@ -631,6 +631,24 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "powers, lists, quotations and formulas are set as the book's tags mark them, " ++
+            "and what it hides isn't shown",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(
+                    arena.allocator(),
+                    &.{made_book.text_marks},
+                    made_book.one_entry,
+                );
+                const marked: World = .{ .custom_epub = book, .snapshot = .@"text-marks" };
+                const page = try play_on(marked, &.{});
+                try expect(page.looks_right, "the page of marks looks different");
+            }
+        }.run,
+    },
+    .{
         .name = "reading time stops while the device is locked or a picture is shown whole, " ++
             "and counts again once the page is back",
         .run = struct {

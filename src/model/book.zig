@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const page_ink = @import("page_ink.zig");
+const list_marker = @import("../text/list_marker.zig");
 
 /// What a book's bytes say it is (formats.zig `kind`, which tells them): one of the
 /// device family's own formats, a PDF (laid out by its file), or an EPUB (laid out by
@@ -76,8 +77,20 @@ pub fn size_class(rem: f64) u8 {
     return class;
 }
 
-/// Bold or italic over part of a paragraph.
-pub const Run = struct { start: u32, end: u32, bold: bool, italic: bool };
+/// Where text stands: on its line, or raised above it (a power, a note's number) or
+/// lowered under it (an index, a chemical formula's count), a step smaller than its line.
+pub const Level = enum { base, raised, lowered };
+
+/// Bold, italic, or raised or lowered text over part of a paragraph.
+pub const Run = struct { start: u32, end: u32, bold: bool, italic: bool, level: Level = .base };
+
+/// Text a paragraph shows that the book doesn't write but its markup asks for (CSS
+/// Generated Content 3): a quotation's marks, a fraction's bar. Beside the paragraph's
+/// text, never in it, so places and highlights, which count the text's characters, stay
+/// on their words. `before`: set before the character at `at`, and like it; `after`: set
+/// after the character that ends there, and like that one.
+pub const Insert = struct { at: u32, side: Side, text: []const u8 };
+pub const Side = enum { after, before };
 
 /// A picture in the text: its encoded bytes (of a format gfx/picture_header.zig reads the
 /// size of) and size in pixels. The bytes are the book file's own, never a copy, but an
@@ -103,23 +116,79 @@ pub const Part = struct {
     image: Image,
 };
 
+/// Characters of the book's text left out of a paragraph's (hidden, or a formula's
+/// markup), before its byte `at`.
+pub const Cut = struct { at: u32, characters: u32 };
+
 pub const Paragraph = struct {
     image: ?Image = null, // A picture standing alone, in place of text
     text: []const u8,
     look: Look = .{},
     runs: []const Run = &.{},
     links: []const Link = &.{},
+    /// What its markup shows beside its text, in the order it's shown: by place, those
+    /// after a character before those before the next.
+    inserts: []const Insert = &.{},
+    /// Its list's marker, on its first line; its paragraph is a list item's first.
+    marker: ?list_marker.Marker = null,
+    list_depth: u8 = 0, // How many lists it's inside: how far in it's set
+    /// The book's text left out of `text`, in order, which its places still count.
+    cuts: []const Cut = &.{},
     section: u32 = 0,
     element: u32 = 0, // Position IDs Amazon uses for this text
     position: ?u32 = null, // Amazon's number for its first character; null if it has none
     note: bool = false, // Part of a note, so hidden from the flow
     note_start: bool = false, // First paragraph of a note: what references point at
+    /// Text the book hides (HTML's `hidden`): never shown, but still a paragraph, so
+    /// places saved by a paragraph's number stay on theirs.
+    hidden: bool = false,
     /// Starts a page of its own, as `PageStarts` decides from the book.
     page_start: bool = false,
     /// From a chapter or picture noface 0.2.0 couldn't find, its link written with an
     /// entity or from the archive's root: places and notes it saved number without it
     /// (`text_index_from_0_2`, `position_from_0_2`).
     skipped_by_0_2: bool = false,
+
+    /// Whether it's part of the text a reader pages through: a note opens in its panel,
+    /// and hidden text nowhere.
+    pub fn flows(p: *const Paragraph) bool {
+        if (p.note_start) assert(p.note);
+        return !p.note and !p.hidden;
+    }
+
+    /// The characters it's numbered by: its text's, and those left out of it.
+    fn numbered(p: *const Paragraph) u32 {
+        return p.characters_before(@intCast(p.text.len));
+    }
+
+    /// The characters of the book's text before `byte` of this one's: those left out of
+    /// it too, so a place counts the same whatever is left out. `byte_at` turns it back.
+    pub fn characters_before(p: *const Paragraph, byte: u32) u32 {
+        assert(byte <= p.text.len);
+        var characters = char_offset(p.text, byte);
+        for (p.cuts) |cut| {
+            if (cut.at > byte) break;
+            characters += cut.characters;
+        }
+        return characters;
+    }
+
+    /// The byte with `characters` of the book's text before it: for a character left
+    /// out, where it was.
+    pub fn byte_at(p: *const Paragraph, characters: u64) u32 {
+        var from: u32 = 0; // Where the last cut passed was
+        var before: u64 = 0; // The characters up to it, its own too
+        for (p.cuts) |cut| {
+            assert(cut.at >= from);
+            const until = before + char_offset(p.text[from..], cut.at - from);
+            if (characters < until) break;
+            if (characters < until + cut.characters) return cut.at;
+            from = cut.at;
+            before = until + cut.characters;
+        }
+        assert(before <= characters);
+        return from + byte_offset(p.text[from..], characters - before);
+    }
 };
 
 /// Where a book starts its pages, decided as each format's parser makes its paragraphs,
@@ -193,10 +262,10 @@ pub fn is_running(text: []const u8) bool {
 
 /// Whether paragraph `p` puts ink on a page from byte `from` on, as the layout sets it
 /// (layout/text.zig `layout_page`): a word, or the picture it stands for, from its
-/// start. A note's are kept out of the text, for its panel.
+/// start. A note's are kept out of the text, for its panel, and hidden ones anywhere.
 pub fn inks_from(p: Paragraph, from: u32) bool {
     assert(from <= p.text.len);
-    if (p.note) return false;
+    if (!p.flows()) return false;
     if (p.image != null) return from == 0;
     return !is_blank(p.text[from..]);
 }
@@ -285,7 +354,7 @@ pub fn position_from_0_2(paragraphs: []const Paragraph, old: u32) u32 {
     var old_position: u32 = 1; // As epub.zig's `parse_positions` starts
     for (paragraphs) |p| {
         if (p.skipped_by_0_2) continue;
-        const span = char_offset(p.text, @intCast(p.text.len)) + 1;
+        const span = p.numbered() + 1;
         if (old < old_position + span) {
             const into = old -| old_position;
             return (p.position orelse return old) + into;
@@ -295,7 +364,7 @@ pub fn position_from_0_2(paragraphs: []const Paragraph, old: u32) u32 {
     // Past the book: past it still, as far, which the reader finds nothing at
     assert(paragraphs.len > 0);
     const last = paragraphs[paragraphs.len - 1];
-    const new_end = (last.position orelse 0) + char_offset(last.text, @intCast(last.text.len)) + 1;
+    const new_end = (last.position orelse 0) + last.numbered() + 1;
     return new_end + (old - old_position);
 }
 
@@ -587,7 +656,7 @@ pub fn number_positions(paragraphs: []Paragraph) void {
     var position: u32 = 1;
     for (paragraphs) |*paragraph| {
         paragraph.position = position;
-        position += char_offset(paragraph.text, @intCast(paragraph.text.len)) + 1;
+        position += paragraph.numbered() + 1;
     }
     assert(paragraphs[0].position.? == 1);
     assert(paragraphs[paragraphs.len - 1].position.? < position);
@@ -595,3 +664,23 @@ pub fn number_positions(paragraphs: []Paragraph) void {
 
 /// Part of a paragraph with a highlight on it.
 pub const Mark = struct { para: u32, start: u32, end: u32 };
+
+test "a place counts the characters left out before it, and is found again by them" {
+    // "é gone two hidden." with "gone " and ", hid" out of it, and a space at its end
+    const p: Paragraph = .{ .text = "\u{e9} two hidden.", .cuts = &.{
+        .{ .at = 3, .characters = 5 },
+        .{ .at = 7, .characters = 4 },
+        .{ .at = 7, .characters = 1 },
+        .{ .at = 14, .characters = 1 },
+    } };
+    try std.testing.expectEqual(@as(u32, 1), p.characters_before(2));
+    try std.testing.expectEqual(@as(u32, 7), p.characters_before(3)); // Past "gone "
+    try std.testing.expectEqual(@as(u32, 3), p.byte_at(4)); // Inside "gone "
+    var byte: u32 = 0;
+    while (byte < p.text.len) : (byte += position_step(p.text[byte])) {
+        try std.testing.expectEqual(byte, p.byte_at(p.characters_before(byte)));
+    }
+    const length: u32 = @intCast(p.text.len);
+    try std.testing.expectEqual(length, p.byte_at(p.numbered()));
+    try std.testing.expectEqual(length, p.byte_at(p.numbered() + 9));
+}

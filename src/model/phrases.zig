@@ -66,7 +66,7 @@ pub fn at(paras: []const book_model.Paragraph, from: book_model.Pos, fits: Fits)
         byte = 0;
     }) {
         const p = paras[para];
-        if (p.image != null or p.note) continue;
+        if (p.image != null or !p.flows()) continue;
         assert(byte <= p.text.len);
         const after_spaces = skip_spaces(p.text, byte);
         if (after_spaces == p.text.len) continue;

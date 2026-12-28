@@ -126,7 +126,7 @@ pub fn find(
     var out: std.ArrayList(Match) = .empty;
     if (wanted.items.len == 0) return out.toOwnedSlice(alloc);
     for (paragraphs, 0..) |p, para| {
-        if (p.note) continue;
+        if (!p.flows()) continue;
         const s = p.text;
         var i: u32 = 0;
         while (i < s.len) {

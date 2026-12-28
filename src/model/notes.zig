@@ -190,6 +190,39 @@ pub fn mark_notes(paragraphs: []book.Paragraph) void {
         if (is_body) continue;
         for (gap) |*g| g.note = true;
     }
+    take_hidden_parts(paragraphs);
+}
+
+/// A note the book hides, to show it as a reference is tapped, has its later paragraphs
+/// hidden with it: they're the note's, up to what's shown again, or the next section.
+fn take_hidden_parts(paragraphs: []book.Paragraph) void {
+    var inside: ?u32 = null; // The section of the hidden note being passed
+    for (paragraphs) |*p| {
+        if (!p.hidden) inside = null;
+        if (inside) |section| {
+            if (p.section == section) p.note = true else inside = null;
+        }
+        if (p.hidden and p.note_start) inside = p.section;
+        if (p.note_start) assert(p.note);
+    }
+}
+
+test "a hidden note opens whole: its later paragraphs are hidden with it" {
+    var paras = [_]book.Paragraph{
+        .{
+            .text = "body text with a reference in it",
+            .links = &.{.{ .start = 10, .end = 11, .target = 1 }},
+        },
+        .{ .text = "the note", .hidden = true },
+        .{ .text = "its second paragraph", .hidden = true },
+        .{ .text = "more body" },
+        .{ .text = "hidden, no note's", .hidden = true },
+    };
+    mark_notes(&paras);
+    try std.testing.expectEqual(@as(u32, 2), note_length(&paras, 1));
+    try std.testing.expect(!paras[3].note);
+    try std.testing.expect(!paras[4].note);
+    try std.testing.expect(!paras[4].flows());
 }
 
 test "short forward references mark their target as a note" {

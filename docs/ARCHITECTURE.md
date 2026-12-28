@@ -351,6 +351,36 @@ anything of the library's. What it changed is told to the library as it's back (
 which reads its list again; till then a book hidden there is told by the hidden books'
 file. What's wrong as a whole is said by `Health.problem` alone.
 
+The library says it too, at its foot, by the same rule: `Health.problem` decides what's
+wrong, and `model/sync_notice.zig` `Notice` (the App's, in memory only) only when it's said.
+A problem is said once it has gone on for 3 minutes, as long as a sync is given, so one that
+passes never is; each kind counts its own. While the services are being restarted, or the
+sync after that isn't over, nothing is, for 3 and a half minutes from the restart's end at
+most. Then the first look that has read all there is says it, never one made before, so it's
+never old news. For that the library goes on looking, once a minute, while something is wrong
+and the screen loop has stopped (`Browser.look_at_health`), and only reads, as the page above
+does (`online.look_unasked`): no sync asked, Wi-Fi left as it is. So a real problem is said
+within a minute or so of its time, and goes as soon after it's over; with nothing wrong,
+nothing is read. The times count noface awake (the monotonic clock), so a night asleep makes
+no hiccup last. Put away by its cross, a problem isn't said again till nothing has been wrong
+for 3 minutes, or another one shows: a wake, a transfer that gets through between failures, or
+a restart that doesn't help brings nothing back. noface started again knows of no problem and
+of nothing put away: it says one once it has heard it again, and it has gone on. It's told
+after every look and as a restart is looked at (`screens/online.zig` `heard_notice`),
+whichever screen is in front. A download never asked for, as Wi-Fi didn't connect, is no
+problem of the services': its card says so, not this.
+
+A page says one thing at a time between the grid and the pager (`ui/library.zig` `Foot`),
+chosen in one place (`screens/library.zig` `foot_of`): a line said once, of what the reader
+just did, for 10 seconds at least; then a problem waiting for its place, which it keeps; with
+none, the line stays till the page is next drawn for something else. It's part of what a page
+is drawn from (`Drawn`), so a problem come, gone or put away refreshes its own place once,
+without a flash (`show_moved_on`), on no tick more, and never under a finger: a page that has
+moved on is drawn once it lifts. The notice is a pill on the pager's band, its taps a
+fingertip tall over the foot of the last row's place and taken before a book's; that it's
+clear of the titles there is checked for every layout as it's built. A tap opens the page of
+syncs and downloads, so it's there only where the panel offers that page (`sync_services`).
+
 How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
 the catalog's word for a book that's here; else what the device last said of either of

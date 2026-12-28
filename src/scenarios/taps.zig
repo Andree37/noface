@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const input_mod = @import("../input/action.zig");
 const library_ui = @import("../ui/library.zig");
 const card = @import("../ui/card.zig");
+const draw = @import("../ui/draw.zig");
 const menu_ui = @import("../ui/menu.zig");
 const style = @import("../ui/style.zig");
 const toolbar = @import("../ui/toolbar.zig");
@@ -179,6 +180,11 @@ pub const sources_first = tap_on(goto_ui.lines.place(.{ .row = 0 }));
 pub const book_series = card_row(3, 1);
 pub const not_in_a_series = tap_on(goto_ui.lines.place(.{ .row = 1 }));
 pub const list_back_to_library = tap_on(goto_ui.lines.place(.close));
+/// Between the arrows of the library's pager, where a finger does nothing.
+pub const pager_count: style.Point = .{
+    .x = width / 2,
+    .y = (draw.bottom_pager.top + draw.bottom_pager.bottom) / 2,
+};
 pub const forward = tap_on(places.page.forward);
 pub const back = tap_on(places.page.back);
 pub const top = tap_on(places.page.top);

@@ -202,6 +202,7 @@ test {
     _ = @import("model/book_downloads.zig");
     _ = @import("model/sync_health.zig");
     _ = @import("model/sync_repair.zig");
+    _ = @import("model/sync_notice.zig");
     _ = @import("sys/wifi_note.zig");
     _ = @import("wifi_saver.zig");
     _ = @import("platform/absent/wifi_saver.zig");

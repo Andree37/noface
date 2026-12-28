@@ -3491,3 +3491,298 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## downloads stuck, or syncs failing, are said at the library's foot once they have gone on for minutes, in one refresh, on every page, over no cover or title
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## with all well, or put right by noface's own restart, nothing is said at the library's foot; a restart that didn't help is followed by the notice
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## the notice goes while the Kindle's services are restarted and synced after, and is back once that has come to nothing
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## a book coming down for long after a restart, its sync never heard to end, doesn't keep the notice of what the restart didn't mend away
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## the notice put away stays away over pages turned, wakes and the same problem again, and a different problem is said
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## the notice goes by itself, in one refresh, once downloads get through; put away, it's back when they're stuck again after all was well
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## with no other sync asked, the notice goes once what was wrong works by itself, and never comes if that was before it would have
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## the notice's cross tapped twice at once puts it away and does nothing to the book under it
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## a tap anywhere on the notice opens the page of syncs and downloads, never a book under it, and the library is back with it as the page closes
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## a line the library says once is read before the notice takes its place, and isn't back once the notice is put away
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+## a download never asked for, as Wi-Fi didn't connect, isn't said at the library's foot: where the notice would be, a tap does nothing
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+## the notice isn't drawn under a finger, only once it lifts; nor over a book, where its time goes on
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1

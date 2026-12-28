@@ -316,6 +316,12 @@ pub const Health = struct {
         h.ask = .asked;
     }
 
+    /// Whether the end of the sync noface asked for is still waited for.
+    pub fn sync_open(h: *const Health) bool {
+        h.invariants();
+        return h.ask.open();
+    }
+
     /// The time the sync asked for was given is over, all said in it read: with no end
     /// heard, the one before it is the last known again.
     pub fn watch_over(h: *Health) void {

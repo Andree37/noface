@@ -13,6 +13,7 @@ const wifi_pause = @import("../model/wifi_pause.zig");
 const catalog = @import("../model/catalog.zig");
 const sync_health = @import("../model/sync_health.zig");
 const sync_repair = @import("../model/sync_repair.zig");
+const sync_notice = @import("../model/sync_notice.zig");
 
 const wifi_saver = platform.wifi_saver;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -96,6 +97,7 @@ pub fn look_to_sync(a: *app.App, now: u64) void {
         .wait => {},
         .given_up => {
             a.downloads.sync_unconnected(os.boot_s());
+            repair_noticed(a, now); // A restart's sync is over so, too
             log.info("sync: not asked, Wi-Fi didn't connect", .{});
         },
     }
@@ -280,17 +282,40 @@ pub fn look_at_downloads(a: *app.App, now: u64) void {
     if (a.health.problem != before) log_health(a);
     assert(!watch.due(now)); // Looked at again later, if at all
     if (look == .caught_up) repair(a, now);
+    heard_notice(a, look, now);
 }
 
-/// The same looked at for the page of syncs and downloads while it's open
-/// (screens/sync_page.zig), which asked for nothing: no more than read, Wi-Fi left as it is
-/// and nothing restarted for it, as the reader there can. Whether all of it is read.
-pub fn look_for_page(a: *app.App) sync_health.Look {
-    assert(syncs); // The page is offered only with one
+/// The library's notice (model/sync_notice.zig) told at `now` what's wrong, and where a
+/// restart has got to, after a look that came to `look`: what's wrong, or that nothing is,
+/// only once all the device has said is read, as one that read nothing, or not all, doesn't
+/// know it.
+fn heard_notice(a: *app.App, look: sync_health.Look, now: u64) void {
+    if (look == .caught_up) assert(!a.health.unsettled);
+    repair_noticed(a, now);
+    if (look == .caught_up) a.sync_notice.heard(a.health.problem, now);
+}
+
+/// The same told where a restart of the sync services has got to at `now`, with the sync
+/// after it: whenever that may have changed.
+fn repair_noticed(a: *app.App, now: u64) void {
+    const waiting = a.sync_wait.looks.next_look_us() != null;
+    const syncing: sync_notice.Repair = if (waiting or a.health.sync_open()) .syncing else .none;
+    const restarting = a.restart_look_us != null;
+    if (restarting) assert(a.repairs.last.?.ended == null); // Noted as it began
+    a.sync_notice.repair_at(if (restarting) .restarting else syncing, now);
+}
+
+/// The same looked at for a screen that asked for nothing: the page of syncs and downloads
+/// while it's open (screens/sync_page.zig), and the library while something is wrong
+/// (screens/library.zig `Browser.look_at_health`). No more than read: Wi-Fi left as it is
+/// and nothing restarted for it, as the reader on the page can. Whether all of it is read.
+pub fn look_unasked(a: *app.App) sync_health.Look {
+    assert(syncs); // Only with one is there a page, or anything wrong
     const before = a.health.problem;
     const look = read_on(a);
     if (a.health.problem != before) log_health(a);
     if (look == .caught_up) assert(!a.health.unsettled); // Settled as it's all read
+    heard_notice(a, look, os.now_us());
     return look;
 }
 
@@ -351,6 +376,7 @@ fn begin_restart(a: *app.App, what: sync_repair.What, cause: sync_repair.Cause, 
 pub fn look_at_restart(a: *app.App, now: u64) void {
     assert(now >= a.restart_look_us.?); // Due
     assert(a.repairs.last != null); // Noted as it began
+    repair_noticed(a, now); // Under way still: its sync's time counts from the last of these
     a.wifi_pause.download_until(now + wifi_pause.connect_us_max);
     const ended = a.restart.look() orelse {
         a.restart_look_us = now + platform.sync_services.look_us;

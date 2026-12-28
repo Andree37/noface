@@ -89,8 +89,9 @@ pub fn Step(comptime Result: type) type {
     return union(enum) {
         stay, // Nothing changed on screen
         /// Drawn anew by the screen itself, no touch asking (its list read again on a
-        /// tick): what taps land on may have moved, so a tap touched before it's shown
-        /// was meant for what it showed before, and is dropped (`Stack.mark_shown`).
+        /// tick), or without what a tap on it put away: what taps land on may have moved,
+        /// so a tap touched before it's shown was meant for what it showed before, and is
+        /// dropped (`Stack.mark_shown`).
         shown,
         redraw: Part, // Draw it again
         done: Result, // Finished, with this result
@@ -693,7 +694,8 @@ const Stack = struct {
         const sent_before = stack.eink.sent();
         const now = os.now_us();
         if (stack.a.restart_look_us) |at| if (now >= at) online.look_at_restart(stack.a, now);
-        // The downloads first, all asked before a sync that waits for the same Wi-Fi
+        // The downloads first, normally all asked before a sync that waits for the same
+        // Wi-Fi: it can go first if that connects between a look at one and at the other
         if (stack.a.download_wait.looks.due(now)) {
             online.look_to_downloads(stack.a, now);
         } else if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
@@ -812,9 +814,9 @@ const Stack = struct {
         // Exactly one screen gets it: the one in front, and only once
         const sent_before = stack.eink.sent();
         const turn = try f.kind.call(f.screen, f.ending, .{ .act = action });
-        // Drawn anew, no touch asking (a list read again, say), by the screen itself or
-        // whole on a tick: a tap touched before was meant for the screen as it was,
-        // whose places may have moved
+        // Drawn anew, no touch asking (a list read again, say), or without what a tap put
+        // away, by the screen itself or whole on a tick: a tap touched before was meant for
+        // the screen as it was, whose places may have moved
         const redrawn_whole = action == .tick and turn == .redraw and turn.redraw == .all;
         const redrawn_unasked = turn == .shown or redrawn_whole;
         try stack.settle(turn);

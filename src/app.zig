@@ -5,6 +5,7 @@ const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const sync_health = @import("model/sync_health.zig");
 const sync_repair = @import("model/sync_repair.zig");
+const sync_notice = @import("model/sync_notice.zig");
 const book_downloads = @import("model/book_downloads.zig");
 const Looks = @import("model/looks.zig").Looks;
 const memory = @import("base/memory.zig");
@@ -131,6 +132,9 @@ pub const App = struct {
     /// They wait for Wi-Fi to connect, the services not being restarted: looked at by the
     /// screen loop (screens/online.zig `look_to_downloads`).
     download_wait: wifi_pause_policy.WifiWait = .{},
+    /// When the library says what `health` finds wrong, and what the reader has put away of
+    /// it (screens/online.zig `heard_notice`).
+    sync_notice: sync_notice.Notice = .{},
     /// The books noface asked the store for, with which `health` says how each book's
     /// download is getting on (`Downloads.of`).
     downloads: book_downloads.Downloads = .{},

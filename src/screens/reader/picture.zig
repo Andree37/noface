@@ -46,9 +46,6 @@ const close_center_y = close_inset + close_radius;
 /// How far from the button's centre a tap still closes: a fingertip around it.
 const close_reach_extra = style.space.roomy;
 const close_reach = close_radius + close_reach_extra;
-/// The cross in it: half each stroke's length across and down, and its thickness.
-const close_arm = style.space.snug;
-const close_stroke = style.space.hair;
 /// The hint along the bottom: its box's top over the screen's foot, its height, its room
 /// either side of the words, and their baseline down from its top.
 const hint_rise = style.space.tall;
@@ -190,14 +187,12 @@ fn put_view(a: *app.App, t0: u64) void {
 
 /// The close button: a white disc with a ring and a cross.
 fn draw_view_close_button(page: Page) void {
-    const arm: f32 = close_arm;
     const center_x: f32 = close_center_x;
     const center_y: f32 = close_center_y;
-    comptime assert(arm < close_radius - style.border);
+    comptime assert(draw.cross_arm < close_radius - style.border);
     page.disc(close_center_x, close_center_y, close_radius, style.black);
     page.disc(close_center_x, close_center_y, close_radius - style.border, style.white);
-    page.stroke(center_x - arm, center_y - arm, center_x + arm, center_y + arm, close_stroke);
-    page.stroke(center_x - arm, center_y + arm, center_x + arm, center_y - arm, close_stroke);
+    draw.cross(page, center_x, center_y);
 }
 
 /// How to zoom, move and go back, in a box at the bottom of the screen.

@@ -6,7 +6,7 @@
 //!
 //! It keeps nothing: what it says is read from what the App knows, its books' titles from
 //! the library's index, each time that has moved on, looked at as it ticks. It reads on in
-//! what the device says too, for as long as it's open (`online.look_for_page`), as nobody
+//! what the device says too, for as long as it's open (`online.look_unasked`), as nobody
 //! else does once a sync's time is over: less often while nothing changes, and the device's
 //! own lock ends it. Never while a finger is on the glass.
 const std = @import("std");
@@ -179,7 +179,7 @@ pub const SyncPage = struct {
     fn look(p: *SyncPage, now: u64) void {
         const before = p.a.downloads.print(&p.a.health);
         assert(p.looks.due(now));
-        const found = online.look_for_page(p.a);
+        const found = online.look_unasked(p.a);
         const heard = p.a.downloads.print(&p.a.health) != before;
         const min_us = switch (found) {
             .caught_up, .unread => platform.sync_health.look_us,

@@ -366,8 +366,11 @@ pub const all = [_]Scenario{
                 const cloud = try play_on(quiet, &watched);
                 try expect(still.screen_hash != cloud.screen_hash, "not shown waiting till then");
                 const long_after = watched ++ [_]Step{taps.wait(6 * std.time.ms_per_min)};
-                const stale = try play_on(world, &long_after);
-                const never = try play_on(quiet, &long_after);
+                // The library's notice that downloads are stuck put away: its tile alone
+                const put_away = taps.tap_on(library_ui.place(.problem_close));
+                const no_tap = taps.tap_on(taps.pager_count);
+                const stale = try play_on(world, &(long_after ++ [_]Step{ put_away, settle }));
+                const never = try play_on(quiet, &(long_after ++ [_]Step{ no_tap, settle }));
                 try expect(stale.screen_hash == never.screen_hash, "still shown waiting");
                 const asked = try play_on(world, &(long_after ++ [_]Step{
                     first_book,

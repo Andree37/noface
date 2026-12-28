@@ -32,6 +32,9 @@ const paint_type_uncoloured = 2;
 /// paints and the grays it paints there are told apart (`Tile.finish`).
 const runs_max = 2;
 
+/// The work a pixel of each of a cell's runs takes made into its shares and grays
+/// (`Tile.finish`).
+const finished_pixel_work = 20;
 const byte_full = raster.byte_full;
 
 /// What a gray and how much of a pixel a pattern paints there.
@@ -68,11 +71,12 @@ const Axis = struct {
         if (step >= extent and per_step >= 1 and seen[1] - seen[0] < step) {
             const low = seen[0] - @floor(seen[0] / step) * step;
             const high = low + (seen[1] - seen[0]);
-            // Past one cell the part seen goes round to the next's start: all of it
-            if (high <= step) {
-                from = @floor(low * tile_scale) / tile_scale;
-                to = @min(high, extent);
-            }
+            // Less than a step is seen, so of two cells at most: the one `low` falls in,
+            // from there on, and the next, from its start. Of both, all between
+            const first_seen = low < extent;
+            const next_seen = high > step;
+            from = if (next_seen) 0 else @floor(low * tile_scale) / tile_scale;
+            to = @min(if (first_seen) high else high - step, extent);
         }
         if (!(from < to)) return .nothing;
         const pixels = @max(1, @ceil(@min(step, to - from) * tile_scale));
@@ -351,18 +355,28 @@ pub const Tile = struct {
     /// Whether its runs are drawn and its shares and grays worked out from them: until
     /// then it paints nothing, as a pattern drawn inside its own cell does.
     made: bool = false,
+    /// The memory its planes lie in, as much as the tile it was first taken for needed.
+    block: []u8,
+    /// The operator it was last found or made for (`Tiles.operator`).
+    used: u32,
     /// The next tile of the same pattern, placed otherwise (`Tiles`).
     next: ?*Tile = null,
 
-    /// A tile for `plan`, its memory in `work`: its runs' pages, and its own planes
-    /// when the cells are folded into it.
-    fn init(work: std.mem.Allocator, plan: Plan) error{OutOfMemory}!*Tile {
+    /// A tile for `plan`, first used by `operator`, its planes in `memory`, which holds
+    /// them: its runs' pages, and its own planes when the cells are folded into it.
+    fn init(memory: []u8, plan: Plan, operator: u32) Tile {
+        assert(memory.len >= plan.bytes());
         const cell_size = plan.x.cell_pixels * plan.y.cell_pixels;
         const tile_size = plan.x.pixels * plan.y.pixels;
-        const tile = try work.create(Tile);
-        // Its planes in one block, so memory that can't hold them all holds none
-        var block = try work.alloc(u8, @intCast(plan.bytes()));
-        tile.* = .{ .plan = plan, .shares = &.{}, .grays = &.{}, .runs = @splat(&.{}) };
+        var tile: Tile = .{
+            .plan = plan,
+            .shares = &.{},
+            .grays = &.{},
+            .runs = @splat(&.{}),
+            .block = memory,
+            .used = operator,
+        };
+        var block = memory;
         for (tile.runs[0..plan.run_count()]) |*run| {
             run.* = block[0..cell_size];
             block = block[cell_size..];
@@ -403,7 +417,8 @@ pub const Tile = struct {
         assert(!tile.made);
         const coloured = tile.plan.coloured;
         const cell_size: u64 = tile.runs[0].len;
-        if (!budget.spend(cell_size * tile.plan.run_count())) return; // The page's time spent
+        const finishing = cell_size * tile.plan.run_count() * finished_pixel_work;
+        if (!budget.spend(finishing)) return; // The page's time spent
         // In place: the white run's page becomes the shares, the black run's the grays
         for (tile.runs[0], 0..) |*share, index| {
             const on_white: f32 = @floatFromInt(share.*);
@@ -541,8 +556,13 @@ pub const Tiles = struct {
     count: u32 = 0,
     /// The memory its tiles may still take (`tile_bytes_max`).
     bytes_left: u64 = tile_bytes_max,
+    /// The operator of the page's own content painting now, counted from its first: the
+    /// tiles found or made for it, and for the operators of the cells it draws, are in
+    /// use, those still being drawn among them; any other may give its memory up
+    /// (`given_up`), one never made as its page's time ran out as much as any.
+    operator: u32 = 0,
 
-    /// The tile made for `plan`'s pattern that serves it, if any.
+    /// The tile made for `plan`'s pattern that serves it, if any, in use from now on.
     pub fn find(tiles: *const Tiles, plan: Plan) ?*Tile {
         assert(tiles.bytes_left <= tile_bytes_max);
         assert(tiles.heads.count() <= tiles.count);
@@ -550,7 +570,10 @@ pub const Tiles = struct {
         // Each tile of the pattern once: its list holds no more than all the tiles
         for (0..tiles.count + 1) |_| {
             const tile = at orelse return null;
-            if (tile.plan.serves(plan)) return tile;
+            if (tile.plan.serves(plan)) {
+                tile.used = tiles.operator;
+                return tile;
+            }
             at = tile.next;
         } else unreachable; // A list ends: each tile is put at a head once
     }
@@ -579,20 +602,72 @@ pub const Tiles = struct {
     /// What `placed` finds.
     pub const Placed = struct { last: *const Tile, bytes: u64 };
 
-    /// A tile for `plan`, made in `work` and kept, its memory taken from what's left;
-    /// null when it doesn't fit.
+    /// A tile for `plan`, made in `work` and kept, its memory taken from what's left, or
+    /// from a tile no longer in use; null when neither holds it. So any number of
+    /// patterns painted in turn, their tiles no larger than those before, are all drawn;
+    /// one larger than every tile given up isn't, as their blocks are never joined.
     pub fn make(tiles: *Tiles, work: std.mem.Allocator, plan: Plan) error{OutOfMemory}!?*Tile {
         const size = plan.bytes();
         assert(size > 0);
-        if (size > tiles.bytes_left) return null;
-        const tile = try Tile.init(work, plan);
-        const head = try tiles.heads.getOrPut(work, plan.pattern);
+        try tiles.heads.ensureUnusedCapacity(work, 1);
+        const tile = if (size <= tiles.bytes_left) fresh: {
+            const tile = try work.create(Tile);
+            const block = try work.alloc(u8, @intCast(size));
+            tiles.bytes_left -= size;
+            tiles.count += 1;
+            tile.* = .init(block, plan, tiles.operator);
+            break :fresh tile;
+        } else reused: {
+            const tile = tiles.given_up(size) orelse return null;
+            tile.* = .init(tile.block, plan, tiles.operator);
+            break :reused tile;
+        };
+        const head = tiles.heads.getOrPutAssumeCapacity(plan.pattern);
         tile.next = if (head.found_existing) head.value_ptr.* else null;
         head.value_ptr.* = tile;
-        tiles.bytes_left -= size;
-        tiles.count += 1;
         assert(tiles.heads.get(plan.pattern).? == tile);
         return tile;
+    }
+
+    /// The tile of the least memory that holds `size` bytes of those not in use, the
+    /// longest unused of those alike, taken out of its pattern's list: null for none.
+    fn given_up(tiles: *Tiles, size: u64) ?*Tile {
+        assert(size > tiles.bytes_left);
+        var best: ?*Tile = null;
+        var lists = tiles.heads.valueIterator();
+        while (lists.next()) |head| {
+            var at: ?*Tile = head.*;
+            while (at) |tile| : (at = tile.next) { // A list ends, as in `find`
+                if (tile.used == tiles.operator) continue;
+                if (tile.block.len < size) continue;
+                const so_far = best orelse {
+                    best = tile;
+                    continue;
+                };
+                if (tile.block.len > so_far.block.len) continue;
+                const older = tile.used < so_far.used;
+                if (tile.block.len < so_far.block.len or older) best = tile;
+            }
+        }
+        const found = best orelse return null;
+        tiles.take_out(found);
+        return found;
+    }
+
+    /// `tile` out of its pattern's list, and the pattern with its last.
+    fn take_out(tiles: *Tiles, tile: *Tile) void {
+        const pattern = tile.plan.pattern;
+        const head = tiles.heads.getPtr(pattern).?;
+        if (head.* == tile) {
+            if (tile.next) |next| head.* = next else assert(tiles.heads.remove(pattern));
+            return;
+        }
+        var before = head.*;
+        for (0..tiles.count) |_| {
+            if (before.next == tile) break;
+            before = before.next.?; // It's in the list, as every tile kept is
+        } else unreachable;
+        before.next = tile.next;
     }
 };
 

@@ -27,6 +27,7 @@ const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
 const book = @import("../model/book.zig");
 const inflate = @import("../base/inflate.zig");
+const xml = @import("../base/xml.zig");
 const memory = @import("../base/memory.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
@@ -289,7 +290,7 @@ const Walk = struct {
     }
 
     /// Draws the elements until every one open has ended, or the picture's time is spent:
-    /// each step one element, a piece of the budget at least.
+    /// each step one element, work the budget pays.
     fn steps(walk: *Walk) error{OutOfMemory}!void {
         assert(walk.count == 1); // The root's
         assert(walk.frames[0].element == 0);
@@ -310,7 +311,7 @@ const Walk = struct {
             }
             try walk.visit(child);
         }
-        unreachable; // Each step spends a piece of the budget at least
+        unreachable; // Each step spends some of the budget
     }
 
     fn push(walk: *Walk, frame: Frame) void {
@@ -797,14 +798,23 @@ fn own_transform(node: *const Node) Matrix {
     return svg_path.transform_of(said) orelse .{};
 }
 
+/// The work visiting an element takes; looking past one of its attributes each time
+/// another is looked for, and past or through a byte of them; and matching one of the
+/// style sheet's rules against it.
+const visit_work = 2_000;
+const attribute_work = 4_500;
+const attribute_byte_work = 180;
+const rule_work = 300;
+
 /// The work an element's drawing takes before anything of it is painted: its
 /// attributes read, and the style sheet's rules matched against it.
 fn element_work(doc: *const svg_tree.Document, element: u32) u64 {
     assert(element < doc.nodes.len);
-    const node = &doc.nodes[element];
-    const work = node.attributes.len + doc.sheet.count + 1;
-    assert(work > 0);
-    return work;
+    const text = doc.nodes[element].attributes;
+    var attributes: xml.Attributes = .{ .text = text };
+    var read = @as(u64, text.len) * attribute_byte_work;
+    while (attributes.next()) |_| read += attribute_work; // An attribute a turn
+    return visit_work + read + @as(u64, doc.sheet.count) * rule_work;
 }
 
 /// A view box's placement as a matrix: scaled, then moved.
@@ -913,6 +923,21 @@ test "a clip past the picture clips all away, and what's drawn in it is nothing"
     const pixels = try test_drawn(svg, 10, 10, &.{});
     defer std.testing.allocator.free(pixels);
     for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 255), pixel);
+}
+
+test "a megabyte of attributes is read in a picture's time, what's after it drawn" {
+    // Once each byte was charged as an attribute is: past a few hundred kilobytes the
+    // rest was left out, and past one its price left a 32-bit device's range
+    const alloc = std.testing.allocator;
+    const data = try alloc.alloc(u8, 1 << 20);
+    defer alloc.free(data);
+    @memset(data, '1');
+    const svg = try std.fmt.allocPrint(alloc, "<svg width='10' height='10'><g id='{s}'/>" ++
+        "<rect width='10' height='10'/></svg>", .{data});
+    defer alloc.free(svg);
+    const pixels = try test_drawn(svg, 10, 10, &.{});
+    defer alloc.free(pixels);
+    for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 0), pixel);
 }
 
 test "the root's clip path clips the picture, its lengths in the root's viewport" {

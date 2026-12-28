@@ -3,14 +3,20 @@
 //! its pictures' decoding (jpx.zig, render/picture.zig) and their samples are charged to
 //! it, and a picture or a glyph drawn on no page's time is given all the work there is.
 //! A page's text read is charged the walk alone, on a budget of its own.
+//!
+//! A piece of work is a nanosecond on the Paperwhite (12th generation). Each kind of work
+//! has its price beside the code that does it, fitted together to pages each made of one
+//! kind of drawing and to the pdf.js corpus's slowest, drawn there by the app's own build
+//! with its safety checks: most pages are charged what they took to half as much again,
+//! none far less. So a change to one kind's code is measured there again.
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// What drawing one page may still do, in pieces of work (a page's starts at
-/// render/page_work.zig `page_work_max`): a piece is a cell an edge steps through, a pixel a
-/// shape's rows and columns reach, a step along a dash pattern, a sample of a picture, a
-/// share of an operator or a byte of content read. Once something asks more than is
-/// left, the page's time is spent: nothing more is drawn or read.
+/// render/page_work.zig `page_work_max`): an edge's rows, the pixels a shape covers, the
+/// steps along a dash pattern, a picture's samples, the operators and bytes of content
+/// read, each at its price. Once something asks more than is left, the page's time is
+/// spent: nothing more is drawn or read.
 pub const Budget = struct {
     left: u64,
 

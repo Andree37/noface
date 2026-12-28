@@ -5,7 +5,7 @@
 //! grays its function gives once, and a mesh by the triangle holding the point
 //! (mesh.zig). So painting one (`Shaded`) is the same work at every pixel, whatever
 //! paints it: `sh` over the clip, or a shape, a glyph or a stencil filled with a
-//! shading pattern. Each gray is a piece of the page's budget; a shading that can't be
+//! shading pattern. Each gray is work the page's budget pays; a shading that can't be
 //! read paints nothing, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -27,6 +27,20 @@ const Dict = pdf_object.Dict;
 /// The grays a function gives along `t`, worked out once: as many as a gray can tell
 /// apart several times over, so a ramp across a page steps by less than a gray.
 pub const ramp_size = 1 << 10;
+/// The work a gray of each kind takes: an axial's or a radial's place along its ramp, a
+/// function's own besides what its functions take, and a mesh's cell found, with each
+/// triangle listed in it tested.
+const axial_gray_work = 220;
+const radial_gray_work = 245;
+const based_gray_work = 680;
+const mesh_gray_work = 285;
+const tested_triangle_work = 13;
+/// The work reading a mesh's triangle takes, put in the cells it reaches.
+const triangle_work = 4_400;
+/// The work each gray of a ramp given whole takes, blended between its stops.
+const given_gray_work = 100;
+/// The work making a ramp given whole takes.
+pub const given_ramp_work = ramp_size * given_gray_work;
 /// The most bytes a mesh's stream unpacks to.
 const mesh_bytes_max = 1 << 22;
 /// The shading types (8.7.4.5.1, table 78).
@@ -46,10 +60,9 @@ pub const Shading = struct {
     background: ?u8,
     bbox: ?Box,
     kind: Kind,
-    /// The pieces of work one gray takes, besides a mesh's triangles tested
-    /// (`work_at`).
+    /// The work one gray takes, besides a mesh's triangles tested (`work_at`).
     work: u32,
-    /// The pieces of work reading it took: its ramp, its mesh.
+    /// The work reading it took: its ramp, its mesh.
     made_work: u64,
 
     /// The gray at `x`, `y` in shading space: null where it paints nothing.
@@ -64,7 +77,7 @@ pub const Shading = struct {
         };
     }
 
-    /// The pieces of work the gray at `x`, `y` in shading space takes: its own, and a
+    /// The work the gray at `x`, `y` in shading space takes: its own, and a
     /// mesh's triangles its point's cell lists, each of which finding it may test.
     fn work_at(shading: *const Shading, x: f32, y: f32) u64 {
         assert(shading.work >= 1);
@@ -72,9 +85,7 @@ pub const Shading = struct {
             .mesh => |*meshed| meshed.mesh.listed_at(x, y),
             .function_based, .axial, .radial => 0,
         };
-        const work = @as(u64, shading.work) + tested;
-        assert(work > tested); // Its own piece at least, past what it tests
-        return work;
+        return shading.work + @as(u64, tested) * tested_triangle_work;
     }
 
     /// Where it may paint in shading space, as `painted` lays it: everywhere with a
@@ -121,8 +132,8 @@ pub const Painted = struct {
 };
 
 /// A shading as it's painted on the device: through `to_shading`, from the device's
-/// pixels to the shading's space, as `painted` lays it, each gray a piece of the page's
-/// `budget`.
+/// pixels to the shading's space, as `painted` lays it, each gray work the page's `budget`
+/// pays.
 pub const Shaded = struct {
     shading: *const Shading,
     to_shading: Matrix,
@@ -251,28 +262,32 @@ fn read(
         .background = try background_of(doc, dict, space),
         .bbox = try bbox_of(doc, work, dict),
         .kind = undefined,
-        .work = 1,
+        .work = undefined,
         .made_work = 0,
     };
     if (shading_type == type_function_based) {
         const based = try read_function_based(&common) orelse return null;
         shading.kind = .{ .function_based = based };
-        shading.work = based.functions.work;
+        shading.work = based_gray_work + based.functions.work;
     } else if (shading_type == type_axial) {
-        shading.kind = .{ .axial = try read_axial(&common) orelse return null };
-        shading.made_work = ramp_work(&common);
+        const axial = try read_axial(&common) orelse return null;
+        shading.kind = .{ .axial = axial };
+        shading.work = axial_gray_work;
+        shading.made_work = axial.ramp.work();
     } else if (shading_type == type_radial) {
-        shading.kind = .{ .radial = try read_radial(&common) orelse return null };
-        shading.made_work = ramp_work(&common);
+        const radial = try read_radial(&common) orelse return null;
+        shading.kind = .{ .radial = radial };
+        shading.work = radial_gray_work;
+        shading.made_work = radial.ramp.work();
     } else if (shading_type >= type_free_form and shading_type <= type_tensor) {
         if (given != .ref) return null; // A stream is given by reference alone
         const meshed = try read_mesh(&common, given.ref, shading_type, scale) orelse return null;
         shading.kind = .{ .mesh = meshed };
-        // Its triangles tested counted at each gray (`work_at`): the cell found, a piece
-        shading.work = 1;
-        shading.made_work = meshed.mesh.triangles.len;
+        shading.work = mesh_gray_work; // Its triangles tested counted at each (`work_at`)
+        shading.made_work = meshed.mesh.triangles.len * triangle_work;
+        if (meshed.ramp) |ramp| shading.made_work += ramp.work();
     } else return null;
-    assert(shading.work >= 1); // Each gray a piece at least
+    assert(shading.work >= 1);
     assert(space != .pattern); // Any space but a pattern's, as read
     return shading;
 }
@@ -285,12 +300,6 @@ const Common = struct {
     dict: Dict,
     space: color.Space,
 };
-
-/// The work of making a ramp: its function at each of its grays, roughly.
-fn ramp_work(common: *const Common) u64 {
-    assert(common.space != .pattern);
-    return ramp_size * @as(u64, common.space.components());
-}
 
 /// `/Background` (8.7.4.5.1): a colour in the shading's space, as a gray; null for none,
 /// or for one of the wrong count.
@@ -329,7 +338,7 @@ pub const Ramp = struct {
     domain: [2]f64,
     grays: [ramp_size]u8,
     /// Which of `grays` are worked out: every one of a ramp given whole.
-    made: std.StaticBitSet(ramp_size),
+    made: [ramp_size]bool,
     /// What works out the rest: none for a ramp given whole.
     source: ?Source,
 
@@ -342,7 +351,7 @@ pub const Ramp = struct {
         const ramp: Ramp = .{
             .domain = .{ 0, 1 },
             .grays = grays.*,
-            .made = .full,
+            .made = @splat(true),
             .source = null,
         };
         assert(ramp.domain[0] < ramp.domain[1]);
@@ -350,22 +359,37 @@ pub const Ramp = struct {
         return ramp;
     }
 
+    /// The work making its grays takes at the most, each looked up once: none for a ramp
+    /// given whole, its maker's.
+    fn work(ramp: *const Ramp) u64 {
+        const source = &(ramp.source orelse return 0);
+        const gray_work = source.functions.work + @as(u64, color.work_of(source.space));
+        assert(gray_work >= 1);
+        return ramp_size * gray_work;
+    }
+
     /// The gray at `t`, within the domain: worked out by the ramp's function the first
     /// time it's looked up.
     fn at(ramp: *Ramp, t: f64) u8 {
         assert(ramp.grays.len == ramp_size);
-        if (ramp.source == null) assert(ramp.made.count() == ramp_size);
         const span = ramp.domain[1] - ramp.domain[0];
         const index: u32 = if (span == 0) 0 else index: {
             const share = std.math.clamp((t - ramp.domain[0]) / span, 0, 1);
             break :index @intFromFloat(@round(share * (ramp_size - 1)));
         };
         assert(index < ramp_size);
-        if (!ramp.made.isSet(index)) {
-            ramp.grays[index] = gray_at(&ramp.source.?, ramp.domain, index);
-            ramp.made.set(index);
+        if (!ramp.made[index]) {
+            ramp.make(index);
         }
         return ramp.grays[index];
+    }
+
+    /// The gray at `index` worked out, once. Kept out of `at`, which every pixel passes
+    /// through and nearly none makes one in, so its outputs' room isn't made for each.
+    noinline fn make(ramp: *Ramp, index: u32) void {
+        assert(!ramp.made[index]);
+        ramp.grays[index] = gray_at(&ramp.source.?, ramp.domain, index);
+        ramp.made[index] = true;
     }
 };
 
@@ -395,10 +419,10 @@ fn ramp_of(
     ramp.* = .{
         .domain = domain,
         .grays = undefined,
-        .made = .empty,
+        .made = @splat(false),
         .source = .{ .functions = functions.*, .space = space },
     };
-    assert(ramp.made.count() == 0);
+    assert(!ramp.made[0]);
     return ramp;
 }
 
@@ -451,7 +475,9 @@ const FunctionBased = struct {
     /// Shading space to the domain's.
     from_shading: Matrix,
 
-    fn at(based: *const FunctionBased, x: f32, y: f32) ?u8 {
+    /// The gray at `x`, `y`. Kept out of `Shading.at`, so its outputs' room isn't made for
+    /// a gradient's pixels.
+    noinline fn at(based: *const FunctionBased, x: f32, y: f32) ?u8 {
         assert(based.functions.inputs == 2);
         assert(based.functions.outputs >= based.space.components());
         const point = based.from_shading.apply(x, y);
@@ -534,7 +560,7 @@ fn t_along(domain: [2]f64, s: f64) f64 {
     assert(s >= 0);
     assert(s <= 1);
     const t = domain[0] + s * (domain[1] - domain[0]);
-    assert(t >= @min(domain[0], domain[1]) - @abs(domain[1] - domain[0]) * std.math.floatEps(f64));
+    if (domain[0] <= domain[1]) assert(t >= domain[0]) else assert(t <= domain[0]);
     return t;
 }
 
@@ -564,7 +590,7 @@ fn read_axial(common: *const Common) error{OutOfMemory}!?Axial {
 pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *Ramp) ?Shading {
     const coords = [4]f64{ start[0], start[1], end[0], end[1] };
     const axial = Axial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
-    return of_ramp(.{ .axial = axial });
+    return of_ramp(.{ .axial = axial }, axial_gray_work);
 }
 
 /// A shading of `ramp`'s grays over the circles from a point, `focus`, to the circle
@@ -575,21 +601,21 @@ pub fn padded_radial(focus: [2]f64, centre: [2]f64, radius: f64, ramp: *Ramp) ?S
     if (!(radius > 0)) return null;
     const coords = [6]f64{ focus[0], focus[1], 0, centre[0], centre[1], radius };
     const radial = Radial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
-    return of_ramp(.{ .radial = radial });
+    return of_ramp(.{ .radial = radial }, radial_gray_work);
 }
 
 /// A shading of `kind` worked out from a ramp: no background nor box of its own, each
 /// gray a lookup, the ramp's grays the work of making it.
-fn of_ramp(kind: Kind) Shading {
+fn of_ramp(kind: Kind, work: u32) Shading {
     const shading: Shading = .{
         .background = null,
         .bbox = null,
         .kind = kind,
-        .work = 1,
-        .made_work = ramp_size,
+        .work = work,
+        .made_work = given_ramp_work,
     };
     assert(shading.kind == .axial or shading.kind == .radial);
-    assert(shading.made_work == ramp_size);
+    assert(shading.work >= 1);
     return shading;
 }
 
@@ -650,9 +676,9 @@ const Radial = struct {
             const discriminant = b * b - a * c;
             if (discriminant < 0) return null;
             const root = @sqrt(discriminant);
-            const first = (b + root) / a;
-            const second = (b - root) / a;
-            roots = .{ @max(first, second), @min(first, second) };
+            // The one further along first: the larger, by the way `a` divides them
+            const further = if (a > 0) root else -root;
+            roots = .{ (b + further) / a, (b - further) / a };
         }
         for (roots) |s| {
             if (radial.radius + s * radial.grows < 0) continue; // A circle of no radius

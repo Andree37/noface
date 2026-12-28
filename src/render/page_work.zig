@@ -16,11 +16,10 @@ const Shape = raster.Shape;
 
 /// The most work one page's drawing may do: how long a page may take on the device
 /// (`device.page_draw_ms_max`) at the work it does in a millisecond, measured on it
-/// (`device.draw_work_per_ms`), as `device.page_work_max` gives it. Each operator and
-/// glyph the page's walk reads, each byte of content it reads (pdf/walk.zig
-/// `turn_work`, `byte_work`), each cell an edge steps through and each pixel a shape may
-/// cover is a piece (gfx/work_budget.zig `Budget`): past it, the rest of the page is
-/// passed over, its walk ended there.
+/// (`device.draw_work_per_ms`), as `device.page_work_max` gives it. Each operator,
+/// glyph and byte of content the page's walk reads (pdf/walk.zig `turn_work`,
+/// `byte_work`) and all it draws is charged at its price (gfx/work_budget.zig): past it,
+/// the rest of the page is passed over, its walk ended there.
 pub const page_work_max: u64 = device.page_work_max(device.target);
 /// The memory one shape's edges take: a sixteenth of a page's work memory, sized
 /// against it though apart from it, made once beside the raster by whoever draws pages
@@ -77,15 +76,15 @@ pub const device_pixels_most: u32 = pixels: {
 };
 
 comptime {
-    // A page's work holds a few screens of the largest device's pixels at least, so a
-    // page with a background, a picture and its text over them is drawn whole
-    assert(page_work_max >= 4 * @as(u64, device_pixels_most));
+    // A page's work holds a few screens of the largest device's pixels blended at least,
+    // so a page with a background, a picture and its text over them is drawn whole
+    assert(page_work_max >= 4 * raster.blended_work * @as(u64, device_pixels_most));
     // The largest shape a page holds is a fraction of what the page may do
     assert(shape_edges_max <= page_work_max);
     assert(@as(u64, shape_edges_max) * @sizeOf(Edge) <= shape_edges_bytes);
     // A page's size, and where its edges reach, have room for a pixel's fraction
     assert(device_pixels_most < raster.coordinate_most);
-    // Each edge counted is a piece of the page's work, so no row's count passes 32 bits
+    // Each edge counted is a piece of the page's work at least, so no row's count passes 32 bits
     assert(page_work_max <= std.math.maxInt(u32));
 }
 

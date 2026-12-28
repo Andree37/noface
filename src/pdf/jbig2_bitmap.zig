@@ -94,6 +94,9 @@ pub const Work = struct {
     done: u64 = 0,
     spent: bool = false,
 
+    /// What a piece takes of a page's work (gfx/work_budget.zig).
+    pub const piece_work = 25;
+
     pub fn spend(work: *Work, pieces: u64) error{Spent}!void {
         if (pieces > work.left) {
             work.spent = true;

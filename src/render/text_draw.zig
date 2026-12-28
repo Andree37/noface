@@ -215,7 +215,6 @@ pub const Fonts = struct {
         work: std.mem.Allocator,
         glyph: u32,
     ) error{OutOfMemory}![]const Vertex {
-        assert(glyph != 0); // `.notdef` is never drawn
         if (glyph >= font.glyph_count) return &.{}; // One the font hasn't
         if (font.outlines.get(glyph)) |known| return known;
         // One of more points is refused as it's read, before its points are
@@ -292,7 +291,9 @@ pub fn draw(
     const font = set.font;
     switch (font.program.outlines) {
         .procs => |*procs| {
-            return described(painter, procs, font.program.glyph(placed.glyph, &font.text));
+            // A code its encoding names no glyph for paints nothing
+            const glyph = font.program.glyph(placed.glyph, &font.text) orelse return null;
+            return described(painter, procs, glyph);
         },
         .sfnt, .cff, .type1, .stand_in, .none => {},
     }
@@ -302,8 +303,7 @@ pub fn draw(
     // Set in a clipping mode, the text object clips, to nothing if no glyph covers
     if (uses.clips) try painter.text_clip_begin();
     if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
-    const glyph = font.program.glyph(placed.glyph, &font.text);
-    if (glyph == 0) return null; // `.notdef`, or a glyph the font hasn't: nothing drawn
+    const glyph = font.program.glyph(placed.glyph, &font.text) orelse return null;
     const matrix = font.program.glyph_matrix(glyph).then(placed.through(set.ctm).trm);
     // Upright, as body text is: drawn once at its size and quarter-pixel place. A
     // letter is its filled coverage alone, which a stroke reaches past
@@ -337,7 +337,6 @@ fn described(
     assert(glyph <= procs.char_procs.entries.len);
     assert(painter.budget.left <= page_work.page_work_max);
     if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
-    if (glyph == 0) return null; // `.notdef`, or a code its encoding names no glyph for
     return procs.description(glyph);
 }
 
@@ -392,8 +391,9 @@ fn letter(
         .too_many => return false,
     };
     const size = width * height;
-    // Drawing it is a piece of work for each of its pixels, putting it more (`put_letter`)
-    if (!painter.budget.spend(size)) return true; // The page's time spent
+    // Its pixels cleared and drawn, stored as they're covered; putting it is more
+    // (`put_letter`)
+    if (!painter.budget.spend(size * raster.AreaWork.stored.whole)) return true; // Time spent
     const bytes = switch (font.lifetime) {
         .kept => letters.keep(key, width, height, box[0], box[1]),
         .page => letters.scratch[0..size],
@@ -414,8 +414,8 @@ fn letter(
 }
 
 /// A letter's coverage put where `place` sets it: painted when its mode fills, added to
-/// text's clip when it clips. Each is a piece of work for each of its pixels, past the
-/// page's budget passed over.
+/// text's clip when it clips. Each is work for each of its pixels, as the paint lays them
+/// or as the clip gathers them, past the page's budget passed over.
 fn put_letter(
     painter: *Painter,
     set: Setting,
@@ -427,8 +427,10 @@ fn put_letter(
     assert(uses.fills or uses.clips); // Drawn somewhere
     const x = place.x + coverage.x;
     const y = place.y + coverage.y;
-    const uses_count = @as(u64, @intFromBool(uses.fills)) + @intFromBool(uses.clips);
-    if (!painter.budget.spend(coverage.bytes.len * uses_count)) return; // Time spent
+    const filling = if (uses.fills) painter.text_area_work(set.paint).whole else 0;
+    const clipping = if (uses.clips) raster.AreaWork.stored.whole else 0;
+    const putting = coverage.bytes.len * (@as(u64, filling) + clipping);
+    if (!painter.budget.spend(putting)) return; // Time spent
     if (uses.fills) painter.paint_letter(set.paint, coverage, x, y);
     if (uses.clips) painter.clip_letter(coverage, x, y);
 }

@@ -2,9 +2,12 @@
 //! code stands for, 0 for none: Standard (a Type 1 font's own), WinAnsi and MacRoman,
 //! which a font names, Symbol and ZapfDingbats (those fonts' own), and PDFDocEncoding, which text
 //! strings outside page content (titles, outline entries) use when they aren't UTF-16.
-//! Generated from the spec's tables: WinAnsi as Windows-1252, MacRoman as Mac OS Roman,
-//! Standard and Symbol by the glyph names their tables give, read through the Adobe
-//! Glyph List.
+//! Generated from the spec's tables: WinAnsi as Windows-1252, MacRoman as Mac OS Roman
+//! but for its euro (`mac_os_roman`), Standard and Symbol by the glyph names their tables
+//! give, read through the Adobe Glyph List.
+
+const std = @import("std");
+const assert = std.debug.assert;
 
 pub const Table = [256]u21;
 
@@ -106,11 +109,22 @@ pub const mac_roman: Table = .{
     0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB,
     0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
     0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA,
-    0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x00FF, 0x0178, 0x2044, 0x00A4, 0x2039, 0x203A, 0xFB01, 0xFB02,
     0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1,
     0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
     0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC,
     0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+};
+
+/// Mac OS's own Roman encoding, which a TrueType font's Mac Roman map is keyed by
+/// (9.6.6.4, table 115): MacRomanEncoding, but for the euro where that has the currency
+/// sign.
+pub const mac_os_roman: Table = table: {
+    var table = mac_roman;
+    const currency_code = 0o333;
+    assert(table[currency_code] == 0x00A4);
+    table[currency_code] = 0x20AC;
+    break :table table;
 };
 
 pub const pdf_doc: Table = .{

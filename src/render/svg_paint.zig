@@ -136,7 +136,7 @@ fn made_of(
     if (stops.count == 0) return .none;
     if (stops.count == 1) return .{ .gray = stops.grays[0] };
     const last = stops.grays[stops.count - 1];
-    if (!painter.budget.spend(shading.ramp_size)) return .none; // The picture's time spent
+    if (!painter.budget.spend(shading.given_ramp_work)) return .none; // The picture's time spent
     const ramp = try painter.work.create(shading.Ramp);
     ramp.* = .of_grays(&stops.ramp());
     const bounded = units_are_box(doc, node);

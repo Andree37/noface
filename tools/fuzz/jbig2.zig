@@ -35,9 +35,9 @@ const segments_max = 64;
 /// Inputs damaged segment by segment, of a hundred: the rest byte by byte.
 const segment_percent = 40;
 /// The memory a decoding is given, as a PDF page lends its picture (render/picture.zig
-/// `unpacked_bytes_max`), and the work.
+/// `unpacked_bytes_max`), and the pieces of work a page's whole time pays for.
 const memory_max = core.page_work.page_work_bytes / 2;
-const work_max = core.page_work.page_work_max;
+const work_max = core.page_work.page_work_max / jbig2.Work.piece_work;
 
 /// How an input is drawn, its head's first byte.
 const Flags = packed struct(u8) {

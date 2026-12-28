@@ -83,7 +83,9 @@ const book_picture = @import("book_picture.zig");
 ///    them, not in the pattern gray (render/tile.zig). And Wingdings and Webdings a
 ///    file doesn't carry drawn as their own signs (pdf/encodings.zig), where they were
 ///    letters; and what blends on bare paper laid as itself (render/transparency.zig
-///    `paper_told`), where it was blended with white.
+///    `paper_told`), where it was blended with white. And an SVG's shapes
+///    and text painted with a `pattern` drawn in it (render/svg_pattern.zig), where they
+///    were left bare.
 pub const drawn_by: u32 = 4;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

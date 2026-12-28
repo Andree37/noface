@@ -656,6 +656,8 @@ const Builder = struct {
     file: []const u8 = "",
     dir: []const u8 = "", // The chapter file's folder, for the paths it refers to
     in_body: bool = false,
+    /// The chapter's style sheet (`chapter_styles`), once an SVG written into it needs it.
+    styles: ?[]const u8 = null,
     skipping: ?[]const u8 = null, // Inside <head>, <style> or <script>: no text
     /// Preformatted elements open (`<pre>`): their text keeps its lines and indents.
     preformatted: u32 = 0,
@@ -1086,10 +1088,12 @@ const Builder = struct {
         return listed.image;
     }
 
-    /// An SVG written into the chapter's markup (HTML's foreign elements, EPUB 3.3,
-    /// 6.1.4.2): its markup copied into the book's memory, its size its root's, its parts
-    /// from the chapter's folder. One past `svg_markup_bytes_max` isn't kept.
-    fn add_inline_svg(b: *Builder, markup: []const u8) !void {
+    /// An SVG written into the chapter's markup `xhtml` (HTML's foreign elements, EPUB
+    /// 3.3, 6.1.4.2), from `start` to `end`: its markup copied into the book's memory,
+    /// its size its root's, its parts from the chapter's folder, its styles the
+    /// chapter's. One past `svg_markup_bytes_max` isn't kept.
+    fn add_inline_svg(b: *Builder, xhtml: []const u8, start: u32, end: u32) !void {
+        const markup = xhtml[start..end];
         assert(std.mem.startsWith(u8, markup, "<"));
         if (markup.len > svg_markup_bytes_max) return;
         const found = picture.of_bytes(markup) orelse return; // Its root never ends
@@ -1098,9 +1102,36 @@ const Builder = struct {
         defer b.scratch.rewind(at);
         var image = found;
         image.data = try b.alloc.dupe(u8, markup);
+        if (b.styles == null) b.styles = try b.chapter_styles(xhtml);
+        image.styles = b.styles.?;
         image = try b.with_parts(image, b.dir);
         // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
         try b.add_image(image, b.skipped_by_0_2 or image.parts.len == 0);
+    }
+
+    /// The chapter's style sheet, as its SVGs are styled by it (`StyleTexts`): copied
+    /// into the book's memory, once a chapter, as the markup goes before a picture is
+    /// drawn. What's past `svg_markup_bytes_max` is left out, as an SVG's own would be.
+    fn chapter_styles(b: *Builder, xhtml: []const u8) ![]const u8 {
+        assert(b.styles == null);
+        // Its size first, so it's copied once, straight into the book's memory
+        var size: u32 = 0;
+        var counted: StyleTexts = .{ .t = .{ .data = xhtml } };
+        // Bounded: each text is further through the markup, in both loops
+        while (counted.next()) |text| {
+            if (text.len > svg_markup_bytes_max - size) break;
+            size += @intCast(text.len);
+        }
+        const styles = try b.alloc.alloc(u8, size);
+        var copied: u32 = 0;
+        var texts: StyleTexts = .{ .t = .{ .data = xhtml } };
+        while (copied < size) {
+            const text = texts.next().?; // As counted
+            @memcpy(styles[copied..][0..text.len], text);
+            copied += @intCast(text.len);
+        }
+        assert(copied == size);
+        return styles;
     }
 
     /// A paragraph holding `image` alone; `skipped_by_0_2` when 0.2.0 didn't draw it.
@@ -1144,6 +1175,7 @@ const Builder = struct {
         // this one has none
         try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
         b.in_body = false;
+        b.styles = null;
         b.skipping = null;
         var t = xml.Tokenizer{ .data = xhtml };
         var svg: ?InlineSvg = null;
@@ -1151,7 +1183,7 @@ const Builder = struct {
         while (t.next()) |tok| {
             if (svg) |*open| {
                 if (!open.ends(tok)) continue;
-                try b.add_inline_svg(xhtml[open.start..t.position]);
+                try b.add_inline_svg(xhtml, open.start, t.position);
                 try b.end_hidden("svg");
                 svg = null;
                 continue;
@@ -1167,7 +1199,7 @@ const Builder = struct {
             }
         }
         // One left open runs to the chapter's end, as a forgiving reader takes it
-        if (svg) |open| try b.add_inline_svg(xhtml[open.start..]);
+        if (svg) |open| try b.add_inline_svg(xhtml, open.start, t.position);
         // Bold or italic left open closes with the chapter: its last stretch keeps the
         // style, and nothing of it, not even where its run began, reaches the next
         try b.end_run();
@@ -1633,6 +1665,37 @@ const InlineSvg = struct {
             .text => {},
         }
         return svg.depth == 0;
+    }
+};
+
+/// The text of a chapter's `<style>` elements, a piece at a time, wherever in its markup
+/// they are, as HTML has them, but in its SVGs, each of which keeps its own.
+const StyleTexts = struct {
+    t: xml.Tokenizer,
+    svg: ?InlineSvg = null,
+    in_style: bool = false,
+
+    // Assertions: it reads the book's own markup, which may hold anything.
+    fn next(texts: *StyleTexts) ?[]const u8 {
+        // Bounded: each token moves on through the markup
+        while (texts.t.next()) |token| {
+            if (texts.svg) |*open| {
+                if (open.ends(token)) texts.svg = null;
+                continue;
+            }
+            switch (token) {
+                .open => |tag| if (!tag.self_closing and !texts.in_style) {
+                    const start = texts.t.token_start;
+                    if (std.mem.eql(u8, tag.name, "svg")) texts.svg = .{ .start = start };
+                    texts.in_style = std.mem.eql(u8, tag.name, "style");
+                },
+                .close => |name| if (std.mem.eql(u8, name, "style")) {
+                    texts.in_style = false;
+                },
+                .text => |text| if (texts.in_style and text.len > 0) return text,
+            }
+        }
+        return null;
     }
 };
 
@@ -2734,6 +2797,34 @@ test "an SVG is a picture: in the spine, named by img, or written into a chapter
     try std.testing.expectEqual(@as(u32, 40), written.width);
     try std.testing.expectEqual(@as(usize, 1), written.parts.len);
     try std.testing.expectEqualStrings("Last.", p[5].text);
+}
+
+test "a chapter's styles reach the SVGs written into it, one copy for all, and no file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const opf = "<package><manifest>" ++
+        "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"d\" href=\"d.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"i\" href=\"i.svg\" media-type=\"image/svg+xml\"/>" ++
+        "</manifest><spine><itemref idref=\"c\"/><itemref idref=\"d\"/></spine></package>";
+    const svg = "<svg width='9' height='9'><style>.own{}</style></svg>";
+    const chapter = "<html><head><style>.a{fill:red}</style><style/></head><body>" ++ svg ++
+        svg ++ "<img src='i.svg'/><style><![CDATA[.b{}]]></style></body></html>";
+    const data = try test_epub(alloc, opf, &.{
+        .{ "c.xhtml", chapter },
+        .{ "d.xhtml", "<html><body>" ++ svg ++ "</body></html>" },
+        .{ "i.svg", svg },
+    });
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const p = (try parse(alloc, &scratch, data)).paragraphs;
+    try std.testing.expectEqual(@as(usize, 4), p.len);
+    const styles = p[0].image.?.styles;
+    try std.testing.expectEqualStrings(".a{fill:red}.b{}", styles); // Not the SVGs' own
+    try std.testing.expectEqual(styles.ptr, p[1].image.?.styles.ptr); // Kept once
+    try std.testing.expectEqualStrings("", p[2].image.?.styles); // A file of its own
+    try std.testing.expectEqualStrings("", p[3].image.?.styles); // Another chapter's
 }
 
 /// An EPUB of `parts`, each a file's path and contents, stored, with a container

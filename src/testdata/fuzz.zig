@@ -171,11 +171,13 @@ pub const pdfs = [_][]const u8{
 
 /// SVG pictures, noface's own (svg/): every shape and path command, strokes, styles
 /// and their sheet; gradients, clips, groups, `use` of itself, symbols and viewports;
-/// text and pictures, the one these name (`svg_part`) given them as a book would.
+/// text and pictures, the one these name (`svg_part`) given them as a book would; and
+/// patterns, in each other and in themselves.
 pub const svgs = [_][]const u8{
     @embedFile("svg/shapes.svg"),
     @embedFile("svg/paint.svg"),
     @embedFile("svg/text.svg"),
+    @embedFile("svg/patterns.svg"),
 };
 
 /// The picture the SVGs name, `p.png`.

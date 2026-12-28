@@ -11,6 +11,7 @@ pub const makers = [_]common.Maker{
     clip_past_the_picture,
     font_past_a_float,
     clip_on_the_root,
+    pattern_past_the_root,
 };
 
 /// A clip path whose shape lies past the picture, inside a group clipped by it: its
@@ -41,6 +42,16 @@ fn font_past_a_float(alloc: Allocator) error{OutOfMemory}![]const u8 {
 fn clip_on_the_root(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const svg = "<svg width='10' height='10' clip-path='url(#c)'><clipPath id='c'>" ++
         "<rect width='50%' height='10'/></clipPath></svg>";
+    const made = try alloc.dupe(u8, svg);
+    assert(made.len == svg.len);
+    return made;
+}
+
+/// A pattern written after the root's end, and painted in inside it: its style was
+/// inherited from the root down, taken to hold every element, which it doesn't.
+fn pattern_past_the_root(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const svg = "<svg width='10' height='10'><rect width='9' height='9' fill='url(#p)'/>" ++
+        "</svg><pattern id='p' width='1' height='1'><rect width='9' height='9'/></pattern>";
     const made = try alloc.dupe(u8, svg);
     assert(made.len == svg.len);
     return made;

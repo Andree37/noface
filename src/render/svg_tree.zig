@@ -1,22 +1,34 @@
 //! An SVG document read into the elements noface draws (SVG 1.1 Second Edition): a
 //! tree of them, each its kind, its name, its attributes as written and where it sits,
 //! with the runs of characters of its text, its ids found once (5.10.1), and its
-//! `<style>` elements' rules (6.4). An element noface doesn't draw, and everything
-//! inside it, isn't kept: scripting (18), animation (19), filters (15), masks and
-//! patterns (14.4, 13.3), markers (11.6), `foreignObject` (23.3), fonts (20) and the
-//! document's metadata, so none of them is drawn. The tree is bounded: past
+//! `<style>` elements' rules (6.4), after those of the chapter it's written into. An
+//! element noface doesn't draw, and everything inside it, isn't kept: scripting (18),
+//! animation (19), filters (15), masks (14.4), markers (11.6), `foreignObject` (23.3),
+//! fonts (20) and the document's metadata, so none of them is drawn. The tree is bounded: past
 //! `elements_max` elements, or `depth_max` deep, an element isn't kept, so a damaged
 //! file's markup takes no more than that, read once through.
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const svg_style = @import("svg_style.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 
 /// The most elements a document keeps, its runs of characters among them: a map's
 /// thousands of shapes, and far past any book's picture. Past it, the rest isn't drawn.
 pub const elements_max = 1 << 16;
 /// The deepest an element is kept, the document's root at one: deeper ones aren't.
 pub const depth_max = 64;
+/// The most elements one's `href`s lead through for what it doesn't say (13.2.2, 13.3),
+/// itself the first: past them, what's left unsaid is the initial value. A loop of them
+/// ends there too.
+pub const chain_max = 8;
+/// The work visiting an element takes; looking past one of its attributes each time
+/// another is looked for, and past or through a byte of them; and matching one of the
+/// style sheet's rules against it.
+const visit_work = 2_000;
+const attribute_work = 4_500;
+const attribute_byte_work = 180;
+const rule_work = 300;
 /// No node: an element without a parent, a child or a sibling after it.
 pub const none = std.math.maxInt(u32);
 
@@ -48,6 +60,7 @@ pub const Kind = enum {
     linear_gradient,
     radial_gradient,
     stop,
+    pattern,
     /// A run of a text's characters, its raw text as `attributes`.
     chars,
 };
@@ -64,7 +77,7 @@ const kinds = [_]struct { []const u8, Kind }{
     .{ "text", .text },                      .{ "tspan", .tspan },
     .{ "image", .image },                    .{ "clipPath", .clip_path },
     .{ "linearGradient", .linear_gradient }, .{ "radialGradient", .radial_gradient },
-    .{ "stop", .stop },
+    .{ "stop", .stop },                      .{ "pattern", .pattern },
 };
 
 comptime {
@@ -115,6 +128,32 @@ pub const Document = struct {
         if (href.len < 2 or href[0] != '#') return null;
         return doc.by_id(href[1..]);
     }
+
+    /// The first value of `name` along the chain of `href`s from paint server `node`,
+    /// each taking what it doesn't say from the next (13.2.2, 13.2.3, 13.3).
+    pub fn chain_attribute(doc: *const Document, node: u32, name: []const u8) ?[]const u8 {
+        assert(node < doc.nodes.len);
+        assert(name.len > 0);
+        var at = node;
+        for (0..chain_max) |_| {
+            const element_at = &doc.nodes[at];
+            if (element_at.attribute(name)) |value| return value;
+            at = doc.by_href(element_at) orelse return null;
+        }
+        return null;
+    }
+
+    /// The work an element's drawing takes before anything of it is painted: its
+    /// attributes read, and the style sheet's rules matched against it.
+    pub fn element_work(doc: *const Document, index: u32) u64 {
+        assert(index < doc.nodes.len);
+        assert(doc.nodes[index].kind != .chars); // A run of text, whose bytes aren't attributes
+        const text = doc.nodes[index].attributes;
+        var attributes: xml.Attributes = .{ .text = text };
+        var read = @as(u64, text.len) * attribute_byte_work;
+        while (attributes.next()) |_| read += attribute_work; // An attribute a turn
+        return visit_work + read + @as(u64, doc.sheet.count) * rule_work;
+    }
 };
 
 /// What reading a document holds as it goes: the elements open, and an element not kept
@@ -130,10 +169,20 @@ const Reading = struct {
 };
 
 /// The document in `data`, read into `work`: null when it isn't an SVG (its first
-/// element isn't `svg`).
-pub fn parse(work: std.mem.Allocator, data: []const u8) error{OutOfMemory}!?Document {
+/// element isn't `svg`). `styles` is the style sheet of the chapter it's written into,
+/// its rules before the document's own; empty for one that's a file of its own. Reading
+/// the rules is charged to `budget`, as a chapter's are read again for each SVG in it.
+pub fn parse(
+    work: std.mem.Allocator,
+    data: []const u8,
+    styles: []const u8,
+    budget: *Budget,
+) error{OutOfMemory}!?Document {
     const sheet = try work.create(svg_style.Sheet);
     sheet.* = .{};
+    sheet.source_begun();
+    sheet.add(styles, budget);
+    sheet.source_begun();
     var reading: Reading = .{ .nodes = .empty };
     // Each node a tag or the text after one at most: made once, never outgrown
     const tags = std.mem.count(u8, data, "<");
@@ -147,7 +196,7 @@ pub fn parse(work: std.mem.Allocator, data: []const u8) error{OutOfMemory}!?Docu
             try opened(work, &reading, &ids, &tag);
         },
         .close => |name| closed(&reading, name),
-        .text => |text| try text_read(work, &reading, sheet, text),
+        .text => |text| try text_read(work, &reading, sheet, text, budget),
     };
     if (reading.nodes.items.len == 0) return null;
     const doc: Document = .{ .nodes = reading.nodes.items, .sheet = sheet, .ids = ids };
@@ -200,6 +249,7 @@ fn opened(
 /// element of that name and those left open inside it, as a forgiving reader takes a
 /// file whose tags don't nest; one closing nothing open is passed over.
 fn closed(reading: *Reading, name: []const u8) void {
+    assert(reading.open_count <= depth_max);
     if (reading.passing > 0) {
         reading.passing -= 1;
         return;
@@ -224,9 +274,10 @@ fn text_read(
     reading: *Reading,
     sheet: *svg_style.Sheet,
     text: []const u8,
+    budget: *Budget,
 ) error{OutOfMemory}!void {
     if (reading.passing > 0) return;
-    if (reading.in_style) return sheet.add(text);
+    if (reading.in_style) return sheet.add(text, budget);
     if (reading.open_count == 0) return;
     const parent = reading.nodes.items[reading.open[reading.open_count - 1]].kind;
     if (parent != .text and parent != .tspan) return;
@@ -270,8 +321,9 @@ test "a document is read into the elements drawn, those that aren't left out wit
         \\<g id="g1"><rect id="r"/><text>Hello <tspan>there</tspan></text></g>
         \\<path></svg>
     ;
-    const doc = (try parse(arena.allocator(), svg)).?;
-    try std.testing.expectEqual(@as(u32, 1), doc.sheet.count);
+    var budget: Budget = .unlimited;
+    const doc = (try parse(arena.allocator(), svg, "g { fill: blue }", &budget)).?;
+    try std.testing.expectEqual(@as(u32, 2), doc.sheet.count); // The chapter's, and its own
     try std.testing.expect(doc.by_id("blur") == null); // Inside a filter: not kept
     try std.testing.expect(doc.by_id("f") == null);
     const g = doc.by_id("g1").?;
@@ -286,7 +338,8 @@ test "a document is read into the elements drawn, those that aren't left out wit
     try std.testing.expectEqual(Kind.tspan, doc.nodes[tspan].kind);
     // The path left open closes with the root, and is its last child
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
-    try std.testing.expect(try parse(arena.allocator(), "<html><svg/></html>") == null);
+    const page = "<html><svg/></html>";
+    try std.testing.expect(try parse(arena.allocator(), page, "", &budget) == null);
 }
 
 test "elements past the depth kept aren't, nor what's inside them" {
@@ -299,7 +352,8 @@ test "elements past the depth kept aren't, nor what's inside them" {
     try markup.appendSlice(alloc, "<rect id='deep'/>");
     for (0..depth_max + 10) |_| try markup.appendSlice(alloc, "</g>");
     try markup.appendSlice(alloc, "<rect id='after'/></svg>");
-    const doc = (try parse(alloc, markup.items)).?;
+    var budget: Budget = .unlimited;
+    const doc = (try parse(alloc, markup.items, "", &budget)).?;
     // The root and the groups inside it to the depth kept, and the rectangle after them
     try std.testing.expectEqual(@as(usize, depth_max + 1), doc.nodes.len);
     try std.testing.expect(doc.by_id("deep") == null);

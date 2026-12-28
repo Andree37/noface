@@ -1,6 +1,7 @@
-//! A tiling pattern (ISO 32000-1, 8.7.3.2) as it's painted: its cell drawn once into a
-//! tile of the device's pixels, through the page's own walk (page.zig), and each pixel a
-//! shape paints in it looked up through the pattern's matrix, modulo its steps. The tile
+//! A tiling pattern (ISO 32000-1, 8.7.3.2; an SVG's `pattern`, svg_pattern.zig) as it's
+//! painted: its cell drawn once into a tile of the device's pixels, through the walk of
+//! whoever paints in it (page.zig, svg.zig), and each pixel a shape paints in it looked
+//! up through the pattern's matrix, modulo its steps. The tile
 //! lies square to the pattern's space, at the device's pixels along each of its axes, so
 //! a turned or slanted pattern is sampled through its inverse, the nearest pixel taken.
 //! Where the steps are shorter than the cell's box the cells overlap: the cell is drawn
@@ -35,6 +36,10 @@ const runs_max = 2;
 /// The work a pixel of each of a cell's runs takes made into its shares and grays
 /// (`Tile.finish`).
 const finished_pixel_work = 20;
+/// The work finding a pixel a pattern paints in its tile takes (`Cursor`), and laying it
+/// alone when the tile has ink there, as no run of them is one gray.
+const found_pixel_work = 62;
+const inked_pixel_work = 40;
 const byte_full = raster.byte_full;
 
 /// What a gray and how much of a pixel a pattern paints there.
@@ -175,6 +180,34 @@ pub const Set = struct {
 /// where none of it shows.
 pub const Ready = union(enum) { tiled: Tiled, gray: u8, nothing };
 
+/// A pattern's cell as its tile is planned from: its box, its lower corner and how far
+/// it goes from there, how far apart the cells lie, all in the pattern's space, and
+/// whether it paints colours of its own.
+pub const Cell = struct {
+    low: [2]f64,
+    extent: [2]f64,
+    step: [2]f64,
+    coloured: bool,
+
+    /// The cell a PDF's pattern dictionary gives (8.7.3.2, table 75): null for one whose
+    /// box or steps can't be read, or draw nothing.
+    // Assertions: it reads the file's own dictionary, which may hold anything.
+    pub fn read(doc: *Document, dict: Dict) pdf_document.Error!?Cell {
+        const box = try numbers(doc, dict.get("BBox"), 4) orelse return null;
+        const step_x = @abs(try number(doc, dict.get("XStep")) orelse return null);
+        const step_y = @abs(try number(doc, dict.get("YStep")) orelse return null);
+        const kind = try number(doc, dict.get("PaintType")) orelse 1;
+        const extent = [2]f64{ @abs(box[2] - box[0]), @abs(box[3] - box[1]) };
+        if (!(extent[0] > 0 and extent[1] > 0 and step_x > 0 and step_y > 0)) return null;
+        return .{
+            .low = .{ @min(box[0], box[2]), @min(box[1], box[3]) },
+            .extent = extent,
+            .step = .{ step_x, step_y },
+            .coloured = kind != paint_type_uncoloured,
+        };
+    }
+};
+
 /// What planning gives: the plan, or nothing to draw, or too large to.
 fn Planned(comptime Plan_: type) type {
     return union(enum) { planned: Plan_, nothing, too_large };
@@ -195,43 +228,33 @@ pub const Plan = struct {
     /// The device pixels it was planned to hold (`of`'s `seen`).
     seen: raster.Box,
 
-    /// Pattern `pattern`, its dictionary `dict`, placed by `to_device`, which already
-    /// holds its `/Matrix`, as seen through the device pixels of `seen`: nothing for a
-    /// box or steps that draw nothing, or a placing that squashes it flat; too large
-    /// for a tile past `tile_bytes_max`.
-    // Assertions: it reads the file's own dictionary, which may hold anything.
+    /// Pattern `pattern`, its cell `cell`, placed by `to_device`, which already holds
+    /// the pattern's own matrix, as seen through the device pixels of `seen`: nothing
+    /// for a placing that squashes it flat; too large for a tile past `tile_bytes_max`.
     pub fn of(
-        doc: *Document,
         pattern: u32,
-        dict: Dict,
+        cell: *const Cell,
         to_device: Matrix,
         seen: raster.Box,
-    ) pdf_document.Error!Planned(Plan) {
+    ) Planned(Plan) {
         const bytes_most = tile_bytes_max;
-        const box = try numbers(doc, dict.get("BBox"), 4) orelse return .nothing;
-        const step_x = @abs(try number(doc, dict.get("XStep")) orelse return .nothing);
-        const step_y = @abs(try number(doc, dict.get("YStep")) orelse return .nothing);
-        const kind = try number(doc, dict.get("PaintType")) orelse 1;
-        const coloured = kind != paint_type_uncoloured;
+        assert(cell.extent[0] > 0);
+        assert(cell.extent[1] > 0);
         const from_device = to_device.inverted() orelse return .nothing;
-        const low_x = @min(box[0], box[2]);
-        const low_y = @min(box[1], box[3]);
+        const low_x, const low_y = cell.low;
         const shift: Matrix = .{ .e = @floatCast(-low_x), .f = @floatCast(-low_y) };
         const to_cell = from_device.then(shift);
         const seen_x, const seen_y = seen_range(to_cell, seen);
-        const extent_x = @abs(box[2] - box[0]);
-        const extent_y = @abs(box[3] - box[1]);
-        if (!(extent_x > 0 and extent_y > 0 and step_x > 0 and step_y > 0)) return .nothing;
         // Pixels a unit along each of the pattern's axes, as the device lays them
         const scale_x = std.math.hypot(@as(f64, to_device.a), @as(f64, to_device.b));
         const scale_y = std.math.hypot(@as(f64, to_device.c), @as(f64, to_device.d));
         // Each axis no longer than the memory, so the tile's size is worked out unbroken
-        const x = switch (Axis.of(extent_x, step_x, scale_x, seen_x, bytes_most)) {
+        const x = switch (Axis.of(cell.extent[0], cell.step[0], scale_x, seen_x, bytes_most)) {
             .planned => |axis| axis,
             .nothing => return .nothing,
             .too_large => return .too_large,
         };
-        const y = switch (Axis.of(extent_y, step_y, scale_y, seen_y, bytes_most)) {
+        const y = switch (Axis.of(cell.extent[1], cell.step[1], scale_y, seen_y, bytes_most)) {
             .planned => |axis| axis,
             .nothing => return .nothing,
             .too_large => return .too_large,
@@ -240,7 +263,7 @@ pub const Plan = struct {
             .pattern = pattern,
             .to_device = to_device,
             .to_cell = to_cell,
-            .coloured = coloured,
+            .coloured = cell.coloured,
             .low = .{ @floatCast(low_x), @floatCast(low_y) },
             .x = x,
             .y = y,
@@ -355,6 +378,8 @@ pub const Tile = struct {
     /// Whether its runs are drawn and its shares and grays worked out from them: until
     /// then it paints nothing, as a pattern drawn inside its own cell does.
     made: bool = false,
+    /// How many of its pixels have ink, once it's made.
+    inked: u32 = 0,
     /// The memory its planes lie in, as much as the tile it was first taken for needed.
     block: []u8,
     /// The operator it was last found or made for (`Tiles.operator`).
@@ -430,8 +455,20 @@ pub const Tile = struct {
             tile.runs[1][index] = @intCast(raster.round_whole(gray));
         }
         if (tile.plan.folds()) tile.fold();
+        for (tile.shares) |share| tile.inked += @intFromBool(share > 0);
         tile.made = true;
         assert(tile.shares.len == tile.plan.x.pixels * tile.plan.y.pixels);
+        assert(tile.inked <= tile.shares.len);
+    }
+
+    /// The work each pixel a shape paints in the tile takes past its own: found, and laid
+    /// for as many as have ink, as the tile over and over holds them.
+    pub fn pixel_work(tile: *const Tile) u32 {
+        const pixels = tile.shares.len;
+        assert(pixels > 0);
+        assert(tile.inked <= pixels);
+        const laid = @as(u64, inked_pixel_work) * tile.inked / pixels;
+        return found_pixel_work + @as(u32, @intCast(laid));
     }
 
     /// The cell, its shares and grays worked out, folded into the tile: each of its

@@ -98,7 +98,9 @@ pub const Side = enum { after, before };
 /// deflated, which is inflated to `inflate_to` bytes only when it's drawn. An SVG's
 /// `parts` are the pictures it names (its `<image>` elements' `href`s), each read by
 /// the book's own reader as any of its pictures is, so drawing an SVG reads nothing of
-/// the book; a part's own parts are none.
+/// the book; a part's own parts are none. An SVG written into a chapter also keeps the
+/// chapter's own style sheet, `styles`, the one copy every SVG of the chapter shares;
+/// one that's a file of its own has none, as a page's styles never reach it.
 pub const Image = struct {
     data: []const u8,
     width: u32,
@@ -107,6 +109,7 @@ pub const Image = struct {
     /// An SVG, drawn (render/svg.zig), as its header said; else a picture decoded.
     svg: bool = false,
     parts: []const Part = &.{},
+    styles: []const u8 = "",
 };
 
 /// A picture an SVG names: the `href` it's named by, as the SVG writes it, and the

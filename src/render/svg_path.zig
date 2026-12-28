@@ -16,6 +16,7 @@ const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
 const flatten = @import("../gfx/flatten.zig");
+const svg_header = @import("../gfx/svg_header.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const path_mod = @import("path.zig");
 const painter_mod = @import("painter.zig");
@@ -441,6 +442,11 @@ pub fn polyline(pen: anytype, points: []const u8) u32 {
     }
     assert(count <= commands_max);
     return count;
+}
+
+/// A view box's placement (7.7, 7.8) as a matrix: scaled, then moved.
+pub fn placement_matrix(placed: svg_header.Placement) Matrix {
+    return .{ .a = placed.scale_x, .d = placed.scale_y, .e = placed.move_x, .f = placed.move_y };
 }
 
 /// A transform list (7.6): each function, the first outermost, made one matrix that

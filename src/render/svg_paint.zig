@@ -1,5 +1,6 @@
 //! What an SVG element is filled and stroked with (SVG 1.1 Second Edition, 11.2): a
-//! colour's gray, or a gradient (13.2) drawn as the shading it is (shading.zig): a
+//! colour's gray, a pattern (13.3, svg_pattern.zig), or a gradient (13.2) drawn as the
+//! shading it is (shading.zig): a
 //! linear gradient an axial shading, a radial one a radial shading from its focal point
 //! to its circle, both padded past their ends (13.2.4's `pad`; `reflect` and `repeat`
 //! are drawn padded too), their stops a ramp of grays. A gradient takes what it doesn't
@@ -13,18 +14,17 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const numbers = @import("../gfx/svg_numbers.zig");
 const painter_mod = @import("painter.zig");
 const shading = @import("shading.zig");
+const svg_pattern = @import("svg_pattern.zig");
 const svg_style = @import("svg_style.zig");
 const svg_tree = @import("svg_tree.zig");
 const svg_path = @import("svg_path.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const Painter = painter_mod.Painter;
 
-/// The most gradients one's `href`s lead through, itself the first: past them, what's
-/// left unsaid is the initial value. A loop of them ends there too.
-const chain_max = 8;
 /// The most stops a gradient's ramp is made of: past them, the rest are passed over.
 const stops_max = 64;
 const byte_full = raster.byte_full;
@@ -35,12 +35,30 @@ pub const Inked = struct {
     alpha: f32,
 };
 
+/// What a paint comes to for an element about to be painted: an ink, nothing, or a
+/// pattern's cell to be drawn first, after which the element is painted from its start.
+pub const Ready = union(enum) { ink: Inked, nothing, cell: svg_pattern.Cell };
+
 /// Where an element is painted: its bounding box in user space (null for one of no
 /// geometry), the transform to the page, and the viewport its lengths are of.
 pub const Placed = struct {
     box: ?Box,
     ctm: Matrix,
     viewport: svg_style.Viewport,
+
+    /// The transform from its box's units, fractions of its sides, to user space (7.11):
+    /// null for a box of no width or height, in whose units nothing is painted, or no
+    /// box.
+    fn box_units(placed: *const Placed) ?Matrix {
+        const box = placed.box orelse return null;
+        const width = box.x1 - box.x0;
+        const height = box.y1 - box.y0;
+        if (!(width > 0) or !(height > 0)) return null;
+        const units: Matrix = .{ .a = width, .d = height, .e = box.x0, .f = box.y0 };
+        assert(units.a > 0);
+        assert(units.d > 0);
+        return units;
+    }
 };
 
 /// What a gradient comes to, made once.
@@ -52,33 +70,66 @@ const Made = union(enum) {
     none,
 };
 
-/// The document's gradients as they're made, by the element each is.
+/// The document's gradients as they're made, by the element each is, and its patterns.
 pub const Servers = struct {
     doc: *const svg_tree.Document,
     made: std.AutoHashMapUnmanaged(u32, Made) = .empty,
+    patterns: svg_pattern.Patterns,
 
-    /// The ink `painting` paints with, `opacity` of it, an element placed as `placed`
-    /// says: null for none.
-    pub fn ink(
+    pub fn init(doc: *const svg_tree.Document) Servers {
+        assert(doc.nodes.len > 0);
+        return .{ .doc = doc, .patterns = .{ .doc = doc } };
+    }
+
+    /// What `painting` paints with, `opacity` of it, an element placed as `placed` says.
+    pub fn ready(
         servers: *Servers,
         painter: *Painter,
         painting: svg_style.Painting,
         opacity: f32,
         placed: *const Placed,
-    ) error{OutOfMemory}!?Inked {
+    ) error{OutOfMemory}!Ready {
         assert(!(opacity < 0));
         assert(!(opacity > 1));
-        switch (painting) {
-            .none => return null,
-            .color => |colour| return colour_ink(colour, opacity),
-            .server => |server| {
+        const inked = switch (painting) {
+            .none => null,
+            .color => |colour| colour_ink(colour, opacity),
+            .server => |server| found: {
                 const node = servers.doc.by_id(server.id) orelse {
-                    const fallback = server.fallback orelse return null;
-                    return colour_ink(fallback, opacity);
+                    const fallback = server.fallback orelse return .nothing;
+                    break :found colour_ink(fallback, opacity);
                 };
-                return servers.gradient_ink(painter, node, opacity, placed);
+                if (servers.doc.nodes[node].kind == .pattern) {
+                    return servers.pattern_ready(painter, node, opacity, placed);
+                }
+                break :found try servers.gradient_ink(painter, node, opacity, placed);
             },
-        }
+        };
+        return if (inked) |ink| .{ .ink = ink } else .nothing;
+    }
+
+    /// The pattern `node` as an ink for an element placed as `placed` says, or its cell
+    /// to be drawn first.
+    fn pattern_ready(
+        servers: *Servers,
+        painter: *Painter,
+        node: u32,
+        opacity: f32,
+        placed: *const Placed,
+    ) error{OutOfMemory}!Ready {
+        assert(servers.doc.nodes[node].kind == .pattern);
+        assert(!(opacity > 1));
+        if (!(opacity > 0)) return .nothing;
+        const patterns = &servers.patterns;
+        const box = placed.box_units();
+        const ready_in = try patterns.ready(painter, node, box, placed.ctm, placed.viewport);
+        const ink: painter_mod.Ink = switch (ready_in) {
+            .tiled => |tiled| .{ .tiled = tiled },
+            .gray => |gray| .{ .gray = gray },
+            .nothing => return .nothing,
+            .cell => |cell| return .{ .cell = cell },
+        };
+        return .{ .ink = .{ .ink = ink, .alpha = opacity } };
     }
 
     /// The gradient `node` as an ink for an element placed as `placed` says.
@@ -103,7 +154,11 @@ pub const Servers = struct {
             .none => return null,
             .gray => |gray| return .{ .ink = .{ .gray = gray }, .alpha = opacity },
             .shaded => |made| {
-                const units = units_of(doc, node, placed.box) orelse return null;
+                // Units of a box there isn't: no gradient painted (13.2.2)
+                const units = if (units_are_box(doc, node))
+                    placed.box_units() orelse return null
+                else
+                    Matrix{};
                 const own = gradient_transform(doc, node);
                 const to_device = own.then(units).then(placed.ctm);
                 if (to_device.inverted() == null) return null; // Squashed flat: nothing
@@ -131,7 +186,7 @@ fn made_of(
     viewport: svg_style.Viewport,
 ) error{OutOfMemory}!Made {
     var stops: Stops = .{};
-    stops.read(doc, node, viewport);
+    stops.read(doc, node, viewport, painter.budget);
     assert(stops.count <= stops_max);
     if (stops.count == 0) return .none;
     if (stops.count == 1) return .{ .gray = stops.grays[0] };
@@ -219,11 +274,9 @@ fn coordinate(
     bounded: bool,
     whole: f32,
 ) f64 {
-    const text = chain_attribute(doc, node, name) orelse return default;
+    const text = doc.chain_attribute(node, name) orelse return default;
     const length = numbers.length_of(text) orelse return default;
-    if (bounded) {
-        return if (length.unit == .percent) length.value / 100 else length.value;
-    }
+    if (bounded) return length.share();
     const px = length.px(numbers.font_size_default, whole) orelse return default;
     return px;
 }
@@ -231,41 +284,13 @@ fn coordinate(
 /// Whether the gradient's coordinates are in its element's box (13.2.2,
 /// `gradientUnits`: `objectBoundingBox`, the default) rather than user space.
 fn units_are_box(doc: *const svg_tree.Document, node: u32) bool {
-    const units = chain_attribute(doc, node, "gradientUnits") orelse return true;
+    const units = doc.chain_attribute(node, "gradientUnits") orelse return true;
     return !std.mem.eql(u8, units, "userSpaceOnUse");
 }
 
-/// The transform from the gradient's units to user space: its element's box, or none
-/// in user space. Null for a box of no width or height, which no gradient in its units
-/// paints (13.2.2), or no box.
-fn units_of(doc: *const svg_tree.Document, node: u32, given: ?Box) ?Matrix {
-    if (!units_are_box(doc, node)) return .{};
-    const box = given orelse return null;
-    const width = box.x1 - box.x0;
-    const height = box.y1 - box.y0;
-    if (!(width > 0) or !(height > 0)) return null;
-    const units: Matrix = .{ .a = width, .d = height, .e = box.x0, .f = box.y0 };
-    assert(units.a > 0);
-    assert(units.d > 0);
-    return units;
-}
-
 fn gradient_transform(doc: *const svg_tree.Document, node: u32) Matrix {
-    const text = chain_attribute(doc, node, "gradientTransform") orelse return .{};
+    const text = doc.chain_attribute(node, "gradientTransform") orelse return .{};
     return svg_path.transform_of(text) orelse .{};
-}
-
-/// The first value of `name` along the gradient's chain of `href`s.
-fn chain_attribute(doc: *const svg_tree.Document, node: u32, name: []const u8) ?[]const u8 {
-    assert(node < doc.nodes.len);
-    assert(name.len > 0);
-    var at = node;
-    for (0..chain_max) |_| {
-        const element = &doc.nodes[at];
-        if (element.attribute(name)) |value| return value;
-        at = doc.by_href(element) orelse return null;
-    }
-    return null;
 }
 
 /// A gradient's stops, as grays from their offsets (13.2.4), each offset held to
@@ -281,15 +306,17 @@ const Stops = struct {
         doc: *const svg_tree.Document,
         node: u32,
         viewport: svg_style.Viewport,
+        budget: *Budget,
     ) void {
         assert(stops.count == 0);
         assert(node < doc.nodes.len);
         var gradient = node;
-        for (0..chain_max) |_| {
+        for (0..svg_tree.chain_max) |_| {
             var child = doc.nodes[gradient].first_child;
             for (0..svg_tree.elements_max) |_| {
                 if (child == svg_tree.none or stops.count == stops_max) break;
-                if (doc.nodes[child].kind == .stop) stops.add(doc, &doc.nodes[child], viewport);
+                const element = &doc.nodes[child];
+                if (element.kind == .stop) stops.add(doc, element, viewport, budget);
                 child = doc.nodes[child].next_sibling;
             }
             if (stops.count > 0) return;
@@ -302,16 +329,13 @@ const Stops = struct {
         doc: *const svg_tree.Document,
         stop: *const svg_tree.Node,
         viewport: svg_style.Viewport,
+        budget: *Budget,
     ) void {
         assert(stops.count < stops_max);
-        const declared: svg_style.Declared = .of(stop.element(), doc.sheet);
+        const declared: svg_style.Declared = .of(stop.element(), doc.sheet, budget);
         const style = svg_style.computed(&.{}, &declared, viewport);
         const given = numbers.length_of(stop.attribute("offset") orelse "0");
-        var offset: f32 = 0;
-        if (given) |length| {
-            offset = if (length.unit == .percent) length.value / 100 else length.value;
-        }
-        offset = std.math.clamp(offset, 0, 1);
+        var offset = std.math.clamp(if (given) |length| length.share() else 0, 0, 1);
         if (stops.count > 0) offset = @max(offset, stops.offsets[stops.count - 1]);
         const opacity = style.stop_opacity * style.stop_color.alpha;
         const ink: f32 = @floatFromInt(byte_full - style.stop_color.gray);

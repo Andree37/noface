@@ -64,6 +64,13 @@ pub const Length = struct {
         return if (std.math.isFinite(user)) user else null;
     }
 
+    /// The length as a share of a box's side (7.11, `objectBoundingBox`; a gradient's
+    /// offset, 13.2.4): a percentage's hundredth, or the number itself.
+    pub fn share(length: Length) f32 {
+        assert(std.math.isFinite(length.value)); // Only finite numbers are read
+        return if (length.unit == .percent) length.value / 100 else length.value;
+    }
+
     /// Whether it's a size of its own, not a share of something around it: absolute,
     /// or a font's (taken at its size when none is set).
     pub fn absolute(length: Length) bool {

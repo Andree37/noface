@@ -67,13 +67,19 @@ const Piece = struct {
 /// A text's tspans open as its pieces are gathered: each element and its style.
 const Open = struct { node: u32, style: *const Style, next: u32 };
 
-/// The work laying out a byte of a text again takes: its character's glyph and advance
-/// looked up in the face twice, each a read or two past the cache.
-const laid_again_work = 400;
+/// The work laying out a byte of a text takes: read and its white space taken, its
+/// character's glyph and advance looked up in the face, each a read or two past the
+/// cache.
+const laid_byte_work = 400;
+/// The work drawing a character takes before its shape is painted: its glyph found, and
+/// each point of its outline read and traced.
+const glyph_work = 4_000;
+const glyph_point_work = 300;
 
 /// Draws text `node`, styled `style`, its own pieces' memory in the setting's scratch:
 /// or, when a pattern it's filled with has its cell to be drawn first, nothing, and the
-/// cell, to be drawn before the text is asked for again, which is charged here.
+/// cell, to be drawn before the text is asked for again. Each asking is charged for the
+/// text laid out; unpaid, nothing more of the picture is drawn, the text neither.
 pub fn draw(
     setting: *const Setting,
     node: u32,
@@ -96,11 +102,7 @@ pub fn draw(
     }
     assert(first == count);
     for (pieces.items) |*piece| {
-        const cell = try inked(setting, piece) orelse continue;
-        var bytes: u64 = 0;
-        for (pieces.items) |*each| bytes += each.text.len;
-        // Unpaid, nothing more of the picture is drawn, the cell and the text neither
-        return if (setting.painter.budget.spend(bytes * laid_again_work)) cell else null;
+        if (try inked(setting, piece)) |cell| return cell;
     }
     for (pieces.items) |*piece| try draw_piece(setting, piece);
     return null;
@@ -133,6 +135,8 @@ fn gather(
         top.next = doc.nodes[child].next_sibling;
         const kind = doc.nodes[child].kind;
         if (kind == .chars) {
+            const written: u64 = doc.nodes[child].attributes.len;
+            if (!setting.painter.budget.spend(written * laid_byte_work)) return;
             const text = try collapsed(setting.scratch, doc.nodes[child].attributes, &spaced);
             if (text.len == 0) continue;
             try pieces.append(setting.scratch, piece_of(doc, placing, top.style, text));
@@ -345,6 +349,8 @@ fn draw_piece(setting: *const Setting, piece: *const Piece) error{OutOfMemory}!v
             glyph,
             painter_mod.outline_points_max,
         );
+        const work = glyph_work + @as(u64, outline.len) * glyph_point_work;
+        if (!setting.painter.budget.spend(work)) return;
         // `.notdef`, a character the face hasn't, is drawn as nothing, as a PDF's is
         if (glyph != 0 and outline.len > 0) {
             const at: Matrix = .{ .a = face.scale, .d = -face.scale, .e = x, .f = piece.at[1] };

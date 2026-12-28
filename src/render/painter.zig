@@ -296,8 +296,6 @@ pub const Surface = struct {
 /// The work compositing a pixel takes past blending it: under a soft mask, by a blend mode,
 /// or onto a layer's alphas (`Laying.put_composited`).
 const composited_work = 80;
-/// The work finding a pixel of a tiling pattern in its tile takes (tile.zig `Cursor`).
-const tiled_work = 62;
 
 /// How a paint's grays are laid on a surface: `alpha` of each, inside the clip, under
 /// the soft mask, blended by the mode, as the paint's graphics state gives (11.3, 11.6).
@@ -662,12 +660,12 @@ pub const Sink = struct {
     /// when it's laid opaque, as `run` sets a gray's, or as it passes a shading's on,
     /// each charged its own gray's work by the shading (shading.zig `Shaded.gray_at`);
     /// else each blended, a gray's a run at a time, and composited when it isn't laid
-    /// plainly. A pattern's pixels are each found in its tile besides.
+    /// plainly. A pattern's pixels are each found in its tile besides, and laid alone.
     pub fn area_work(sink: *const Sink) raster.AreaWork {
         assert(!(sink.laying.alpha < 0));
         const area = sink.laid_work();
         return switch (sink.ink) {
-            .tiled => area.with(tiled_work),
+            .tiled => |*tiled| area.with(tiled.tile.pixel_work()),
             .gray, .shaded, .pattern, .nothing => area,
         };
     }

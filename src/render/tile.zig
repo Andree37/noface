@@ -36,6 +36,10 @@ const runs_max = 2;
 /// The work a pixel of each of a cell's runs takes made into its shares and grays
 /// (`Tile.finish`).
 const finished_pixel_work = 20;
+/// The work finding a pixel a pattern paints in its tile takes (`Cursor`), and laying it
+/// alone when the tile has ink there, as no run of them is one gray.
+const found_pixel_work = 62;
+const inked_pixel_work = 40;
 const byte_full = raster.byte_full;
 
 /// What a gray and how much of a pixel a pattern paints there.
@@ -374,6 +378,8 @@ pub const Tile = struct {
     /// Whether its runs are drawn and its shares and grays worked out from them: until
     /// then it paints nothing, as a pattern drawn inside its own cell does.
     made: bool = false,
+    /// How many of its pixels have ink, once it's made.
+    inked: u32 = 0,
     /// The memory its planes lie in, as much as the tile it was first taken for needed.
     block: []u8,
     /// The operator it was last found or made for (`Tiles.operator`).
@@ -449,8 +455,20 @@ pub const Tile = struct {
             tile.runs[1][index] = @intCast(raster.round_whole(gray));
         }
         if (tile.plan.folds()) tile.fold();
+        for (tile.shares) |share| tile.inked += @intFromBool(share > 0);
         tile.made = true;
         assert(tile.shares.len == tile.plan.x.pixels * tile.plan.y.pixels);
+        assert(tile.inked <= tile.shares.len);
+    }
+
+    /// The work each pixel a shape paints in the tile takes past its own: found, and laid
+    /// for as many as have ink, as the tile over and over holds them.
+    pub fn pixel_work(tile: *const Tile) u32 {
+        const pixels = tile.shares.len;
+        assert(pixels > 0);
+        assert(tile.inked <= pixels);
+        const laid = @as(u64, inked_pixel_work) * tile.inked / pixels;
+        return found_pixel_work + @as(u32, @intCast(laid));
     }
 
     /// The cell, its shares and grays worked out, folded into the tile: each of its

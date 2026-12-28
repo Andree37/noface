@@ -1829,6 +1829,10 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 -- run
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 -- run
 /mnt/us/noface/noface-launch export
 ## however a restart of the Kindle's sync services goes, refused, never ending or leaving them stopped or not answering, all run after it, and a sync is asked
@@ -2757,3 +2761,733 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /mnt/us/noface/noface-launch export
 /bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
+## a download asked for without Wi-Fi is never asked of the store: shown coming while Wi-Fi is given its time to connect, then as failed for want of it, its card saying so and offering it again; airplane mode is left on
+-- run
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/mnt/us/noface/noface-launch export
+-- run
+/mnt/us/noface/noface-launch export
+## Sync held on the quick panel opens the page of syncs and downloads and asks nothing, over the library or a book, which is back as it closes; tapped, it asks a sync as ever
+-- run
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## the page of syncs and downloads says all is well, once drawn stays as it is, and names what isn't: the sync that failed, each book, and files of no book listed
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## the page of syncs and downloads follows a sync under way to its end, one refresh for it, whoever asked, and what's said once no one else is looking
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## a hidden book's title never shows on the page of syncs and downloads
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## Sync now asks one sync; Retry downloads restarts the Kindle's download service alone, and Restart, once agreed to, them all, each then asking a sync
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## what the page of syncs and downloads can't do in the reader's airplane mode it says, and asks nothing; without Wi-Fi it restarts what's asked, waits to sync, and says it didn't
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+/sbin/initctl restart tmd
+-- run
+/sbin/initctl restart tmd
+-- run
+-- run
+-- run
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+-- run
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+## a sync tapped in a book with Wi-Fi off for reading, on the panel or the page, or a retry, has it back on for it, and off again after, but where the reader turned Wi-Fi on by its own tile, for the book
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Sync tapped on the panel in a book with Wi-Fi off for reading is asked once, when Wi-Fi has connected, its tile showing it till it's over, or till Wi-Fi is given up on
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## Sync tapped on the panel in the reader's airplane mode asks nothing, and its tile shows none under way; just after the Wi-Fi tile, it's asked once Wi-Fi has connected
+-- run
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## Wi-Fi put back in a book for a sync, the tile's or a wake's, stays on for a download of ten minutes, and goes off once the book lands, or isn't heard of any more
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## a restart asked on the page is shown under way, and goes on to its sync with the page closed, a book opened or the Kindle locked
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/mnt/us/noface/noface-launch export
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## locked, or plugged into a computer, with the page of syncs and downloads open or its card, the library or the book is what's back, or noface leaves
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## more books coming than fit are on pages of their own, turned on and back
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## a book's row on the page of syncs and downloads opens the card its cover does, which asks for one that failed again, the page saying so as it's back; no other row does anything
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## a book asked for again on the page over a book with Wi-Fi off for reading has it back on, and one hidden there leaves the page, and the library after
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/mnt/us/noface/noface-launch export
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/mnt/us/noface/noface-launch export
+## with one finger resting on Sync, another sets a slider or closes the panel as ever, nothing held for the first; alone, it opens the page once held, where nothing is drawn till it lifts
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 24
+-- run
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+## the page of syncs and downloads left open goes on following a download, and says why a tap wasn't done only till something else is known
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+-- run
+-- run
+## downloads asked for over a book with Wi-Fi off for reading are each asked of the store once it's back, never in the middle of a restart agreed to meanwhile, and it's off again after, connected or not
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/sbin/initctl restart tmd
+/sbin/initctl restart todo
+/sbin/initctl restart archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/bin/sh -c echo '{ kppItems = "KEYA,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/bin/sh -c echo '{ kppItems = "KEYB,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+/mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1

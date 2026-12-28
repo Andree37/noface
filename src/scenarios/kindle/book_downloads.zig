@@ -33,7 +33,7 @@ const long_title = "A Coming Book with a Title Longer than Any Card Has Room for
 
 /// A book the catalog lists in the cloud, its transfers named by "KEY" and "GUID" and
 /// `letter`.
-fn in_cloud(comptime letter: []const u8, comptime title: []const u8) catalog.Entry {
+pub fn in_cloud(comptime letter: []const u8, comptime title: []const u8) catalog.Entry {
     return .{
         .path = "",
         .title = title,
@@ -48,7 +48,7 @@ fn in_cloud(comptime letter: []const u8, comptime title: []const u8) catalog.Ent
 }
 
 /// Both of book `letter`'s transfers asked for, the second numbered after the first.
-fn book_asked_for(
+pub fn book_asked_for(
     comptime at_s: u32,
     comptime letter: []const u8,
     comptime first: u32,
@@ -61,7 +61,7 @@ fn number(comptime n: u32) []const u8 {
     return std.fmt.comptimePrint("{d}", .{n});
 }
 
-fn refused(comptime at_s: u32, comptime id: u32) []const u8 {
+pub fn refused(comptime at_s: u32, comptime id: u32) []const u8 {
     return try_ended(at_s, "FAILED", number(id), "curl=0,err=5,srv=403,try=2");
 }
 
@@ -73,15 +73,21 @@ fn given_up(comptime at_s: u32, comptime first: u32) []const u8 {
         try_ended(at_s, "FAILED", number(first + 1), fields);
 }
 
-fn progress(comptime at_s: u32, comptime letter: []const u8, comptime percent: u32) []const u8 {
+pub fn progress(comptime at_s: u32, comptime letter: []const u8, comptime percent: u32) []const u8 {
     return line(at_s, "KPPMainApp", "[8642:9024] [KSDKLibraryDownloadState:INFO] " ++
         "Publish Download Progress:DownloadState[KEY" ++ letter ++ "|PDOC] " ++
         "Status:IN_PROGRESS Percent:" ++ number(percent) ++ " File Location: ");
 }
 
+pub fn all_down(comptime at_s: u32, comptime letter: []const u8) []const u8 {
+    return line(at_s, "KPPMainApp", "[8642:9024] [KSDKLibraryDownloadState:INFO] " ++
+        "Publish Download Progress:DownloadState[KEY" ++ letter ++ "|PDOC] " ++
+        "Status:COMPLETED Percent:98 File Location: ");
+}
+
 /// The library listing `books`, its log saying `said`, the Kindle's sync services started
 /// too lately for noface to restart them.
-fn library_of(books: []const catalog.Entry, said: []const Said) World {
+pub fn library_of(books: []const catalog.Entry, said: []const Said) World {
     return .{
         .library = true,
         .device = .{
@@ -107,13 +113,13 @@ const book_tapped = kindle.locked_and_woken ++ [_]Step{
 const half_a_minute = taps.wait(30 * std.time.ms_per_s);
 
 /// A book each way a download can be, in the order of their titles.
-const each_way = [_]catalog.Entry{
+pub const each_way = [_]catalog.Entry{
     in_cloud("A", long_title),
     in_cloud("B", "Broken Book"),
     in_cloud("C", "Crossing Book"),
     in_cloud("D", "Distant Book"),
 };
-const each_way_said = [_]Said{
+pub const each_way_said = [_]Said{
     said_at(10, book_asked_for(10, "A", 41) ++ book_asked_for(10, "B", 51) ++
         book_asked_for(10, "C", 61)),
     said_at(20, network_failed(20, "41", "5m") ++ refused(20, 51) ++ progress(20, "C", 1)),
@@ -370,6 +376,41 @@ pub const all = [_]Scenario{
                     settle,
                 }));
                 try expect(asked.seen.store.downloads_asked == 1, "it wasn't asked for");
+            }
+        }.run,
+    },
+    .{
+        .name = "a download asked for without Wi-Fi is never asked of the store: shown coming " ++
+            "while Wi-Fi is given its time to connect, then as failed for want of it, its " ++
+            "card saying so and offering it again; airplane mode is left on",
+        .needs = needs,
+        .run = struct {
+            fn run() !void {
+                const tapped = [_]Step{
+                    settle,
+                    first_book,
+                    settle,
+                    card_row(card.download_rows.len, 0),
+                    settle,
+                };
+                const card_steps = [_]Step{ first_book, settle };
+                const radios = [_]@FieldType(World.Device, "radio"){
+                    .{ .connects = .never },
+                    .{ .off = true }, // The reader's airplane mode
+                };
+                for (radios) |radio| {
+                    var world = library_of(&one_book, &.{});
+                    world.device.radio = radio;
+                    const waiting = try play_on(world, &tapped);
+                    const given_up_on = tapped ++ [_]Step{half_a_minute};
+                    const failed = try play_on(world, &given_up_on);
+                    try expect(failed.screen_hash != waiting.screen_hash, "still shown coming");
+                    try expect(failed.seen.radio.off_at_end == radio.off, "airplane mode switched");
+                    world.snapshot = .@"download-unconnected";
+                    const said = try play_on(world, &(given_up_on ++ card_steps));
+                    try expect(said.looks_right, "the card of a book never asked for differs");
+                    try expect(said.seen.store.downloads_asked == 0, "the store was asked");
+                }
             }
         }.run,
     },

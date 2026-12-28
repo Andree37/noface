@@ -16,8 +16,8 @@ const display = @import("../display.zig");
 const epd = @import("../epd/screen.zig");
 const battery_screen = @import("battery.zig");
 const panel = @import("panel.zig");
-const device = @import("../model/device.zig");
 const sources_screen = @import("sources.zig");
+const sync_page = @import("sync_page.zig");
 const lock = @import("lock.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -507,21 +507,6 @@ const Drawing = struct { notice: []const u8 = "", touch: ?input_mod.Touch = null
 /// the library is shown (`reader.Leaving`): the library never waits for it.
 const Whole = struct { notice: []const u8 = "", leaving: reader.Leaving = .{} };
 
-/// A chore on a tick longer than this keeps a touch made meanwhile waiting longer than
-/// the panel's quickest refresh takes: worth saying in the log, with which it was.
-const slow_chore_us: u64 = @as(u64, quickest_refresh_ms) * std.time.us_per_ms;
-const quickest_refresh_ms = device.refreshes(device.target).quickest_ms;
-
-/// How long since `started_us`, in ms, when that's longer than `slow_chore_us`; null
-/// for a chore that kept no touch waiting long.
-fn chore_took_long(started_us: u64) ?u64 {
-    const now = now_us();
-    assert(now >= started_us); // The monotonic clock
-    const took_us = now - started_us;
-    if (took_us <= slow_chore_us) return null;
-    return took_us / std.time.us_per_ms;
-}
-
 /// What the library does after an action: nothing, draw the page again (a new filter,
 /// a page turn, a notice), draw everything again with a flash (back from a book, a
 /// reloaded library), leave noface, or open a screen over it.
@@ -677,6 +662,8 @@ const Browser = struct {
         panel: screen.Child(LibraryPanel),
         /// The reading lists followed, from the panel.
         sources: screen.Child(sources_screen.Sources),
+        /// The device's syncs and downloads, from the panel too.
+        sync_page: screen.Child(sync_page.SyncPage),
         /// The search sheet, and what was shown before it, put back if it's cancelled.
         search: struct { child: screen.Child(LibrarySearch), kept: SearchKept },
         sheet: screen.Child(actions.Sheet),
@@ -715,6 +702,7 @@ const Browser = struct {
                 .place_saved = open.child.screen.place_saved,
                 .progress = open.child.screen.read_so_far,
                 .leaving = open.child.screen.leaving,
+                .listing_changed = open.child.screen.listing_changed,
             };
             // Never opened: never read, its place never saved over
             if (result.outcome == .failed) assert(result.place_saved);
@@ -902,8 +890,8 @@ const Browser = struct {
         assert(b.over == .none); // In front, ticking
         const now: Now = .read();
         const chore = b.due(now);
-        // The chore named in the log when it keeps a touch waiting (`chore_took_long`)
-        defer if (chore_took_long(now.mono_us)) |ms| {
+        // The chore named in the log when it keeps a touch waiting (`screen.chore_took_long`)
+        defer if (screen.chore_took_long(now.mono_us)) |ms| {
             log.info("slow chore: {s}, {d} ms", .{ @tagName(chore), ms });
         };
         const next: Next = switch (chore) {
@@ -1029,6 +1017,11 @@ const Browser = struct {
                 const catalog_chosen = chosen_catalog(&c.screen, ending);
                 b.over = .none;
                 return b.step(try b.sources_ended(ending, chosen, catalog_chosen), now);
+            },
+            .sync_page => |*c| {
+                const did = c.screen.did;
+                b.over = .none;
+                return b.sync_page_ended(did);
             },
             .search => |*c| {
                 const typed = c.child.screen.typed;
@@ -1258,26 +1251,46 @@ const Browser = struct {
         return .{ .open = b.over.panel.frame() };
     }
 
-    /// The panel ended as `ending` says, Sync tapped on it if `asked_sync`: a sync asked
-    /// for may bring books, watched for as a download is, and the reading lists are
-    /// checked with it, saying what it found; then the library back, the device's own
-    /// screens, or the reading lists followed.
+    /// The panel ended as `ending` says, Sync tapped on it if `asked_sync`; then the
+    /// library back, the device's own screens, the reading lists followed, or the device's
+    /// syncs and downloads.
     fn panel_ended(
         b: *Browser,
         asked_sync: bool,
         ending: screen.Ending(LibraryPanel.Result),
     ) !Next {
         assert(b.over == .none);
-        if (asked_sync) {
-            b.watch(now_us());
-            b.ask_check(now_us());
-        }
+        if (asked_sync) b.sync_asked();
         const left = try panel.ended(LibraryPanel.Result, b.a, b.under(), ending) orelse
             return .nothing;
         return switch (left) {
             .home => .leave,
             .sources => b.open_sources(),
+            .sync_page => blk: {
+                b.over = .{ .sync_page = .{ .screen = sync_page.make(b.a, "Library") } };
+                break :blk .{ .open = b.over.sync_page.frame() };
+            },
         };
+    }
+
+    /// The page of syncs and downloads closed, having done `did`: the library, which it
+    /// covered whole, read again if a book of it changed, and watched for what's coming.
+    fn sync_page_ended(b: *Browser, did: sync_page.Did) screen.Step(void) {
+        assert(b.over == .none);
+        if (did.downloading) assert(did.changed);
+        if (did.sync) b.sync_asked();
+        if (did.downloading) b.watch(now_us());
+        if (did.changed) b.reload(.export_first);
+        return .{ .redraw = .changing };
+    }
+
+    /// A sync was asked for, or a restart it follows, on a screen over the library: it may
+    /// bring books, watched for as a download is, and the reading lists are checked with
+    /// it.
+    fn sync_asked(b: *Browser) void {
+        assert(b.over == .none);
+        b.watch(now_us());
+        b.ask_check(now_us());
     }
 
     /// The reading lists followed shown, from the panel: a check or a getting under way
@@ -2023,6 +2036,8 @@ const Browser = struct {
         place_saved: bool,
         progress: catalog.Progress, // How far it was read, as it closed
         leaving: reader.Leaving, // What's left to do of it
+        /// What the library lists changed over it (screens/reader.zig).
+        listing_changed: bool = false,
 
         /// What the library says as it's back: said whatever the book's end, as a place
         /// the drive didn't take is lost.
@@ -2069,6 +2084,7 @@ const Browser = struct {
             return .leave;
         }
         b.status_until = now_us() + status_watch_us; // Wi-Fi coming back, and the like
+        if (closed.listing_changed) b.reload_due = true;
         b.back_in_library(now_us()); // What was saved to the lists meanwhile
         const whole: Whole = .{ .notice = said, .leaving = closed.leaving };
         if (closed.was_read or !closed.progress.is_read()) return .{ .everything = whole };

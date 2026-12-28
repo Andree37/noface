@@ -148,12 +148,12 @@ pub fn network_failed(
         "retry=@120540.50,intvl=" ++ wait);
 }
 
-fn list_timed_out(comptime at_s: u32) []const u8 {
+pub fn list_timed_out(comptime at_s: u32) []const u8 {
     return line(at_s, archive, "E archive_sync_metadata:DownloadArchiveItemsFailed:" ++
         "reason=timeout,error=110:");
 }
 
-fn list_taken_in(comptime at_s: u32) []const u8 {
+pub fn list_taken_in(comptime at_s: u32) []const u8 {
     return line(at_s, archive, "I archive:ProcessArchivedItems:status=success:" ++
         "Processed archive items");
 }
@@ -318,14 +318,18 @@ pub const all = [_]Scenario{
                 const airplane = try repaired(world, &flying);
                 try expect(airplane.syncs == 1, "no sync was asked on waking");
                 try expect(airplane.restarts == 0, "restarted in airplane mode");
+                // Its sync asked on waking, then Wi-Fi off and on again, never to reconnect
                 var nowhere = world;
-                nowhere.device.radio = unconnected.radio;
-                const asked = [_]Step{
-                    pull_down,           settle, on_panel(panel.over_library, .sync),
-                    past_sync_downloads,
+                nowhere.device.radio = .{
+                    .connects = .after_a_while,
+                    .lag_us = std.time.us_per_hour,
                 };
-                const alone = try repaired(nowhere, &asked);
-                try expect(alone.syncs == 1, "the tile asked no sync");
+                const wifi = on_panel(panel.over_library, .wifi);
+                const lost = locked_and_woken ++ [_]Step{
+                    pull_down, settle, wifi, settle, wifi, past_sync_downloads,
+                };
+                const alone = try repaired(nowhere, &lost);
+                try expect(alone.syncs == 1, "no sync was asked on waking");
                 try expect(alone.restarts == 0, "restarted without Wi-Fi");
                 var testing = world;
                 testing.device_tests = true;

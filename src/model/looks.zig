@@ -1,6 +1,6 @@
 //! Looking at something of the device's every so often, for a while: at once, then as
 //! often as the caller says, the last look at the end of the while. Wi-Fi waited for
-//! (wifi_pause.zig `SyncWait`) and downloads watched (screens/online.zig
+//! (wifi_pause.zig `WifiWait`) and downloads watched (screens/online.zig
 //! `watch_downloads`) are both looked at so, by the screen loop. Touches nothing of the
 //! device's: the loop asks `due`, looks, then says so with `next`, or ends it.
 const std = @import("std");
@@ -47,6 +47,41 @@ pub const Looks = struct {
         assert(l.at_us > now_us);
     }
 };
+
+/// Looking at something for as long as someone's there to see it, spaced out while
+/// nothing changes: each look that finds nothing new twice as long after as the one
+/// before, up to a longest; back to the shortest once something is.
+pub const Spaced = struct {
+    at_us: u64 = 0, // When the next look is: the first at once
+    every_us: u64 = 0, // How long after the last it was set, 0 before any
+
+    pub fn due(s: *const Spaced, now_us: u64) bool {
+        return now_us >= s.at_us;
+    }
+
+    /// Looked at `now_us`: again `min_us` later if it `found` something new, else after
+    /// twice the last wait, `max_us` at most.
+    pub fn looked(s: *Spaced, now_us: u64, found: bool, min_us: u64, max_us: u64) void {
+        assert(min_us > 0);
+        assert(min_us <= max_us);
+        s.every_us = if (found) min_us else std.math.clamp(2 * s.every_us, min_us, max_us);
+        s.at_us = now_us + s.every_us;
+        assert(!s.due(now_us));
+    }
+};
+
+test "looks nobody bounds are spaced out while nothing's new, and close again once it is" {
+    var s: Spaced = .{};
+    try std.testing.expect(s.due(0));
+    var now: u64 = 0;
+    for ([_]u64{ 5, 10, 20, 30, 30 }) |after| {
+        s.looked(now, false, 5, 30);
+        try std.testing.expectEqual(now + after, s.at_us);
+        now = s.at_us;
+    }
+    s.looked(now, true, 5, 30);
+    try std.testing.expectEqual(now + 5, s.at_us);
+}
 
 test "looks are made at once, then every so often, and the last at the end" {
     var l: Looks = .{};

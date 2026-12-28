@@ -82,22 +82,35 @@ and number.
   at once, and once the Kindle says otherwise, that it's waiting for the Kindle to try it
   again, or failed. With nothing heard from the Kindle in 3 minutes, it's shown in the
   cloud again. A tap on it says more: when it was asked for, when the next try is, or why
-  it couldn't be downloaded, with a way to ask for it again.
+  it couldn't be downloaded, with a way to ask for it again. Without Wi-Fi, noface waits
+  half a minute for it to connect before it says so, and asks the Kindle for nothing.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open. Each time the Kindle wakes, noface turns Wi‑Fi
   back on and asks the Kindle to sync, so books sent to it come down; in a book, Wi‑Fi
-  goes off again a few minutes later, or as soon as it locks. Airplane mode you turned
-  on yourself is left on.
+  goes off again a few minutes later, or as soon as it locks. A sync or a download you
+  ask for in a book turns it on for a few minutes too. While the Kindle says a book is
+  still coming down, Wi‑Fi stays on for it, till it's here, it fails or nothing has been
+  heard of it for 3 minutes. Turned on by its own tile, Wi‑Fi stays on till you close the
+  book. Airplane mode you turned on yourself is left on.
 - noface reads how the Kindle's own downloads and syncs are doing from the Kindle's
-  system log, only for the few minutes after it asks for one. After those, a book's tile
+  system log, for the few minutes after it asks for one, for as long as a book is then
+  coming down, and while the page about them, below, is open. After those, a book's tile
   goes on saying what was last read only while it can still be so: a wait till soon
-  after its next try, a failure till the book is asked for again. `noface.log` notes when
-  a sync fails or downloads are stuck, naming no book.
+  after its next try, a failure till the book is asked for again. `noface.log` notes
+  when a sync fails or downloads are stuck, naming no book.
 - If a sync or download noface has just asked for fails, or downloads stay stuck, and the
   Kindle's download service has been running for a day or more, noface restarts the
   Kindle's download and sync services (`tmd`, `todo` and `archive`) and asks for a sync, so
   at most once a day. It doesn't while a book is coming down or without Wi-Fi, and says so
   in `noface.log` when it does.
+- Holding Sync in the quick panel opens a page that says how the last sync went, which
+  books are coming or couldn't come and why, and when the services were last restarted, as
+  far as noface knows since it was started. From there you can ask for a sync, restart the
+  Kindle's download service, or, after a question, restart all three services; each restart
+  is followed by a sync. None is done in airplane mode. Without Wi-Fi, a sync waits half
+  a minute for it to connect, then the page says it wasn't asked for; a restart is done
+  all the same, and its sync waits so. A tap on a book there opens the same card as its
+  cover, to ask for it again. A tap on Sync still syncs.
 - The warm light can follow the Kindle's own schedule.
 - The Kindle's own screens are paused while noface runs and come back however it ends.
 - Books with DRM open in the Kindle's own reader.

@@ -74,6 +74,7 @@ pub const FakeKindle = struct {
     /// How soon Wi-Fi connects once the radio is turned back on, and when it was, on the
     /// test clock: null while it hasn't been since the start.
     connects: world.Connects = .at_once,
+    connect_lag_us: u64 = world.connect_lag_us,
     radio_on_us: ?u64 = null,
     /// The annotation database's answers for the book opened, as "id|start|end" lines
     /// (annotation_db.read_lines): none unless a test gives some.
@@ -108,6 +109,7 @@ pub const FakeKindle = struct {
     /// How a restart of its sync services goes, and what noface asked of them.
     services: world.SyncServicesStart = .{},
     restarts: u32 = 0,
+    whole_restarts: u32 = 0,
     /// Tmd and todo stopped; and when tmd was last started by noface, on the test clock,
     /// null for not since the start.
     tmd_stopped: bool = false,
@@ -119,6 +121,7 @@ pub const FakeKindle = struct {
     download_mid_restart: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
+    asked_unconnected: u32 = 0,
     /// Books asked of the store to mark read (kindle/store.zig `mark_read`).
     marks_read_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
@@ -226,7 +229,7 @@ pub const FakeKindle = struct {
         const on_us = k.radio_on_us orelse return k.connects != .never;
         return switch (k.connects) {
             .at_once => true,
-            .after_a_while => os.now_us() >= on_us + world.connect_lag_us,
+            .after_a_while => os.now_us() >= on_us + k.connect_lag_us,
             .never => false,
         };
     }
@@ -261,6 +264,7 @@ pub const FakeKindle = struct {
         if (device.bluetooth.on) try k.start_with_bluetooth();
         if (device.radio.slow) k.radio_slow();
         k.connects = device.radio.connects;
+        k.connect_lag_us = device.radio.lag_us;
         if (device.radio.online) try k.put(wifi_state_key, wifi_state_connected);
         k.places = device.reading_place.places;
         k.archive_stopped = device.cloud_sync.stopped;
@@ -317,11 +321,13 @@ pub const FakeKindle = struct {
             .cloud_sync = .{ .restarted = k.archive_started },
             .sync_services = .{
                 .restarts = k.restarts,
+                .whole_restarts = k.whole_restarts,
                 .download_meanwhile = k.download_mid_restart,
                 .all_run = !(k.tmd_stopped or k.todo_stopped or k.archive_stopped),
             },
             .store = .{
                 .downloads_asked = k.downloads_asked,
+                .asked_unconnected = k.asked_unconnected,
                 .marks_read_asked = k.marks_read_asked,
             },
             .writes = k.writes,
@@ -484,6 +490,7 @@ pub const FakeKindle = struct {
             if (is_write(args[1])) k.writes += 1;
             if (std.mem.indexOf(u8, args[1], download_action) != null) {
                 k.downloads_asked += 1;
+                if (k.radio_off() or !k.joined()) k.asked_unconnected += 1;
                 if (k.mid_restart) k.download_mid_restart = true;
             }
             const marks = std.mem.indexOf(u8, args[1], mark_action) != null;
@@ -527,6 +534,7 @@ pub const FakeKindle = struct {
             },
             .restart => {
                 if (tmd) k.restarts += 1; // The first of them
+                if (archive) k.whole_restarts += 1;
                 k.mid_restart = !archive; // And the last
                 const s = stopped orelse return 0;
                 if (s.*) return 0; // "Unknown instance", on stderr
@@ -609,8 +617,9 @@ pub const FakeKindle = struct {
         const call = std.fmt.allocPrint(k.alloc, "{s} {s}", .{ key, args[2] }) catch return null;
         const sets_before = k.sets.items.len;
         k.sets.append(k.alloc, call) catch return null;
-        if (std.mem.eql(u8, call, sync_call) and k.sync_asked_us == null) {
-            k.sync_asked_us = os.now_us();
+        if (std.mem.eql(u8, call, sync_call)) {
+            k.sync_asked_us = k.sync_asked_us orelse os.now_us();
+            k.mid_restart = false; // Asked only once one is over
         }
         assert(k.sets.items.len == sets_before + 1);
         return 0;
@@ -989,12 +998,12 @@ test "a book's notes are read a page at a time, however many there are" {
     try std.testing.expect(try annotation_db.read_notes(alloc, "B000TEST01", .highlight) == null);
 }
 
-/// A restart in `k` looked at every `every_us` till it's over: how it ended.
-fn restarted(k: *FakeKindle, every_us: u64) !sync_repair.Ended {
+/// A restart of `what` in `k` looked at every `every_us` till it's over: how it ended.
+fn restarted(k: *FakeKindle, what: sync_repair.What, every_us: u64) !sync_repair.Ended {
     k.install();
     defer k.release();
     var restart: sync_services.Restart = .{};
-    try std.testing.expect(restart.begin());
+    try std.testing.expect(restart.begin(what));
     const looks_max = 1000; // Far past every step's time
     return for (0..looks_max) |_| {
         os.fake_us.? += every_us;
@@ -1022,7 +1031,7 @@ test "a restart of the sync services goes through them all and ends, however it'
             var k = try FakeKindle.init(arena.allocator());
             k.services = case[0];
             k.todo_stopped = case[0].asker_stopped;
-            try std.testing.expectEqual(case[1], try restarted(&k, every_us));
+            try std.testing.expectEqual(case[1], try restarted(&k, .all, every_us));
             try std.testing.expectEqual(@as(u32, 1), k.restarts);
             try std.testing.expect(k.seen().sync_services.all_run);
         }
@@ -1031,7 +1040,25 @@ test "a restart of the sync services goes through them all and ends, however it'
     var k = try FakeKindle.init(arena.allocator());
     k.dpmd_stopped = true;
     k.archive_stopped = true;
-    try std.testing.expectEqual(.incomplete, try restarted(&k, sync_services.look_us));
+    try std.testing.expectEqual(.incomplete, try restarted(&k, .all, sync_services.look_us));
     try std.testing.expect(k.archive_stopped);
     try std.testing.expect(k.tmd_started_us != null);
+}
+
+test "with the downloads alone, tmd is restarted, todo only started if it had stopped" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.s_per_hour * std.time.us_per_s;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]bool{ false, true }) |asker_stopped| {
+        var k = try FakeKindle.init(arena.allocator());
+        k.todo_stopped = asker_stopped;
+        k.archive_stopped = true; // Never looked at
+        try std.testing.expectEqual(.restarted, try restarted(&k, .downloads, 1));
+        const seen = k.seen().sync_services;
+        try std.testing.expectEqual(@as(u32, 1), seen.restarts);
+        try std.testing.expectEqual(@as(u32, 0), seen.whole_restarts);
+        try std.testing.expect(!k.todo_stopped);
+        try std.testing.expect(k.archive_stopped);
+    }
 }

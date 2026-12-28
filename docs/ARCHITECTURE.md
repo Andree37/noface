@@ -254,27 +254,33 @@ job the Aa switch installs after asking, with how long into a boot noface waits 
 stock home to draw (`boot_wait_ms`), longer than a launched start's.
 
 Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
-the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a
-radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
-is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
+the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a radio
+has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note is
+`sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
 launcher, which puts the radio back after the device's own screens, on every exit and
 crash. On a family with a `cloud_sync` (`screens/online.zig` `syncs`), every wake
 (`screens/lock.zig` `wake`) and every book closed back to the library
 (`screens/reader.zig` `Leaving`, which looks at once) wants the sync, which waits for
-Wi-Fi to connect (`model/wifi_pause.zig` `SyncWait`, the app's): the screen loop looks
-by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a
-tick of the screen in front's, as often as the device answers, putting back a radio
-noface turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
+Wi-Fi to connect (`model/wifi_pause.zig` `WifiWait`, the app's): the screen loop looks
+by itself while the device is awake (`screens/screen.zig` `Stack.look`), never as a tick
+of the screen in front's, as often as the device answers, putting back a radio noface
+turned off, and asks the sync once Wi-Fi is connected (`screens/online.zig`
 `look_to_sync`), giving up after `connect_us_max`. A sync asked keeps Wi-Fi on for its
-downloads (`download_watch_us`); a wake puts the pause in a book a couple of minutes
-off, and a lock in a book makes a pause still to come at once (`Pause.locked`). Device
-tests ask no sync: the launcher switches the device's records off for a test's books
-(`sys/dry_run.zig`), and the Kindle's `sync_now` refuses while it's on.
+downloads (`download_watch_us`), and past that while one is heard to be coming down
+(`look_at_downloads`); a wake puts the pause in a book a couple of minutes off, and a
+lock in a book makes a pause still to come at once (`Pause.locked`). One lifted for what
+the reader asks for in a book, a sync, a download or a restart, is made again once that
+has had its time (`screens/online.zig` `lift_pause`); only the reader's own tap on the
+Wi-Fi tile, or airplane mode's, keeps Wi-Fi as they set it for the book
+(`Pause.reader_took_charge`). Device tests ask no sync: the launcher switches the
+device's records off for a test's books (`sys/dry_run.zig`), and the Kindle's `sync_now`
+refuses while it's on.
 
 How the device's downloads and syncs are doing (`model/sync_health.zig` `Health`, the
 App's, kept in memory only) is looked at by the screen loop by itself too
 (`screens/screen.zig` `Stack.look`), only while downloads asked for are given
-their time (`screens/online.zig` `watch_downloads`), as often as the family's reader
+their time (`screens/online.zig` `watch_downloads`), which goes on, Wi-Fi with it, while
+a book is heard to be coming down (`Health.book_coming`), as often as the family's reader
 says (`look_us`), and once at the end. The reader gives what the device said as events,
 each with the time it was said, and reads on from where the last look ended
 (`sys/log_reader.zig` on the Kindle), a bounded piece a look, sooner again while there's
@@ -290,50 +296,87 @@ Wi-Fi is neither. A sync that failed before the one noface asked is said only if
 ends in nothing by the watch's end. `Health.problem` is settled each time all of it is
 read; noface's log says when it changes.
 
-The services behind them can stop getting anything through once they've run for days, the
-network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't known.
-So noface restarts them itself when they fail (`model/sync_repair.zig` `Repairs`, the
-App's, in memory only; the restart is the family's `sync_services`). Each time all the
-device said is read (`screens/online.zig` `repair`), one of two things calls for it, heard
-since noface last asked for a sync or a download: the sync noface asked failed with no
-transfer carried meanwhile, or downloads are stuck. The limit is the services' own age:
-they're restarted only once the transfer service has been running for a day, by its
-process's start, so at most once a day however often noface is started; one whose age can't
-be read never is. Nor is any restarted without Wi-Fi, in airplane mode, while a book is
-coming down or was just asked for, or in a device test. A restart runs beside the screen
-loop, which looks at it (`look_at_restart`) as often as the family says and never waits for
-it. Each job is restarted, or started if it had stopped, and all are seen to run at the end.
-Each step has a time of its own, and a lock leaves the restart where it is for the wake to go
-on with. A sync or a download asked for meanwhile is held till it's over (`ask_sync`,
-`ask_download`), as services that are stopping may lose it. However it ends, the downloads
-held are asked for, a sync is wanted then as on a wake (`SyncWait`), and Wi-Fi stays on till
-it has been asked and its downloads given their time. noface's log says why the services are
-restarted, and how it ended.
+The services behind them can stop getting anything through once they've run for days,
+the network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't
+known. So noface restarts them itself when they fail (`model/sync_repair.zig` `Repairs`,
+the App's, in memory only; the restart is the family's `sync_services`). Each time all
+the device said is read (`screens/online.zig` `repair`), one of two things calls for it,
+heard since noface last asked for a sync or a download: the sync noface asked failed
+with no transfer carried meanwhile, or downloads are stuck. The limit is the services'
+own age: they're restarted only once the transfer service has been running for a day, by
+its process's start, so at most once a day however often noface is started; one whose
+age can't be read never is. Nor is any restarted without Wi-Fi, in airplane mode, while
+a book is coming down or was just asked for, or in a device test. A restart runs beside
+the screen loop, which looks at it (`look_at_restart`) as often as the family says and
+never waits for it. Each job is restarted, or started if it had stopped, and all are
+seen to run at the end. Each step has a time of its own, and a lock leaves the restart
+where it is for the wake to go on with. A sync or a download asked for meanwhile is held
+till it's over (`ask_sync`, `ask_download`), as services that are stopping may lose it.
+However it ends, the downloads held and a sync are wanted then as on a wake
+(`WifiWait`), and Wi-Fi stays on till they have been asked and given their time. Every
+download is asked for so (`ask_download`): held till Wi-Fi is connected, noface's own
+pause of it lifted, and given up on after `connect_us_max`, the book then said to have
+failed for want of it (`look_to_downloads`). They're asked for one a look, before the
+sync, and in a book noface's pause is made again after. Only as noface leaves are those
+held asked for as things are. noface's log says why the services are restarted, and how
+it ended. The model keeps the last one: when, of what, why and how it ended.
+
+The page of syncs and downloads (`screens/sync_page.zig`, drawn by `ui/sync_page.zig`)
+is opened over the library or a book by holding the quick panel's Sync tile, where the
+family offers `sync_services` (`ui/menu.zig` `held_needs`). The panel's other controls
+act as they're touched, so the tile alone waits for the lift (`input/modes.zig`
+`Scope.held_zone`). The page keeps nothing of its own: it's read from the App's
+`Health`, `Downloads` and `Repairs`, with titles from the library's index, mapped apart
+while it's read (`screens/books.zig` `index_apart`), which gives only the books listed,
+so a hidden one is never named. It ticks as any of them moves on, or the minute does,
+composes the screen and refreshes only the part that looks different, never with a
+finger on the glass (`Touch.finger_down`). For as long as it's open it reads on in what
+the device says too (`online.look_for_page`), leaving Wi-Fi as it is and restarting
+nothing, as it asked for nothing: less often while nothing changes (`model/looks.zig`
+`Spaced`), and the device's own lock ends it. The books listed are gone through again
+only once what's known of one changed, or its time may have run out. Its Sync now is the
+tile's sync (`online.reader_sync`), waiting for Wi-Fi as on a wake, and the tile shows it
+under way from the tap, till it's over or can't be asked (`syncing`); Retry restarts the transfer service alone,
+seeing that the one that asks for the transfers runs, and Restart, once agreed to, them
+all. Both go through the restart above (`begin_restart`), as does noface's own, one at a
+time. The day's limit is on noface's own alone, but a reader's restart counts as the
+day's: what fails again sooner, it hasn't cured. Only the
+reader's airplane mode keeps a sync or a restart from being done for want of Wi-Fi: a
+restart needs none, and a sync, its own too, is given its time to connect. What can't be
+done is said on the page (`model/sync_repair.zig` `Refusal`). A book's row opens the
+card its cover does (`screens/book_actions.zig` `Sheet`), the book read back from the
+index first and checked still to be coming; no library is lent to it, as only a book
+here is offered
+anything of the library's. What it changed is told to the library as it's back (`Did`),
+which reads its list again; till then a book hidden there is told by the hidden books'
+file. What's wrong as a whole is said by `Health.problem` alone.
 
 How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
 the catalog's word for a book that's here; else what the device last said of either of
 its transfers, by its key or its GUID (`Health` keeps nothing from before the store was
-last asked for it, nor of a book seen here or taken off); else the catalog's flag for
-one coming; else that noface asked for it: shown as downloading at once, for as long as
-a download not heard of again is, then, for a day, only on its card, with when the
-device next tries those of its downloads that wait on the network. An ask held while the
-sync services restart counts from when the store hears of it. Every moment of a download
-is kept in seconds since the device booted, sleep included (`os.boot_s`), which nobody
-can set: noface's own as they come, and a line of the device's log turned into it once,
-as it's read (`kindle/sync_health.zig` `Reader`), by the log's last line, written as its
-file last changed, so the zone it's written in needn't be known. A moment is turned into
-a time of day only to be shown (`base/clock.zig` `Now`), by how long ago or how far off
-it is, so the wall clock being set, or its zone, moves nothing. A line from before that,
-read only after it, is out by as much, but never placed before the look that last read
-it all, nor after now. Nobody looks once the watch is over, so what was heard is checked
-against the clock each time it's shown: a download is out of date after the time one is
-given, a wait that long after its next try; a failure lasts till the book is asked for
-again. The tile says it in one word (`ui/library.zig` `Coming`), part of what a page is
-drawn from (`Drawn`), so the page is drawn again only as a word changes, and only the
-part that then looks different is refreshed (`screens/library.zig` `show_moved_on`). A
-book's transfer heard to end (`Health.landed`) has the library look at the catalog then,
-not at its next look.
+last asked for it, nor of a book seen here or taken off), that it's all down among it,
+shown as coming for as long as the catalog may take to list it, whose flag from before
+no longer counts; else the catalog's flag for one coming; else that noface asked for it:
+shown as downloading at once, for as long as a download not heard of again is, then, for
+a day, only on its card, with when the device next tries those of its downloads that
+wait on the network. An ask held while the sync services restart counts from when the
+store hears of it. Every moment of a download is kept in seconds since the device
+booted, sleep included (`os.boot_s`), which nobody can set: noface's own as they come,
+and a line of the device's log turned into it once, as it's read
+(`kindle/sync_health.zig` `Reader`), by the log's last line, written as its file last
+changed, so the zone it's written in needn't be known. A moment is turned into a time of
+day only to be shown (`base/clock.zig` `Now`), by how long ago or how far off it is, so
+the wall clock being set, or its zone, moves nothing. A line from before that, read only
+after it, is out by as much, but never placed before the look that last read it all, nor
+after now. Nobody looks once the watch is over, so what was heard is checked against the
+clock each time it's shown: a download is out of date after the time one is given, a
+wait that long after its next try; a failure lasts till the book is asked for again. The
+tile says it in one word (`ui/library.zig` `Coming`), part of what a page is drawn from
+(`Drawn`), so the page is drawn again only as a word changes, and only the part that
+then looks different is refreshed (`screens/library.zig` `show_moved_on`). A book's
+transfer heard to end (`Health.landed`) has the library look at the catalog then, not at
+its next look.
 
 ### Adding a family
 

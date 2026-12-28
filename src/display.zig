@@ -158,6 +158,15 @@ pub const Display = struct {
         @memcpy(d.screen.pixels, d.overlay);
     }
 
+    /// What was composed in the overlay, onto the screen, and only the part of it that
+    /// looks different from what was there refreshed, without a flash: whether any does.
+    pub fn show_composed(d: *Display) !bool {
+        const changed = d.differing(d.overlay) orelse return false;
+        d.put_composed();
+        try d.show_rect(changed.x, changed.y, changed.w, changed.h);
+        return true;
+    }
+
     /// `under` back on the whole screen, as it was before a sheet went over it; shown by
     /// the caller, over what the sheet covered.
     pub fn put_back(d: *Display, under: Backdrop) void {
@@ -300,7 +309,9 @@ pub const Display = struct {
 
     /// The screen as it is now, kept in a page slot given up for it and lent as a
     /// backdrop: for a card over a screen nobody else keeps, such as the page a book
-    /// just closed on (no book is open, so its pages are free).
+    /// just closed on, or a page of its own over the library or a book. The slots are a
+    /// cache: an open book's page given up is drawn again as it's next shown, and none is
+    /// being drawn while another screen is in front (screens/reader.zig `after`).
     pub fn keep_screen(d: *Display) Backdrop {
         const slot = &d.slots[0];
         assert(slot.buf.len == d.screen.pixels.len);

@@ -222,6 +222,7 @@ test {
     _ = @import("model/bookmarks.zig");
     _ = @import("ui/goto.zig");
     _ = @import("ui/sources.zig");
+    _ = @import("ui/sync_page.zig");
     _ = @import("screens/stats.zig");
     _ = @import("ui/draw.zig");
     _ = @import("model/catalog.zig");

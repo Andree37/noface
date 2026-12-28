@@ -81,7 +81,7 @@ pub const Reader = struct {
         unix_s: u64,
     ) model.Look {
         assert(boot_s >= r.caught_up_s); // A clock that only goes on
-        const opened = r.log.open(path) orelse return .caught_up; // Nothing to read
+        const opened = r.log.open(path) orelse return .unread;
         defer opened.close();
         const from = r.log.offset;
         if (opened.fresh) {
@@ -145,7 +145,7 @@ const tail_bytes = 4 << 10;
 /// Kindle, its log is left alone too.
 pub fn look(reader: *Reader, health: *model.Health) model.Look {
     if (dry_run.on()) return .caught_up;
-    const path = process.device_file(paths.system_log) orelse return .caught_up;
+    const path = process.device_file(paths.system_log) orelse return .unread;
     assert(path[0] == '/');
     return reader.read(path, health, os.boot_s(), os.unix_time());
 }
@@ -592,7 +592,7 @@ test "the log is read on from the last look, a large one over several, and a fre
     defer _ = calls.unlink(path);
     var r: Reader = .{};
     var h: model.Health = .{};
-    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000)); // No log
+    try testing.expectEqual(model.Look.unread, r.read(path, &h, 5000, 1_800_000_000)); // No log
     // A name read in one look, its number in the next
     file.append_file(path, manifest_path);
     try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000));
@@ -617,6 +617,30 @@ test "the log is read on from the last look, a large one over several, and a fre
     try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5000, 1_800_000_000));
     try testing.expectEqual(@as(u32, 0), h.count);
     try testing.expectEqual(model.Problem.none, h.problem);
+}
+
+test "a log moved aside with more to read, the fresh one not there yet, settles nothing" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "sync-health-gone");
+    defer _ = calls.unlink(path);
+    file.append_file(path, manifest_path ++ manifest_asked);
+    const filler = start ++ "powerd[401]: I def:state::active, said over and over\n";
+    var lines: std.ArrayList(u8) = .empty;
+    defer lines.deinit(testing.allocator);
+    while (lines.items.len <= look_bytes) try lines.appendSlice(testing.allocator, filler);
+    file.append_file(path, lines.items);
+    var r: Reader = .{};
+    var h: model.Health = .{};
+    const now_s = 1_800_000_000;
+    try testing.expectEqual(model.Look.behind, r.read(path, &h, 5000, now_s));
+    try testing.expect(h.unsettled);
+    _ = calls.unlink(path);
+    try testing.expectEqual(model.Look.unread, r.read(path, &h, 5001, now_s + 1));
+    try testing.expect(h.unsettled); // As it was
+    file.append_file(path, list_taken_in);
+    try testing.expectEqual(model.Look.caught_up, r.read(path, &h, 5002, now_s + 2));
+    try testing.expect(!h.unsettled);
+    try testing.expect(h.sync == .worked);
 }
 
 /// A Kindle's clocks and its log, and noface reading it, for the tests.
@@ -672,8 +696,8 @@ const Kindle = struct {
     }
 
     fn look(k: *Kindle) void {
-        const caught_up = k.read() == .caught_up;
-        assert(caught_up);
+        const result = k.read();
+        assert(result != .behind); // Little enough for one look
     }
 
     fn read(k: *Kindle) model.Look {

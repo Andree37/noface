@@ -178,6 +178,7 @@ pub const Lock = struct {
             const woke_us = now_us();
             a.wifi_pause.woke(woke_us);
             a.sync_wait.want(woke_us);
+            online.wait_for_downloads(a, woke_us); // Held still, given the time anew
             // Downloads watched before are over: they slept too, and Wi-Fi with them
             a.health_watch = .{};
         }

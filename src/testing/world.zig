@@ -47,13 +47,15 @@ pub const RadioStart = struct {
     slow: bool = false,
     online: bool = false,
     connects: Connects = .at_once,
+    /// The while it takes to `after_a_while`.
+    lag_us: u64 = connect_lag_us,
 };
 
 /// How soon Wi-Fi connects once the radio is turned back on: at once, after a while (as
 /// a network takes to be found), or never (none in reach).
 pub const Connects = enum { at_once, after_a_while, never };
 
-/// The while Wi-Fi takes to connect `after_a_while`: well within what noface gives it.
+/// The while Wi-Fi takes to connect `after_a_while`, by default: well within what noface gives it.
 pub const connect_lag_us: u64 = wifi_pause.connect_us_max / 2;
 
 /// Bluetooth on.
@@ -145,16 +147,23 @@ pub const RadioSeen = struct { asked_off: bool = false, off_at_end: bool = false
 /// Whether noface started the job a sync needs, found stopped.
 pub const CloudSyncSeen = struct { restarted: bool = false };
 
-/// How often noface asked for the sync services' restart, whether all of them run at the
+/// How often noface asked for the sync services' restart, and for that of all of them, not
+/// the one that carries the downloads alone; whether all of them run at the
 /// end, and whether a book was asked of the store while they were being restarted.
 pub const SyncServicesSeen = struct {
     restarts: u32 = 0,
+    whole_restarts: u32 = 0,
     all_run: bool = false,
     download_meanwhile: bool = false,
 };
 
-/// Books asked of the store to download, and to mark read.
-pub const StoreSeen = struct { downloads_asked: u32 = 0, marks_read_asked: u32 = 0 };
+/// Books asked of the store to download, how many of them with Wi-Fi not connected, and to
+/// mark read.
+pub const StoreSeen = struct {
+    downloads_asked: u32 = 0,
+    asked_unconnected: u32 = 0,
+    marks_read_asked: u32 = 0,
+};
 
 /// The web a scenario's fetches reach, whichever the family: each address's page, its
 /// body as a server sends it. An address not here is a site with no such page.

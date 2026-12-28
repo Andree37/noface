@@ -15,8 +15,9 @@ pub fn running_s(run: u32) ?u64 {
 }
 
 pub const Restart = struct {
-    pub fn begin(r: *Restart) bool {
+    pub fn begin(r: *Restart, what: sync_repair.What) bool {
         _ = r;
+        _ = what;
         @panic("sync_services not offered");
     }
 

@@ -120,9 +120,12 @@ pub fn Turns(comptime Error: type) type {
     };
 }
 
+/// A finger held where it touched: where, and when it touched, as a tap's.
+pub const Hold = struct { x: i32, y: i32, us: u64 };
+
 pub const Action = union(enum) {
     tap: Tap,
-    hold: struct { x: i32, y: i32 },
+    hold: Hold,
     pull,
     drag: Point, // Where a finger being followed is
     swipe: Swipe,
@@ -149,11 +152,29 @@ pub const Action = union(enum) {
 /// button would give it, one made at the same moment as the one before (a second tap
 /// while the app was still answering the first), or a wait on the virtual clock
 /// (os.fake_us).
-pub const Step = union(enum) { act: Action, act_queued: Action, wait_ms: u64 };
+pub const Step = union(enum) {
+    act: Action,
+    act_queued: Action,
+    wait_ms: u64,
+    /// A finger on the panel itself, for what fingers down together, or one resting, come
+    /// to: told from its touches as a real one's is.
+    finger: Finger,
+};
 
-/// A finger watched from where it touched: its slot, where and when it touched, and
-/// whether it has moved off that place since.
-pub const Press = struct { slot: u32, x: i32, y: i32, us: u64, moved: bool = false };
+/// The finger in `slot` landing at (`x`, `y`), moving there, or lifting from it.
+pub const Finger = struct { slot: u8, how: enum { down, move, up }, x: i32, y: i32 };
+
+/// A finger watched from where it touched: its slot, where and when it touched, whether
+/// it becomes a hold if it stays there long enough, and whether it has moved off that
+/// place since.
+pub const Press = struct {
+    slot: u32,
+    x: i32,
+    y: i32,
+    us: u64,
+    holds: bool,
+    moved: bool = false,
+};
 
 /// A place on the screen, in its pixels.
 pub const Point = geometry.Point;

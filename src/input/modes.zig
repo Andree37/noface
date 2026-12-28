@@ -30,10 +30,13 @@ pub const Modes = struct {
 
 /// Everything about taking input that a screen sets for itself while it's open:
 /// how touches are taken, how often it ticks (null: never), a control exempt from the
-/// grip zones, and whether the device is asleep under it (the lock screen).
+/// grip zones, a control that is held as well as tapped where the others act as they're
+/// touched (a tap on it waits for the lift, as a `deferred` one does), and whether the
+/// device is asleep under it (the lock screen).
 pub const Scope = struct {
     modes: Modes,
     tick_us: ?u64,
     grip_exempt: ?Rect = null,
+    held_zone: ?Rect = null,
     locked: bool = false,
 };

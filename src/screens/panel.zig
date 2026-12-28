@@ -15,6 +15,8 @@ const quick_model = @import("../model/quick.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
 const screen = @import("screen.zig");
+const sync_page = @import("sync_page.zig");
+const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
 
 /// The tiles of the panel open over `over`, on this device family: what it draws, where
@@ -27,8 +29,9 @@ pub const over_book = tiles_over(.book);
 const wifi_saver = platform.wifi_saver;
 
 /// How often the panel looks whether a sync it shows as under way is over, and how many
-/// times at most: the device's own Sync button turns back within a couple of seconds
-/// of a tap, so one not over by then is left to show "Sync" again, tapped or not.
+/// times at most once it's asked for: the device's own Sync button turns back within a
+/// couple of seconds of a tap, so one not over by then is left to show "Sync" again,
+/// tapped or not.
 pub const sync_check_us = std.time.us_per_s;
 pub const sync_checks_max = 10;
 
@@ -232,7 +235,7 @@ fn panel_control(
 
 /// A round shortcut at the top of the panel: airplane mode, Wi-Fi (airplane mode's
 /// other side), Bluetooth or sync. Its tile is redrawn first, and the device told
-/// while the screen shows it.
+/// while the screen shows it. A sync that can't be asked now isn't left shown.
 fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit) !void {
     assert(menu.tile_of(set, choice) != null); // One of the round tiles
     a.quick = tapped(a.quick, choice);
@@ -241,6 +244,7 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
     try menu.draw_shortcut(set, a.ui, a.display.on_screen(), choice, &a.quick);
     // The device told while the tile's refresh runs, which then is waited for
     try a.display.screen.show_region(box.x, box.y, box.w, box.h, .page);
+    var refused = false;
     switch (choice) {
         .airplane, .wifi => {
             // The reader's choice now: noface neither undoes nor redoes it
@@ -249,12 +253,7 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
             platform.radio.set_off(a.quick.airplane);
         },
         .bluetooth => platform.bluetooth.set(a.quick.bluetooth),
-        .sync => {
-            // Paused while reading: syncing needs it, for the rest of the book
-            wifi_saver.restore(&a.wifi_note);
-            a.wifi_pause.reader_took_charge();
-            online.ask_sync(a, os.now_us());
-        },
+        .sync => refused = online.reader_sync(a, os.now_us()) != null,
         .none,
         .close,
         .dimmer,
@@ -269,6 +268,7 @@ fn panel_control_shortcut(comptime set: menu.Set, a: *app.App, choice: menu.Hit)
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     try a.display.screen.settle();
+    if (refused) try sync_over(set, a); // Airplane mode is on, as its own tile shows
     // Airplane mode and Wi-Fi are one switch shown on two tiles: the other follows
     if (choice == .airplane) try redraw_tile(set, a, .wifi);
     if (choice == .wifi) try redraw_tile(set, a, .airplane);
@@ -384,17 +384,33 @@ fn redraw_tile(comptime set: menu.Set, a: *app.App, tile: menu.Hit) !void {
     try a.display.show_rect(box.x, box.y, box.w, box.h);
 }
 
-/// Where a tap took the reader out of the panel open over `over`: to the device's own
-/// screens, or, over the library alone (`menu.tiles`), to the reading lists followed.
+/// Where a touch took the reader out of the panel open over `over`: a tap, to the
+/// device's own screens, or, over the library alone (`menu.tiles`), to the reading lists
+/// followed; or Sync held, to the page of its syncs and downloads (sync_page.zig).
 fn Left(comptime over: menu.Over) type {
     const L = switch (over) {
-        .library => enum { home, sources },
-        .book => enum { home },
+        .library => enum { home, sources, sync_page },
+        .book => enum { home, sync_page },
     };
-    // Each a way out of the panel, and Sources one wherever its tile is shown
-    for (std.meta.fieldNames(L)) |name| assert(@hasField(menu.Exit, name));
+    // Each but the hold's a way out of the panel by a tap, and Sources one wherever its
+    // tile is shown
+    for (std.meta.fieldNames(L)) |name| {
+        assert(@hasField(menu.Exit, name) != std.mem.eql(u8, name, "sync_page"));
+    }
     assert(@hasField(L, "sources") == (menu.place(tiles_over(over), .sources) != null));
     return L;
+}
+
+/// The panel open over `over` left by a tap on `way` out of it. Home leaves noface, as its
+/// tile says: the device's own screens come back.
+fn left_by(comptime over: menu.Over, way: menu.Exit) screen.Step(Left(over)) {
+    comptime assert(@hasField(Left(over), "home"));
+    if (way == .sources) assert(over == .library); // Its tile is over the library alone
+    return switch (way) {
+        .close => .close,
+        .home => .{ .done = .home },
+        .sources => if (over == .library) .{ .done = .sources } else unreachable,
+    };
 }
 
 /// Whether airplane mode, `on` as last read, is noface's own pause while reading: its
@@ -436,25 +452,30 @@ pub fn ended(
 /// Watching a sync tapped on the panel: what's on the device may change, for whatever
 /// it's open over.
 const SyncWatch = struct {
-    asked: bool = false, // Sync was tapped
+    asked: bool = false, // Sync was tapped, and one asked for, or to be
     /// The device has said a sync is under way since the tap: only then does its saying
     /// it isn't mean it's over, not that it hasn't begun.
     seen: bool = false,
     checks: u32 = 0, // Looks at the sync so far, up to `sync_checks_max`
 
-    /// Sync tapped: watched afresh for this tap.
-    fn tapped_now(w: *SyncWatch) void {
-        w.* = .{ .asked = true };
+    /// Sync tapped, and shown as under way or refused: watched afresh for this tap.
+    fn tapped_now(w: *SyncWatch, under_way: bool) void {
+        w.* = .{ .asked = w.asked or under_way };
         assert(w.checks == 0);
         assert(!w.seen);
     }
 
-    /// Looks once more whether the sync shown as under way is over: once the device
-    /// says so after saying it began. Not saying (an answer that can't be read), or not
-    /// done after as long as its own button takes, it's left to show Sync again, never
-    /// watched without end.
-    fn over_now(w: *SyncWatch) bool {
+    /// Looks once more whether the sync shown as under way is over: not before it's asked
+    /// of the device, unless Wi-Fi never connected for it; then once the device says so
+    /// after saying it began. Not saying (an answer that can't be read), or not done after
+    /// as long as its own button takes, it's left to show Sync again, never watched
+    /// without end.
+    fn over_now(w: *SyncWatch, a: *const app.App) bool {
         assert(w.asked);
+        switch (sync_page.syncing(a, os.boot_s())) {
+            .after_restart, .waiting => return false,
+            .last => |last| if (last == .unconnected) return true,
+        }
         assert(w.checks < sync_checks_max);
         w.checks += 1;
         const under_way = platform.cloud_sync.syncing() orelse return true;
@@ -463,9 +484,31 @@ const SyncWatch = struct {
     }
 };
 
+/// The sync the panel showed as under way is over, or couldn't be asked: its tile offers
+/// another.
+fn sync_over(comptime set: menu.Set, a: *app.App) !void {
+    assert(menu.place(set, .sync) != null); // Its tile was tapped
+    assert(a.quick.syncing); // Shown as under way till now
+    a.quick.syncing = false;
+    try redraw_tile(set, a, .sync);
+}
+
+/// Whether `action` is Sync held, on the panel of `set`: not a stroke begun on it, nor the
+/// lift after a hold, nor a hold a script makes elsewhere.
+fn holds_sync(comptime set: menu.Set, action: input_mod.Action) bool {
+    const held_zone = comptime menu.held_zone(set);
+    const zone = held_zone orelse return false; // No tile held on this family
+    assert(zone.w >= style.fingertip);
+    if (action != .hold) return false;
+    const held = zone.contains(action.hold.x, action.hold.y);
+    if (held) assert(menu.hit(set, action.hold.x, action.hold.y) == .sync);
+    return held;
+}
+
 /// The panel open over `over`. Touches as they land, as in the reader: a slider follows
 /// the finger from there, and a tap that only arrived on the lift would leave it
-/// waiting for a drag. Done when a tap takes the reader out of it (`Left`).
+/// waiting for a drag. But on the tile that is held too, Sync, where the lift tells the
+/// tap (`menu.held_zone`). Done when a touch takes the reader out of it (`Left`).
 // Assertions: a type, its own body only declarations; each of its functions has its own.
 pub fn Panel(comptime over: menu.Over) type {
     return struct {
@@ -487,10 +530,10 @@ pub fn Panel(comptime over: menu.Over) type {
         /// Touches as a sheet takes them, one tick at once, to read the status, and
         /// while a sync shows as under way, a tick a second to see whether it's over.
         pub fn setting(p: *const P) input_modes.Scope {
-            var tick_us: ?u64 = null;
-            if (p.a.quick.syncing) tick_us = sync_check_us;
+            var tick_us: ?u64 = if (p.a.quick.syncing) sync_check_us else null;
             if (!p.status_read) tick_us = screen.after_shown_us;
-            return .{ .modes = input_modes.Modes.sheet, .tick_us = tick_us };
+            const held = comptime menu.held_zone(set);
+            return .{ .modes = .sheet, .tick_us = tick_us, .held_zone = held };
         }
 
         pub fn draw(p: *P, _: screen.Part) !void {
@@ -505,10 +548,7 @@ pub fn Panel(comptime over: menu.Over) type {
                 return .stay;
             }
             assert(p.a.quick.syncing); // The only tick asked for after the first
-            if (!p.sync.over_now()) return .stay;
-            p.a.quick.syncing = false;
-            try redraw_tile(set, p.a, .sync);
-            assert(!p.a.quick.syncing);
+            if (p.sync.over_now(p.a)) try sync_over(set, p.a);
             return .stay;
         }
 
@@ -516,17 +556,19 @@ pub fn Panel(comptime over: menu.Over) type {
             assert(p.background.holds(&p.a.display)); // What the panel is drawn over
             const choice = menu.hit(set, t.x, t.y);
             if (try stops_at_warning(set, p.a, p.background, &p.confirming, choice)) return .stay;
-            // Home leaves noface, as its tile says: the device's own screens come back
-            if (menu.exit_of(choice)) |way| return switch (way) {
-                .close => .close,
-                .home => .{ .done = .home },
-                .sources => if (over == .library) .{ .done = .sources } else unreachable,
-            };
-            if (choice == .sync) p.sync.tapped_now();
-            return switch (try panel_control(set, p.a, p.background, choice, t.x, &p.slider)) {
+            if (menu.exit_of(choice)) |way| return left_by(over, way);
+            const did = try panel_control(set, p.a, p.background, choice, t.x, &p.slider);
+            if (choice == .sync) p.sync.tapped_now(p.a.quick.syncing);
+            return switch (did) {
                 .stay => .stay, // Drew itself
                 .drag => |f| .{ .push = f },
             };
+        }
+
+        /// Sync held opens the page of the device's syncs and downloads.
+        pub fn on_action(p: *P, action: input_mod.Action) !screen.Step(Result) {
+            assert(p.background.holds(&p.a.display));
+            return if (holds_sync(set, action)) .{ .done = .sync_page } else .stay;
         }
 
         /// The slider's drag ended.

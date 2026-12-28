@@ -25,6 +25,7 @@ pub const Reason = enum {
     no_connection, // Nothing took the connection
     refused, // The other end answered, and refused it
     given_up, // Taken back by whoever asked for it, as one that waited too long for its turn
+    unconnected, // Never asked of the store: no Wi-Fi (book_downloads.zig), not the device's word
     other,
 };
 
@@ -74,6 +75,7 @@ pub const Event = union(enum) {
 pub const State = union(enum) {
     asked, // Asked for: how it's doing isn't known, nothing heard of it, or not lately
     downloading: u8, // This percent of it here
+    here, // All of it: the device's catalog is still to list it so
     waiting: struct { why: Why, retry: ?Retry },
     failed: Reason,
 };
@@ -110,7 +112,8 @@ const Transfer = struct {
 
     /// How long after it was last heard of what was heard is out of date: as long as a
     /// download is given, from its next try for one waiting. Null for one whose state
-    /// doesn't pass: how it's doing not known already, or failed, till it's asked again.
+    /// doesn't pass: how it's doing not known already, or failed or all down, till it's
+    /// asked again.
     /// One waiting with no time given is taken to wait as long as the longest seen, but one
     /// giving its turn to others, which the device says each time, not at all.
     fn known_s(t: *const Transfer) ?u32 {
@@ -124,7 +127,7 @@ const Transfer = struct {
                     .network, .server, .other => quiet_s_max + retry_s_max,
                 };
             },
-            .asked, .failed => null,
+            .asked, .failed, .here => null,
         };
         if (result) |known| assert(known >= quiet_s_max);
         return result;
@@ -145,10 +148,13 @@ pub const Heard = struct {
     next_s: ?u64, // When it's tried again: still to come, if the device said
 
     /// Whether this says more of the book's download than `other`, the other of its two
-    /// transfers. One only asked for says nothing, but that the book is asked for again
-    /// after one that failed; one giving its turn to others doesn't stop a book already
-    /// coming down; else the one heard of last does.
+    /// transfers. A book heard to be here is, unless something was heard of it since; one
+    /// only asked for says nothing, but that the book is asked for again after one that
+    /// failed; one giving its turn to others doesn't stop a book already coming down; else
+    /// the one heard of last does.
     fn outweighs(new: *const Heard, other: *const Heard) bool {
+        if (other.state == .here) return new.at_s > other.at_s;
+        if (new.state == .here) return new.at_s >= other.at_s;
         if (new.state == .asked and other.state != .failed) return false;
         if (other.state == .asked and new.state != .failed) return true;
         if (new.behind_others() and other.state == .downloading) return false;
@@ -165,25 +171,36 @@ pub const Heard = struct {
 /// tried, still to come, if the device said.
 pub const Waiting = struct { count: u32, next_s: ?u64 };
 
-/// What one look at what the device said came to: all of it read, or more to read.
-pub const Look = enum { caught_up, behind };
+/// What one look at what the device said came to: all of it read; more to read; or nothing
+/// there to read, as its account is moved aside for a fresh one, which settles nothing
+/// heard before.
+pub const Look = enum { caught_up, behind, unread };
 
 /// How the last sync heard of went.
 pub const Sync = union(enum) {
     unknown,
-    worked,
+    worked: struct { at_s: u64 },
     /// `asked_here` when it failed after noface asked for one (`Health.sync_asked`), and
     /// before another ended: else one before that, which a lock may have cut short. The
     /// device doesn't say which ask a sync answers, so one asked before it, and still
     /// failing after, is taken for noface's.
-    failed: struct { reason: Reason, asked_here: bool },
+    failed: struct { reason: Reason, asked_here: bool, at_s: u64 },
 };
 
 /// Where the sync noface asked for has got to.
 const Ask = enum {
-    none, // None asked, or it's over
+    none, // None asked, or a sync was heard to end since
     asked, // Asked: what's read next was said before it
     under_way, // All said before it is read: a sync ending now is taken for it
+    unheard, // Its time is over, no end of it heard
+
+    /// Whether its end is still waited for.
+    fn open(ask: Ask) bool {
+        return switch (ask) {
+            .asked, .under_way => true,
+            .none, .unheard => false,
+        };
+    }
 };
 
 /// Whether there's something to tell the reader. Stuck downloads come first: a sync gets
@@ -227,6 +244,9 @@ pub const Health = struct {
     lately: struct { heard: bool = false, sync_failed: bool = false, stuck: bool = false } = .{},
     /// When all the device had said was last read.
     now_s: u64 = 0,
+    /// Something was heard that no look has caught up from yet: what's known here isn't
+    /// settled.
+    unsettled: bool = false,
     /// How many times a book's transfer was heard to end with all of it here, going round
     /// past the most: it moving on says the device's catalog may list a book anew.
     landed: u32 = 0,
@@ -239,6 +259,7 @@ pub const Health = struct {
     /// Something the device said, at `at_s`, in the order it said it.
     pub fn hear(h: *Health, event: Event, at_s: u64) void {
         h.invariants();
+        h.unsettled = true;
         switch (event) {
             .requested => |r| {
                 h.heard_run(r.id.run);
@@ -257,20 +278,26 @@ pub const Health = struct {
             .progress => |p| h.progressed(p.book, p.percent, at_s),
             .arrived => |book| {
                 h.landed +%= 1;
-                h.forget_book(&book);
+                h.forget_book(&book); // Its number too: whatever's said of it is over
+                h.keep(.{ .id = null, .book = book, .state = .here, .heard_s = at_s });
             },
             .sync_worked => {
-                h.sync = .worked;
-                if (h.ask == .under_way) h.ask = .none;
+                h.sync = .{ .worked = .{ .at_s = at_s } };
+                if (h.ask != .asked) h.ask = .none;
             },
             // Without a network there's no list to get: a failure only when a transfer was
             // tried on one in the time a sync takes
             .sync_failed => |reason| if (h.on_network_s) |tried_s| {
                 if (at_s -| tried_s > quiet_s_max) return;
-                h.sync = .{ .failed = .{ .reason = reason, .asked_here = h.ask == .under_way } };
+                const asked_here = h.ask == .under_way;
+                h.sync = .{ .failed = .{
+                    .reason = reason,
+                    .asked_here = asked_here,
+                    .at_s = at_s,
+                } };
                 // Another's failing after it, the device's own, doesn't undo it
-                if (h.ask == .under_way) h.lately.sync_failed = !h.carried_before(at_s);
-                if (h.ask == .under_way) h.ask = .none;
+                if (asked_here) h.lately.sync_failed = !h.carried_before(at_s);
+                if (h.ask != .asked) h.ask = .none;
             },
         }
         h.invariants();
@@ -293,7 +320,7 @@ pub const Health = struct {
     /// heard, the one before it is the last known again.
     pub fn watch_over(h: *Health) void {
         h.invariants();
-        h.ask = .none;
+        if (h.ask.open()) h.ask = .unheard;
         h.settle();
         if (h.sync != .failed) assert(h.problem != .sync_failing);
     }
@@ -322,9 +349,11 @@ pub const Health = struct {
             // With no number, nothing heard later could be matched to it
             if (t.id == null) h.forget(i) else t.state = .asked;
         }
+        h.unsettled = false;
         if (h.ask == .asked) h.ask = .under_way;
         h.lately.heard = true;
         h.settle();
+        assert(h.ask != .asked); // What's read next was said after the ask
     }
 
     /// Whether something is wrong, by all that's been heard. While the sync noface asked
@@ -333,7 +362,7 @@ pub const Health = struct {
         const failed = h.sync == .failed;
         const was_said = h.problem == .sync_failing;
         h.problem = .none;
-        if (failed and (h.ask == .none or was_said)) h.problem = .sync_failing;
+        if (failed and (!h.ask.open() or was_said)) h.problem = .sync_failing;
         if (h.stuck != null) h.problem = .downloads_stuck;
         if (h.problem == .sync_failing) assert(h.sync == .failed); // Its reason is known
         h.invariants();
@@ -376,6 +405,60 @@ pub const Health = struct {
         if (most) |heard| if (heard.next_s) |next_s| assert(next_s > now_s);
         if (most == null) assert(h.of_book(&.of(key)) == null); // By its key alone, at least
         return most;
+    }
+
+    /// Whether the book of `key` and `guid` was heard to be here, and nothing of it since.
+    pub fn heard_here(h: *const Health, key: []const u8, guid: []const u8) bool {
+        h.invariants();
+        const i = h.of_book(&.of(key)) orelse return false;
+        const here = &h.transfers[i];
+        assert(here.is_of(key, guid));
+        if (here.state != .here) return false;
+        for (h.transfers[0..h.count]) |*t| {
+            if (t.is_of(key, guid) and t.heard_s > here.heard_s) return false;
+        }
+        return true;
+    }
+
+    /// Which of the transfers are of a book that has been named (`name`): good till the
+    /// next thing heard.
+    pub const Named = std.StaticBitSet(transfers_max);
+
+    /// The transfers of the book of `key` and `guid` marked in `named`.
+    pub fn name(h: *const Health, named: *Named, key: []const u8, guid: []const u8) void {
+        h.invariants();
+        for (h.transfers[0..h.count], 0..) |*t, i| {
+            if (t.is_of(key, guid)) named.set(i);
+        }
+        assert(named.count() <= h.count);
+    }
+
+    /// The transfers of books not named: those known to be still to come, those that failed
+    /// for good, and when the soonest of those waiting is next tried.
+    pub const Unnamed = struct { coming: u32 = 0, failed: u32 = 0, next_s: ?u64 = null };
+
+    /// What's known at `now_s` of the transfers of no book in `named`: a book just sent,
+    /// say, which the device's catalog doesn't list yet.
+    pub fn unnamed(h: *const Health, named: *const Named, now_s: u64) Unnamed {
+        h.invariants();
+        assert(named.count() <= h.count); // Of what's heard as it is now
+        var result: Unnamed = .{};
+        for (h.transfers[0..h.count], 0..) |*t, i| {
+            if (named.isSet(i)) continue;
+            switch (if (t.known_at(now_s)) t.state else .asked) {
+                .downloading => result.coming += 1,
+                .waiting => {
+                    result.coming += 1;
+                    const due_s = t.due_s() orelse continue;
+                    if (due_s > now_s) result.next_s = @min(due_s, result.next_s orelse due_s);
+                },
+                .failed => result.failed += 1,
+                .asked, .here => {},
+            }
+        }
+        assert(result.coming + result.failed <= h.count);
+        if (result.next_s != null) assert(result.coming > 0);
+        return result;
     }
 
     /// The store was asked afresh for the book of `key` and `guid`: how its transfers did up
@@ -424,15 +507,38 @@ pub const Health = struct {
         return at_s -| carried_s < quiet_s_max;
     }
 
-    /// Whether a book is on its way down, as last heard, or was just asked for.
-    pub fn book_coming(h: *const Health) bool {
+    /// A print of the books' transfers and how each does, as far as it's shown: the same
+    /// while nothing said of a book would read otherwise, but as time passes.
+    pub fn books_print(h: *const Health) u64 {
+        h.invariants();
+        var hasher: std.hash.Wyhash = .init(h.count);
+        for (h.transfers[0..h.count]) |*t| {
+            assert(t.book.len > 0);
+            hasher.update(t.book.slice());
+            hasher.update(@tagName(t.state));
+            switch (t.state) {
+                .waiting => |w| {
+                    hasher.update(@tagName(w.why));
+                    const due_s: u64 = t.due_s() orelse 0;
+                    hasher.update(std.mem.asBytes(&due_s));
+                },
+                .failed => |reason| hasher.update(@tagName(reason)),
+                .asked, .downloading, .here => {},
+            }
+        }
+        return hasher.final();
+    }
+
+    /// Whether a book is on its way down at `now_s`, as last heard, or was just asked for:
+    /// no longer with nothing heard of it for `quiet_s_max`, whoever last looked and when.
+    pub fn book_coming(h: *const Health, now_s: u64) bool {
         h.invariants();
         for (h.transfers[0..h.count]) |*t| {
             assert(t.book.len > 0);
             switch (t.state) {
-                .downloading => return true,
-                .asked => if (h.now_s -| t.heard_s < quiet_s_max) return true,
-                .waiting, .failed => {},
+                .downloading => if (t.known_at(now_s)) return true,
+                .asked => if (now_s -| t.heard_s < quiet_s_max) return true,
+                .waiting, .failed, .here => {},
             }
         }
         return false;
@@ -497,6 +603,7 @@ pub const Health = struct {
                 },
                 .refused => h.network_carries(at_s),
                 .given_up, .other => {},
+                .unconnected => unreachable, // No transfer's
             },
         }
     }
@@ -658,13 +765,18 @@ test "a book's transfer goes from asked for to waiting to here, matched by its n
     hear_all(&h, 2, &.{.{ .progress = .{ .book = .of("KEY1"), .percent = 40 } }});
     try testing.expectEqual(@as(u8, 40), state_of(&h, "KEY1").?.downloading);
     hear_all(&h, 3, &.{ .{ .arrived = .of("KEY1") }, ended(2, .{ .failed = .refused }) });
-    try testing.expectEqual(@as(?State, null), state_of(&h, "KEY1"));
+    try testing.expectEqual(State.here, state_of(&h, "KEY1").?);
     try testing.expectEqual(@as(u32, 1), h.landed); // Neither put off nor failed
     // Said twice, it's the same
     hear_all(&h, 3, &.{ended(2, .{ .failed = .refused })});
     try testing.expectEqual(Reason.refused, state_of(&h, "GUID1").?.failed);
     // Asked for again, and here
     hear_all(&h, 4, &.{ requested(9, "GUID1"), ended(9, .completed) });
+    try testing.expectEqual(@as(?State, null), state_of(&h, "GUID1"));
+    // That it's here stays known, till it's asked for again
+    hear_all(&h, 3 + quiet_s_max, &.{});
+    try testing.expect(h.heard_here("KEY1", "GUID1"));
+    h.asked_afresh("KEY1", "GUID1", 4 + quiet_s_max);
     try testing.expectEqual(@as(u32, 0), h.count);
 }
 
@@ -691,16 +803,51 @@ test "a book's download is told by the more telling of its two transfers, while 
     try testing.expect(h.heard_of("KEY1", "GUID1", 3).?.state == .downloading);
     // One's turn is known no longer than a download's progress
     try testing.expectEqual(State.asked, h.heard_of("", "GUID1", 3 + quiet_s_max).?.state);
-    // Failed for good, till it's asked for again
-    hear_all(&h, 4, &.{ .{ .arrived = .of("KEY1") }, ended(2, .{ .failed = .refused }) });
+    // Here, whatever its other transfer did before
+    hear_all(&h, 4, &.{.{ .arrived = .of("KEY1") }});
+    try testing.expect(h.heard_of("KEY1", "GUID1", 4).?.state == .here);
+    try testing.expect(h.heard_here("KEY1", "GUID1"));
+    // Failed for good since, till it's asked for again
+    hear_all(&h, 5, &.{ended(2, .{ .failed = .refused })});
+    try testing.expect(!h.heard_here("KEY1", "GUID1"));
     const night = 8 * std.time.s_per_hour;
     const failed = h.heard_of("KEY1", "GUID1", night).?;
     try testing.expectEqual(Reason.refused, failed.state.failed);
-    hear_all(&h, 5, &.{requested(9, "KEY1")});
-    try testing.expectEqual(State.asked, h.heard_of("KEY1", "GUID1", 5).?.state);
+    hear_all(&h, 6, &.{requested(9, "KEY1")});
+    try testing.expectEqual(State.asked, h.heard_of("KEY1", "GUID1", 6).?.state);
     // Another book's says nothing of it, nor a book with no key or GUID
-    try testing.expectEqual(State.asked, h.heard_of("KEY2", "", 5).?.state);
-    try testing.expectEqual(@as(?Heard, null), h.heard_of("", "", 5));
+    try testing.expectEqual(State.asked, h.heard_of("KEY2", "", 6).?.state);
+    try testing.expectEqual(@as(?Heard, null), h.heard_of("", "", 6));
+}
+
+test "the transfers of books not named are told together: still to come, failed, next tried" {
+    var h: Health = .{};
+    hear_all(&h, 0, &.{
+        requested(1, "KEY1"),
+        requested(2, "GUID1"),
+        requested(3, "KEY2"),
+        requested(4, "KEY3"),
+        requested(5, "KEY4"),
+    });
+    hear_all(&h, 1, &.{
+        put_off(1, timed_out, minute),
+        put_off(2, .server, 5 * minute),
+        put_off(3, .server, 3 * minute),
+        ended(4, .{ .failed = .refused }),
+    });
+    var named: Health.Named = .empty;
+    const all = h.unnamed(&named, 1);
+    try testing.expectEqual(Health.Unnamed{ .coming = 3, .failed = 1, .next_s = 1 + minute }, all);
+    h.name(&named, "KEY1", "GUID1");
+    const rest = h.unnamed(&named, 1);
+    const want: Health.Unnamed = .{ .coming = 1, .failed = 1, .next_s = 1 + 3 * minute };
+    try testing.expectEqual(want, rest);
+    // One only asked for isn't known to be coming, as for a book listed
+    const later = h.unnamed(&named, 1 + 3 * minute);
+    try testing.expectEqual(Health.Unnamed{ .coming = 1, .failed = 1 }, later);
+    h.name(&named, "KEY2", "");
+    h.name(&named, "KEY3", "");
+    try testing.expectEqual(Health.Unnamed{}, h.unnamed(&named, 1));
 }
 
 test "one moment without a connection is never stuck downloads, however many it fails" {
@@ -833,6 +980,9 @@ test "how a quiet transfer does is out of date" {
     hear_all(&h, 0, &(events ++ .{put_off(2, timed_out, 120)}));
     hear_all(&h, quiet_s_max - 1, &.{});
     try testing.expectEqual(@as(u8, 3), state_of(&h, "A").?.downloading);
+    // Coming till then by the clock alone, looked at again or not
+    try testing.expect(h.book_coming(quiet_s_max - 1));
+    try testing.expect(!h.book_coming(quiet_s_max));
     hear_all(&h, quiet_s_max, &.{});
     try testing.expectEqual(State.asked, state_of(&h, "A").?);
     try testing.expectEqual(@as(?State, null), state_of(&h, "C")); // No number to match by

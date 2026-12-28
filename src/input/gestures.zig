@@ -42,16 +42,16 @@ pub fn ignores(in: *const Touch, x: i32, y: i32) bool {
     return true;
 }
 
-/// A press on a page that stayed put long enough: a hold, followed from here as a drag.
+/// A press that may be held and stayed put long enough: a hold, followed from here as a drag.
 pub fn held_long_enough(in: *Touch) ?Action {
     const down = in.top orelse return null;
     assert(down.slot < slots_count);
-    if (!in.deferred or down.moved) return null;
+    if (!down.holds or down.moved) return null;
     if (now_us() -| down.us < touch_zones.hold_ms * 1000) return null;
     in.top = null;
     in.drag_slot = down.slot;
     in.invariants();
-    return .{ .hold = .{ .x = down.x, .y = down.y } };
+    return .{ .hold = .{ .x = down.x, .y = down.y, .us = down.us } };
 }
 
 /// One raw event from the touch panel, turned into an action when one is complete.
@@ -230,8 +230,9 @@ pub fn on_packet_end(in: *Touch) ?Action {
     return touched_down(in, touched);
 }
 
-/// A new touch: ignored as a resting thumb, a tap at once, or (on a book page, and
-/// at the top edge) a press to watch until it lifts, moves or is held.
+/// A new touch: ignored as a resting thumb, a tap at once, or (on a book page, on a
+/// control that is held too, and at the top edge) a press to watch until it lifts, moves
+/// or is held.
 pub fn touched_down(in: *Touch, slot: u32) ?Action {
     assert(slot < slots_count);
     // Taken from `pending`, which is let go of first so it lands once
@@ -241,10 +242,14 @@ pub fn touched_down(in: *Touch, slot: u32) ?Action {
     const x = point.x;
     const y = point.y;
     if (ignores(in, x, y)) return null;
-    const watch = in.deferred or (in.edge_zones and y < touch_zones.top_zone);
-    if (!watch) return .{ .tap = .{ .x = x, .y = y, .us = in.down_us } };
+    const holds = in.deferred or (if (in.held_zone) |zone| zone.contains(x, y) else false);
+    const watch = holds or (in.edge_zones and y < touch_zones.top_zone);
+    if (!watch) {
+        in.top = null; // Acted on, it ends another finger's press still waiting
+        return .{ .tap = .{ .x = x, .y = y, .us = in.down_us } };
+    }
     const earlier = in.top;
-    in.top = .{ .slot = slot, .x = x, .y = y, .us = in.down_us };
+    in.top = .{ .slot = slot, .x = x, .y = y, .us = in.down_us, .holds = holds };
     // Typing with two thumbs: the first finger's key, still down, is typed now
     if (in.rolls_over) if (earlier) |first| if (first.slot != slot) {
         return .{ .tap = .{ .x = first.x, .y = first.y, .us = first.us } };
@@ -299,6 +304,23 @@ pub fn ev(kind: u16, code: u16, value: i32) InputEvent {
     return .{ .sec = 0, .usec = 0, .kind = kind, .code = code, .value = value };
 }
 
+/// A scenario's finger (action.zig `Finger`), as the panel tells of it, at `at_us`: what it
+/// comes to, if anything yet.
+pub fn finger(in: *Touch, f: input.Finger, at_us: u64) ?Action {
+    assert(f.slot < slots_count);
+    const s = device.screen(device.target);
+    assert(in.width == s.width_px);
+    var tracked = ev(ev_abs, abs_mt_tracking, if (f.how == .up) -1 else f.slot);
+    tracked.sec = @intCast(at_us / std.time.us_per_s);
+    tracked.usec = @intCast(at_us % std.time.us_per_s);
+    _ = handle(in, ev(ev_abs, abs_mt_slot, f.slot)); // Choosing a slot gives no action
+    if (f.how == .up) return handle(in, tracked) orelse handle(in, ev(0, 0, 0));
+    if (f.how == .down) _ = handle(in, tracked); // Its place comes with the packet's end
+    _ = handle(in, ev(ev_abs, abs_mt_x, f.x));
+    _ = handle(in, ev(ev_abs, abs_mt_y, f.y));
+    return handle(in, ev(0, 0, 0));
+}
+
 /// Feeds one finger's down (or move) packet, returning what it produced.
 pub fn press(in: *Touch, slot: i32, x: i32, y: i32, new: bool) ?Action {
     assert(slot >= 0);
@@ -331,6 +353,56 @@ test "on book pages a tap waits for the finger to lift" {
     in.deferred = true;
     try std.testing.expect(press(&in, 0, mid_x, mid_y, true) == null);
     try std.testing.expectEqual(mid_y, lift(&in, 0).?.tap.y);
+}
+
+test "a control held too taps on the lift or is held, the rest of the screen taps at once" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.us_per_s;
+    var in = test_input();
+    const side: u32 = @intCast(wobble * 2);
+    in.held_zone = .{ .x = @intCast(left_x), .y = @intCast(mid_y), .w = side, .h = side };
+    try std.testing.expect(press(&in, 0, mid_x, mid_y, true).? == .tap);
+    try std.testing.expect(!in.finger_down()); // Taken as it landed
+    _ = lift(&in, 0);
+    const x = left_x + wobble;
+    const y = mid_y + wobble;
+    try std.testing.expect(press(&in, 0, x, y, true) == null);
+    try std.testing.expect(in.finger_down());
+    in.top.?.us = now_us(); // The panel's own clock, which the test's events don't give
+    os.fake_us.? += touch_zones.hold_ms * std.time.us_per_ms - 1;
+    try std.testing.expect(held_long_enough(&in) == null);
+    try std.testing.expectEqual(x, lift(&in, 0).?.tap.x);
+    try std.testing.expect(!in.finger_down());
+    try std.testing.expect(press(&in, 0, x, y, true) == null);
+    in.top.?.us = now_us();
+    os.fake_us.? += touch_zones.hold_ms * std.time.us_per_ms;
+    try std.testing.expectEqual(y, held_long_enough(&in).?.hold.y);
+    try std.testing.expect(in.finger_down()); // Followed till it lifts
+    try std.testing.expect(lift(&in, 0).? == .drag_end);
+    try std.testing.expect(!in.finger_down());
+    // The top edge, watched for a pull, is no control: never a hold
+    try std.testing.expect(press(&in, 0, mid_x, @divTrunc(touch_zones.top_zone, 2), true) == null);
+    in.top.?.us = 0;
+    try std.testing.expect(held_long_enough(&in) == null);
+}
+
+test "a finger waiting to be a hold is let go of once another's touch is acted on" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.us_per_s;
+    var in = test_input();
+    const side: u32 = @intCast(wobble * 2);
+    in.held_zone = .{ .x = @intCast(left_x), .y = @intCast(mid_y), .w = side, .h = side };
+    const x = left_x + wobble;
+    try std.testing.expect(press(&in, 0, x, mid_y + wobble, true) == null);
+    in.top.?.us = now_us();
+    // The other's tap begins a drag, as a slider's does: followed, whatever the first does
+    try std.testing.expect(press(&in, 1, right_x, low_y, true).? == .tap);
+    in.begin_drag();
+    os.fake_us.? += 2 * touch_zones.hold_ms * std.time.us_per_ms;
+    try std.testing.expect(held_long_enough(&in) == null);
+    try std.testing.expectEqual(mid_x, press(&in, 1, mid_x, low_y, false).?.drag.x);
+    try std.testing.expect(lift(&in, 0).? != .drag_end); // The followed one is still down
+    try std.testing.expect(lift(&in, 1).? == .drag_end);
 }
 
 test "a tap that waits for the lift says how long the finger stayed, by the panel's clock" {

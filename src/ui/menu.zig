@@ -148,6 +148,10 @@ pub const Tile = struct {
     needs: ?Feature = null,
     /// Shown only in a panel open over this; null for one shown over either.
     only_over: ?Over = null,
+    /// What a hold on the tile needs of the device family to open a page of its own, a tap
+    /// staying what it is: the one page is of its syncs (screens/sync_page.zig). Null for a
+    /// tile only tapped.
+    held_needs: ?Feature = null,
     /// The bool of Quick the tile follows, or null for a plain button.
     state: ?QuickBool = null,
     /// Whether the tile shows as on (filled) while its state is, as a toggle does.
@@ -206,6 +210,7 @@ const every_tile = [_]Tile{
         .hit = .sync,
         .glyph = .sync,
         .needs = .cloud_sync,
+        .held_needs = .sync_services,
         .state = .syncing,
         .fills = false,
         .label_on = "Syncing",
@@ -483,6 +488,31 @@ pub fn place(comptime set: Set, h: Hit) ?style.Point {
     };
     assert(hit(set, point.x, point.y) == h);
     return point;
+}
+
+/// Where the tile that is held as well as tapped takes touches, all it takes taps in, so a
+/// tap on it waits for the lift (input/modes.zig `Scope.held_zone`): null in a panel
+/// where none is.
+pub fn held_zone(comptime set: Set) ?style.Rect {
+    comptime {
+        var zone: ?style.Rect = null;
+        for (tiles(set), 0..) |t, i| {
+            if (!set.offers.has.contains(t.held_needs orelse continue)) continue;
+            assert(zone == null); // One a panel
+            const c = tile_center(set, i);
+            // Its taps, `hit`'s: nearer its middle than its reach, each way
+            zone = .{
+                .x = c.x - tile_reach_x + 1,
+                .y = c.y - tile_reach_y + 1,
+                .w = 2 * tile_reach_x - 1,
+                .h = 2 * tile_reach_y - 1,
+            };
+            assert(zone.?.contains(c.x, c.y));
+            assert(zone.?.w >= style.fingertip);
+            assert(zone.?.h >= style.fingertip);
+        }
+        return zone;
+    }
 }
 
 pub fn band_top(row: Row) u32 {
@@ -973,6 +1003,16 @@ test "a family shows only the tiles and switches it offers, the rest no tap's" {
         const shown = h != .schedule or warmth_row != null;
         try std.testing.expect((place(every, h) != null) == shown);
     }
+    try std.testing.expect(comptime held_zone(none_set) == null);
+    // The one tile held is Sync, all of its taps and no other's
+    const zone = comptime held_zone(every).?;
+    const corners = [_][2]u32{ .{ 0, 0 }, .{ zone.w - 1, 0 }, .{ 0, zone.h - 1 } };
+    for (corners ++ [_][2]u32{.{ zone.w - 1, zone.h - 1 }}) |c| {
+        const on = hit(every, @intCast(zone.x + c[0]), @intCast(zone.y + c[1]));
+        try std.testing.expectEqual(Hit.sync, on);
+    }
+    try std.testing.expect(hit(every, @intCast(zone.x + zone.w), @intCast(zone.y)) != .sync);
+    try std.testing.expect(hit(every, @intCast(zone.x), @intCast(zone.y + zone.h)) != .sync);
     if (warmth_row != null) {
         const middle = @divTrunc(schedule_top + schedule_bottom, 2);
         try std.testing.expectEqual(Hit.none, hit(none_set, test_schedule_x, middle));

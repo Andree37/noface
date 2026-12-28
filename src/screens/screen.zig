@@ -150,6 +150,21 @@ fn interrupts(action: Action) bool {
     return takes_it(all, action);
 }
 
+/// What a chore done with no touch asking may keep one waiting: as long as the panel's
+/// quickest refresh takes, worth saying in the log past that, with which it was.
+const slow_chore_us: u64 = @as(u64, quickest_refresh_ms) * std.time.us_per_ms;
+const quickest_refresh_ms = device.refreshes(device.target).quickest_ms;
+
+/// How long since `started_us`, in ms, when that's longer than `slow_chore_us`; null
+/// for a chore that kept no touch waiting long.
+pub fn chore_took_long(started_us: u64) ?u64 {
+    const now = os.now_us();
+    assert(now >= started_us); // The monotonic clock
+    const took_us = now - started_us;
+    if (took_us <= slow_chore_us) return null;
+    return took_us / std.time.us_per_ms;
+}
+
 /// How soon after a screen is shown it does what can wait for it to be: reading the
 /// status, writing out the book list. At once, once it's shown: a screen counts as shown
 /// once it's drawn, and a tap touched before that is dropped, so doing it while drawing
@@ -305,7 +320,8 @@ fn Kinds(comptime S: type) type {
             const scope = s.setting();
             // Only the lock screen is up while the device sleeps, and it takes the lock
             if (scope.locked) assert(kind.takes.lock);
-            if (scope.grip_exempt) |zone| {
+            for ([_]?style.Rect{ scope.grip_exempt, scope.held_zone }) |given| {
+                const zone = given orelse continue;
                 assert(zone.w > 0);
                 assert(zone.h > 0);
             }
@@ -644,9 +660,9 @@ const Stack = struct {
     }
 
     /// When the stack next has something of its own to do (`look`), on the monotonic
-    /// clock: the sync waiting for Wi-Fi, the downloads watched or the sync services being
-    /// restarted looked at, or the strip shown under the front (`strip_shown`) read, the
-    /// soonest; null for none.
+    /// clock: the sync, or the downloads, waiting for Wi-Fi, the downloads watched or the
+    /// sync services being restarted looked at, or the strip shown under the front
+    /// (`strip_shown`) read, the soonest; null for none.
     fn next_look_us(stack: *const Stack) ?u64 {
         assert(stack.depth > 0);
         // Asleep: no looks, the device's wake wanting the sync again (screens/lock.zig)
@@ -655,6 +671,7 @@ const Stack = struct {
         for ([_]?u64{
             stack.a.health_watch.next_look_us(),
             stack.a.restart_look_us,
+            stack.a.download_wait.looks.next_look_us(),
         }) |look_at| {
             if (look_at) |at| soonest = @min(at, soonest orelse at);
         }
@@ -665,10 +682,10 @@ const Stack = struct {
     }
 
     /// What the stack does by itself while the loop has nothing to hand on, as it falls
-    /// due (`next_look_us`): Wi-Fi looked at for the sync waiting on it
-    /// (screens/online.zig `look_to_sync`), what the device says of the downloads watched
-    /// (`look_at_downloads`), its services being restarted (`look_at_restart`), and a step
-    /// of reading the strip shown under the front.
+    /// due (`next_look_us`): Wi-Fi looked at for the downloads and the sync waiting on it
+    /// (screens/online.zig `look_to_downloads`, `look_to_sync`), what the device says of the
+    /// downloads watched (`look_at_downloads`), its services being restarted
+    /// (`look_at_restart`), and a step of reading the strip shown under the front.
     /// Never a tick of the front's, which hears nothing of it.
     fn look(stack: *Stack) !void {
         assert(stack.depth > 0);
@@ -676,7 +693,10 @@ const Stack = struct {
         const sent_before = stack.eink.sent();
         const now = os.now_us();
         if (stack.a.restart_look_us) |at| if (now >= at) online.look_at_restart(stack.a, now);
-        if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
+        // The downloads first, all asked before a sync that waits for the same Wi-Fi
+        if (stack.a.download_wait.looks.due(now)) {
+            online.look_to_downloads(stack.a, now);
+        } else if (stack.a.sync_wait.looks.due(now)) online.look_to_sync(stack.a, now);
         if (stack.a.health_watch.due(now)) online.look_at_downloads(stack.a, now);
         assert(stack.eink.sent() == sent_before); // None is a screen's: nothing drawn
         const shown = stack.strip_shown() orelse return;
@@ -765,17 +785,12 @@ const Stack = struct {
         const f = stack.top().*;
         if (interrupts(action)) assert(takes_it(f.kind.takes, action));
         switch (action) {
-            .tap => |t| if (t.us < stack.shown_us) {
-                // The finger touched while another screen was in front: the tap was
-                // meant for that one, which has ended, never for this one
-                const early_ms = (stack.shown_us - t.us) / std.time.us_per_ms;
-                log.info("tap {d},{d} dropped: touched {d} ms before {s} was shown", .{
-                    t.x, t.y, early_ms, f.kind.name,
-                });
+            .tap => |t| if (stack.meant_before(t.x, t.y, t.us)) return,
+            .hold => |h| if (stack.meant_before(h.x, h.y, h.us)) {
+                stack.input.panel.end_drag(); // Nor followed after
                 return;
             },
-            // Only a tap can have been meant for a screen that has since ended
-            .hold,
+            // Only a tap or a hold can have been meant for a screen that has since ended
             .pull,
             .drag,
             .swipe,
@@ -807,6 +822,20 @@ const Stack = struct {
         // test run waits on as on a touch's
         if (action == .tick and stack.eink.sent() != sent_before) stack.input.tick_drew();
         if (redrawn_unasked) try stack.mark_shown();
+    }
+
+    /// Whether a finger that touched (`x`, `y`) at `us` did while another screen was in
+    /// front: what it did was meant for that one, which has ended, never for this one.
+    fn meant_before(stack: *const Stack, x: i32, y: i32, us: u64) bool {
+        assert(stack.depth > 0);
+        if (us >= stack.shown_us) return false;
+        const early_ms = (stack.shown_us - us) / std.time.us_per_ms;
+        const front = stack.top().kind.name;
+        assert(front.len > 0);
+        log.info("tap {d},{d} dropped: touched {d} ms before {s} was shown", .{
+            x, y, early_ms, front,
+        });
+        return true;
     }
 
     /// Does what the screen in front asked: and as each screen ends, what the one

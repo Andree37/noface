@@ -114,7 +114,7 @@ pub const App = struct {
     wifi_pause: wifi_pause_policy.Pause = .{},
     /// The device's sync, wanted on waking and as a book closes, waiting for Wi-Fi to
     /// connect: looked at by the screen loop (screens/online.zig `look_to_sync`).
-    sync_wait: wifi_pause_policy.SyncWait = .{},
+    sync_wait: wifi_pause_policy.WifiWait = .{},
     /// How the device's own downloads and syncs are doing, as last heard; when what it
     /// says of them is looked at, while downloads asked for are given to come down
     /// (screens/online.zig `watch_downloads`); and where reading it has got to.
@@ -126,9 +126,11 @@ pub const App = struct {
     repairs: sync_repair.Repairs = .{},
     restart: platform.sync_services.Restart = .{},
     restart_look_us: ?u64 = null,
-    /// How it ended, while the downloads asked for meanwhile, held, are asked of the store.
-    restart_ended: ?sync_repair.Ended = null,
+    /// The downloads the reader asked for, held till the store can be asked.
     downloads_held: sync_repair.Held = .{},
+    /// They wait for Wi-Fi to connect, the services not being restarted: looked at by the
+    /// screen loop (screens/online.zig `look_to_downloads`).
+    download_wait: wifi_pause_policy.WifiWait = .{},
     /// The books noface asked the store for, with which `health` says how each book's
     /// download is getting on (`Downloads.of`).
     downloads: book_downloads.Downloads = .{},

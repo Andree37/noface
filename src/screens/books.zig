@@ -943,6 +943,24 @@ pub const LocalBooks = struct {
     }
 };
 
+/// The library's folder, `buffer` its path's, in `state_dir`: where its index is.
+fn index_folder(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) ![:0]const u8 {
+    assert(state_dir.len > 0);
+    const folder = try path_in(buffer, state_dir, "library");
+    assert(folder.len > state_dir.len);
+    return folder;
+}
+
+/// The library's index as it was last built, mapped apart from any library open, for a
+/// screen over the library or a book to look through its books (screens/sync_page.zig):
+/// the caller's to close before the library is in front again, which may build it anew.
+/// An error where there's none that reads as whole. `buffer` outlives it.
+pub fn index_apart(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) !index.Index {
+    const ix = try index.Index.open(try index_folder(buffer, state_dir));
+    assert(ix.header.count <= books_max);
+    return ix;
+}
+
 pub fn load_library(a: *app.App) !Library {
     assert(a.regions.library_budget.limit > 0);
     assert(a.regions.library_scratch_budget.region == &a.regions.library_scratch);
@@ -975,7 +993,7 @@ pub fn load(sources: Sources) !Library {
     const s = try sources.budget.allocator().create(State);
     errdefer sources.budget.allocator().destroy(s);
     s.* = .{};
-    const folder = try path_in(&s.dir_buffer, sources.state_dir, "library");
+    const folder = try index_folder(&s.dir_buffer, sources.state_dir);
     _ = calls.mkdir(folder, 0o755); // Ignored: there already, or the build says it can't write
     s.dir_len = @intCast(folder.len);
     sources.shared.in_use = true;

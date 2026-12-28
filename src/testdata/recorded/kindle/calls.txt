@@ -144,6 +144,8 @@
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## powers, lists, quotations and formulas are set as the book's tags mark them, and what it hides isn't shown
+-- run
 ## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0

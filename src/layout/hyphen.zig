@@ -442,7 +442,7 @@ pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
     var pt: u32 = 0;
     var seen: u32 = 0;
     for (paragraphs) |p| {
-        if (p.note or p.image != null) continue;
+        if (!p.flows() or p.image != null) continue;
         var words = std.mem.tokenizeAny(u8, p.text, " \n,.;:!?\"'()");
         while (words.next()) |w| {
             // By Unicode's case, so "NÃO" in a heading counts as "não"

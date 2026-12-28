@@ -369,7 +369,6 @@ pub const Kit = struct {
     body: Font,
     note_font: Font,
     footer: Font, // Under the page: interface text
-    reference: Font, // Note marks in the text: the book's own face
     title: Font,
     small: Font,
     caption: Font,
@@ -387,7 +386,6 @@ pub const Kit = struct {
             .body = try Font.init(files.book, style.text.body, body_leading),
             .note_font = try Font.init(files.book, style.text.sample, note_leading),
             .footer = try Font.init(files.ui, style.text.footer, ui_leading),
-            .reference = try Font.init(files.book, style.text.footer, ui_leading),
             .title = try Font.init(files.ui_bold, style.text.title, ui_leading),
             .small = try Font.init(files.ui, style.text.small, ui_leading),
             .caption = try Font.init(files.ui, style.text.caption, ui_leading),
@@ -470,7 +468,6 @@ pub fn assemble(parts: Parts) !app.App {
             .thick_px = style.reading.underline_thick,
             .above_foot_px = style.reading.underline_above_foot,
         },
-        .reference = &kit.reference,
     };
     const user: user_data.UserData = .load(.{
         .settings = .at(parts.files.settings),

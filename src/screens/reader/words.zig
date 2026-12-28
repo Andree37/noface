@@ -24,7 +24,7 @@ pub const Words = struct {
         const before = try alloc.alloc(u64, paragraphs.len + 1);
         before[0] = 0;
         for (paragraphs, 0..) |p, i| {
-            before[i + 1] = before[i] + (if (p.note) 0 else stats.count_words(p.text));
+            before[i + 1] = before[i] + (if (p.flows()) stats.count_words(p.text) else 0);
         }
         assert(before[paragraphs.len] >= before[0]);
         return .{ .before = before };
@@ -41,7 +41,7 @@ pub const Words = struct {
         assert(w.before.len == paragraphs.len + 1);
         assert(p.para < paragraphs.len);
         const para = paragraphs[p.para];
-        if (para.note) return w.before[p.para];
+        if (!para.flows()) return w.before[p.para];
         const before = para.text[0..@min(p.byte, para.text.len)];
         return w.before[p.para] + stats.count_words(before);
     }

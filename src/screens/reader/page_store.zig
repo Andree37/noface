@@ -78,14 +78,18 @@ const saved_file = @import("../../base/saved_file.zig");
 /// before closing punctuation, so lines and the pages they make fall otherwise. And
 /// an EPUB's preformatted text (`<pre>`) keeps its lines and indents, a size smaller
 /// (epub/epub.zig `keep_lines`).
-const layout_version: u32 = 19;
+/// 20: raised and lowered text (`sup`, `sub`, a formula's powers, a note's mark) is
+/// measured as it's drawn, a step smaller, and a word styled in part as each part is
+/// (layout/text.zig `Pieces`). An EPUB's lists are set in, with their items' markers;
+/// its quotations have their marks; and text it hides takes no room.
+const layout_version: u32 = 20;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).
 const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
 
 /// The print of what the test "a pages file is written as its version's recorded
 /// print" writes, recorded with `layout_version` and raised with it.
-const made_by_print: u64 = 0xe47f5ae8f7184055;
+const made_by_print: u64 = 0xd57b17546ce1ee03;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a

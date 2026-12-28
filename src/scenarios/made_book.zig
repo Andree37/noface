@@ -20,6 +20,18 @@ pub fn one_paragraph(alloc: std.mem.Allocator) ![]const u8 {
 pub const long_paragraph = "<p>" ++ sentence ++ sentence ++ sentence ++ sentence ++ "</p>";
 const sentence = "The reader walks by the river in the evening and the garden is quiet. ";
 
+/// A chapter with every mark a book's tags ask for beside its text, or off its line:
+/// powers and indices, lists in lists, quotations, a formula, and text it hides.
+pub const text_marks = "<p>Water is H<sub>2</sub>O, and a square mile is 1 mi<sup>2</sup>, " ++
+    "or 640 acres.<sup>a</sup></p><p>They said, <q>Read the sign, <q>Keep off</q></q>, " ++
+    "and <b>w</b>ent.</p><p>Three things to pack:</p>" ++
+    "<ol><li>A coat, for the wind that comes off the river as soon as the sun goes down.</li>" ++
+    "<li>Food:<ul><li>bread</li><li hidden=\"\">a hidden cake</li><li>apples</li></ul></li>" ++
+    "<li>A map</li></ol><ol start=\"99\" type=\"i\"><li>Ninety-nine</li><li>A hundred</li>" ++
+    "</ol><p style=\"display: none\">Never shown.</p>" ++
+    "<p>So <math><mi>y</mi> <mo>=</mo> <mfrac><mrow><mi>a</mi> <mo>+</mo> <mi>b</mi></mrow>" ++
+    "<mn>2</mn></mfrac> <mo>\u{d7}</mo> <msup><mi>x</mi><mn>3</mn></msup></math>.</p>";
+
 /// An EPUB 3 (EPUB 3.3) of `chapters`, each a body's inner XHTML, in its spine in
 /// order as c0.xhtml, c1.xhtml and on; its contents `nav`, the inner of its toc nav's
 /// top <ol> (EPUB 3.3, 7.4); a picture at "p.jpg". In `alloc`.

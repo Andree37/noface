@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+  width="240" height="160">
+  <!-- noface's own: patterns in every unit, taken from each other, inside each other -->
+  <defs fill="gray">
+    <pattern id="star" viewBox="0,0,10,10" width="10%" height="10%">
+      <polygon points="0,0 2,5 0,10 5,8 10,10 8,5 10,0 5,2" fill-opacity="0.5"/>
+    </pattern>
+    <pattern id="hatch" patternUnits="userSpaceOnUse" x="3" y="2" width="8" height="8"
+      patternTransform="rotate(45) scale(1.5 1)">
+      <path d="M0 0 V8 M4 0 V8" stroke="black" stroke-dasharray="3 1"/>
+    </pattern>
+    <pattern id="wide" xlink:href="#hatch" width="40" patternTransform="skewX(20)"/>
+    <pattern id="boxed" patternContentUnits="objectBoundingBox" width="0.5" height="0.25">
+      <circle cx="0.2" cy="0.1" r="0.1" fill="url(#hatch)" opacity="0.5"/>
+      <g clip-path="url(#half)"><text y="0.2" font-size="0.2">ab</text></g>
+      <use xlink:href="#self-user"/>
+    </pattern>
+    <pattern id="self" width="0.3" height="0.3"><rect id="self-user" width="9" height="9"
+      fill="url(#self) red" stroke="url(#other)"/></pattern>
+    <pattern id="other" xlink:href="#self" width="0.7" height="0.2"/>
+    <pattern id="round-a" xlink:href="#round-b"/><pattern id="round-b" xlink:href="#round-a"/>
+    <clipPath id="half"><rect width="0.1" height="1"/></clipPath>
+  </defs>
+  <rect width="100" height="60" fill="url(#star)" stroke="url(#hatch)" stroke-width="6"/>
+  <ellipse cx="160" cy="40" rx="40" ry="30" fill="url(#boxed)"/>
+  <g opacity="0.5"><rect y="80" width="70" height="60" fill="url(#wide)"/></g>
+  <text x="80" y="130" font-size="48" fill="url(#star)">Star<tspan fill="url(#self)">s</tspan></text>
+  <path d="M0 150 H240" stroke="url(#hatch)" stroke-width="4" fill="url(#round-a) black"/>
+</svg>

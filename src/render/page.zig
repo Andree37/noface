@@ -527,34 +527,38 @@ const Drawing = struct {
         const to_device = asked.to_device;
         const gray = asked.gray;
         const flat: tile.Ready = .{ .gray = color_mod.pattern_gray };
-        const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen)) {
+        const cell = try tile.Cell.read(doc, pattern) orelse return .nothing;
+        const plan = switch (tile.Plan.of(ref.num, &cell, to_device, seen)) {
             .planned => |plan| plan,
             .nothing => return .nothing,
             .too_large => return flat,
         };
         const made = drawing.tiles.find(plan) orelse
-            try drawing.tile_begun(try drawing.tile_planned(asked, plan), ref, pattern) orelse
+            try drawing.tile_begun(drawing.tile_planned(&asked, &cell, plan), ref, pattern) orelse
             return flat;
         assert(made.plan.pattern == ref.num);
         return .{ .tiled = .{ .tile = made, .gray = if (made.plan.coloured) null else gray } };
     }
 
-    /// The plan a new tile is made by for `asked`, whose operator's own reach `plan`
-    /// is, no tile serving it: that, or, once the tiles made for the pattern placed so
-    /// take as much memory as it, one grown from the last (`tile.grown_reach`) that
-    /// fits what's left of the page's memory for tiles and the raster's band. So a few
-    /// shapes in a pattern take tiles of their own reach, and shapes scattered over a
+    /// The plan a new tile is made by for `asked`, its cell `cell`, whose operator's own
+    /// reach `plan` is, no tile serving it: that, or, once the tiles made for the pattern
+    /// placed so take as much memory as it, one grown from the last (`tile.grown_reach`)
+    /// that fits what's left of the page's memory for tiles and the raster's band. So a
+    /// few shapes in a pattern take tiles of their own reach, and shapes scattered over a
     /// page in one take a few tiles grown, never a tile each and a search through them,
     /// their memory no more than twice what tiles of each one's reach would take.
-    fn tile_planned(drawing: *Drawing, asked: tile.Asked, plan: tile.Plan) Error!tile.Plan {
+    fn tile_planned(
+        drawing: *Drawing,
+        asked: *const tile.Asked,
+        cell: *const tile.Cell,
+        plan: tile.Plan,
+    ) tile.Plan {
         assert(plan.pattern == asked.ref.num);
         assert(drawing.tiles.find(plan) == null);
         const placed = drawing.tiles.placed(plan) orelse return plan;
         const page = drawing.painter.page;
         const reach = tile.grown_reach(placed.last.plan.seen, plan.seen, page.width, page.height);
-        const doc = drawing.doc;
-        const planned = try tile.Plan.of(doc, asked.ref.num, asked.dict, asked.to_device, reach);
-        const grown = switch (planned) {
+        const grown = switch (tile.Plan.of(asked.ref.num, cell, asked.to_device, reach)) {
             .planned => |grown| grown,
             .nothing, .too_large => return plan,
         };

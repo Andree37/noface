@@ -64,7 +64,7 @@ pub const Format = common.FileFormat(struct {
             .height = 1 + random.uintLessThan(u32, side_most),
         };
         const parts = [_]core.book.Part{.{ .href = "p.png", .image = part }};
-        const source: core.svg.Source = .{ .bytes = input, .parts = &parts };
+        const source: core.svg.Source = .{ .bytes = input, .parts = &parts, .styles = styles };
         const pixels = core.svg.draw(
             gpa,
             core.decoder_memory.lent(),
@@ -97,6 +97,10 @@ pub const Format = common.FileFormat(struct {
         return .read;
     }
 });
+
+/// A chapter's style sheet, as one an SVG is written into gives it: a starting file's
+/// pattern painted in where the others have none.
+const styles = "p { margin: 0 } ellipse, tspan { fill: url(#star); stroke: url(#hatch) }";
 
 /// The picture the starting files name, as a book reads it.
 const part: core.book.Image = .{ .data = core.fuzz_corpus.svg_part, .width = 33, .height = 65 };

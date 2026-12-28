@@ -4,23 +4,31 @@
 //! else its presentation attribute (6.4), else inherited from its parent where the
 //! property is inherited (6.15), else its initial value. A style sheet is a `<style>`
 //! element's text (6.4): its rules of simple selectors (a type, `.class`, `#id`, `*`,
-//! together, in comma-separated groups) are read; a rule of any other selector, and any
-//! at-rule, is passed over, as a reader that doesn't support it does (CSS 2.1, 4.1.7).
+//! together, in comma-separated groups) are read; a rule of any other selector, any
+//! at-rule, and one declaring nothing noface draws by, is passed over, as a reader that
+//! doesn't support it does (CSS 2.1, 4.1.7). An SVG written into a chapter is one
+//! document with it, so the chapter's rules come before the SVG's own (`Sheet`).
 //! Colours are made gray as a PDF's RGB colours are (color.zig), so a colour and a
 //! picture's pixel of it are the one gray. Properties of what noface doesn't draw
-//! (filters, masks, markers, patterns' tiles) aren't read: their elements draw nothing.
+//! (filters, masks, markers) aren't read: their elements draw nothing.
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const raster = @import("../gfx/raster.zig");
 const text_font = @import("../pdf/text_font.zig");
 
-/// The most rules a document's style sheets give, each selector of a group one: those
-/// past it are passed over. More than a drawing program writes.
+/// The most rules one source of them gives (`Sheet.source_begun`), each selector of a
+/// group one: those past it are passed over. More than a drawing program writes.
 const rules_max = 256;
+/// Where an SVG's rules come from at most: the chapter it's written into, and its own
+/// `<style>` elements.
+const sources_max = 2;
+/// The work reading a byte of a rule's declarations takes, for each element it matches.
+const declaration_byte_work = 120;
 /// The most classes a selector names at once, and an element's `class` read for.
 const selector_classes_max = 4;
 /// The most a dash array holds (path.zig's), its lengths given twice over when it has
@@ -219,15 +227,27 @@ const Rule = struct {
     declarations: []const u8,
 };
 
-/// The rules of a document's style sheets, in the order they're written.
+/// The rules of a document's style sheets, in the order they're written, source after
+/// source: each source has room of its own, so a chapter's many rules never crowd out
+/// those of an SVG written into it.
 pub const Sheet = struct {
-    rules: [rules_max]Rule = undefined,
+    rules: [rules_max * sources_max]Rule = undefined,
     count: u32 = 0,
+    /// The rules held before those past the source being read are passed over.
+    count_most: u32 = 0,
+
+    /// The rules added from here on come from the next source.
+    pub fn source_begun(sheet: *Sheet) void {
+        assert(sheet.count <= sheet.count_most);
+        sheet.count_most = sheet.count + rules_max;
+        assert(sheet.count_most <= sheet.rules.len);
+    }
 
     /// The rules in a style sheet's `text` added after those before: what isn't a rule
     /// of simple selectors passed over.
     pub fn add(sheet: *Sheet, text: []const u8) void {
-        assert(sheet.count <= rules_max);
+        assert(sheet.count_most > 0); // A source is begun
+        assert(sheet.count <= sheet.count_most);
         var at: u32 = 0;
         // Bounded: each pass moves past a rule or an at-rule, or ends
         while (at < text.len) {
@@ -252,17 +272,24 @@ pub const Sheet = struct {
     }
 
     /// A rule of `selectors`, a comma-separated group, and its `declarations`: one rule
-    /// a selector, past `rules_max` none.
+    /// a selector, past the source's `rules_max` none; and none for declarations of
+    /// nothing noface draws by, which most of a chapter's rules are, set for its text.
     // Assertions: it reads the file's own style, which may hold anything.
     fn add_group(sheet: *Sheet, selectors: []const u8, declarations: []const u8) void {
+        if (sheet.count == sheet.count_most) return;
+        var read: Declared = .{};
+        read.from_text(declarations);
+        for (read.values) |value| {
+            if (value != null) break;
+        } else return; // Nothing drawn by
         var group = std.mem.splitScalar(u8, selectors, ',');
         while (group.next()) |text| {
-            if (sheet.count == rules_max) return;
+            if (sheet.count == sheet.count_most) return;
             const selector = selector_of(std.mem.trim(u8, text, " \t\r\n")) orelse continue;
             sheet.rules[sheet.count] = .{ .selector = selector, .declarations = declarations };
             sheet.count += 1;
         }
-        assert(sheet.count <= rules_max);
+        assert(sheet.count <= sheet.count_most);
     }
 };
 
@@ -272,13 +299,15 @@ pub const Sheet = struct {
 pub const Declared = struct {
     values: [property_count]?[]const u8 = @splat(null),
 
-    pub fn of(element: Element, sheet: *const Sheet) Declared {
-        assert(sheet.count <= rules_max);
+    /// `element`'s, the reading of the rules that match it charged to `budget`: once
+    /// it's spent, those left aren't read, as nothing more is drawn.
+    pub fn of(element: Element, sheet: *const Sheet, budget: *Budget) Declared {
+        assert(sheet.count <= sheet.rules.len);
         var declared: Declared = .{};
         for (std.enums.values(Property), &declared.values) |property, *value| {
             value.* = xml.attribute(element.attributes, property_names[@backingInt(property)]);
         }
-        declared.from_rules(element, sheet);
+        declared.from_rules(element, sheet, budget);
         if (xml.attribute(element.attributes, "style")) |style| declared.from_text(style);
         assert(declared.values.len == property_count);
         return declared;
@@ -286,9 +315,14 @@ pub const Declared = struct {
 
     /// The matching rules' declarations, from the least specific, the later of two alike
     /// after the earlier.
-    fn from_rules(declared: *Declared, element: Element, sheet: *const Sheet) void {
-        assert(sheet.count <= rules_max);
-        var matched: [rules_max]u32 = undefined;
+    fn from_rules(
+        declared: *Declared,
+        element: Element,
+        sheet: *const Sheet,
+        budget: *Budget,
+    ) void {
+        assert(sheet.count <= sheet.rules.len);
+        var matched: [rules_max * sources_max]u32 = undefined;
         var count: u32 = 0;
         for (sheet.rules[0..sheet.count], 0..) |*rule, index| {
             if (!rule.selector.matches(element)) continue;
@@ -297,7 +331,11 @@ pub const Declared = struct {
         }
         // In order of specificity, written order kept among equals
         std.sort.insertion(u32, matched[0..count], sheet, less_specific);
-        for (matched[0..count]) |index| declared.from_text(sheet.rules[index].declarations);
+        for (matched[0..count]) |index| {
+            const text = sheet.rules[index].declarations;
+            if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
+            declared.from_text(text);
+        }
         assert(count <= sheet.count);
     }
 
@@ -797,6 +835,7 @@ test "colours are read in every way SVG writes them, made gray as RGB is" {
 
 test "a style comes from its style attribute, the sheet's rules, its attributes, its parent" {
     var sheet: Sheet = .{};
+    sheet.source_begun();
     sheet.add("/* made */ @media print { .x { fill: blue } } .fil0 {fill:red} " ++
         "path.fil0 { stroke: #00f } #a, g > p { stroke-width: 3 } .text{font-size:1500px}");
     try std.testing.expectEqual(@as(u32, 4), sheet.count); // The combinator's passed over
@@ -806,7 +845,8 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
         .attributes = " id='a' class='fil0 other' fill='green' stroke-width='2' " ++
             "style='stroke-width: 5; opacity: 0.5 !important'",
     };
-    const declared = Declared.of(element, &sheet);
+    var budget: Budget = .unlimited;
+    const declared = Declared.of(element, &sheet, &budget);
     const style = computed(&parent, &declared, .{ .width = 100, .height = 100 });
     const red = color_of("red", black).?;
     try std.testing.expectEqual(red.gray, style.fill.color.gray); // The rule over the attribute
@@ -837,4 +877,33 @@ test "paints, dashes and fonts are read as SVG gives them" {
     const solid = computed(&style, &negative, .{ .width = 10, .height = 10 });
     try std.testing.expectEqual(@as(u32, 0), solid.dash_count);
     try std.testing.expectEqualStrings("grad", solid.fill.server.id); // Inherited
+}
+
+test "a source's rules past its room are passed over, never the next source's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    for (0..rules_max + 10) |_| try text.appendSlice(arena.allocator(), "g{margin:0}p{fill:red}");
+    var sheet: Sheet = .{};
+    sheet.source_begun();
+    sheet.add(text.items);
+    try std.testing.expectEqual(@as(u32, rules_max), sheet.count); // No margin's among them
+    sheet.source_begun();
+    sheet.add("p { fill: white }");
+    try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
+    var budget: Budget = .unlimited;
+    const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
+    const style = computed(&.{}, &declared, .{ .width = 1, .height = 1 });
+    try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray); // Of two alike, the later
+}
+
+test "reading a rule's declarations stops once the picture's time is spent" {
+    var sheet: Sheet = .{};
+    sheet.source_begun();
+    sheet.add("p { fill: white } p { fill: red; stroke: red }");
+    var budget: Budget = .{ .left = "fill: white ".len * 2 * declaration_byte_work };
+    const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
+    try std.testing.expectEqualStrings("white", declared.get(.fill).?);
+    try std.testing.expect(declared.get(.stroke) == null);
+    try std.testing.expectEqual(@as(u64, 0), budget.left);
 }

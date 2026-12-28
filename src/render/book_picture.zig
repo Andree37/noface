@@ -83,7 +83,12 @@ pub fn fitted(
 
 fn source_of(picture: *const book.Image) svg.Source {
     assert(picture.svg);
-    return .{ .bytes = picture.data, .inflate_to = picture.inflate_to, .parts = picture.parts };
+    return .{
+        .bytes = picture.data,
+        .inflate_to = picture.inflate_to,
+        .parts = picture.parts,
+        .styles = picture.styles,
+    };
 }
 
 /// `own` scaled down to hold no more than `pixels_max` pixels and be no wider than

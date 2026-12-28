@@ -5,7 +5,9 @@
 //! default has it (10.15: newlines removed, tabs made spaces, those at the ends left
 //! off and the rest run together). Each character is drawn in the stand-in face of its
 //! family, weight and slant (stand_in.zig, the faces a PDF's fonts stand in with) at its
-//! font size, filled as text is through the painter, with text's contrast. What's left
+//! font size, filled as text is through the painter, with text's contrast; where a
+//! pattern it's filled with has its cell to be drawn first, none of it is until then.
+//! What's left
 //! out: a list of positions past the first (each character's own `x`, `y`, `dx`, `dy`,
 //! `rotate`), `textPath`, vertical text, kerning and letter or word spacing, a text's
 //! stroke, decorations, and the document's own fonts (20): each character is set in the
@@ -21,6 +23,7 @@ const stand_in = @import("stand_in.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_draw = @import("text_draw.zig");
 const svg_paint = @import("svg_paint.zig");
+const svg_pattern = @import("svg_pattern.zig");
 const svg_style = @import("svg_style.zig");
 const svg_tree = @import("svg_tree.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
@@ -41,7 +44,9 @@ pub const Setting = struct {
 };
 
 /// A run of a text's characters in one style, white space taken as 10.15 asks, and
-/// where it starts when its element gives a position of its own.
+/// where it starts when its element gives a position of its own; then, laid out
+/// (`place_chunk`), where it's set and how wide it is, and what it's filled with, null
+/// for nothing.
 const Piece = struct {
     style: *const Style,
     text: []const u8,
@@ -49,6 +54,9 @@ const Piece = struct {
     y: ?f32,
     dx: f32,
     dy: f32,
+    at: [2]f32 = .{ 0, 0 },
+    width: f32 = 0,
+    fill: ?svg_paint.Inked = null,
 
     /// Whether its element places it, starting a chunk (10.4).
     fn placed(piece: *const Piece) bool {
@@ -59,8 +67,18 @@ const Piece = struct {
 /// A text's tspans open as its pieces are gathered: each element and its style.
 const Open = struct { node: u32, style: *const Style, next: u32 };
 
-/// Draws text `node`, styled `style`, its own pieces' memory in the setting's scratch.
-pub fn draw(setting: *const Setting, node: u32, style: *const Style) error{OutOfMemory}!void {
+/// The work laying out a byte of a text again takes: its character's glyph and advance
+/// looked up in the face twice, each a read or two past the cache.
+const laid_again_work = 400;
+
+/// Draws text `node`, styled `style`, its own pieces' memory in the setting's scratch:
+/// or, when a pattern it's filled with has its cell to be drawn first, nothing, and the
+/// cell, to be drawn before the text is asked for again, which is charged here.
+pub fn draw(
+    setting: *const Setting,
+    node: u32,
+    style: *const Style,
+) error{OutOfMemory}!?svg_pattern.Cell {
     assert(setting.doc.nodes[node].kind == .text);
     var pieces: std.ArrayList(Piece) = .empty;
     try gather(setting, node, style, &pieces);
@@ -73,10 +91,19 @@ pub fn draw(setting: *const Setting, node: u32, style: *const Style) error{OutOf
         if (first == count) break;
         var end = first + 1;
         while (end < count and !pieces.items[end].placed()) end += 1;
-        try draw_chunk(setting, pieces.items[first..end], &pen);
+        place_chunk(pieces.items[first..end], &pen);
         first = end;
     }
     assert(first == count);
+    for (pieces.items) |*piece| {
+        const cell = try inked(setting, piece) orelse continue;
+        var bytes: u64 = 0;
+        for (pieces.items) |*each| bytes += each.text.len;
+        // Unpaid, nothing more of the picture is drawn, the cell and the text neither
+        return if (setting.painter.budget.spend(bytes * laid_again_work)) cell else null;
+    }
+    for (pieces.items) |*piece| try draw_piece(setting, piece);
+    return null;
 }
 
 /// The text's pieces, in order: each run of characters in the style of the element it's
@@ -111,6 +138,7 @@ fn gather(
             try pieces.append(setting.scratch, piece_of(doc, placing, top.style, text));
             placing = null;
         } else if (kind == .tspan and depth < stack.len) {
+            if (!setting.painter.budget.spend(doc.element_work(child))) return;
             const own = try styled(setting, child, top.style);
             if (!own.displayed) continue;
             stack[depth] = .{ .node = child, .style = own, .next = doc.nodes[child].first_child };
@@ -158,7 +186,8 @@ fn styled(
 ) error{OutOfMemory}!*const Style {
     const doc = setting.doc;
     assert(doc.nodes[node].kind == .tspan);
-    const declared: svg_style.Declared = .of(doc.nodes[node].element(), doc.sheet);
+    const declared: svg_style.Declared =
+        .of(doc.nodes[node].element(), doc.sheet, setting.painter.budget);
     const style = try setting.scratch.create(Style);
     style.* = svg_style.computed(parent, &declared, setting.viewport);
     assert(style.font_size >= 0);
@@ -202,13 +231,9 @@ fn trim_end(pieces: []Piece) void {
     assert(index == 0);
 }
 
-/// One chunk's pieces drawn from where the first is placed, or where the last chunk
-/// ended, moved back by its anchor: `pen` left where it ends.
-fn draw_chunk(
-    setting: *const Setting,
-    pieces: []const Piece,
-    pen: *[2]f32,
-) error{OutOfMemory}!void {
+/// One chunk's pieces placed from where the first is, or where the last chunk ended,
+/// moved back by its anchor: `pen` left where it ends.
+fn place_chunk(pieces: []Piece, pen: *[2]f32) void {
     assert(pieces.len > 0);
     for (pieces[1..]) |*piece| assert(!piece.placed()); // A chunk ends at the next placed
     if (pieces[0].x) |x| pen[0] = x;
@@ -216,7 +241,8 @@ fn draw_chunk(
     var width: f32 = 0;
     for (pieces, 0..) |*piece, index| {
         if (index > 0) width += piece.dx;
-        width += advance_of(piece);
+        piece.width = advance_of(piece);
+        width += piece.width;
     }
     const shift: f32 = switch (pieces[0].style.anchor) {
         .start => 0,
@@ -227,7 +253,8 @@ fn draw_chunk(
     for (pieces) |*piece| {
         pen[0] += piece.dx;
         pen[1] += piece.dy;
-        try draw_piece(setting, piece, pen);
+        piece.at = pen.*;
+        pen[0] += piece.width;
     }
 }
 
@@ -264,42 +291,49 @@ fn advance_of(piece: *const Piece) f32 {
     return width;
 }
 
-/// A piece's characters drawn from `pen` along the line, filled as its style says:
-/// moved past them however they're painted.
-fn draw_piece(
-    setting: *const Setting,
-    piece: *const Piece,
-    pen: *[2]f32,
-) error{OutOfMemory}!void {
-    assert(setting.painter.glyph_path.points.items.len == 0);
+/// What a piece placed is filled with, as its style says, kept in it (`Piece.fill`): a
+/// pattern's cell instead, when that's to be drawn first. Nothing for one that isn't
+/// seen.
+fn inked(setting: *const Setting, piece: *Piece) error{OutOfMemory}!?svg_pattern.Cell {
+    assert(piece.fill == null);
     const style = piece.style;
     const face: Face = .of(style);
-    const start = pen[0];
-    const width = advance_of(piece);
-    defer pen[0] = start + width;
-    if (!style.visible or !(face.scale > 0)) return;
+    if (!style.visible or !(face.scale > 0)) return null;
     const metrics = truetype.vertical_metrics(face.info);
     const placed: svg_paint.Placed = .{
         .box = .{
-            .x0 = start,
-            .y0 = pen[1] - @as(f32, @floatFromInt(metrics.ascent)) * face.scale,
-            .x1 = start + width,
-            .y1 = pen[1] - @as(f32, @floatFromInt(metrics.descent)) * face.scale,
+            .x0 = piece.at[0],
+            .y0 = piece.at[1] - @as(f32, @floatFromInt(metrics.ascent)) * face.scale,
+            .x1 = piece.at[0] + piece.width,
+            .y1 = piece.at[1] - @as(f32, @floatFromInt(metrics.descent)) * face.scale,
         },
         .ctm = setting.ctm,
         .viewport = setting.viewport,
     };
     const opacity = style.fill_opacity;
-    const inked = try setting.servers.ink(setting.painter, style.fill, opacity, &placed) orelse
-        return;
+    switch (try setting.servers.ready(setting.painter, style.fill, opacity, &placed)) {
+        .ink => |ink| piece.fill = ink,
+        .nothing => {},
+        .cell => |cell| return cell,
+    }
+    return null;
+}
+
+/// A piece's characters drawn from where it's placed along the line, in what it's
+/// filled with.
+fn draw_piece(setting: *const Setting, piece: *const Piece) error{OutOfMemory}!void {
+    assert(setting.painter.glyph_path.points.items.len == 0);
+    const fill = piece.fill orelse return;
+    const face: Face = .of(piece.style);
+    assert(face.scale > 0); // As `inked` checks
     const paint: painter_mod.Paint = .{
-        .fill = inked.ink,
-        .fill_alpha = inked.alpha,
+        .fill = fill.ink,
+        .fill_alpha = fill.alpha,
         .clip = setting.clip,
     };
     var outlines = std.heap.ArenaAllocator.init(setting.scratch);
     defer outlines.deinit();
-    var x = start;
+    var x = piece.at[0];
     var characters: unicode.Characters = .{ .text = piece.text };
     // Bounded: each pass takes a character of the piece
     while (characters.next()) |c| {
@@ -313,7 +347,7 @@ fn draw_piece(
         );
         // `.notdef`, a character the face hasn't, is drawn as nothing, as a PDF's is
         if (glyph != 0 and outline.len > 0) {
-            const at: Matrix = .{ .a = face.scale, .d = -face.scale, .e = x, .f = pen[1] };
+            const at: Matrix = .{ .a = face.scale, .d = -face.scale, .e = x, .f = piece.at[1] };
             const glyph_path = setting.painter.glyph_path;
             text_draw.trace(glyph_path, setting.painter.budget, outline, at.then(setting.ctm));
             setting.painter.paint_glyph(&paint);

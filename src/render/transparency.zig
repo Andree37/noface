@@ -369,28 +369,30 @@ fn transfer_of(
 }
 
 /// The blend mode `/BM` gives (11.6.3): a name, or an array of names, the first a
-/// reader knows taken; `Normal` for none it knows.
+/// reader knows taken; `Normal` for none it knows, or once `budget` can't pay for
+/// another name looked at.
 // Assertions: it only reads the file's own object, which may hold anything.
-pub fn blend_of(doc: *Document, given: Object) Error!painter_mod.Blend {
+pub fn blend_of(doc: *Document, budget: *Budget, given: Object) Error!painter_mod.Blend {
     const value = try doc.deref(given);
     const names: []const Object = if (value == .array) value.array else &.{value};
     for (names) |item| {
+        if (!budget.spend(resource_work)) return .normal;
         const name = (try doc.deref(item)).as_name() orelse continue;
         if (painter_mod.Blend.named(name)) |blend| return blend;
     }
     return .normal;
 }
 
-/// The work looking at one resource `paper_told` passes over or reads takes: a turn of
-/// the walk's, which finds and reads its resources as this does.
+/// The work looking at one resource, or one name of a blend mode's, takes: a turn of the
+/// walk's, which finds and reads its resources as this does.
 const resource_work = walk.turn_work;
 
 /// Whether what a page of `resources` draws onto itself may blend by a mode that tells
 /// its bare paper from white (painter.zig `Blend.tells_paper`): one a graphics state
 /// names in its resources, or in those of a form or a Type 3 font they name, or of one
-/// named in those, each looked at once. Not in an isolated group's, which blends in a
-/// layer of its own, nor in a pattern's cell, drawn in its tile. Each resource is
-/// charged to `budget`: false once it can't pay, the page then drawing nothing either.
+/// named in those. Not in an isolated group's, which blends in a layer of its own, nor
+/// in a pattern's cell, drawn in its tile. Each resource is charged to `budget`: false
+/// once it can't pay, the page then drawing nothing either.
 pub fn paper_told(
     doc: *Document,
     work: std.mem.Allocator,
@@ -398,39 +400,76 @@ pub fn paper_told(
     resources: Dict,
 ) Error!bool {
     assert(doc.is_open());
-    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
-    defer seen.deinit(work);
-    var waiting: std.ArrayList(Dict) = .empty;
-    defer waiting.deinit(work);
-    try waiting.append(work, resources);
-    // Ends: each turn takes one, and only an object not seen yet puts one in
-    while (waiting.pop()) |named| {
-        if (try doc.dict_of(named.get("ExtGState"))) |states| {
-            for (states.entries) |entry| {
-                if (!budget.spend(resource_work)) return false;
-                const parameters = try doc.dict_of(entry.value) orelse continue;
-                const mode = parameters.get("BM") orelse continue;
-                if ((try blend_of(doc, mode)).tells_paper()) return true;
-            }
-        }
+    var search: PaperSearch = .{ .doc = doc, .work = work, .budget = budget };
+    defer search.seen.deinit(work);
+    defer search.waiting.deinit(work);
+    try search.waiting.append(work, resources);
+    // Ends: each turn takes one, and what puts one in is looked at once
+    while (search.waiting.pop()) |named| {
+        if (try search.states_tell(named)) return true;
         for ([_][]const u8{ "XObject", "Font" }) |kind| {
-            const holders = try doc.dict_of(named.get(kind)) orelse continue;
+            const holders = try search.unseen(named.get(kind)) orelse continue;
             for (holders.entries) |entry| {
                 if (!budget.spend(resource_work)) return false;
-                if (entry.value != .ref) continue; // A form is a stream, given by reference
-                if ((try seen.getOrPut(work, entry.value.ref.num)).found_existing) continue;
-                const holder = try doc.dict_of(entry.value) orelse continue;
-                if (try doc.dict_of(holder.get("Group"))) |group| {
-                    if (try isolated_flag(doc, group)) continue;
-                }
-                const own = try doc.dict_of(holder.get("Resources")) orelse continue;
-                try waiting.append(work, own);
+                try search.holder_found(entry.value);
             }
         }
     }
-    assert(waiting.items.len == 0);
+    assert(search.waiting.items.len == 0);
     return false;
 }
+
+/// `paper_told`'s way through a page's resources: those still to look through, and each
+/// object looked at, by its number, so what many name is looked at once.
+const PaperSearch = struct {
+    doc: *Document,
+    work: std.mem.Allocator,
+    budget: *Budget,
+    seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    waiting: std.ArrayList(Dict) = .empty,
+
+    /// The dictionary `given` is or refers to; null for none, or for one referred to
+    /// before.
+    // Assertions: it reads the file's own object, which may hold anything.
+    fn unseen(search: *PaperSearch, given: ?Object) Error!?Dict {
+        const value = given orelse return null;
+        if (value == .ref) {
+            const slot = try search.seen.getOrPut(search.work, value.ref.num);
+            if (slot.found_existing) return null;
+        }
+        return search.doc.dict_of(value);
+    }
+
+    /// Whether a graphics state `named` names blends by a mode that tells bare paper; the
+    /// font each sets (8.4.5, table 58) looked at too. False once the budget can't pay.
+    // Assertions: it reads the file's own dictionaries, whatever they hold.
+    fn states_tell(search: *PaperSearch, named: Dict) Error!bool {
+        const doc = search.doc;
+        const states = try search.unseen(named.get("ExtGState")) orelse return false;
+        for (states.entries) |entry| {
+            if (!search.budget.spend(resource_work)) return false;
+            const parameters = try search.unseen(entry.value) orelse continue;
+            if (parameters.get("BM")) |mode| {
+                if ((try blend_of(doc, search.budget, mode)).tells_paper()) return true;
+            }
+            const font = try doc.deref(parameters.get("Font") orelse continue);
+            if (font == .array and font.array.len > 0) try search.holder_found(font.array[0]);
+        }
+        return false;
+    }
+
+    /// The resources of `given`, an external object or a font, wait to be looked through,
+    /// unless it's an isolated group, a layer of its own.
+    // Assertions: it reads the file's own dictionary, whatever it holds.
+    fn holder_found(search: *PaperSearch, given: Object) Error!void {
+        const holder = try search.unseen(given) orelse return;
+        if (try walk.transparency_group(search.doc, holder)) |group| {
+            if (try isolated_flag(search.doc, group)) return;
+        }
+        const own = try search.unseen(holder.get("Resources")) orelse return;
+        try search.waiting.append(search.work, own);
+    }
+};
 
 /// Whether a transparency group is isolated (`/I`, 11.6.6, table 147): false unless
 /// it says so.

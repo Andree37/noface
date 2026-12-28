@@ -678,6 +678,7 @@ pub const Sink = struct {
         const composited = raster.AreaWork.blended.with(composited_work);
         if (laying.laid_opaque()) {
             if (laying.plain) return .stored;
+            if (sink.flat == null) return composited; // Each pixel put alone
             // Its alpha stored beside its gray
             return .{ .part = composited.part, .whole = 2 * raster.AreaWork.stored.whole };
         }

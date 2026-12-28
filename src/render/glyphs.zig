@@ -672,7 +672,7 @@ fn named_map(
 ) void {
     if (encoding.base) |named| {
         // Standard's names are CFF's standard strings; the others' known by character
-        for (by_code, encoding.base_chars(), cff.standard_encoding) |*slot, char, sid| {
+        for (by_code, named.table(), cff.standard_encoding) |*slot, char, sid| {
             slot.* = switch (named) {
                 .standard => names.named(cff_strings.names[sid]),
                 .win_ansi, .mac_roman => names.of_char(char),

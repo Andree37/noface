@@ -1246,7 +1246,7 @@ fn form_next(
 
 /// A form's `/Group` dictionary when it's a transparency group, its `/S` naming
 /// `Transparency` (8.10.3, table 96): null for none, or a group of another kind.
-fn transparency_group(doc: *Document, dict: Dict) error{OutOfMemory}!?Dict {
+pub fn transparency_group(doc: *Document, dict: Dict) error{OutOfMemory}!?Dict {
     const group = try doc.dict_of(dict.get("Group")) orelse return null;
     const kind = try doc.deref(group.get("S") orelse return null);
     const name = kind.as_name() orelse return null;

@@ -671,7 +671,7 @@ const Drawing = struct {
     ) Error!?pdf_object.Ref {
         const doc = drawing.doc;
         const state = &graphics.paint;
-        try parameters_set(doc, state, parameters);
+        try parameters_set(doc, drawing.painter.budget, state, parameters);
         const given = parameters.get("SMask") orelse return null;
         drawing.painter.masks.let_go(state.soft_mask);
         state.soft_mask = null;
@@ -914,9 +914,14 @@ fn set_dash(state: *Paint, dash: walk.Dash) void {
 }
 
 /// A graphics state parameter dictionary's (8.4.5, table 58) line style, constant
-/// opacities (11.6.4.4) and blend mode (11.6.3) set in `state`.
+/// opacities (11.6.4.4) and blend mode (11.6.3) set in `state`, its work `budget`'s.
 // Assertions: it only reads the file's own dictionary; `walk.Dash.of` reads the dashes.
-fn parameters_set(doc: *Document, state: *Paint, parameters: Dict) Error!void {
+fn parameters_set(
+    doc: *Document,
+    budget: *Budget,
+    state: *Paint,
+    parameters: Dict,
+) Error!void {
     if (parameters.get("LW")) |value| {
         const width = (try doc.deref(value)).number() orelse painter_mod.line_width_default;
         state.line_width = @floatCast(@max(width, 0));
@@ -935,7 +940,9 @@ fn parameters_set(doc: *Document, state: *Paint, parameters: Dict) Error!void {
             set_dash(state, .of(dash.array[0], dash.array[1]));
         }
     }
-    if (parameters.get("BM")) |value| state.blend = try transparency.blend_of(doc, value);
+    if (parameters.get("BM")) |value| {
+        state.blend = try transparency.blend_of(doc, budget, value);
+    }
 }
 
 fn opacity(value: Object) f32 {
@@ -2722,4 +2729,124 @@ test "layers that leave most of the page as it was cost it little of its time" {
         try std.testing.expect(spent[0] < page_work_max / 2);
         try std.testing.expect(spent[1] > 2 * spent[0]);
     }
+}
+
+/// The one page, 40 units square, of `resources` drawing `content`, `rest` its objects
+/// from 5 on, drawn as `drawn` does.
+fn drawn_square(
+    alloc: std.mem.Allocator,
+    resources: []const u8,
+    content: []const u8,
+    rest: []const []const u8,
+) !Drawn {
+    var objects: std.ArrayList([]const u8) = .empty;
+    try objects.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] " ++
+            "/Contents 4 0 R /Resources {s} >>", .{resources}),
+        try test_files.stream(alloc, "", content),
+    });
+    try objects.appendSlice(alloc, rest);
+    const pdf = try test_files.pdf(alloc, objects.items);
+    return drawn_in_page_memory(alloc, pdf, .{ .width = 40, .height = 40 });
+}
+
+test "a blend mode is found wherever the page may draw by it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const states = "/Resources << /ExtGState << /Dif << /BM /Difference >> >> >> ";
+    const box = "/Subtype /Form /BBox [0 0 40 40] ";
+    const black = "/Dif gs 0 g 0 0 40 40 re f";
+    const font = "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] " ++
+        "/FirstChar 72 /Widths [1000] /CharProcs << /square 5 0 R >> " ++
+        "/Encoding << /Differences [72 /square] >> " ++ states ++ ">>";
+    const glyph = try test_files.stream(alloc, "", "1000 0 d0 /Dif gs 0 g 0 0 1000 1000 re f");
+    const set = "<< /ExtGState << /G << /Font [" ++ font ++ " 40] >> >> >>";
+    const form = "<< /XObject << /X 5 0 R >> >>";
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        // A group of no kind is none, whatever it says of itself
+        .{ form, "/X Do", try test_files.stream(
+            alloc,
+            box ++ states ++ "/Group << /I true >>",
+            black,
+        ) },
+        .{ form, "/X Do", try test_files.stream(
+            alloc,
+            box ++ states ++ "/Group << /S /Transparency >>",
+            black,
+        ) },
+        // A Type 3 font given in place, and one a graphics state sets
+        .{ "<< /Font << /F " ++ font ++ " >> >>", "BT /F 40 Tf (H) Tj ET", glyph },
+        .{ set, "/G gs BT (H) Tj ET", glyph },
+    };
+    for (cases) |case| {
+        const page = try drawn_square(alloc, case[0], case[1], &.{case[2]});
+        try std.testing.expectEqual(null, page.failed);
+        try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
+    }
+}
+
+test "resources many forms share are looked through once" {
+    // Looked through again for each form naming them, two thousand took the page's time
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const forms = 2000;
+    // Shared whole, and by the dictionary of forms in each form's own
+    for ([_][]const u8{ "5 0 R", "<< /XObject 6 0 R >>" }) |resources| {
+        var named: std.ArrayList(u8) = .empty;
+        var rest: std.ArrayList([]const u8) = .empty;
+        try rest.appendSlice(alloc, &.{ "<< /XObject 6 0 R >>", "" });
+        const entries = try std.mem.concat(alloc, u8, &.{
+            "/Subtype /Form /BBox [0 0 40 40] /Resources ", resources,
+        });
+        for (0..forms) |index| {
+            try named.print(alloc, "/X{d} {d} 0 R ", .{ index, 7 + index });
+            try rest.append(alloc, try test_files.stream(alloc, entries, "0 g 0 0 40 40 re f"));
+        }
+        rest.items[1] = try std.fmt.allocPrint(alloc, "<< {s} >>", .{named.items});
+        const page = try drawn_square(alloc, resources, "/X0 Do", rest.items);
+        try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
+        try std.testing.expect(page_work_max - page.left < 10 * forms * walk.turn_work);
+    }
+}
+
+test "each name of a blend mode's array is paid for" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const names = 1000;
+    var modes: std.ArrayList(u8) = .empty;
+    for (0..names) |_| try modes.appendSlice(alloc, "/None ");
+    const array = try std.fmt.allocPrint(alloc, "[{s}/Difference]", .{modes.items});
+    const states = "<< /ExtGState << /G << /BM 5 0 R >> >> >>";
+    const page = try drawn_square(alloc, states, "/G gs 0 g 0 0 40 40 re f", &.{array});
+    try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
+    // Looked for on the page, then set by it
+    try std.testing.expect(page_work_max - page.left > 2 * names * walk.turn_work);
+}
+
+test "a gradient on a layer is charged each of its pixels put" {
+    // Charged as a gray's, stored a run at a time, pages of them ran past their time
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const shading_of = "/Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 " ++
+        "/ColorSpace /DeviceGray /Coords [0 0 40 0] /Function << /FunctionType 2 " ++
+        "/Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >>";
+    const box = "/Subtype /Form /BBox [0 0 40 40] /Resources << " ++ shading_of ++ " >> ";
+    const fill = "/Pattern cs /P scn 0 0 40 40 re f";
+    var spent: [2]u64 = undefined;
+    for ([_][]const u8{ "", "/Group << /S /Transparency /I true >>" }, &spent) |group, *of| {
+        const entries = try std.mem.concat(alloc, u8, &.{ box, group });
+        const page = try drawn_square(alloc, "<< /XObject << /X 5 0 R >> >>", "/X Do", &.{
+            try test_files.stream(alloc, entries, fill),
+        });
+        try std.testing.expectEqual(null, page.failed);
+        of.* = page_work_max - page.left;
+    }
+    const pixels = 40 * 40;
+    try std.testing.expect(spent[1] > spent[0] + 2 * pixels * raster.blended_work);
 }

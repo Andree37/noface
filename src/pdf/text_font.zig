@@ -835,7 +835,23 @@ pub const Encoding = struct {
     /// The base encodings a font may name (annex D) whose characters are known.
     /// MacExpertEncoding names an expert set's glyphs, which no table here gives: read
     /// as none named, as an unknown name is.
-    pub const Base = enum { standard, win_ansi, mac_roman };
+    pub const Base = enum {
+        standard,
+        win_ansi,
+        mac_roman,
+
+        /// Each code's character.
+        pub fn table(base: Base) encodings.Table {
+            const given = switch (base) {
+                .standard => encodings.standard,
+                .win_ansi => encodings.win_ansi,
+                .mac_roman => encodings.mac_roman,
+            };
+            assert(given[' '] == ' ');
+            assert(given['A'] == 'A'); // Each base encoding keeps ASCII's letters
+            return given;
+        }
+    };
 
     /// A font's own encoding, as far as it's known without its program: the standard
     /// Symbol and ZapfDingbats fonts' (9.6.2.2), Microsoft's symbol fonts', else taken
@@ -874,7 +890,7 @@ pub const Encoding = struct {
 
         /// Whether the font has none of a base encoding's characters: Microsoft's symbol
         /// fonts, whose every glyph is a sign. A base named for one, as writers name one
-        /// for any font, says nothing of its codes.
+        /// for any font, says nothing of the characters its codes stand for.
         fn only_signs(own: Own) bool {
             return switch (own) {
                 .standard, .symbol, .zapf_dingbats => false,
@@ -908,9 +924,7 @@ pub const Encoding = struct {
             .dict => |d| if (d.get("BaseEncoding")) |named| named.as_name() else null,
             .null, .boolean, .integer, .real, .string, .array, .ref => null,
         };
-        if (base_name) |name| {
-            if (!encoding.own.only_signs()) encoding.base = base_named(name);
-        }
+        if (base_name) |name| encoding.base = base_named(name);
         if (given != .dict) return encoding;
         const differences = try doc.deref(given.dict.get("Differences") orelse return encoding);
         if (differences != .array) return encoding;
@@ -932,24 +946,13 @@ pub const Encoding = struct {
         return encoding;
     }
 
-    /// The characters of the base encoding named, the font's own when none is.
-    pub fn base_chars(encoding: *const Encoding) [simple_codes]u21 {
-        const named = encoding.base orelse return encoding.own.table();
-        const table = switch (named) {
-            .standard => encodings.standard,
-            .win_ansi => encodings.win_ansi,
-            .mac_roman => encodings.mac_roman,
-        };
-        assert(table[' '] == ' ');
-        assert(table['A'] == 'A'); // Each base encoding keeps ASCII's letters
-        return table;
-    }
-
-    /// Each code's character: its base's, or its difference's name read through the
+    /// Each code's character: that of the base encoding named, or of the font's own when
+    /// none is or the font has none of a base's, or its difference's name read through the
     /// Adobe Glyph List; a ZapfDingbats font's through its own list first, which names
     /// the glyphs only that font has (`a1` to `a191`).
     pub fn chars(encoding: *const Encoding) [simple_codes]u21 {
-        var table = encoding.base_chars();
+        const base = if (encoding.own.only_signs()) null else encoding.base;
+        var table = if (base) |named| named.table() else encoding.own.table();
         for (&table, encoding.differences) |*char, name| {
             const given = name orelse continue;
             const dingbat = if (encoding.own == .zapf_dingbats) dingbat_listed(given) else null;
@@ -958,7 +961,7 @@ pub const Encoding = struct {
         // Every encoding has the space: only a difference names another glyph there
         assert(table[' '] == ' ' or encoding.differences[' '] != null);
         // As do the encodings of Latin letters
-        const latin = encoding.own == .standard or encoding.base != null;
+        const latin = encoding.own == .standard or base != null;
         if (latin) assert(table['A'] == 'A' or encoding.differences['A'] != null);
         return table;
     }
@@ -1505,8 +1508,13 @@ test "Microsoft's symbol fonts' codes are their own signs, whatever base their f
         });
         var doc = try Document.open(alloc, pdf, "");
         const listed_fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
-        const read = try Font.of(&doc, alloc, (try doc.dict_of(listed_fonts.get("F1"))).?);
+        const dict = (try doc.dict_of(listed_fonts.get("F1"))).?;
+        const read = try Font.of(&doc, alloc, dict);
         try std.testing.expectEqual(font[2], read.kind.simple.chars[font[1]]);
+        // The base it names still names the glyphs of a program the file carries
+        const based = std.mem.indexOf(u8, font[0], "RomanEncoding") != null;
+        const encoding = try Encoding.of(&doc, dict);
+        if (based) try std.testing.expectEqual(Encoding.Base.mac_roman, encoding.base.?);
         try std.testing.expectEqual(@as(u21, ' '), read.kind.simple.chars[' ']);
     }
 }

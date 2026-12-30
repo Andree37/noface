@@ -23,6 +23,7 @@ const color = @import("color.zig");
 const letters = @import("letters.zig");
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const tiling = @import("tiling.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const device = @import("../model/device.zig");
 
@@ -404,11 +405,11 @@ pub const Ink = union(enum) {
     gray: u8,
     shaded: shading.Shaded,
     tiled: tile.Tiled,
-    pattern: tile.Set,
+    pattern: tiling.Set,
     nothing,
 
     /// What it paints now: a tiling pattern set what it's made ready as for the
-    /// operator painting in it (`tile.Set`), any other ink itself.
+    /// operator painting in it (`tiling.Set`), any other ink itself.
     pub fn ready(ink: *const Ink) Ink {
         const now: Ink = switch (ink.*) {
             .pattern => |*set| switch (set.ready) {

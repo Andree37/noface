@@ -29,6 +29,7 @@ const picture = @import("picture.zig");
 const Kept = @import("picture_kept.zig").Kept;
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const tiling = @import("tiling.zig");
 const transparency = @import("transparency.zig");
 const painter_mod = @import("painter.zig");
 const device_profile = @import("../model/device.zig");
@@ -491,7 +492,7 @@ const Drawing = struct {
             // An uncoloured pattern's colour, in a space that names none taken as gray
             const in_space: color_mod.Space = if (under) |base| base.space() else .gray;
             const gray = color_mod.of(in_space, components[0 .. components.len - 1]);
-            const asked: tile.Asked = .{
+            const asked: tiling.Asked = .{
                 .ref = named.ref,
                 .dict = pattern,
                 .to_device = to_device,
@@ -513,9 +514,9 @@ const Drawing = struct {
     /// holds it, or a new one, its cell handed to the walk to draw (`pending`); nothing
     /// where none of it shows, the pattern gray for one whose tile doesn't fit what's
     /// left of the page's memory for them. An uncoloured one painted in its gray.
-    fn tiled_ink(drawing: *Drawing, asked: tile.Asked, seen: raster.Box) Error!tile.Ready {
+    fn tiled_ink(drawing: *Drawing, asked: tiling.Asked, seen: raster.Box) Error!tile.Ready {
         const flat: tile.Ready = .{ .gray = color_mod.pattern_gray };
-        const cell = try tile.Cell.read(drawing.doc, asked.dict) orelse return .nothing;
+        const cell = try tiling.cell_of(drawing.doc, asked.dict) orelse return .nothing;
         const plan = switch (tile.Plan.of(asked.ref.num, &cell, asked.to_device, seen)) {
             .planned => |plan| plan,
             .nothing => return .nothing,
@@ -538,7 +539,7 @@ const Drawing = struct {
     /// their memory no more than twice what tiles of each one's reach would take.
     fn tile_planned(
         drawing: *Drawing,
-        asked: *const tile.Asked,
+        asked: *const tiling.Asked,
         cell: *const tile.Cell,
         plan: tile.Plan,
     ) tile.Plan {
@@ -568,7 +569,7 @@ const Drawing = struct {
     /// for them: the pattern stands in as its gray.
     fn tile_begun(
         drawing: *Drawing,
-        asked: *const tile.Asked,
+        asked: *const tiling.Asked,
         plan: tile.Plan,
     ) Error!?*tile.Tile {
         assert(plan.pattern == asked.ref.num);

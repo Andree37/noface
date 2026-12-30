@@ -189,11 +189,9 @@ pub fn draw(
     const drawing = work.create(Drawing) catch return pixels;
     drawing.* = .{
         .walk = walk,
-        .doc = &doc,
         .painter = &painter,
         .servers = .init(&doc),
         .parts = source.parts,
-        .work = work,
         .text_room = .init(work),
     };
     // Drawn as far as its memory went
@@ -233,29 +231,27 @@ pub fn markup(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
 }
 
 /// What an element drawn has set that's undone as it ends: the clip it narrowed, and
-/// the group it's drawn in, with the paint that lays it; and, for a pattern whose content is
-/// drawn into its tile, its cell.
+/// the group it's drawn in, with the paint that lays it; and whether it's a pattern whose
+/// content is drawn into its tile, the innermost of `Patterns.drawn`.
 const Opened = struct {
     clip: Clip,
     clipped: bool = false,
     group: ?Paint = null,
-    cell: ?svg_pattern.Cell = null,
+    is_cell: bool = false,
 };
 
 /// Where a shape, a text or an image is drawn, and the clip it's drawn in: its parent's.
 const Placing = struct { placed: *const svg_walk.Placed, within: Clip };
 
 const Drawing = struct {
-    doc: *const svg_tree.Document,
     painter: *Painter,
     servers: svg_paint.Servers,
     layers: transparency.Layers = .{},
     parts: []const book.Part,
     /// Each part's grays, made the first time it's drawn: null for one that won't decode.
     decoded: std.AutoHashMapUnmanaged(u32, ?decoded.Gray) = .empty,
-    work: std.mem.Allocator,
     /// What laying a text out takes, the same room for every text and each time one is
-    /// laid out again: `work` takes back only the last of what it lent, and a text's
+    /// laid out again: `Painter.work` takes back only the last of what it lent, and a text's
     /// patterns are kept in it past the text.
     text_room: std.heap.ArenaAllocator,
     /// The walk whose steps it draws, and what each element entered in it opened.
@@ -300,9 +296,9 @@ const Drawing = struct {
     /// drawn again for its next run while the picture's time lasts.
     fn ended(drawing: *Drawing, opened: *const Opened) error{OutOfMemory}!void {
         assert(drawing.painter.raster.between_shapes());
-        const cell = opened.cell != null;
+        const is_cell = opened.is_cell;
         drawing.close(opened);
-        if (!cell) return;
+        if (!is_cell) return;
         const next = drawing.servers.patterns.ended(drawing.painter) orelse return;
         assert(next.run > 0);
         try drawing.cell_run(&next);
@@ -315,7 +311,7 @@ const Drawing = struct {
         within: Clip,
     ) error{OutOfMemory}!void {
         const element = leaf.element;
-        const node = &drawing.doc.nodes[element];
+        const node = &drawing.walk.doc.nodes[element];
         const placing: Placing = .{ .placed = &leaf.placed, .within = within };
         switch (node.kind) {
             .text => try drawing.text(element, &placing),
@@ -363,7 +359,7 @@ const Drawing = struct {
         assert(walk.doc.nodes[cell.content].kind == .pattern);
         if (!walk.enter_apart(cell.content, cell.to_pixels, cell.viewport)) return;
         try drawing.servers.patterns.begun(drawing.painter, cell);
-        drawing.kept[walk.count - 1] = .{ .clip = drawing.page_clip(), .cell = cell.* };
+        drawing.kept[walk.count - 1] = .{ .clip = drawing.page_clip(), .is_cell = true };
         assert(drawing.painter.raster.between_shapes());
     }
 
@@ -371,7 +367,7 @@ const Drawing = struct {
     /// be in units of; then filled, then stroked, each as its style says. One painted in
     /// a pattern waits for the pattern's cell to be drawn (`cell_first`).
     fn shape(drawing: *Drawing, element: u32, placing: *const Placing) error{OutOfMemory}!void {
-        const node = &drawing.doc.nodes[element];
+        const node = &drawing.walk.doc.nodes[element];
         assert(is_shape(node.kind));
         const placed = placing.placed;
         const style = &placed.style;
@@ -456,7 +452,7 @@ const Drawing = struct {
         node: u32,
         placing: *const Placing,
     ) error{OutOfMemory}!?svg_pattern.Cell {
-        assert(drawing.doc.nodes[node].kind == .text);
+        assert(drawing.walk.doc.nodes[node].kind == .text);
         const placed = placing.placed;
         const style = &placed.style;
         const within = placing.within;
@@ -466,7 +462,7 @@ const Drawing = struct {
         _ = drawing.text_room.reset(.retain_capacity);
         const painting: svg_text.Painting = .{
             .setting = .{
-                .doc = drawing.doc,
+                .doc = drawing.walk.doc,
                 .budget = drawing.painter.budget,
                 .scratch = drawing.text_room.allocator(),
                 .viewport = placed.viewport,
@@ -544,13 +540,14 @@ const Drawing = struct {
         height: f32,
     ) error{OutOfMemory}!?decoded.Gray {
         assert(index < drawing.parts.len);
-        const found = try drawing.decoded.getOrPut(drawing.work, index);
+        const found = try drawing.decoded.getOrPut(drawing.painter.work, index);
         if (found.found_existing) return found.value_ptr.*;
         found.value_ptr.* = null;
         const own = drawing.parts[index].image;
         const box: rows.Size = .{ .width = whole_pixels(width), .height = whole_pixels(height) };
         const encoded: image.Encoded = .{ .bytes = own.data, .inflate_to = own.inflate_to };
-        const decoding = image.decode_fitted(drawing.work, drawing.painter.decoders, encoded, box);
+        const painter = drawing.painter;
+        const decoding = image.decode_fitted(painter.work, painter.decoders, encoded, box);
         const gray = decoding catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => return null,
@@ -607,7 +604,7 @@ const Drawing = struct {
         viewport: Viewport,
     ) error{OutOfMemory}!Opened {
         assert(id.len > 0);
-        const doc = drawing.doc;
+        const doc = drawing.walk.doc;
         const clip_node = doc.by_id(id) orelse return opened;
         const node = &doc.nodes[clip_node];
         if (node.kind != .clip_path) return opened;
@@ -637,18 +634,17 @@ const Drawing = struct {
         placed: Matrix,
         viewport: Viewport,
     ) raster.Rule {
-        const doc = drawing.doc;
+        const doc = drawing.walk.doc;
         assert(doc.nodes[clip_node].kind == .clip_path);
         var rule: ?raster.Rule = null;
         var child = doc.nodes[clip_node].first_child;
         for (0..svg_tree.elements_max) |_| {
             if (child == svg_tree.none) break;
-            const node = &doc.nodes[child];
+            const element = child;
+            const node = &doc.nodes[element];
             child = node.next_sibling;
             if (!is_shape(node.kind)) continue;
-            const declared: svg_style.Declared =
-                .of(node.element(), doc.sheet, drawing.painter.budget);
-            const style = svg_style.computed(&.{}, &declared, viewport);
+            const style = doc.style_of(element, &.{}, viewport, drawing.painter.budget);
             if (!style.displayed) continue;
             var pen: svg_path.Pen = .{
                 .path = drawing.painter.path,

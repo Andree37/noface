@@ -61,9 +61,13 @@ pub const Placed = struct {
     }
 };
 
+/// A gradient's shading, in its own units: its element's box's, or user space's; and
+/// its transform from them.
+const Gradient = struct { shading: *const shading.Shading, in_box: bool, transform: Matrix };
+
 /// What a gradient comes to, made once.
 const Made = union(enum) {
-    shaded: *const shading.Shading,
+    shaded: Gradient,
     /// One colour throughout: a gradient of one stop, of no length or of no radius.
     gray: u8,
     /// Nothing: no stops, or not a gradient that can be drawn.
@@ -153,15 +157,15 @@ pub const Servers = struct {
         switch (found.value_ptr.*) {
             .none => return null,
             .gray => |gray| return .{ .ink = .{ .gray = gray }, .alpha = opacity },
-            .shaded => |made| {
+            .shaded => |gradient| {
                 // Units of a box there isn't: no gradient painted (13.2.2)
-                const units = if (units_are_box(doc, node))
+                const units = if (gradient.in_box)
                     placed.box_units() orelse return null
                 else
                     Matrix{};
-                const own = gradient_transform(doc, node);
-                const to_device = own.then(units).then(placed.ctm);
+                const to_device = gradient.transform.then(units).then(placed.ctm);
                 if (to_device.inverted() == null) return null; // Squashed flat: nothing
+                const made = gradient.shading;
                 const shaded: shading.Shaded =
                     .of(made, to_device, .of_pattern(made), painter.budget, painter.page);
                 return .{ .ink = .{ .shaded = shaded }, .alpha = opacity };
@@ -204,7 +208,11 @@ fn made_of(
     const shaded = made orelse return .{ .gray = last };
     const kept = try painter.work.create(shading.Shading);
     kept.* = shaded;
-    return .{ .shaded = kept };
+    return .{ .shaded = .{
+        .shading = kept,
+        .in_box = bounded,
+        .transform = gradient_transform(doc, node),
+    } };
 }
 
 /// A linear gradient (13.2.2) from `x1`, `y1` to `x2`, `y2`, by default across its box:
@@ -316,7 +324,7 @@ const Stops = struct {
             for (0..svg_tree.elements_max) |_| {
                 if (child == svg_tree.none or stops.count == stops_max) break;
                 const element = &doc.nodes[child];
-                if (element.kind == .stop) stops.add(doc, element, viewport, budget);
+                if (element.kind == .stop) stops.add(doc, child, viewport, budget);
                 child = doc.nodes[child].next_sibling;
             }
             if (stops.count > 0) return;
@@ -327,13 +335,14 @@ const Stops = struct {
     fn add(
         stops: *Stops,
         doc: *const svg_tree.Document,
-        stop: *const svg_tree.Node,
+        index: u32,
         viewport: svg_style.Viewport,
         budget: *Budget,
     ) void {
         assert(stops.count < stops_max);
-        const declared: svg_style.Declared = .of(stop.element(), doc.sheet, budget);
-        const style = svg_style.computed(&.{}, &declared, viewport);
+        const stop = &doc.nodes[index];
+        assert(stop.kind == .stop);
+        const style = doc.style_of(index, &.{}, viewport, budget);
         const given = numbers.length_of(stop.attribute("offset") orelse "0");
         var offset = std.math.clamp(if (given) |length| length.share() else 0, 0, 1);
         if (stops.count > 0) offset = @max(offset, stops.offsets[stops.count - 1]);

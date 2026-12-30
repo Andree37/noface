@@ -130,6 +130,23 @@ pub const Document = struct {
         return doc.by_id(href[1..]);
     }
 
+    /// The style of element `index`, whose parent is styled `parent`, its lengths'
+    /// percentages of `viewport`: the reading of the rules that match it charged to
+    /// `budget`, but not `element_work`, which whoever visits it pays.
+    pub fn style_of(
+        doc: *const Document,
+        index: u32,
+        parent: *const svg_style.Style,
+        viewport: svg_style.Viewport,
+        budget: *Budget,
+    ) svg_style.Style {
+        assert(index < doc.nodes.len);
+        const declared: svg_style.Declared = .of(doc.nodes[index].element(), doc.sheet, budget);
+        const style = svg_style.computed(parent, &declared, viewport);
+        assert(style.font_size >= 0);
+        return style;
+    }
+
     /// The first value of `name` along the chain of `href`s from paint server `node`,
     /// each taking what it doesn't say from the next (13.2.2, 13.2.3, 13.3).
     pub fn chain_attribute(doc: *const Document, node: u32, name: []const u8) ?[]const u8 {

@@ -43,15 +43,13 @@ comptime {
 }
 
 /// An element whose children come next: the element; the next of them, or a `use`'s one
-/// element or a `switch`'s first, once; its style, transform and viewport, which its
-/// children's are made from; and how many `use`s it's inside.
+/// element or a `switch`'s first, once; the style, transform and viewport its children's
+/// are made from; and how many `use`s it's inside.
 const Frame = struct {
     element: u32,
     next: u32,
     only: bool = false,
-    style: Style,
-    ctm: Matrix,
-    viewport: Viewport,
+    placed: Placed,
     uses: u32,
 };
 
@@ -104,18 +102,11 @@ pub const Walk = struct {
         const height: f32 = @floatFromInt(size.height);
         const ctm = svg_path.placement_matrix(svg_header.placement(view, fit, width, height));
         const viewport: Viewport = .{ .width = view.width, .height = view.height };
-        const declared: svg_style.Declared = .of(root.element(), walk.doc.sheet, walk.budget);
-        const style = svg_style.computed(&.{}, &declared, viewport);
+        const style = walk.doc.style_of(0, &.{}, viewport, walk.budget);
         if (!style.displayed) return null;
-        walk.push(.{
-            .element = 0,
-            .next = root.first_child,
-            .style = style,
-            .ctm = ctm,
-            .viewport = viewport,
-            .uses = 0,
-        });
-        return .{ .placed = .{ .style = style, .ctm = ctm, .viewport = viewport } };
+        const placed: Placed = .{ .style = style, .ctm = ctm, .viewport = viewport };
+        walk.push(.{ .element = 0, .next = root.first_child, .placed = placed, .uses = 0 });
+        return .{ .placed = placed };
     }
 
     /// The next step: null once the root has ended. Past the budget, each element
@@ -157,9 +148,7 @@ pub const Walk = struct {
         walk.push(.{
             .element = element,
             .next = walk.doc.nodes[element].first_child,
-            .style = style,
-            .ctm = ctm,
-            .viewport = viewport,
+            .placed = .{ .style = style, .ctm = ctm, .viewport = viewport },
             .uses = 0,
         });
         assert(walk.count > 0);
@@ -181,11 +170,12 @@ pub const Walk = struct {
         const node = &walk.doc.nodes[child];
         const parent = &walk.frames[walk.count - 1];
         if (!drawn_alone(node.kind, walk.doc.nodes[parent.element].kind)) return null;
-        const declared: svg_style.Declared = .of(node.element(), walk.doc.sheet, walk.budget);
+        const around = &parent.placed;
+        const viewport = around.viewport;
         const placed: Placed = .{
-            .style = svg_style.computed(&parent.style, &declared, parent.viewport),
-            .ctm = own_transform(node).then(parent.ctm),
-            .viewport = parent.viewport,
+            .style = walk.doc.style_of(child, &around.style, viewport, walk.budget),
+            .ctm = own_transform(node).then(around.ctm),
+            .viewport = viewport,
         };
         if (!placed.style.displayed) return null;
         const entered = switch (node.kind) {
@@ -214,9 +204,7 @@ pub const Walk = struct {
             .element = element,
             .next = node.first_child,
             .only = node.kind == .@"switch",
-            .style = placed.style,
-            .ctm = placed.ctm,
-            .viewport = placed.viewport,
+            .placed = placed.*,
             .uses = uses,
         });
         return .{ .placed = placed.* };
@@ -240,9 +228,7 @@ pub const Walk = struct {
             .element = element,
             .next = target,
             .only = true,
-            .style = moved.style,
-            .ctm = moved.ctm,
-            .viewport = moved.viewport,
+            .placed = moved,
             .uses = uses + 1,
         });
         return .{ .placed = moved };
@@ -282,9 +268,7 @@ pub const Walk = struct {
         walk.push(.{
             .element = element,
             .next = node.first_child,
-            .style = style.*,
-            .ctm = inner,
-            .viewport = viewport,
+            .placed = .{ .style = style.*, .ctm = inner, .viewport = viewport },
             .uses = uses,
         });
         const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
@@ -314,9 +298,7 @@ pub const Walk = struct {
         for (0..count) |inside| {
             const index = around[count - 1 - inside];
             if (!budget.spend(doc.element_work(index))) return null;
-            const declared: svg_style.Declared =
-                .of(doc.nodes[index].element(), doc.sheet, budget);
-            style = svg_style.computed(&style, &declared, viewport);
+            style = doc.style_of(index, &style, viewport, budget);
         }
         return style;
     }

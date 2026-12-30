@@ -263,10 +263,8 @@ fn styled(
 ) error{OutOfMemory}!*const Style {
     const doc = setting.doc;
     assert(doc.nodes[node].kind == .tspan);
-    const declared: svg_style.Declared =
-        .of(doc.nodes[node].element(), doc.sheet, setting.budget);
     const style = try setting.scratch.create(Style);
-    style.* = svg_style.computed(parent, &declared, setting.viewport);
+    style.* = doc.style_of(node, parent, setting.viewport, setting.budget);
     assert(style.font_size >= 0);
     return style;
 }

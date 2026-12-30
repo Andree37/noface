@@ -178,6 +178,9 @@ pub const Viewport = struct {
 pub const Sheet = struct {
     rules: [rules_max * sources_max]css.Rule = undefined,
     count: u32 = 0,
+    /// The order they apply in, once they're all there (`settle`).
+    order: [rules_max * sources_max]u32 = undefined,
+    ordered: u32 = 0,
     /// The rules held before those past the source being read are passed over.
     count_most: u32 = 0,
 
@@ -198,6 +201,14 @@ pub const Sheet = struct {
         // Bounded: each is further through the text
         while (groups.next()) |group| sheet.add_group(&group);
         assert(sheet.count <= sheet.count_most);
+    }
+
+    /// The sheet is whole: its rules may match elements.
+    pub fn settle(sheet: *Sheet) void {
+        assert(sheet.count <= sheet.count_most);
+        css.sort(sheet.rules[0..sheet.count], sheet.order[0..sheet.count]);
+        sheet.ordered = sheet.count;
+        assert(sheet.ordered <= sheet.order.len);
     }
 
     /// The rules of `group`, one a selector, past the source's `rules_max` none; and none
@@ -253,8 +264,13 @@ pub const Declared = struct {
         budget: *Budget,
     ) void {
         assert(sheet.count <= sheet.rules.len);
-        var room: [rules_max * sources_max]u32 = undefined;
-        for (css.matching(sheet.rules[0..sheet.count], element, &room)) |index| {
+        assert(sheet.ordered == sheet.count); // It's settled
+        var matching: css.Matching = .{
+            .rules = sheet.rules[0..sheet.count],
+            .order = sheet.order[0..sheet.count],
+            .element = &element,
+        };
+        while (matching.next()) |index| {
             const text = sheet.rules[index].declarations;
             if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
             declared.from_text(text);
@@ -666,11 +682,9 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
         ".text{font-size:1500px}", &budget);
     try std.testing.expectEqual(@as(u32, 4), sheet.count); // The combinator's passed over
     const parent: Style = .{ .fill_rule = .even_odd };
-    const element: css.Element = .{
-        .name = "path",
-        .attributes = " id='a' class='fil0 other' fill='green' stroke-width='2' " ++
-            "style='stroke-width: 5; opacity: 0.5 !important'",
-    };
+    sheet.settle();
+    const element: css.Element = .of("path", " id='a' class='fil0 other' fill='green' " ++
+        "stroke-width='2' style='stroke-width: 5; opacity: 0.5 !important'");
     const declared = Declared.of(element, &sheet, &budget);
     const style = computed(&parent, &declared, .{ .width = 100, .height = 100 });
     const red = color_of("red", black).?;
@@ -717,7 +731,8 @@ test "a source's rules past its room are passed over, never the next source's" {
     sheet.source_begun();
     sheet.add("p { fill: white }", &budget);
     try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
-    const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
+    sheet.settle();
+    const declared: Declared = .of(.of("p", ""), &sheet, &budget);
     const style = computed(&.{}, &declared, .{ .width = 1, .height = 1 });
     try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray); // Of two alike, the later
 }
@@ -730,7 +745,8 @@ test "reading a rule's declarations stops once the picture's time is spent" {
     var budget: Budget = .{ .left = (rules.len + matched) * declaration_byte_work };
     sheet.add(rules, &budget);
     try std.testing.expectEqual(@as(u64, matched * declaration_byte_work), budget.left);
-    const declared: Declared = .of(.{ .name = "p", .attributes = "" }, &sheet, &budget);
+    sheet.settle();
+    const declared: Declared = .of(.of("p", ""), &sheet, &budget);
     try std.testing.expectEqualStrings("white", declared.get(.fill).?);
     try std.testing.expect(declared.get(.stroke) == null);
     try std.testing.expectEqual(@as(u64, 0), budget.left);

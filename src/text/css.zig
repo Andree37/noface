@@ -6,6 +6,8 @@
 //! Rules of simple selectors (5.2: a type, `.class`, `#id`, `*`, together, in groups) are
 //! read; a selector of any other kind and an at-rule are passed over, as a reader that
 //! doesn't support them does (4.1.7). `!important` is read off and not weighed (6.4.2).
+//! A comment may stand anywhere (4.1.9), what's in one or in a string (4.3.7) never read
+//! as the sheet's own: every search here goes round both (`find`).
 //! All of it is the file's own bytes, borrowed, and may be damaged anyhow.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -24,10 +26,22 @@ comptime {
     assert(specificity_type < specificity_class);
 }
 
-/// An element as selectors see it.
+/// An element as selectors see it, its id and classes found once for all of them.
 pub const Element = struct {
     name: []const u8,
     attributes: []const u8,
+    id: ?[]const u8,
+    classes: []const u8,
+
+    // Assertions: it reads the file's own markup, which may hold anything.
+    pub fn of(name: []const u8, attributes: []const u8) Element {
+        return .{
+            .name = name,
+            .attributes = attributes,
+            .id = xml.attribute(attributes, "id"),
+            .classes = xml.attribute(attributes, "class") orelse "",
+        };
+    }
 };
 
 /// A simple selector (5.2): a type or `*`, an id, and classes, each when given.
@@ -71,18 +85,17 @@ pub const Selector = struct {
     }
 
     // Assertions: it reads the file's own markup, which may hold anything.
-    fn matches(selector: *const Selector, element: Element) bool {
+    fn matches(selector: *const Selector, element: *const Element) bool {
         assert(selector.class_count <= selector_classes_max);
         if (selector.name) |name| {
             if (!std.mem.eql(u8, name, element.name)) return false;
         }
         if (selector.id) |id| {
-            const own = xml.attribute(element.attributes, "id") orelse return false;
+            const own = element.id orelse return false;
             if (!std.mem.eql(u8, id, own)) return false;
         }
-        const classes = xml.attribute(element.attributes, "class") orelse "";
         for (selector.classes[0..selector.class_count]) |class| {
-            if (!has_word(classes, class)) return false;
+            if (!has_word(element.classes, class)) return false;
         }
         return true;
     }
@@ -108,18 +121,26 @@ pub const Group = struct {
     declarations: []const u8,
 
     pub fn each(group: *const Group) Selectors {
-        return .{ .texts = std.mem.splitScalar(u8, group.selectors, ',') };
+        return .{ .text = group.selectors };
     }
 };
 
 /// A group's selectors, one after another: those of a kind not read are passed over.
 pub const Selectors = struct {
-    texts: std.mem.SplitIterator(u8, .scalar),
+    text: []const u8,
+    at: u32 = 0,
 
     pub fn next(selectors: *Selectors) ?Selector {
-        // Bounded: each is further through the text
-        while (selectors.texts.next()) |text| {
-            if (Selector.of(std.mem.trim(u8, text, xml.whitespace))) |selector| return selector;
+        const text = selectors.text;
+        assert(selectors.at <= text.len);
+        // Bounded: each pass moves past a selector
+        while (selectors.at < text.len) {
+            const start = selectors.at;
+            const end = find(text, start, ",");
+            selectors.at = @min(end + 1, @as(u32, @intCast(text.len)));
+            assert(selectors.at > start);
+            const written = bare(text[start..end]) orelse continue;
+            if (Selector.of(written)) |selector| return selector;
         }
         return null;
     }
@@ -135,6 +156,8 @@ pub const Groups = struct {
         const text = groups.text;
         assert(text.len <= std.math.maxInt(u32));
         assert(groups.at <= text.len);
+        // A byte order mark, before all else, is no part of its first rule
+        if (groups.at == 0) groups.at = @intCast(text.len - xml.without_mark(text).len);
         // Bounded: each pass moves past an at-rule, or ends
         while (groups.at < text.len) {
             const at = skip_space_and_comments(text, groups.at);
@@ -145,11 +168,11 @@ pub const Groups = struct {
                 assert(groups.at > at);
                 continue;
             }
-            const brace = std.mem.indexOfScalarPos(u8, text, at, '{') orelse {
-                groups.at = @intCast(text.len);
+            const open = find(text, at, "{");
+            if (open == text.len) {
+                groups.at = open;
                 return null;
-            };
-            const open: u32 = @intCast(brace);
+            }
             const close = block_end(text, open);
             assert(close > open);
             groups.at = close;
@@ -175,36 +198,29 @@ pub const Declarations = struct {
         // Bounded: each pass moves past a declaration
         while (declarations.at < text.len) {
             const start = declarations.at;
-            const end = std.mem.indexOfScalarPos(u8, text, start, ';') orelse text.len;
-            declarations.at = @intCast(@min(end + 1, text.len));
+            const end = find(text, start, ";");
+            declarations.at = @min(end + 1, @as(u32, @intCast(text.len)));
             assert(declarations.at > start);
             const written = text[start..end];
-            const colon = std.mem.indexOfScalar(u8, written, ':') orelse continue;
-            const said = written[colon + 1 ..];
+            const colon = find(written, 0, ":");
+            if (colon == written.len) continue;
+            const name = bare(written[0..colon]) orelse continue;
+            const said = bare(written[colon + 1 ..]) orelse continue;
             const value = said[0 .. std.mem.indexOf(u8, said, "!important") orelse said.len];
-            return .{
-                .name = std.mem.trim(u8, written[0..colon], xml.whitespace),
-                .value = std.mem.trim(u8, value, xml.whitespace),
-            };
+            return .{ .name = name, .value = std.mem.trim(u8, value, xml.whitespace) };
         }
         return null;
     }
 };
 
-/// Which of `rules` match `element`, in the order they apply, each over the one before:
-/// from the least specific, the later of two alike after the earlier (6.4.1). In `room`,
-/// which holds one a rule.
-pub fn matching(rules: []const Rule, element: Element, room: []u32) []const u32 {
-    assert(room.len >= rules.len);
-    var count: u32 = 0;
-    for (rules, 0..) |*rule, index| {
-        if (!rule.selector.matches(element)) continue;
-        room[count] = @intCast(index);
-        count += 1;
-    }
-    std.sort.insertion(u32, room[0..count], rules, less_specific); // Keeps equals' order
-    assert(count <= rules.len);
-    return room[0..count];
+/// Puts in `order` the places of `rules`, in the order they apply, each over the one
+/// before: from the least specific, the later of two alike after the earlier (6.4.1).
+/// Once a sheet, not once an element: a book has thousands of both.
+pub fn sort(rules: []const Rule, order: []u32) void {
+    assert(order.len == rules.len);
+    for (order, 0..) |*place, index| place.* = @intCast(index);
+    std.sort.block(u32, order, rules, less_specific); // Keeps equals' order
+    if (order.len > 1) assert(!less_specific(rules, order[order.len - 1], order[0]));
 }
 
 fn less_specific(rules: []const Rule, left: u32, right: u32) bool {
@@ -212,6 +228,38 @@ fn less_specific(rules: []const Rule, left: u32, right: u32) bool {
     assert(right < rules.len);
     return rules[left].selector.specificity() < rules[right].selector.specificity();
 }
+
+/// The places of the rules that match an element, in the order they apply, as `sort` put
+/// them.
+pub const Matching = struct {
+    rules: []const Rule,
+    order: []const u32,
+    element: *const Element,
+    at: u32 = 0,
+
+    pub fn next(matching: *Matching) ?u32 {
+        assert(matching.order.len == matching.rules.len);
+        while (matching.at < matching.order.len) {
+            const place = matching.order[matching.at];
+            matching.at += 1;
+            assert(place < matching.rules.len);
+            if (matching.rules[place].selector.matches(matching.element)) return place;
+        }
+        return null;
+    }
+};
+
+/// The work of matching `rules_count` rules to `element`, counted in rules matched to one
+/// with as many bytes of classes and id as most have: each rule may read all of them.
+pub fn matching_work(rules_count: u32, element: *const Element) u64 {
+    const id_bytes = if (element.id) |id| id.len else 0;
+    const each = 1 + (@as(u64, element.classes.len) + id_bytes) / names_bytes;
+    const work = rules_count * each;
+    assert(work >= rules_count);
+    return work;
+}
+/// Not a limit: the classes and id most elements have are shorter.
+const names_bytes = 64;
 
 /// Whether `word` is one of the white-space-separated words of `words`.
 fn has_word(words: []const u8, word: []const u8) bool {
@@ -226,15 +274,74 @@ fn name_byte(byte: u8) bool {
     return std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_' or byte >= 0x80;
 }
 
+/// Where the first byte of `text` from `from` on that's one of `wanted` is, outside its
+/// comments and strings: its end for none.
+fn find(text: []const u8, from: u32, wanted: []const u8) u32 {
+    assert(text.len <= std.math.maxInt(u32));
+    assert(from <= text.len);
+    var at = from;
+    // Bounded: each pass moves past a byte, a comment or a string
+    while (at < text.len) {
+        const byte = text[at];
+        if (std.mem.indexOfScalar(u8, wanted, byte) != null) return at;
+        at = switch (byte) {
+            '/' => comment_end(text, at) orelse at + 1,
+            '"', '\'' => string_end(text, at),
+            else => at + 1,
+        };
+    }
+    return @intCast(text.len);
+}
+
+/// Past the comment that opens at `at`, to the text's end if it never closes: null when
+/// none does.
+fn comment_end(text: []const u8, at: u32) ?u32 {
+    assert(at < text.len);
+    if (!std.mem.startsWith(u8, text[at..], "/*")) return null;
+    const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
+    return @intCast(end + 2);
+}
+
+/// Past the string that opens at `at`; one never closed ends with its line (4.2).
+fn string_end(text: []const u8, at: u32) u32 {
+    const quote = text[at];
+    assert(quote == '"' or quote == '\'');
+    var end = at + 1;
+    while (end < text.len) : (end += 1) {
+        if (text[end] == '\\') {
+            end += 1; // An escaped quote, or line end, is the string's
+        } else if (text[end] == quote or text[end] == '\n') {
+            return end + 1;
+        }
+    }
+    return @intCast(text.len);
+}
+
+/// `text` without the white space and comments round it: null when a comment stands
+/// inside, between parts of it, as almost none does.
+fn bare(text: []const u8) ?[]const u8 {
+    const start = skip_space_and_comments(text, 0);
+    var end = start;
+    while (end < text.len) {
+        end = switch (text[end]) {
+            '/' => if (comment_end(text, end) != null) break else end + 1,
+            '"', '\'' => string_end(text, end),
+            else => end + 1,
+        };
+    }
+    assert(end >= start);
+    if (skip_space_and_comments(text, end) < text.len) return null;
+    return std.mem.trim(u8, text[start..end], xml.whitespace);
+}
+
 /// Past white space and CSS comments (`/* */`).
 fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     var at = from;
     // Bounded: each pass moves past a comment, or ends
     while (at < text.len) {
         while (at < text.len and xml.is_space(text[at])) at += 1;
-        if (!std.mem.startsWith(u8, text[at..], "/*")) break;
-        const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
-        at = @intCast(end + 2);
+        if (at == text.len) break;
+        at = comment_end(text, at) orelse break;
     }
     assert(at >= from);
     assert(at <= text.len);
@@ -245,11 +352,9 @@ fn skip_space_and_comments(text: []const u8, from: u32) u32 {
 fn at_rule_end(text: []const u8, at: u32) u32 {
     assert(at < text.len);
     assert(text[at] == '@');
-    for (text[at..], at..) |byte, index| {
-        if (byte == ';') return @intCast(index + 1);
-        if (byte == '{') return block_end(text, @intCast(index));
-    }
-    return @intCast(text.len);
+    const end = find(text, at, ";{");
+    if (end == text.len) return end;
+    return if (text[end] == '{') block_end(text, end) else end + 1;
 }
 
 /// Past the block that opens at `open`, its nested blocks within it.
@@ -257,12 +362,13 @@ fn block_end(text: []const u8, open: u32) u32 {
     assert(open < text.len);
     assert(text[open] == '{');
     var depth: u32 = 0;
-    for (text[open..], open..) |byte, index| {
-        if (byte == '{') depth += 1;
-        if (byte == '}') {
-            depth -= 1;
-            if (depth == 0) return @intCast(index + 1);
-        }
+    var at = open;
+    // Bounded: each pass moves past a brace
+    while (at < text.len) : (at += 1) {
+        at = find(text, at, "{}");
+        if (at == text.len) break;
+        if (text[at] == '{') depth += 1 else depth -= 1;
+        if (depth == 0) return at + 1;
     }
     return @intCast(text.len);
 }
@@ -290,10 +396,12 @@ test "rules apply from the least specific, the later of two alike last" {
         var selectors = group.each();
         rule.* = .{ .selector = selectors.next().?, .declarations = group.declarations };
     }
-    var room: [6]u32 = undefined;
-    const element: Element = .{ .name = "p", .attributes = " id='a' class='c b'" };
-    const order = matching(&rules, element, &room);
-    try std.testing.expectEqualSlices(u32, &.{ 4, 2, 1, 3, 0 }, order);
+    var order: [6]u32 = undefined;
+    sort(&rules, &order);
+    const element: Element = .of("p", " id='a' class='c b'");
+    var matching: Matching = .{ .rules = &rules, .order = &order, .element = &element };
+    for ([_]u32{ 4, 2, 1, 3, 0 }) |place| try std.testing.expectEqual(place, matching.next().?);
+    try std.testing.expect(matching.next() == null);
 }
 
 test "declarations are read without their importance, one without a colon passed over" {
@@ -308,4 +416,25 @@ test "declarations are read without their importance, one without a colon passed
         try std.testing.expectEqualStrings(expected.value, read.value);
     }
     try std.testing.expect(declarations.next() == null);
+}
+
+test "comments and strings may stand anywhere, what's in them never the sheet's own" {
+    var groups: Groups = .{ .text = "\u{feff}@charset \"a;{\"; .a /* , .x */, .b/* */ .c, " ++
+        "/**/ .d" ++
+        "{ /* one */ color: red /* } */; /* display: none; */ q: \"};\\\"/*\"; " ++
+        "m: 1 /* two */ 2; n/**/: 'x } .e { r: s /* never closed" };
+    const first = groups.next().?;
+    var selectors = first.each();
+    try std.testing.expectEqualStrings("a", selectors.next().?.classes[0]);
+    try std.testing.expectEqualStrings("d", selectors.next().?.classes[0]); // .b .c is no such
+    try std.testing.expect(selectors.next() == null);
+    var declarations: Declarations = .{ .text = first.declarations };
+    const color = declarations.next().?;
+    try std.testing.expectEqualStrings("color", color.name);
+    try std.testing.expectEqualStrings("red", color.value);
+    const quoted = declarations.next().?;
+    try std.testing.expectEqualStrings("\"};\\\"/*\"", quoted.value);
+    try std.testing.expectEqualStrings("n", declarations.next().?.name); // `m` is passed over
+    try std.testing.expect(declarations.next() == null);
+    try std.testing.expect(groups.next() == null); // The string took its line's end
 }

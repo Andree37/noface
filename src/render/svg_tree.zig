@@ -99,7 +99,7 @@ pub const Node = struct {
     /// The element as the style sheet's selectors see it.
     pub fn element(node: *const Node) css.Element {
         assert(node.kind != .chars);
-        return .{ .name = node.name, .attributes = node.attributes };
+        return .of(node.name, node.attributes);
     }
 
     pub fn attribute(node: *const Node, name: []const u8) ?[]const u8 {
@@ -153,7 +153,8 @@ pub const Document = struct {
         var attributes: xml.Attributes = .{ .text = text };
         var read = @as(u64, text.len) * attribute_byte_work;
         while (attributes.next()) |_| read += attribute_work; // An attribute a turn
-        return visit_work + read + @as(u64, doc.sheet.count) * rule_work;
+        const matching = css.matching_work(doc.sheet.count, &doc.nodes[index].element());
+        return visit_work + read + matching * rule_work;
     }
 };
 
@@ -200,6 +201,7 @@ pub fn parse(
         .text => |text| try text_read(work, &reading, sheet, text, budget),
     };
     if (reading.nodes.items.len == 0) return null;
+    sheet.settle();
     const doc: Document = .{ .nodes = reading.nodes.items, .sheet = sheet, .ids = ids };
     assert(doc.nodes[0].kind == .svg);
     assert(doc.nodes.len <= elements_max);

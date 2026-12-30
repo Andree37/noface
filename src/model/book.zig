@@ -41,6 +41,7 @@ pub const Look = struct {
     small_caps: bool = false, // Its small letters set as small capitals
     size: u8 = normal_size, // Index into `size_scales`
     alignment: Alignment = .auto,
+    heading: bool = false, // Its book's own: never set as body text, whatever its size
     left: u16 = 0, // How far in from each margin it's set, in tenths of an em
     right: u16 = 0,
     space_before: u8 = 0, // Tenths of a line

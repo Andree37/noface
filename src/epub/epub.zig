@@ -155,25 +155,25 @@ fn anchor_key(file: []const u8, id: ?[]const u8) AnchorKey {
 /// `book.size_scales` each.
 const heading_styles = [_]Said{
     .{
-        .bold = true,
+        .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[4] },
-        .alignment = .center,
+        .alignment = .{ .value = .center },
         .space_before = 10,
         .space_after = 6,
     },
     .{
-        .bold = true,
+        .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[3] },
         .space_before = 8,
         .space_after = 4,
     },
     .{
-        .bold = true,
+        .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[2] },
         .space_before = 6,
         .space_after = 3,
     },
-    .{ .bold = true, .space_before = 4, .space_after = 2 },
+    .{ .bold = .{ .value = true }, .space_before = 4, .space_after = 2 },
 };
 const heading_levels = 6;
 
@@ -202,7 +202,7 @@ const picture_names = [_][]const u8{ "img", "image" };
 /// sets only body-size text so), as a browser sets it apart in a fixed-width face.
 const preformatted_style: Said = .{
     .size = .{ .root = book.size_scales[book.normal_size - 1] },
-    .alignment = .left,
+    .alignment = .{ .value = .left },
     .space_before = 4,
     .space_after = 4,
 };
@@ -220,7 +220,7 @@ const no_break_space = "\u{00a0}";
 comptime {
     assert(heading_styles.len <= heading_levels);
     for (heading_styles) |said| {
-        assert(said.bold.?);
+        assert(said.bold.?.value);
         // A heading is never set smaller than the text around it
         if (said.size) |size| assert(size.root > 1);
     }
@@ -542,9 +542,9 @@ fn heading_style(name: []const u8) ?Said {
 /// as a block is the heading's own.
 // Assertions: a damaged book's tag may have any name, or none.
 fn tag_style(name: []const u8, in_heading: bool) Said {
-    if (eql_any(name, &bold_names)) return .{ .bold = true };
-    if (eql_any(name, &italic_names)) return .{ .italic = true };
-    if (lists.is_list(name)) return .{ .marks = .tagged };
+    if (eql_any(name, &bold_names)) return .{ .bold = .{ .value = true } };
+    if (eql_any(name, &italic_names)) return .{ .italic = .{ .value = true } };
+    if (lists.is_list(name)) return .{ .marks = .{ .value = .tagged } };
     if (std.mem.eql(u8, name, "blockquote")) return quotation_style;
     if (in_heading) return .{};
     if (std.mem.eql(u8, name, "pre")) return preformatted_style;
@@ -793,7 +793,6 @@ const Builder = struct {
     /// Goes into the element `tag` opens, said to be styled as `said`.
     fn enter(b: *Builder, tag: *const xml.Tag, said: *const Said) !void {
         assert(!tag.self_closing);
-        if (b.closes_before(tag.name)) try b.leave(tag.name);
         if (b.open_count == open_max) {
             b.open_past += 1;
             return;
@@ -815,6 +814,7 @@ const Builder = struct {
     fn closes_before(b: *const Builder, name: []const u8) bool {
         if (!std.mem.eql(u8, name, "p") and !std.mem.eql(u8, name, "li")) return false;
         assert(is_block(name));
+        if (b.open_past > 0) return false;
         var at = b.open_count;
         while (at > 0) {
             at -= 1;
@@ -1119,7 +1119,8 @@ const Builder = struct {
         const in_heading = b.heading_depth > 0;
         // Its size is its block's, or its words' own where all of them share one
         const one_size = b.size_least == b.size_most;
-        const look = b.block_style.look(if (one_size) b.size_most else b.block_style.rem);
+        var look = b.block_style.look(if (one_size) b.size_most else b.block_style.rem);
+        look.heading = in_heading;
         if (!hidden and !in_heading) b.usual.count(&look, b.text_length());
         const index = try b.made.append(b.alloc, .{
             .text = try b.alloc.dupe(u8, b.text.items),
@@ -1399,7 +1400,7 @@ const Builder = struct {
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(b.dir);
         var named: styles_mod.Head = .{ .t = .{ .data = xhtml } };
-        while (named.next()) |sheet| switch (sheet) {
+        for (0..styles_mod.sheets_max) |_| switch (named.next() orelse break) {
             inline .file, .text => |said, kind| {
                 hasher.update(@tagName(kind));
                 hasher.update(said);
@@ -1407,9 +1408,10 @@ const Builder = struct {
         };
         if (b.styles.is_of(hasher.final())) return;
         var head: styles_mod.Head = .{ .t = .{ .data = xhtml } };
-        while (head.next()) |sheet| switch (sheet) {
+        for (0..styles_mod.sheets_max) |_| switch (head.next() orelse break) {
             .file => |href| {
-                const path = try resolve(b.scratch.allocator(), b.dir, href);
+                if (!b.styles.take_file()) continue;
+                const path = resolve(b.scratch.allocator(), b.dir, href) catch continue;
                 const entry = zip.find(b.files, path) orelse continue;
                 const room = b.styles.room(@intCast(entry.size)) orelse continue;
                 b.styles.add(zip.read(room, &entry) catch continue);
@@ -1419,6 +1421,7 @@ const Builder = struct {
                 b.styles.add(room.dupe(u8, text) catch continue);
             },
         };
+        b.styles.settle();
     }
 
     /// Copies into the book what a chapter's markup leaves waiting for the next: a
@@ -1450,6 +1453,8 @@ const Builder = struct {
             return;
         }
         if (xml.attribute(tag.attributes, "id")) |id| try b.note_anchor(id);
+        // As if it were closed: what it hid or marked ends with it too
+        if (b.closes_before(tag.name)) try b.close_tag(tag.name);
         const usual = tag_style(tag.name, b.heading_depth > 0);
         if (is_block(tag.name)) try b.start_block(tag.name);
         const said = b.said_of(tag, &usual);
@@ -3394,4 +3399,19 @@ test "a chapter is styled by the sheets it links and holds, each part for as lon
     try std.testing.expect(!paragraphs[5].look.italic);
     try std.testing.expect(paragraphs[6].look.italic);
     try std.testing.expectEqual(book.normal_size - 1, paragraphs[7].look.size);
+}
+
+test "an unclosed paragraph's hiding ends at the next one, and a heading at 1em is still one" {
+    var t: TestChapter = undefined;
+    try t.init();
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.g{display:none} h2{font-size:1em}" ++
+        "</style></head><body><div><p class=\"g\">gone<p>shown</p></div><h2>Title</h2>" ++
+        "</body></html>");
+    try std.testing.expectEqual(@as(usize, 3), paragraphs.len);
+    try std.testing.expect(paragraphs[0].hidden);
+    try std.testing.expect(!paragraphs[1].hidden);
+    try std.testing.expect(!paragraphs[1].look.heading);
+    try std.testing.expectEqual(book.normal_size, paragraphs[2].look.size);
+    try std.testing.expect(paragraphs[2].look.heading);
 }

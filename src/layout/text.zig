@@ -913,7 +913,7 @@ const ParagraphStyle = struct {
 
     fn of(para: *const Paragraph, layout: *const Layout) ParagraphStyle {
         const look = para.look;
-        const body_size = look.size == book_model.normal_size;
+        const body_size = look.size == book_model.normal_size and !look.heading;
         const alignment = look.alignment;
         // Headings and centred lines aren't body text
         const plain = body_size and
@@ -1893,4 +1893,14 @@ test "a block the book sets in keeps clear of both edges, however far in it asks
             try std.testing.expect(@as(f32, @floatFromInt(word.x + word.w)) <= end);
         }
     }
+}
+
+test "a heading at the text's own size is neither indented, hyphenated nor justified" {
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const heading: Paragraph = .{ .text = "Title", .look = .{ .heading = true } };
+    const style: ParagraphStyle = .of(&heading, &layout);
+    try std.testing.expect(!style.plain);
+    try std.testing.expect(!style.indented);
+    try std.testing.expect(!style.justify);
 }

@@ -147,15 +147,19 @@ pub const Draft = struct {
         if (d.links.getLastOrNull()) |last| assert(last.end <= d.length());
     }
 
-    /// The link started ends here, over the text since, if there's any: it goes to
-    /// `target`.
-    pub fn end_link(d: *Draft, target: links.Place) !void {
+    /// The link started ends here: where its text starts, null when it has none.
+    pub fn end_link(d: *Draft) ?u32 {
         const start = d.link_start.?;
         d.link_start = null;
-        const end = d.length();
-        assert(start <= end);
-        if (start == end) return;
-        try d.links.append(d.alloc, .{ .start = start, .end = end, .target = target });
+        assert(start <= d.length());
+        return if (start < d.length()) start else null;
+    }
+
+    /// The text from `start` on, where a link has ended, goes to `target`.
+    pub fn add_link(d: *Draft, start: u32, target: links.Place) !void {
+        assert(d.link_start == null);
+        assert(start < d.length());
+        try d.links.append(d.alloc, .{ .start = start, .end = d.length(), .target = target });
     }
 
     /// Adds `raw`, markup's text, each run of its white space, which is layout, one space;
@@ -416,7 +420,7 @@ test "what goes on past a paragraph's end starts the next, what ended in it does
     try std.testing.expectEqual(@as(usize, 0), one.links.len); // Ended in no text of its
     d.clear();
     _ = try d.add("three");
-    try d.end_link(links.place("c.xhtml", null));
+    try d.add_link(d.end_link().?, links.place("c.xhtml", null));
     d.measure(0, 2);
     const next = (try d.settle()).?;
     try std.testing.expectEqual(true, next.runs[0].bold.?);

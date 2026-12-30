@@ -21,9 +21,9 @@ pub const Cuts = struct {
         while (c.items.items.len > 0) {
             const last = &c.items.items[c.items.items.len - 1];
             if (last.start < start) {
-                assert(last.end <= start);
                 if (last.end < start) break;
-                last.end = end; // They touch: one cut
+                assert(last.end <= end);
+                last.end = end; // They touch, or share a part: one cut
                 return;
             }
             c.items.shrinkRetainingCapacity(c.items.items.len - 1);
@@ -127,6 +127,16 @@ pub const Cuts = struct {
         return kept;
     }
 };
+
+test "a cut that starts inside the one before is one with it" {
+    const alloc = std.testing.allocator;
+    var cuts: Cuts = .{};
+    defer cuts.items.deinit(alloc);
+    try cuts.add(alloc, 1, 2);
+    try cuts.add(alloc, 2, 3); // The space the second hidden text starts with, then all of it
+    try cuts.add(alloc, 2, 4);
+    try std.testing.expectEqualSlices(Cut, &.{.{ .start = 1, .end = 4 }}, cuts.items.items);
+}
 
 test "cuts leave a text with one space where they were, and move places with it" {
     const alloc = std.testing.allocator;

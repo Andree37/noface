@@ -41,7 +41,7 @@ fn read_chapter(
     path: []const u8,
 ) ![]const u8 {
     assert(scratch.region.?.kind == .bump);
-    assert(path.len > 0);
+    assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
     return zip.read_named(scratch.allocator(), files, path) catch |err| switch (err) {
         error.OutOfMemory => zip.read_named(alloc, files, path),
         else => err,
@@ -140,6 +140,7 @@ const Chapter = struct {
 
     /// Whether `tag` opens an SVG written into the body's text, whose markup is a picture.
     fn opens_svg(c: *const Chapter, tag: *const xml.Tag) bool {
+        if (c.skipping != null) assert(c.in_body); // Nothing before it is read
         if (!c.in_body or c.skipping != null) return false;
         // One that closes itself holds nothing to draw
         return !tag.self_closing and std.mem.eql(u8, tag.name, "svg");
@@ -398,8 +399,6 @@ const Builder = struct {
         const c = &b.chapter;
         assert(c.in_body);
         if (!tags.eql_any(tag.name, &tags.void_names)) {
-            // Its text before the block is a paragraph already, in the style round it
-            if (tags.is_block(tag.name)) assert(b.draft.is_empty());
             c.elements.enter(tag.name, said);
             try b.draft.set(c.setting());
         }
@@ -572,6 +571,7 @@ const Builder = struct {
         const href = b.link_target orelse return;
         assert(href.len > 0);
         b.link_target = null;
+        const start = b.draft.end_link() orelse return;
         const at = b.scratch.mark();
         defer b.scratch.rewind(at);
         const c = &b.chapter;
@@ -580,7 +580,7 @@ const Builder = struct {
         else
             try paths.resolve(b.scratch.allocator(), c.dir(), href);
         assert(c.section > 0); // In one begun
-        try b.draft.end_link(links_mod.place(file, paths.fragment_of(href)));
+        try b.draft.add_link(start, links_mod.place(file, paths.fragment_of(href)));
     }
 };
 
@@ -854,6 +854,7 @@ fn expect_page_starts(xhtml: []const u8, want: []const bool) !void {
     try t.init(&.{test_jpeg_file});
     defer t.deinit();
     assert(want.len > 0);
+    assert(xhtml.len > 0);
     const paragraphs = try t.read(xhtml);
     try std.testing.expectEqual(want.len, paragraphs.len);
     for (want, paragraphs) |starts, p| try std.testing.expectEqual(starts, p.page_start);
@@ -1309,6 +1310,7 @@ const TestChapter = struct {
 
     /// The paragraphs `markup`, a book's one chapter's, makes.
     fn read(t: *TestChapter, markup: []const u8) ![]book.Paragraph {
+        assert(t.builder.made.count == 0);
         try t.chapter("c.xhtml", markup);
         return t.paragraphs();
     }
@@ -1473,6 +1475,33 @@ test "what's hidden takes no space, mark or number with it, and no more than its
     try std.testing.expectEqual(@as(i32, 2), paragraphs[6].marker.?.number);
     for (paragraphs[7..9]) |*p| try std.testing.expect(p.hidden);
     try std.testing.expectEqual(@as(i32, 3), paragraphs[9].marker.?.number);
+}
+
+test "hidden parts of a formula side by side, one starting with a space, leave the rest" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><body><p>q<math><mi hidden=\"\">a</mi>" ++
+        "<mi hidden=\"\"> b</mi></math> z</p></body></html>");
+    try std.testing.expectEqualStrings("q z", paragraphs[0].text);
+}
+
+test "a spine item that names no file is passed over" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const opf = "<package><manifest>" ++
+        "<item id=\"e\" href=\"\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "</manifest><spine><itemref idref=\"e\"/><itemref idref=\"c\"/></spine></package>";
+    const data = try test_epub(alloc, opf, &.{
+        .{ "c.xhtml", "<html><body><p>Read.</p></body></html>" },
+    });
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const b = try parse(alloc, &scratch, data);
+    try std.testing.expectEqual(@as(usize, 1), b.paragraphs.len);
+    try std.testing.expectEqualStrings("Read.", b.paragraphs[0].text);
 }
 
 test "a picture the book hides is kept but not shown, and hides nothing after it" {

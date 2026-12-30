@@ -88,7 +88,8 @@ const book_picture = @import("book_picture.zig");
 ///    were left bare.
 /// 5: an SVG's words in a `tspan` that gives no place stand where the text round it says,
 /// and a place in per cent or `em` is of the viewport and the font's size
-/// (render/svg_text.zig), where they stood at the corner; and a style sheet of its own
+/// (render/svg_text.zig), where they stood at the corner; the words of a link in
+/// a text, and the last of one in many `tspan`s, are drawn; and a style sheet of its own
 /// for print isn't read.
 pub const drawn_by: u32 = 5;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type

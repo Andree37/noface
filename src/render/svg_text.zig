@@ -53,7 +53,7 @@ pub const Painting = struct {
 };
 
 /// A run of a text's characters in one style, white space taken as 10.15 asks, and
-/// where it starts when its element gives a position of its own; then, laid out
+/// where it starts when an element it begins gives a position (`Place`); then, laid out
 /// (`place_chunk`), where it's set and how wide it is, and what it's filled with, null
 /// for nothing.
 const Piece = struct {
@@ -64,7 +64,7 @@ const Piece = struct {
     width: f32 = 0,
     fill: ?svg_paint.Inked = null,
 
-    /// Whether its element places it, starting a chunk (10.4).
+    /// Whether an element it begins places it, starting a chunk (10.4).
     fn placed(piece: *const Piece) bool {
         return piece.place.x != null or piece.place.y != null;
     }
@@ -219,7 +219,8 @@ fn laid(
 }
 
 /// The text's pieces, in order: each run of characters in the style of the element it's
-/// in, the first after an element's start placed where the element says.
+/// in, the first of an element placed where it, or one it's in, says. A link's (`<a>`)
+/// are the text's as a `tspan`'s are, but it gives no place (10.5, 17.1).
 fn gather(
     setting: *const Setting,
     node: u32,
@@ -239,7 +240,8 @@ fn gather(
     };
     var depth: u32 = 1;
     var spaced = true; // A space just set, or the text's start: the next is left off
-    for (0..doc.nodes.len) |_| {
+    // Each pass takes a node of the text, or ends one
+    for (0..2 * doc.nodes.len) |_| {
         if (depth == 0) break;
         const top = &stack[depth - 1];
         if (top.next == svg_tree.none) {
@@ -258,22 +260,22 @@ fn gather(
             const place = top.place_after(count);
             const piece: Piece = .{ .style = top.style, .text = text, .place = place };
             try pieces.append(setting.scratch, piece);
-        } else if (kind == .tspan and depth < stack.len) {
+        } else if ((kind == .tspan or kind == .a) and depth < stack.len) {
             if (!setting.budget.spend(doc.element_work(child))) return;
             const own = try styled(setting, child, top.style);
             if (!own.displayed) continue;
-            const tspan = &doc.nodes[child];
+            const element = &doc.nodes[child];
             const round = top.place_after(count);
             stack[depth] = .{
                 .style = own,
-                .next = tspan.first_child,
-                .place = round.with(tspan, own, setting.viewport),
+                .next = element.first_child,
+                .place = if (kind == .a) round else round.with(element, own, setting.viewport),
                 .before = count,
             };
             depth += 1;
         }
     }
-    assert(depth <= stack.len);
+    assert(depth == 0); // All of it gathered
 }
 
 /// The first length of an element's list of positions (10.4), in user units: its `em` of
@@ -291,14 +293,14 @@ fn first_of(
     return length.px(style.font_size, whole);
 }
 
-/// A tspan's style, kept in the scratch.
+/// The style of an element in a text, kept in the scratch.
 fn styled(
     setting: *const Setting,
     node: u32,
     parent: *const Style,
 ) error{OutOfMemory}!*const Style {
     const doc = setting.doc;
-    assert(doc.nodes[node].kind == .tspan);
+    assert(doc.nodes[node].kind == .tspan or doc.nodes[node].kind == .a);
     const style = try setting.scratch.create(Style);
     style.* = doc.style_of(node, parent, setting.viewport, setting.budget);
     assert(style.font_size >= 0);
@@ -511,6 +513,20 @@ test "words are placed by their element, else by the text they're in" {
         for (case[1], places[0]) |wanted, at| {
             try std.testing.expectApproxEqAbs(wanted, at, 0.001);
         }
+    }
+}
+
+test "every word of a text is set, however many elements it's in, a link's among them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const places = try test_places(arena.allocator(), "<svg><text x='10' y='20'>" ++
+        "<tspan>a</tspan><tspan>b</tspan><tspan>c</tspan><tspan>d</tspan><tspan>e</tspan>" ++
+        "<a x='90'><tspan>f</tspan>g</a>h</text></svg>");
+    try std.testing.expectEqual(@as(usize, 8), places.len);
+    for (places[0..7], places[1..]) |before, after| {
+        try std.testing.expect(after[0] > before[0]); // Each after the last, along the line
+        try std.testing.expect(after[0] < 200);
+        try std.testing.expectEqual(@as(f32, 20), after[1]);
     }
 }
 

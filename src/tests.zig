@@ -170,6 +170,7 @@ test {
     _ = @import("gfx/picture_cache.zig");
     _ = @import("setup.zig");
     _ = @import("input/idle.zig");
+    _ = @import("text/css.zig");
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
     _ = @import("text/line_break.zig");

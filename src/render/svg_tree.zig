@@ -9,6 +9,7 @@
 //! file's markup takes no more than that, read once through.
 const std = @import("std");
 const assert = std.debug.assert;
+const css = @import("../text/css.zig");
 const xml = @import("../base/xml.zig");
 const svg_style = @import("svg_style.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
@@ -96,7 +97,7 @@ pub const Node = struct {
     next_sibling: u32 = none,
 
     /// The element as the style sheet's selectors see it.
-    pub fn element(node: *const Node) svg_style.Element {
+    pub fn element(node: *const Node) css.Element {
         assert(node.kind != .chars);
         return .{ .name = node.name, .attributes = node.attributes };
     }

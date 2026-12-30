@@ -3,16 +3,15 @@
 //! matches it with the greatest specificity, the later of two alike (6.4, CSS 2.1 6.4.3),
 //! else its presentation attribute (6.4), else inherited from its parent where the
 //! property is inherited (6.15), else its initial value. A style sheet is a `<style>`
-//! element's text (6.4): its rules of simple selectors (a type, `.class`, `#id`, `*`,
-//! together, in comma-separated groups) are read; a rule of any other selector, any
-//! at-rule, and one declaring nothing noface draws by, is passed over, as a reader that
-//! doesn't support it does (CSS 2.1, 4.1.7). An SVG written into a chapter is one
-//! document with it, so the chapter's rules come before the SVG's own (`Sheet`).
-//! Colours are made gray as a PDF's RGB colours are (color.zig), so a colour and a
-//! picture's pixel of it are the one gray. Properties of what noface doesn't draw
+//! element's text (6.4), read by text/css.zig, which passes over what it doesn't support;
+//! a rule declaring nothing noface draws by is passed over here. An SVG written into a
+//! chapter is one document with it, so the chapter's rules come before the SVG's own
+//! (`Sheet`). Colours are made gray as a PDF's RGB colours are (color.zig), so a colour
+//! and a picture's pixel of it are the one gray. Properties of what noface doesn't draw
 //! (filters, masks, markers) aren't read: their elements draw nothing.
 const std = @import("std");
 const assert = std.debug.assert;
+const css = @import("../text/css.zig");
 const xml = @import("../base/xml.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
@@ -30,22 +29,12 @@ const sources_max = 2;
 /// The work reading a byte of a style sheet takes, and one of a rule's declarations, for
 /// each element it matches.
 const declaration_byte_work = 120;
-/// The most classes a selector names at once, and an element's `class` read for.
-const selector_classes_max = 4;
 /// The most a dash array holds (path.zig's), its lengths given twice over when it has
 /// an odd count (SVG 1.1, 11.4).
 const dash_given_max = path_mod.dash_max / 2;
 /// The miter limit an element starts with (11.4, `stroke-miterlimit`).
 const miter_limit_initial = 4;
-/// Specificity (CSS 2.1, 6.4.3) as one number: an id counts past any count of classes
-/// a selector here has, a class past any count of types.
-const specificity_id = 100;
-const specificity_class = 10;
-const specificity_type = 1;
-
 comptime {
-    assert(selector_classes_max * specificity_class < specificity_id);
-    assert(specificity_type < specificity_class);
     assert(dash_given_max * 2 <= path_mod.dash_max);
 }
 
@@ -183,56 +172,11 @@ pub const Viewport = struct {
     }
 };
 
-/// An element as the style sheet's selectors see it.
-pub const Element = struct {
-    name: []const u8,
-    attributes: []const u8,
-};
-
-/// A simple selector (CSS 2.1, 5.2): a type or `*`, an id, and classes, each when given.
-const Selector = struct {
-    name: ?[]const u8 = null,
-    id: ?[]const u8 = null,
-    classes: [selector_classes_max][]const u8 = undefined,
-    class_count: u32 = 0,
-
-    // Assertions: it reads the file's own style, which may hold anything.
-    fn matches(selector: *const Selector, element: Element) bool {
-        assert(selector.class_count <= selector_classes_max);
-        if (selector.name) |name| {
-            if (!std.mem.eql(u8, name, element.name)) return false;
-        }
-        if (selector.id) |id| {
-            const own = xml.attribute(element.attributes, "id") orelse return false;
-            if (!std.mem.eql(u8, id, own)) return false;
-        }
-        const classes = xml.attribute(element.attributes, "class") orelse "";
-        for (selector.classes[0..selector.class_count]) |class| {
-            if (!has_word(classes, class)) return false;
-        }
-        return true;
-    }
-
-    fn specificity(selector: *const Selector) u32 {
-        var sum = selector.class_count * specificity_class;
-        if (selector.id != null) sum += specificity_id;
-        if (selector.name != null) sum += specificity_type;
-        assert(sum < 2 * specificity_id);
-        return sum;
-    }
-};
-
-/// A rule of a style sheet: its selector, and its declarations' text.
-const Rule = struct {
-    selector: Selector,
-    declarations: []const u8,
-};
-
 /// The rules of a document's style sheets, in the order they're written, source after
 /// source: each source has room of its own, so a chapter's many rules never crowd out
 /// those of an SVG written into it.
 pub const Sheet = struct {
-    rules: [rules_max * sources_max]Rule = undefined,
+    rules: [rules_max * sources_max]css.Rule = undefined,
     count: u32 = 0,
     /// The rules held before those past the source being read are passed over.
     count_most: u32 = 0,
@@ -250,45 +194,30 @@ pub const Sheet = struct {
         assert(sheet.count_most > 0); // A source is begun
         assert(sheet.count <= sheet.count_most);
         if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
-        var at: u32 = 0;
-        // Bounded: each pass moves past a rule or an at-rule, or ends
-        while (at < text.len) {
-            const start = at;
-            at = skip_space_and_comments(text, at);
-            if (at >= text.len) break;
-            if (text[at] == '@') {
-                at = at_rule_end(text, at);
-            } else {
-                const brace = std.mem.indexOfScalarPos(u8, text, at, '{') orelse break;
-                const open: u32 = @intCast(brace);
-                const close = block_end(text, open);
-                assert(close > open);
-                // Inside its braces, or to the text's end where it never closes
-                const closed = text[close - 1] == '}' and close - 1 > open;
-                const inside_end = if (closed) close - 1 else close;
-                sheet.add_group(text[at..open], text[open + 1 .. inside_end]);
-                at = close;
-            }
-            assert(at > start);
-        }
+        var groups: css.Groups = .{ .text = text };
+        // Bounded: each is further through the text
+        while (groups.next()) |group| sheet.add_group(&group);
+        assert(sheet.count <= sheet.count_most);
     }
 
-    /// A rule of `selectors`, a comma-separated group, and its `declarations`: one rule
-    /// a selector, past the source's `rules_max` none; and none for declarations of
-    /// nothing noface draws by, which most of a chapter's rules are, set for its text.
+    /// The rules of `group`, one a selector, past the source's `rules_max` none; and none
+    /// for declarations of nothing noface draws by, which most of a chapter's rules are,
+    /// set for its text.
     // Assertions: it reads the file's own style, which may hold anything.
-    fn add_group(sheet: *Sheet, selectors: []const u8, declarations: []const u8) void {
+    fn add_group(sheet: *Sheet, group: *const css.Group) void {
         if (sheet.count == sheet.count_most) return;
         var read: Declared = .{};
-        read.from_text(declarations);
+        read.from_text(group.declarations);
         for (read.values) |value| {
             if (value != null) break;
         } else return; // Nothing drawn by
-        var group = std.mem.splitScalar(u8, selectors, ',');
-        while (group.next()) |text| {
+        var selectors = group.each();
+        while (selectors.next()) |selector| {
             if (sheet.count == sheet.count_most) return;
-            const selector = selector_of(std.mem.trim(u8, text, " \t\r\n")) orelse continue;
-            sheet.rules[sheet.count] = .{ .selector = selector, .declarations = declarations };
+            sheet.rules[sheet.count] = .{
+                .selector = selector,
+                .declarations = group.declarations,
+            };
             sheet.count += 1;
         }
         assert(sheet.count <= sheet.count_most);
@@ -303,7 +232,7 @@ pub const Declared = struct {
 
     /// `element`'s, the reading of the rules that match it charged to `budget`: once
     /// it's spent, those left aren't read, as nothing more is drawn.
-    pub fn of(element: Element, sheet: *const Sheet, budget: *Budget) Declared {
+    pub fn of(element: css.Element, sheet: *const Sheet, budget: *Budget) Declared {
         assert(sheet.count <= sheet.rules.len);
         var declared: Declared = .{};
         for (std.enums.values(Property), &declared.values) |property, *value| {
@@ -319,41 +248,25 @@ pub const Declared = struct {
     /// after the earlier.
     fn from_rules(
         declared: *Declared,
-        element: Element,
+        element: css.Element,
         sheet: *const Sheet,
         budget: *Budget,
     ) void {
         assert(sheet.count <= sheet.rules.len);
-        var matched: [rules_max * sources_max]u32 = undefined;
-        var count: u32 = 0;
-        for (sheet.rules[0..sheet.count], 0..) |*rule, index| {
-            if (!rule.selector.matches(element)) continue;
-            matched[count] = @intCast(index);
-            count += 1;
-        }
-        // In order of specificity, written order kept among equals
-        std.sort.insertion(u32, matched[0..count], sheet, less_specific);
-        for (matched[0..count]) |index| {
+        var room: [rules_max * sources_max]u32 = undefined;
+        for (css.matching(sheet.rules[0..sheet.count], element, &room)) |index| {
             const text = sheet.rules[index].declarations;
             if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
             declared.from_text(text);
         }
-        assert(count <= sheet.count);
     }
 
     /// `text`'s declarations (`name: value; ...`), each over what was declared before.
-    // Assertions: it reads the file's own style, which may hold anything.
     fn from_text(declared: *Declared, text: []const u8) void {
-        var it = std.mem.splitScalar(u8, text, ';');
-        while (it.next()) |declaration| {
-            const colon = std.mem.indexOfScalar(u8, declaration, ':') orelse continue;
-            const name = std.mem.trim(u8, declaration[0..colon], " \t\r\n");
-            var value = std.mem.trim(u8, declaration[colon + 1 ..], " \t\r\n");
-            if (std.mem.indexOf(u8, value, "!important")) |bang| {
-                value = std.mem.trim(u8, value[0..bang], " \t\r\n");
-            }
-            const property = property_named(name) orelse continue;
-            declared.values[@backingInt(property)] = value;
+        var declarations: css.Declarations = .{ .text = text };
+        while (declarations.next()) |declaration| {
+            const property = property_named(declaration.name) orelse continue;
+            declared.values[@backingInt(property)] = declaration.value;
         }
     }
 
@@ -369,10 +282,6 @@ pub const Declared = struct {
         return std.mem.eql(u8, value, "inherit");
     }
 };
-
-fn less_specific(sheet: *const Sheet, left: u32, right: u32) bool {
-    return sheet.rules[left].selector.specificity() < sheet.rules[right].selector.specificity();
-}
 
 fn property_named(name: []const u8) ?Property {
     for (property_names, 0..) |known, index| {
@@ -649,93 +558,6 @@ fn rgb_color(rgb: u24, alpha: f32) Color {
     return .{ .gray = color.of_numbers(.rgb, &channels), .alpha = alpha };
 }
 
-/// Whether `word` is one of the white-space-separated words of `words`.
-fn has_word(words: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, words, " \t\r\n");
-    while (it.next()) |own| {
-        if (std.mem.eql(u8, own, word)) return true;
-    }
-    return false;
-}
-
-/// A simple selector as written: `*`, a type, `#id`, `.class`, run together; null for
-/// any other selector (a combinator, a pseudo-class, an attribute's).
-// Assertions: it reads the file's own style, which may hold anything.
-fn selector_of(text: []const u8) ?Selector {
-    if (text.len == 0) return null;
-    var selector: Selector = .{};
-    var at: u32 = 0;
-    // Bounded: each pass takes a part of the selector
-    while (at < text.len) {
-        const lead = text[at];
-        const start: u32 = if (lead == '.' or lead == '#') at + 1 else at;
-        var end = start;
-        while (end < text.len and name_byte(text[end])) end += 1;
-        const part = text[start..end];
-        if (lead == '*' and at == 0) {
-            end = at + 1;
-        } else if (part.len == 0) {
-            return null; // A combinator, a pseudo-class, an attribute selector
-        } else if (lead == '.') {
-            if (selector.class_count == selector_classes_max) return null;
-            selector.classes[selector.class_count] = part;
-            selector.class_count += 1;
-        } else if (lead == '#') {
-            selector.id = part;
-        } else if (at == 0) {
-            selector.name = part;
-        } else return null;
-        assert(end > at);
-        at = end;
-    }
-    return selector;
-}
-
-fn name_byte(byte: u8) bool {
-    return std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_' or byte >= 0x80;
-}
-
-/// Past white space and CSS comments (`/* */`).
-fn skip_space_and_comments(text: []const u8, from: u32) u32 {
-    var at = from;
-    // Bounded: each pass moves past a comment, or ends
-    while (at < text.len) {
-        while (at < text.len and xml.is_space(text[at])) at += 1;
-        if (!std.mem.startsWith(u8, text[at..], "/*")) break;
-        const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
-        at = @intCast(end + 2);
-    }
-    assert(at >= from);
-    assert(at <= text.len);
-    return at;
-}
-
-/// Past an at-rule (CSS 2.1, 4.1.5): to its `;`, or past its block.
-fn at_rule_end(text: []const u8, at: u32) u32 {
-    assert(at < text.len);
-    assert(text[at] == '@');
-    for (text[at..], at..) |byte, index| {
-        if (byte == ';') return @intCast(index + 1);
-        if (byte == '{') return block_end(text, @intCast(index));
-    }
-    return @intCast(text.len);
-}
-
-/// Past the block that opens at `open`, its nested blocks within it.
-fn block_end(text: []const u8, open: u32) u32 {
-    assert(open < text.len);
-    assert(text[open] == '{');
-    var depth: u32 = 0;
-    for (text[open..], open..) |byte, index| {
-        if (byte == '{') depth += 1;
-        if (byte == '}') {
-            depth -= 1;
-            if (depth == 0) return @intCast(index + 1);
-        }
-    }
-    return @intCast(text.len);
-}
-
 /// The colour keywords (SVG 1.1, 4.4), with CSS Color 4's `rebeccapurple`.
 const named_colors = [_]struct { []const u8, u24 }{
     .{ "aliceblue", 0xf0f8ff },            .{ "antiquewhite", 0xfaebd7 },
@@ -844,7 +666,7 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
         ".text{font-size:1500px}", &budget);
     try std.testing.expectEqual(@as(u32, 4), sheet.count); // The combinator's passed over
     const parent: Style = .{ .fill_rule = .even_odd };
-    const element: Element = .{
+    const element: css.Element = .{
         .name = "path",
         .attributes = " id='a' class='fil0 other' fill='green' stroke-width='2' " ++
             "style='stroke-width: 5; opacity: 0.5 !important'",

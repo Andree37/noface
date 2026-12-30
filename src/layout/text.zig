@@ -1,4 +1,4 @@
-//! Glyph cache and page layout for 8-bit grayscale pages.
+//! The layout of a page of paragraphs, and its drawing in 8-bit gray.
 const std = @import("std");
 const assert = std.debug.assert;
 const Font = @import("../gfx/font.zig").Font;
@@ -6,7 +6,7 @@ const Page = @import("../gfx/page.zig").Page;
 const rows = @import("../gfx/rows.zig");
 const book_model = @import("../model/book.zig");
 const in_span = @import("../base/geometry.zig").in_span;
-const Paragraph = @import("../model/book.zig").Paragraph;
+const Paragraph = book_model.Paragraph;
 const hyphen = @import("hyphen.zig");
 const unicode = @import("../text/unicode.zig");
 const line_break = @import("../text/line_break.zig");
@@ -66,7 +66,8 @@ comptime {
     assert(max_words > 1);
 }
 
-pub fn is_marked(marks: []const book_model.Mark, para: u32, start: u32, end: u32) bool {
+/// Whether one of `marks` covers any of bytes `start` to `end` of paragraph `para`.
+pub fn any_marked(marks: []const book_model.Mark, para: u32, start: u32, end: u32) bool {
     assert(start <= end);
     for (marks) |m| {
         if (m.para == para and start < m.end and end > m.start) return true;
@@ -260,7 +261,7 @@ fn face(layout: *const Layout, base: *Font, bold: bool, italic: bool, size: u8) 
 /// How many bytes of `word` are set bold with bold word starts: anything before its
 /// first letter, then half its letters and digits (one for words of up to three),
 /// rounded up, each with the accents written after it.
-pub fn bold_start(word: []const u8) u32 {
+fn bold_start(word: []const u8) u32 {
     var letters: u32 = 0;
     var at: u32 = 0;
     while (at < word.len) {
@@ -327,7 +328,7 @@ const Source = struct {
         assert(at < text.len);
         var begin = at;
         while (begin > 0 and text[begin - 1] != ' ' and text[begin - 1] != '\n') begin -= 1;
-        const end = fill_line_word_end(text, at, @intCast(text.len));
+        const end = whole_word_end(text, at);
         const bold_bytes = bold_start(text[begin..end]);
         assert(begin + bold_bytes <= end);
         return begin + bold_bytes;
@@ -584,13 +585,13 @@ fn draw_word(
 }
 
 /// A picture's size on the page, in pixels.
-pub const PictureSize = struct { width: i32, height: i32 };
+const PictureSize = struct { width: i32, height: i32 };
 
 /// A picture's size on the page: as large as fits in the whole pixels of `width_max`
 /// by `height_max`, but at most `picture_scale_max` times its own size, so small
 /// ornaments don't turn into blocks: fitted (gfx/rows.zig `fitted`) into the box those
 /// two bounds make.
-pub fn image_size(picture: book_model.Image, width_max: f32, height_max: f32) PictureSize {
+fn image_size(picture: book_model.Image, width_max: f32, height_max: f32) PictureSize {
     assert(width_max > 0);
     assert(height_max > 0);
     // The book readers keep only pictures with a size
@@ -867,12 +868,12 @@ const PlacedMarker = struct {
     }
 };
 
-/// The space between a line's words: justified lines spread them, up to a limit;
-/// others keep a space.
 /// How far a justified line's spaces stretch, as many spaces wide at most: a line
 /// with too few words to fill it stays a little short, rather than full of holes.
 const justify_stretch_max = 2.5;
 
+/// The space between a line's words: justified lines spread them, up to a limit; others
+/// keep a space.
 fn line_gap(line: *const Line, justify: bool, avail: f32, space: f32) f32 {
     assert(line.count > 0);
     assert(avail > 0);
@@ -952,7 +953,7 @@ fn fill_line_to_stop(
     assert(stop.para >= source.para_index);
     if (stop.para > source.para_index) return line;
     assert(stop.byte > from);
-    if (line.words_end(para.text) <= stop.byte) return line;
+    if (line.words_end() <= stop.byte) return line;
     return fill_line(source, from, stop.byte, avail, plain, space);
 }
 
@@ -961,7 +962,7 @@ fn fill_line_to_stop(
 /// or a part of one a line may end after (a hyphenated compound's, an ideograph), whose
 /// next part is `spaced` false, set against it with no space between.
 const Line = struct {
-    words: [max_words][]const u8 = undefined,
+    words: [max_words]Span = undefined,
     widths: [max_words]f32 = undefined,
     /// Per word: a space comes before it, after the word before; never the first's.
     spaced: [max_words]bool = undefined,
@@ -972,13 +973,25 @@ const Line = struct {
     /// part's start: the part's width, measured as the line was laid out.
     hyphen_at: ?f32 = null,
 
+    /// A word's bytes in the paragraph's text.
+    const Span = struct {
+        start: u32,
+        end: u32,
+
+        /// Whether a highlight in paragraph `para` covers any of it.
+        fn is_marked(span: Span, marks: []const book_model.Mark, para: u32) bool {
+            return any_marked(marks, para, span.start, span.end);
+        }
+    };
+
     fn add(
         line: *Line,
-        word: []const u8,
+        word: Span,
         measured: f32,
         spaced: bool,
     ) void {
         assert(line.count < max_words);
+        assert(word.start < word.end);
         assert(line.hyphen_at == null); // A broken word ends its line
         if (line.count == 0) assert(!spaced); // Nothing before the first
         line.spaced[line.count] = spaced;
@@ -987,12 +1000,11 @@ const Line = struct {
         line.count += 1;
     }
 
-    /// Where the line's last word, or the part of it on this line, ends in `text`.
-    fn words_end(line: *const Line, text: []const u8) u32 {
+    /// Where the line's last word, or the part of it on this line, ends in the text.
+    fn words_end(line: *const Line) u32 {
         assert(line.count > 0);
-        const last = line.words[line.count - 1];
-        const end = offset_in(text, last) + @as(u32, @intCast(last.len));
-        assert(end <= text.len);
+        const end = line.words[line.count - 1].end;
+        assert(end >= line.words[0].end);
         return end;
     }
 
@@ -1006,8 +1018,9 @@ const Line = struct {
         assert(line.hyphen_at == null);
         const index = line.count - 1;
         const last = line.words[index];
-        if (!std.mem.endsWith(u8, last, soft_hyphen)) return at;
-        const start = offset_in(source.paragraph().text, last);
+        const text = source.paragraph().text;
+        const start = last.start;
+        if (!std.mem.endsWith(u8, text[start..last.end], soft_hyphen)) return at;
         const hyphen_width = try (try source.text_font(start)).measure("-");
         if (hyphen_width <= room_left or line.count == 1) {
             line.hyphen_at = line.widths[index];
@@ -1072,11 +1085,10 @@ fn fill_line(
         assert(end > at);
         assert(end <= limit);
         const word_end = drawn_end(text, at, end);
-        const word = text[at..word_end];
         const measured = try word_width(source, at, word_end);
         if (line.count == 0 and measured > avail) {
             const cut = try word_cut(source, at, word_end, avail);
-            line.add(text[at..cut], try word_width(source, at, cut), false);
+            line.add(.{ .start = at, .end = cut }, try word_width(source, at, cut), false);
             at = cut;
             break;
         }
@@ -1086,8 +1098,9 @@ fn fill_line(
             const room = avail - used - gap;
             if (plain and room > space) {
                 if (try hyphenated(source, at, word_end, room)) |broken| {
-                    line.add(word[0..broken.at], broken.width, spaced);
-                    at += broken.at;
+                    const part: Line.Span = .{ .start = at, .end = at + broken.at };
+                    line.add(part, broken.width, spaced);
+                    at = part.end;
                     if (broken.hyphen) line.hyphen_at = broken.part_width;
                     break;
                 }
@@ -1095,9 +1108,9 @@ fn fill_line(
             at = try line.end_at_soft_hyphen(source, at, avail - used);
             break;
         }
-        line.add(word, measured, spaced);
+        line.add(.{ .start = at, .end = word_end }, measured, spaced);
         used += gap + measured;
-        spaced = end > at + word.len; // Spaces or a line break after it
+        spaced = end > word_end; // Spaces or a line break after it
         at = end;
         // A line break, the paragraph's end, or the stop: the line's last
         if (place.mandatory) {
@@ -1129,13 +1142,11 @@ fn is_trailing(byte: u8) bool {
     return byte == ' ' or byte == '\n' or byte == '\r';
 }
 
-/// Where the word from byte `start` ends: at a space, a line break, `limit` or the
-/// text's end.
-fn fill_line_word_end(text: []const u8, start: u32, limit: u32) u32 {
+/// Where the word round byte `start` ends: at a space, a line break or the text's end.
+fn whole_word_end(text: []const u8, start: u32) u32 {
     assert(start < text.len);
-    assert(start < limit);
     var end = start;
-    while (end < limit and end < text.len) : (end += 1) {
+    while (end < text.len) : (end += 1) {
         if (text[end] == ' ' or text[end] == '\n') break;
     }
     assert(end <= text.len);
@@ -1196,20 +1207,17 @@ fn draw_line(
     assert(line.count > 0);
     const layout = source.layout;
     const para_index = source.para_index;
-    const para = source.paragraph();
     const paragraph_font = place.paragraph_font;
     var x = place.left;
     for (0..line.count) |word_index| {
         const word = line.words[word_index];
         const measured = line.widths[word_index];
-        const word_start = offset_in(para.text, word);
-        const word_end: u32 = @intCast(word_start + word.len);
         const line_top = place.baseline - paragraph_font.ascent;
-        if (is_marked(layout.marks, para_index, word_start, word_end)) {
+        if (word.is_marked(layout.marks, para_index)) {
             // Reaches into the gap only when the next word is marked too, so a marked
             // phrase reads as one line and nothing past its last word is underlined
             const joined = word_index + 1 < line.count and
-                word_marked(layout.marks, para.text, para_index, line.words[word_index + 1]);
+                line.words[word_index + 1].is_marked(layout.marks, para_index);
             const after = line.gap_after(@intCast(word_index), place.gap);
             const mark_width: u32 = @intFromFloat(if (joined) measured + after else measured);
             // The line sits within its line's height, above the next line's words
@@ -1226,38 +1234,19 @@ fn draw_line(
             .w = @intFromFloat(measured),
             .h = paragraph_font.line_height,
             .para = para_index,
-            .start = word_start,
-            .end = word_end,
+            .start = word.start,
+            .end = word.end,
         });
-        try draw_word(page, source, word_start, word_end, x, place);
+        try draw_word(page, source, word.start, word.end, x, place);
         // A broken word's hyphen, after its last letter
         if (word_index + 1 == line.count) {
             if (line.hyphen_at) |at| {
-                const hyphen_font = try source.text_font(word_start);
+                const hyphen_font = try source.text_font(word.start);
                 try hyphen_font.draw(page, x + at, place.baseline, "-");
             }
         }
         x += measured + line.gap_after(@intCast(word_index), place.gap);
     }
-}
-
-/// Where `word`, a slice of `text`, starts in it.
-fn offset_in(text: []const u8, word: []const u8) u32 {
-    assert(@intFromPtr(word.ptr) >= @intFromPtr(text.ptr));
-    const start = @intFromPtr(word.ptr) - @intFromPtr(text.ptr);
-    assert(start + word.len <= text.len);
-    return @intCast(start);
-}
-
-/// Whether a highlight covers any of `word`, a slice of paragraph `para_index`'s `text`.
-fn word_marked(
-    marks: []const book_model.Mark,
-    text: []const u8,
-    para_index: u32,
-    word: []const u8,
-) bool {
-    const start = offset_in(text, word);
-    return is_marked(marks, para_index, start, start + @as(u32, @intCast(word.len)));
 }
 
 fn draw_picture(
@@ -1288,7 +1277,7 @@ fn draw_picture(
     const rect: PictureRect = .{ .x = @intCast(x), .y = top, .size = size };
     for (picture.words) |*word| {
         const placed = rect.word_at(word, para_index) orelse continue;
-        if (is_marked(layout.marks, para_index, word.start, word.end)) {
+        if (any_marked(layout.marks, para_index, word.start, word.end)) {
             layout.underline.draw_in(page, &placed);
         }
         if (hits) |hits_kept| hits_kept.add_word(placed);
@@ -1341,14 +1330,6 @@ pub fn render_page(
     assert(page.buf.len > 0); // Drawn into, unlike a page only measured
     assert(page.width <= page.stride);
     return layout_page(font, page, page, paras, start, layout, hits);
-}
-
-/// Hard black and white, for waveforms that cannot show gray: darker than half way is
-/// black.
-pub fn threshold(src: []const u8, dst: []u8) void {
-    assert(src.len == dst.len);
-    const half_way = 0x80;
-    for (src, dst) |s, *d| d.* = if (s < half_way) 0x00 else 0xff;
 }
 
 test "pictures fit the page and small ones stay small" {
@@ -1605,7 +1586,7 @@ test "a line ends where Unicode's line breaking allows: after a hyphen or a slas
     const room = try regular.measure("so well-") + space / 2;
     const line = try fill_line(&compound, 0, 13, room, false, space);
     try std.testing.expectEqual(@as(u32, 2), line.count);
-    try std.testing.expectEqualStrings("well-", line.words[1]);
+    try std.testing.expectEqual(Line.Span{ .start = 3, .end = 8 }, line.words[1]); // "well-"
     try std.testing.expect(line.spaced[1]);
     try std.testing.expectEqual(@as(u32, 8), line.next);
     const rest = try fill_line(&compound, 0, 13, 1000, false, space);

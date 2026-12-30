@@ -23,6 +23,7 @@ const color = @import("color.zig");
 const letters = @import("letters.zig");
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const tiling = @import("tiling.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const device = @import("../model/device.zig");
 
@@ -391,15 +392,7 @@ pub const Laying = struct {
 };
 
 const byte_full = raster.byte_full;
-
-/// Gray `below` moved toward `toward` by `share` of the way, rounded to the nearest: a
-/// pixel laid plainly (`Laying.put`, `TextSink.letter_solid`).
-inline fn moved(below: u8, toward: u8, share: f32) u8 {
-    const from: f32 = @floatFromInt(below);
-    const to: f32 = @floatFromInt(toward);
-    // Between the two grays, so not below 0
-    return @intCast(raster.round_whole(from + (to - from) * share));
-}
+const moved = raster.moved;
 
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
 /// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling
@@ -412,11 +405,11 @@ pub const Ink = union(enum) {
     gray: u8,
     shaded: shading.Shaded,
     tiled: tile.Tiled,
-    pattern: tile.Set,
+    pattern: tiling.Set,
     nothing,
 
     /// What it paints now: a tiling pattern set what it's made ready as for the
-    /// operator painting in it (`tile.Set`), any other ink itself.
+    /// operator painting in it (`tiling.Set`), any other ink itself.
     pub fn ready(ink: *const Ink) Ink {
         const now: Ink = switch (ink.*) {
             .pattern => |*set| switch (set.ready) {
@@ -889,7 +882,7 @@ pub const Masks = struct {
 };
 
 /// The room a page's shapes and paths are made in, sized against a page's memory
-/// (`page_work.page_work_bytes`) though apart from it: a shape's edges (gfx/raster.zig
+/// (`page_work.page_work_bytes`) though apart from it: a shape's edges (page_work.zig
 /// `shape_edges_bytes`, a sixteenth of it), the path a page builds (three sixteenths)
 /// and the path a glyph is traced into (a sixteenth). Made once at its full size by
 /// whoever draws pages, with the raster (`Raster`), and lent to each page:
@@ -1100,9 +1093,9 @@ pub const Painter = struct {
     /// path, memory and budget, building its paths in `path`, the room the painter's
     /// own leaves (`Path.rest`), so a path being built as its pattern is set is kept;
     /// its clips' masks in the painter's, saved deeper than the painter's own, every
-    /// piece the cell's state held let go of by its `Q`s. Whoever made it sets the
-    /// raster back as it's done.
-    pub fn for_cell(
+    /// piece the cell's state held let go of by its `Q`s. `CellRun.end` sets the raster
+    /// back.
+    fn for_cell(
         painter: *const Painter,
         page: Page,
         path: *path_mod.Path,
@@ -1125,6 +1118,53 @@ pub const Painter = struct {
             .masks = painter.masks,
         };
     }
+
+    /// A run of a tiling pattern's cell (tile.zig `Tile.run_page`) being drawn: its tile,
+    /// the painter it was begun from, put back as it ends, the path its own builds, in
+    /// the room that painter's leaves, and how deeply the clips' masks were saved as it
+    /// began. Its painter builds in `path`, so it stays where it's begun until it ends.
+    pub const CellRun = struct {
+        tile: *tile.Tile,
+        run: u32,
+        under: Painter,
+        path: path_mod.Path,
+        saved_depth: u32,
+
+        /// Run `run` of `of_tile`'s cell begun: `painter` paints into its page until `end`.
+        pub fn begin(
+            cell: *CellRun,
+            painter: *Painter,
+            of_tile: *tile.Tile,
+            run: u32,
+        ) error{OutOfMemory}!void {
+            assert(!of_tile.made);
+            assert(run < of_tile.plan.run_count());
+            cell.* = .{
+                .tile = of_tile,
+                .run = run,
+                .under = painter.*,
+                .path = painter.path.rest(),
+                .saved_depth = painter.masks.depth,
+            };
+            painter.* = try cell.under.for_cell(of_tile.run_page(run), &cell.path);
+        }
+
+        /// The run has ended: the painter it was begun from put back, and the cell's next
+        /// run, or, all of them drawn, null, its tile made, unless the page's budget is
+        /// spent (tile.zig `Tile.finish`).
+        pub fn end(cell: *const CellRun, painter: *Painter) ?u32 {
+            assert(painter.raster.between_shapes());
+            assert(painter.masks == cell.under.masks); // One page's masks
+            assert(painter.masks.depth == cell.saved_depth); // Its content's clips put back
+            painter.counts.deinit(painter.work); // Its own, made with it
+            painter.* = cell.under;
+            painter.raster.resize(painter.page.width, painter.page.height);
+            const next = cell.run + 1;
+            if (next < cell.tile.plan.run_count()) return next;
+            cell.tile.finish(painter.budget);
+            return null;
+        }
+    };
 
     /// Fills the path by `rule` in `paint`'s fill, as `paint` lays it.
     pub fn fill(painter: *Painter, rule: raster.Rule, paint: *const Paint) void {
@@ -1309,15 +1349,9 @@ pub const Painter = struct {
     pub fn paint_glyph(painter: *Painter, paint: *const Paint) void {
         assert(painter.raster.between_shapes());
         var sink: TextSink = .of(painter.surface, paint);
-        const area = painter.text_area_work(paint);
+        const area = sink.sink.area_work();
         painter.draw_path(painter.glyph_path, .fill, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
-    }
-
-    /// How the pixels of text in `paint`'s fill are charged.
-    fn text_area_work(painter: *const Painter, paint: *const Paint) raster.AreaWork {
-        const sink: TextSink = .of(painter.surface, paint);
-        return sink.sink.area_work();
     }
 
     /// The work each pixel of a kept letter takes as text in `paint`'s fill
@@ -1490,15 +1524,14 @@ fn span_in(at: i32, size: u32, low: u32, high: u32) [2]u32 {
 
 /// Clip `within` narrowed to `box`, to nothing where they don't meet.
 fn narrowed(within: Clip, box: raster.Box) Clip {
-    assert(box.x0 <= box.x1);
-    assert(box.y0 <= box.y1);
+    const both = within.box().intersection(box);
     var clip = within;
-    clip.x0 = @max(clip.x0, box.x0);
-    clip.y0 = @max(clip.y0, box.y0);
-    clip.x1 = @max(clip.x0, @min(clip.x1, box.x1));
-    clip.y1 = @max(clip.y0, @min(clip.y1, box.y1));
-    assert(clip.x0 <= clip.x1);
-    assert(clip.y0 <= clip.y1);
+    clip.x0 = both.x0;
+    clip.y0 = both.y0;
+    clip.x1 = both.x1;
+    clip.y1 = both.y1;
+    assert(clip.x0 >= within.x0);
+    assert(clip.y0 >= within.y0);
     return clip;
 }
 

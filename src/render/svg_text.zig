@@ -1,4 +1,5 @@
-//! An SVG `<text>` element drawn (SVG 1.1 Second Edition, 10): its characters and its
+//! An SVG `<text>` element laid out (SVG 1.1 Second Edition, 10), for what draws it
+//! (`draw`) and what finds its words (`characters_of`, for svg_words.zig): its characters and its
 //! `<tspan>`s', each in its own style, set along a line from the text's `x` and `y`, a
 //! `tspan` given its own `x` or `y` starting a new chunk there (10.4, 10.5), each chunk
 //! moved as its `text-anchor` says (10.9.1). White space is taken as `xml:space`'s
@@ -7,8 +8,7 @@
 //! family, weight and slant (stand_in.zig, the faces a PDF's fonts stand in with) at its
 //! font size, filled as text is through the painter, with text's contrast; where a
 //! pattern it's filled with has its cell to be drawn first, none of it is until then.
-//! What's left
-//! out: a list of positions past the first (each character's own `x`, `y`, `dx`, `dy`,
+//! What's left out: a list of positions past the first (each character's own `x`, `y`, `dx`, `dy`,
 //! `rotate`), `textPath`, vertical text, kerning and letter or word spacing, a text's
 //! stroke, decorations, and the document's own fonts (20): each character is set in the
 //! stand-in face.
@@ -263,10 +263,8 @@ fn styled(
 ) error{OutOfMemory}!*const Style {
     const doc = setting.doc;
     assert(doc.nodes[node].kind == .tspan);
-    const declared: svg_style.Declared =
-        .of(doc.nodes[node].element(), doc.sheet, setting.budget);
     const style = try setting.scratch.create(Style);
-    style.* = svg_style.computed(parent, &declared, setting.viewport);
+    style.* = doc.style_of(node, parent, setting.viewport, setting.budget);
     assert(style.font_size >= 0);
     return style;
 }

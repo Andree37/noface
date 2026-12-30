@@ -572,7 +572,8 @@ fn wanted_of(ctm: Matrix) u64 {
 /// what's left of its budget, each byte a piece of work to read. Null when the page's
 /// time is spent.
 fn unpacked_limit(painter: *const Painter) ?u32 {
-    const limit: u32 = @intCast(@min(unpacked_bytes_max, painter.budget.left));
+    const bytes_paid = painter.budget.left / unpacked_byte_work;
+    const limit: u32 = @intCast(@min(unpacked_bytes_max, bytes_paid));
     assert(limit <= unpacked_bytes_max);
     return if (limit > 0) limit else null;
 }
@@ -756,9 +757,7 @@ fn ccitt_gray(
     const ink = ink_of(info, params.black_is_1) orelse return null;
     // As `made_for` keys them: the page's time spent is found as they're made
     const unpacking: Unpacking = .for_wanted(info, asked.wanted);
-    const count = @as(u64, unpacking.width) * unpacking.height;
-    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
-    const out = try painter.work.alloc(u8, @intCast(count));
+    const out = try grays_begun(painter, unpacking) orelse return null;
     const work = painter.work;
     var decoder: ccitt.Decoder = try .init(work, unpacked.bytes, params);
     defer decoder.deinit(work);
@@ -766,11 +765,34 @@ fn ccitt_gray(
     // Its rows reach no further than its `/Columns`: white past them
     const reach = @min(info.width, params.columns);
     const bilevel: Bilevel = .{ .info = info, .reach = reach, .ink = ink, .unpacking = unpacking };
-    if (!try bilevel_grays(painter, &bilevel, &rows, out)) {
+    return bilevel_made(painter, &bilevel, &rows, out);
+}
+
+/// Room for a bilevel picture's grays, a square of samples each as `unpacking` has them,
+/// their making charged: null once the page's time is spent.
+fn grays_begun(painter: *Painter, unpacking: Unpacking) error{OutOfMemory}!?[]u8 {
+    const count = unpacking.count();
+    assert(count > 0);
+    assert(count <= grays_max);
+    if (!painter.budget.spend(count * gray_work)) return null;
+    return try painter.work.alloc(u8, @intCast(count));
+}
+
+/// The bilevel picture whose rows `rows` gives, made in `out`, its grays' room: null, the
+/// room given back, once the page's time runs out.
+fn bilevel_made(
+    painter: *Painter,
+    bilevel: *const Bilevel,
+    rows: anytype,
+    out: []u8,
+) error{OutOfMemory}!?Gray {
+    const unpacking = bilevel.unpacking;
+    assert(out.len == unpacking.count());
+    if (!try bilevel_grays(painter, bilevel, rows, out)) {
         painter.work.free(out);
         return null;
     }
-    assert(count <= grays_max);
+    assert(out.len <= grays_max);
     return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
 }
 
@@ -842,20 +864,13 @@ fn jbig2_gray(
     assert(paid); // Within what was left, as it was lent
     // As `made_for` keys them: the page's time spent is found as they're made
     const unpacking: Unpacking = .for_wanted(info, asked.wanted);
-    const count = @as(u64, unpacking.width) * unpacking.height;
-    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
-    const out = try painter.work.alloc(u8, @intCast(count));
+    const out = try grays_begun(painter, unpacking) orelse return null;
     const changes = try painter.work.alloc(u32, page.width + 1);
     defer painter.work.free(changes);
     var rows: Jbig2Rows = .{ .page = &page, .changes = changes };
     const reach = @min(info.width, page.width);
     const bilevel: Bilevel = .{ .info = info, .reach = reach, .ink = ink, .unpacking = unpacking };
-    if (!try bilevel_grays(painter, &bilevel, &rows, out)) {
-        painter.work.free(out);
-        return null;
-    }
-    assert(count <= grays_max);
-    return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
+    return bilevel_made(painter, &bilevel, &rows, out);
 }
 
 /// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
@@ -948,7 +963,7 @@ fn bilevel_grays(
 ) error{OutOfMemory}!bool {
     const unpacking = bilevel.unpacking;
     const info = bilevel.info;
-    assert(out.len == @as(u64, unpacking.width) * unpacking.height);
+    assert(out.len == unpacking.count());
     const work = painter.work;
     const blacks = try work.alloc(u64, unpacking.width);
     defer work.free(blacks);
@@ -1291,7 +1306,7 @@ fn samples(
     if (row_bytes > unpacked_bytes_max) return null; // A row past what a picture may hold
     // As `made_for` keys them: the page's time spent is found as they're made
     const unpacking: Unpacking = .for_wanted(info, asked.wanted);
-    const count = @as(u64, unpacking.width) * unpacking.height;
+    const count = unpacking.count();
     if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
     const row = try painter.work.alloc(u8, @intCast(row_bytes));
     defer painter.work.free(row);
@@ -1394,7 +1409,7 @@ fn raw_squares(
     out: []u8,
     sampled: Sampled,
 ) error{OutOfMemory}!bool {
-    assert(out.len == @as(u64, unpacking.width) * unpacking.height);
+    assert(out.len == unpacking.count());
     assert(unpacking.step >= 1);
     const work = painter.work;
     // Every sample a byte: a byte a component, a pixel's gray found by its bytes as the
@@ -1721,13 +1736,12 @@ fn blit(
     var read = footprint_samples(gray, placed.reach);
     if (alpha) |masking| read += footprint_samples(masking.gray, placed.reach);
     if (ctm.b == 0 and ctm.c == 0) {
-        const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
-        const putting: u64 = if (stored)
-            stored_pixel_work
-        else
-            laying.put_work(upright_pixel_work);
-        if (!blit_paid(painter, placed, putting, read)) return;
-        return blit_upright(painter, &laying, stored, paint, info, gray, alpha, placed);
+        if (laying.laid_opaque() and alpha == null and info.samples != .stencil) {
+            if (!blit_paid(painter, placed, stored_pixel_work, read)) return;
+            return blit_stored(painter, gray, placed);
+        }
+        if (!blit_paid(painter, placed, laying.put_work(upright_pixel_work), read)) return;
+        return blit_upright(painter, &laying, paint, info, gray, alpha, placed);
     }
     if (!blit_paid(painter, placed, laying.put_work(turned_pixel_work), read)) return;
     blit_each(&laying, paint, info, gray, alpha, placed);
@@ -1781,12 +1795,7 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
     const height = painter.page.height;
     const low: [2]f32 = .{ bounds.x0, bounds.y0 };
     const covered = raster.covering_box(low, .{ bounds.x1, bounds.y1 }, width, height);
-    const held: raster.Box = .{
-        .x0 = @max(clip.x0, covered.x0),
-        .y0 = @max(clip.y0, covered.y0),
-        .x1 = @min(clip.x1, covered.x1),
-        .y1 = @min(clip.y1, covered.y1),
-    };
+    const held = clip.box().intersection(covered);
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return null;
     assert(held.x1 <= width);
     assert(held.y1 <= height);
@@ -1827,15 +1836,34 @@ fn blit_each(
     }
 }
 
+/// An upright picture that's opaque, unmasked and not a stencil inside the clip's
+/// rectangle: each pixel stored as it is, which is what laying it as `blit_upright` does
+/// gives with nothing to blend.
+fn blit_stored(painter: *Painter, gray: Gray, placed: Placed) error{OutOfMemory}!void {
+    const held = placed.held;
+    assert(held.x0 < held.x1);
+    assert(held.y1 <= painter.page.height);
+    const work = painter.work;
+    var picture: Upright = try .init(work, gray, placed);
+    defer picture.deinit(work);
+    // The pixel columns inside the picture, one run as an upright one's are
+    const inside = picture.inside;
+    if (inside.first == inside.end) return;
+    const means = picture.means[inside.first..inside.end];
+    const any_x = centre(held.x0);
+    for (held.y0..held.y1) |y| {
+        const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
+        picture.reduce(rows_at(gray, up, placed.reach[1]) orelse continue);
+        painter.surface.set_grays(held.x0 + inside.first, @intCast(y), means);
+    }
+}
+
 /// The picture upright (neither turned nor slanted), as most are, laid as `blit_each`
 /// lays it, each pixel the box mean `blit_each` gives, a row of them at a time
-/// (`Upright`). Each pixel is `stored` as it is where the picture is opaque, unmasked and
-/// not a stencil inside the clip's rectangle, which is what laying it gives with
-/// nothing to blend.
+/// (`Upright`).
 fn blit_upright(
     painter: *Painter,
     laying: *Laying,
-    stored: bool,
     paint: *const Paint,
     info: Info,
     gray: Gray,
@@ -1850,22 +1878,12 @@ fn blit_upright(
     defer picture.deinit(work);
     var mask: ?Upright = if (alpha) |masking| try .init(work, masking.gray, placed) else null;
     defer if (mask) |*masking| masking.deinit(work);
-    if (stored) assert(laying.laid_opaque());
-    if (stored) assert(alpha == null);
     const any_x = centre(held.x0);
     for (held.y0..held.y1) |y| {
         const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
         picture.reduce(rows_at(gray, up, placed.reach[1]) orelse continue);
         if (mask) |*masking| {
             masking.reduce(rows_at(masking.gray, up, placed.reach[1]) orelse continue);
-        }
-        if (stored) {
-            // The pixel columns inside the picture, one run as an upright one's are
-            const inside = picture.inside;
-            if (inside.first == inside.end) continue;
-            const means = picture.means[inside.first..inside.end];
-            laying.surface.set_grays(held.x0 + inside.first, @intCast(y), means);
-            continue;
         }
         for (picture.columns, picture.means, held.x0.., 0..) |across, value, x, index| {
             if (across == null) continue; // Outside the picture

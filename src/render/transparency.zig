@@ -562,19 +562,11 @@ fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) u64 {
             const masked = if (under.soft_mask) |mask| mask.coverage(x, y) else 1;
             const opacity = under.fill_alpha * masked;
             if (!(opacity > 0)) continue;
-            gray.* = moved(gray.*, own_gray, opacity);
-            if (alphas) |all| all[column] = moved(all[column], own_alphas.?[column], opacity);
+            assert(opacity <= 1);
+            gray.* = raster.moved(gray.*, own_gray, opacity);
+            const all = alphas orelse continue;
+            all[column] = raster.moved(all[column], own_alphas.?[column], opacity);
         }
     }
     return put;
-}
-
-/// Byte `below` moved toward `toward` by `share`.
-fn moved(below: u8, toward: u8, share: f32) u8 {
-    assert(share > 0);
-    assert(share <= 1);
-    const from: f32 = @floatFromInt(below);
-    const to: f32 = @floatFromInt(toward);
-    // Between the two, so not below 0
-    return @intCast(raster.round_whole(from + (to - from) * share));
 }

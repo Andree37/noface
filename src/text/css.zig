@@ -263,7 +263,7 @@ const names_bytes = 64;
 
 /// Whether `word` is one of the white-space-separated words of `words`.
 fn has_word(words: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, words, " \t\r\n");
+    var it = std.mem.tokenizeAny(u8, words, xml.whitespace);
     while (it.next()) |own| {
         if (std.mem.eql(u8, own, word)) return true;
     }

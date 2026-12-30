@@ -121,8 +121,7 @@ const Reading = struct {
         for (chars.items[before..]) |char| {
             if (kept == reading.characters_max) break;
             const x, const y = back.apply((char.x0 + char.x1) / 2, (char.y0 + char.y1) / 2);
-            const across = x >= within.x0 and x <= within.x1;
-            if (!across or !(y >= within.y0 and y <= within.y1)) continue;
+            if (!within.holds(x, y)) continue;
             chars.items[kept] = char;
             kept += 1;
         }

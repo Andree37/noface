@@ -471,7 +471,7 @@ fn family_of(value: []const u8) Family {
     };
     var names = std.mem.splitScalar(u8, value, ',');
     while (names.next()) |written| {
-        const name = std.mem.trim(u8, written, " \t\r\n\"'");
+        const name = std.mem.trim(u8, written, xml.whitespace ++ "\"'");
         for (known) |entry| {
             if (std.ascii.startsWithIgnoreCase(name, entry[0])) return entry[1];
         }
@@ -486,7 +486,7 @@ fn painting_of(value: []const u8, current: Color) ?Painting {
     if (std.mem.eql(u8, value, "none")) return .none;
     if (url_id(value)) |id| {
         const close = std.mem.indexOfScalar(u8, value, ')').?; // As `url_id` found it
-        const rest = std.mem.trim(u8, value[close + 1 ..], " \t\r\n");
+        const rest = std.mem.trim(u8, value[close + 1 ..], xml.whitespace);
         const fallback = if (std.mem.eql(u8, rest, "none")) null else color_of(rest, current);
         return .{ .server = .{ .id = id, .fallback = fallback } };
     }
@@ -500,7 +500,7 @@ fn url_id(value: []const u8) ?[]const u8 {
     const prefix = "url(";
     if (!std.mem.startsWith(u8, value, prefix)) return null;
     const close = std.mem.indexOfScalar(u8, value, ')') orelse return null;
-    var inside = std.mem.trim(u8, value[prefix.len..close], " \t\r\n\"'");
+    var inside = std.mem.trim(u8, value[prefix.len..close], xml.whitespace ++ "\"'");
     if (inside.len < 2 or inside[0] != '#') return null;
     inside = inside[1..];
     assert(inside.len > 0);

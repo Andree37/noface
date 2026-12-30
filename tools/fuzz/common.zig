@@ -19,6 +19,33 @@ const assert = std.debug.assert;
 
 pub const Error = error{ OutOfMemory, TooSlow, SystemResources };
 
+/// The words in a book's drawings found in `scratch`, as they are when it opens
+/// (formats.zig `open_epub`): each some of its paragraph's text, in a box in its picture.
+pub fn words_found(
+    alloc: std.mem.Allocator,
+    scratch: *core.memory.Region,
+    paragraphs: []core.book.Paragraph,
+) error{OutOfMemory}!void {
+    assert(scratch.empty());
+    const limit = scratch.bytes.len;
+    var budget: core.memory.Budget = .{ .name = "words", .region = scratch, .limit = limit };
+    try core.svg_words.find_all(alloc, &budget, paragraphs);
+    assert(scratch.empty());
+    for (paragraphs) |*paragraph| {
+        const picture = if (paragraph.image) |*image| image else continue;
+        for (picture.words) |word| {
+            assert(word.start < word.end);
+            assert(word.end <= paragraph.text.len);
+            assert(word.left >= 0);
+            assert(word.left <= word.right);
+            assert(word.right <= 1);
+            assert(word.top >= 0);
+            assert(word.top <= word.bottom);
+            assert(word.bottom <= 1);
+        }
+    }
+}
+
 /// The run as asked for on the command line.
 pub const Run = struct {
     io: std.Io,

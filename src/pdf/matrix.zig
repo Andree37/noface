@@ -15,6 +15,11 @@ pub const Matrix = struct {
     e: f32 = 0,
     f: f32 = 0,
 
+    /// Its six numbers, in the order it's written.
+    pub fn numbers(matrix: Matrix) [6]f32 {
+        return .{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
+    }
+
     /// `matrix` then `other`: a point through `matrix` first.
     // Assertions: arithmetic on the file's own numbers, which may be anything finite.
     pub fn then(matrix: Matrix, other: Matrix) Matrix {

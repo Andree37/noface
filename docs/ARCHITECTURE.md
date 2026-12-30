@@ -31,14 +31,25 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
 - `src/model/`: our data, with no I/O: books, settings, the library, highlights,
   bookmarks, search, the dictionary format, the reading journal, reading stats.
 - `src/gfx/`: pixels, fonts and pictures.
+- `src/pdf/`: PDF documents: their objects, streams and pages, read into our model. A
+  page's content is gone through by one walk (`walk.zig`), for drawing it and for its
+  text alike.
+- `src/render/`: a PDF page, or an SVG picture, drawn into pixels, and a book's picture
+  made gray whatever its format. What a page may cost is bounded (`page_work.zig`).
+- `src/text/`: what a character is, line breaking, and the CSS rules that EPUBs and
+  SVGs share (`css.zig`): reading them and matching them. What a property means is each
+  reader's own.
 - `src/layout/`: setting a book's text into pages, and hyphenation.
 - `src/ui/`: drawing screens and mapping taps to controls.
 - `src/epub/`: the open EPUB format, read into our model.
+- `src/web/`: feeds, catalogs and web pages, read into articles and lists.
 - `src/library/`: the library's index on the user drive: built from the catalog, the
   EPUBs found and the series set by hand, mapped, and its books' ids sorted in memory
   (8 bytes a book) by the comparisons `model/catalog.zig` sorts a list with.
-- `src/base/`: building blocks every folder may use: memory budgets, checks.
+- `src/base/`: building blocks every folder may use: memory budgets, checks, XML.
 - `src/screens/`: the flow of each screen.
+- `src/launcher/`: what runs and watches noface: the supervisor and its watchdog, and the
+  guard against a crash at each boot.
 - `src/testing/`: the fake devices the scenario tests run against, each family's in
   `src/testing/<family>/`. No other folder may import it.
 - Files at the top of `src/`: the App (`app.zig`, what screens share) and what it's

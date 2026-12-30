@@ -29,6 +29,7 @@ const picture = @import("picture.zig");
 const Kept = @import("picture_kept.zig").Kept;
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const tiling = @import("tiling.zig");
 const transparency = @import("transparency.zig");
 const painter_mod = @import("painter.zig");
 const device_profile = @import("../model/device.zig");
@@ -245,10 +246,10 @@ const Drawing = struct {
     tiles: tile.Tiles = .{},
     /// The cell handed to the walk last, its run, until the walk begins it: never, when
     /// the walk refuses it (inside itself, or too deep), or another colour is set.
-    pending: ?CellRun = null,
+    pending: ?CellPending = null,
     /// The cells being drawn, innermost last, each with what it was drawn from: no more
     /// than the walk's frames.
-    cells: [walk.forms_depth_max]CellDrawn = undefined,
+    cells: [walk.forms_depth_max]CellBegun = undefined,
     cells_drawn: u32 = 0,
     /// Where the cells' content is unpacked, each cell's as long as it's drawn.
     cell_room: page_work.Room = .{ .bytes_most = cell_room_bytes_most },
@@ -258,17 +259,10 @@ const Drawing = struct {
     /// A run of a pattern's cell (tile.zig `runs_max`): the tile it's drawn for, and the
     /// cell as the walk runs it.
     /// Its content lies in the cells' room from `mark` on.
-    const CellRun = struct { tile: *tile.Tile, cell: walk.Cell, run: u32, mark: u32 };
-    /// A cell's run being drawn, the painter and device it was begun from, put back as
-    /// it ends, how deeply the states were saved as it began, and the path its painter
-    /// builds, in the room that painter's leaves.
-    const CellDrawn = struct {
-        run: CellRun,
-        under: Painter,
-        device: Matrix,
-        saved_depth: u32,
-        path: path_mod.Path,
-    };
+    const CellPending = struct { tile: *tile.Tile, cell: walk.Cell, run: u32, mark: u32 };
+    /// A cell's run being drawn, as it was handed to the walk, and the device it was begun
+    /// in, put back as it ends.
+    const CellBegun = struct { was: CellPending, run: Painter.CellRun, device: Matrix };
 
     /// Picture `source` the content asks drawn in `graphics`, as the drawing draws
     /// pictures (`draw_picture`), its grays made once a page.
@@ -498,7 +492,7 @@ const Drawing = struct {
             // An uncoloured pattern's colour, in a space that names none taken as gray
             const in_space: color_mod.Space = if (under) |base| base.space() else .gray;
             const gray = color_mod.of(in_space, components[0 .. components.len - 1]);
-            const asked: tile.Asked = .{
+            const asked: tiling.Asked = .{
                 .ref = named.ref,
                 .dict = pattern,
                 .to_device = to_device,
@@ -520,24 +514,20 @@ const Drawing = struct {
     /// holds it, or a new one, its cell handed to the walk to draw (`pending`); nothing
     /// where none of it shows, the pattern gray for one whose tile doesn't fit what's
     /// left of the page's memory for them. An uncoloured one painted in its gray.
-    fn tiled_ink(drawing: *Drawing, asked: tile.Asked, seen: raster.Box) Error!tile.Ready {
-        const doc = drawing.doc;
-        const ref = asked.ref;
-        const pattern = asked.dict;
-        const to_device = asked.to_device;
-        const gray = asked.gray;
+    fn tiled_ink(drawing: *Drawing, asked: tiling.Asked, seen: raster.Box) Error!tile.Ready {
         const flat: tile.Ready = .{ .gray = color_mod.pattern_gray };
-        const cell = try tile.Cell.read(doc, pattern) orelse return .nothing;
-        const plan = switch (tile.Plan.of(ref.num, &cell, to_device, seen)) {
+        const cell = try tiling.cell_of(drawing.doc, asked.dict) orelse return .nothing;
+        const plan = switch (tile.Plan.of(asked.ref.num, &cell, asked.to_device, seen)) {
             .planned => |plan| plan,
             .nothing => return .nothing,
             .too_large => return flat,
         };
         const made = drawing.tiles.find(plan) orelse
-            try drawing.tile_begun(drawing.tile_planned(&asked, &cell, plan), ref, pattern) orelse
+            try drawing.tile_begun(&asked, drawing.tile_planned(&asked, &cell, plan)) orelse
             return flat;
-        assert(made.plan.pattern == ref.num);
-        return .{ .tiled = .{ .tile = made, .gray = if (made.plan.coloured) null else gray } };
+        assert(made.plan.pattern == asked.ref.num);
+        const gray = if (made.plan.coloured) null else asked.gray;
+        return .{ .tiled = .{ .tile = made, .gray = gray } };
     }
 
     /// The plan a new tile is made by for `asked`, its cell `cell`, whose operator's own
@@ -549,7 +539,7 @@ const Drawing = struct {
     /// their memory no more than twice what tiles of each one's reach would take.
     fn tile_planned(
         drawing: *Drawing,
-        asked: *const tile.Asked,
+        asked: *const tiling.Asked,
         cell: *const tile.Cell,
         plan: tile.Plan,
     ) tile.Plan {
@@ -572,34 +562,33 @@ const Drawing = struct {
         return grown;
     }
 
-    /// A new tile for `plan`, of pattern `ref` and its dictionary `pattern`: its cell's
-    /// content unpacked on top of the cells. room (`unpacked`), handed to the walk to
-    /// draw (`pending`), and let go of once its tile is made (`cell_ended`). Null when
-    /// its cell can't be read, is wider than the raster's band, or the tile doesn't fit
-    /// what's left of the page's memory for them: the pattern stands in as its gray.
+    /// A new tile for `plan`, of the pattern `asked`: its cell's content unpacked on top
+    /// of the cells' room (`unpacked`), handed to the walk to draw (`pending`), and let go
+    /// of once its tile is made (`cell_ended`). Null when its cell can't be read, is wider
+    /// than the raster's band, or the tile doesn't fit what's left of the page's memory
+    /// for them: the pattern stands in as its gray.
     fn tile_begun(
         drawing: *Drawing,
+        asked: *const tiling.Asked,
         plan: tile.Plan,
-        ref: pdf_object.Ref,
-        pattern: Dict,
     ) Error!?*tile.Tile {
-        assert(plan.pattern == ref.num);
+        assert(plan.pattern == asked.ref.num);
         assert(drawing.tiles.find(plan) == null);
         const painter = &drawing.painter;
         if (!painter.raster.holds(plan.x.cell_pixels)) return null;
         const doc = drawing.doc;
         const room = &drawing.cell_room;
         const mark = room.used;
-        const content = try unpacked(room, painter.work, doc, ref) orelse return null;
+        const content = try unpacked(room, painter.work, doc, asked.ref) orelse return null;
         const fresh = try drawing.tiles.make(painter.work, plan) orelse {
             room.rewind(mark);
             return null;
         };
         const cell: walk.Cell = .{
-            .ref = ref,
+            .ref = asked.ref,
             .content = content,
             .matrix = plan.cell_matrix(),
-            .resources = try doc.dict_of(pattern.get("Resources")),
+            .resources = try doc.dict_of(asked.dict.get("Resources")),
             .uncolored = !plan.coloured,
         };
         drawing.pending = .{ .tile = fresh, .cell = cell, .run = 0, .mark = mark };
@@ -611,22 +600,16 @@ const Drawing = struct {
     /// space to its pixels its device, its paint the initial state's (8.7.3.1), clipped
     /// to the page. What it's drawn from kept, put back as it ends.
     pub fn cell_begun(drawing: *Drawing, graphics: *State) Error!void {
-        const run = drawing.pending.?; // The walk begins only the cell handed back
+        const was = drawing.pending.?; // The walk begins only the cell handed back
         drawing.pending = null;
         assert(drawing.cells_drawn < drawing.cells.len); // No deeper than the walk's frames
-        assert(!run.tile.made);
         const begun = &drawing.cells[drawing.cells_drawn];
-        begun.* = .{
-            .run = run,
-            .under = drawing.painter,
-            .device = drawing.device,
-            .saved_depth = drawing.painter.masks.depth,
-            .path = drawing.painter.path.rest(),
-        };
+        begun.was = was;
+        begun.device = drawing.device;
+        try begun.run.begin(&drawing.painter, was.tile, was.run);
         drawing.cells_drawn += 1;
-        const page = run.tile.run_page(run.run);
-        drawing.painter = try begun.under.for_cell(page, &begun.path);
-        drawing.device = run.cell.matrix;
+        drawing.device = was.cell.matrix;
+        const page = drawing.painter.page;
         graphics.paint = .{ .clip = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height } };
     }
 
@@ -635,30 +618,19 @@ const Drawing = struct {
     /// from them.
     pub fn cell_ended(drawing: *Drawing) Error!?walk.Cell {
         assert(drawing.cells_drawn > 0); // The walk ends only the cells it begun
-        assert(drawing.painter.raster.between_shapes());
         drawing.cells_drawn -= 1;
-        const ended = drawing.cells[drawing.cells_drawn];
-        assert(drawing.painter.masks == ended.under.masks); // One page's masks
-        assert(drawing.painter.masks.depth == ended.saved_depth); // The cell's saves put back
-        drawing.painter = ended.under;
+        const ended = &drawing.cells[drawing.cells_drawn];
+        assert(ended.run.tile == ended.was.tile);
         drawing.device = ended.device;
-        const page = drawing.painter.page;
-        drawing.painter.raster.resize(page.width, page.height);
-        const run = ended.run;
-        if (run.run + 1 < run.tile.plan.run_count()) {
-            drawing.pending = .{
-                .tile = run.tile,
-                .cell = run.cell,
-                .run = run.run + 1,
-                .mark = run.mark,
-            };
-            return run.cell;
+        if (ended.run.end(&drawing.painter)) |next| {
+            drawing.pending = ended.was;
+            drawing.pending.?.run = next;
+            return ended.was.cell;
         }
-        run.tile.finish(drawing.painter.budget);
         // Its content let go of, and any a cell inside it handed back and the walk
         // refused: the room as it was before the cell's content was unpacked
         drawing.pending = null;
-        drawing.cell_room.rewind(run.mark);
+        drawing.cell_room.rewind(ended.was.mark);
         return null;
     }
 
@@ -782,11 +754,13 @@ fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) 
     const clip = graphics.paint.clip.box();
     const points = painter.path.points.items;
     if (points.len == 0) return clip;
-    var dashes: [path_mod.dash_max]f32 = undefined;
-    const stroke = painter_mod.stroke_of(&graphics.paint, graphics.ctm, &dashes);
     const past: f32 = switch (how) {
         .filled => 1,
-        .stroked => stroke.reach() + 1,
+        .stroked => stroked: {
+            var dashes: [path_mod.dash_max]f32 = undefined;
+            const stroke = painter_mod.stroke_of(&graphics.paint, graphics.ctm, &dashes);
+            break :stroked stroke.reach() + 1;
+        },
     };
     var low: [2]f32 = .{ std.math.floatMax(f32), std.math.floatMax(f32) };
     var high: [2]f32 = .{ -std.math.floatMax(f32), -std.math.floatMax(f32) };
@@ -2567,6 +2541,29 @@ test "a page of more patterns than its tiles' memory holds paints in every one" 
     objects.items[3] = try test_files.stream(alloc, "", content.items);
     const pixels = try drawn(alloc, try test_files.pdf(alloc, objects.items));
     for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 0), pixel);
+}
+
+test "a tiling pattern whose cell spends the page's time leaves what was drawn before it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Lines of dashes too many to draw: the page's time runs out in the cell, its tile
+    // left unmade
+    var cell: std.ArrayList(u8) = .empty;
+    try cell.appendSlice(alloc, "0 g 1 w [0.001 0.001] 0 d ");
+    for (0..3000) |_| try cell.appendSlice(alloc, "0 5 m 100 5 l S ");
+    const pixels = try drawn(alloc, try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /D 5 0 R >> >> >>",
+        try test_files.stream(alloc, "", "0 g 0 0 50 60 re f " ++
+            "/Pattern cs /D scn 50 0 50 60 re f"),
+        try test_files.stream(alloc, "/PatternType 1 /PaintType 1 /TilingType 1 " ++
+            "/XStep 100 /YStep 100 /BBox [0 0 100 100]", cell.items),
+    }));
+    try std.testing.expectEqual(@as(u8, 0), pixels[10]);
+    try std.testing.expectEqual(@as(u8, 255), pixels[90]);
 }
 
 test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {

@@ -81,7 +81,7 @@ pub const Format = common.FileFormat(struct {
         };
         assert(pixels.len == size.width * size.height);
         gpa.free(pixels);
-        if (own) |laid_out| try words_found(gpa, &source, laid_out);
+        if (own) |laid_out| try picture_words_found(gpa, &source, laid_out);
         const box: core.rows.Size = .{ .width = side_most, .height = side_most };
         const cover = core.book_picture.fitted(
             gpa,
@@ -105,8 +105,8 @@ pub const Format = common.FileFormat(struct {
 var words_region: ?core.memory.Region = null;
 
 /// The words of `source`, a picture of `size` alone in a book, found as a book's are
-/// when it opens: each some of its text, in a box in the picture.
-fn words_found(
+/// when it opens.
+fn picture_words_found(
     gpa: Allocator,
     source: *const core.svg.Source,
     size: core.rows.Size,
@@ -118,7 +118,6 @@ fn words_found(
     }
     const region = &words_region.?;
     assert(region.empty());
-    var scratch: core.memory.Budget = .{ .name = "words", .region = region, .limit = bytes };
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var paragraphs = [_]core.book.Paragraph{.{ .text = "", .image = .{
@@ -130,20 +129,8 @@ fn words_found(
         .svg = true,
     } }};
     core.book.number_positions(&paragraphs);
-    try core.svg_words.find_all(arena.allocator(), &scratch, &paragraphs);
-    assert(region.empty());
-    const text = paragraphs[0].text;
-    assert(text.len <= source.bytes.len);
-    for (paragraphs[0].image.?.words) |word| {
-        assert(word.start < word.end);
-        assert(word.end <= text.len);
-        assert(word.left >= 0);
-        assert(word.left <= word.right);
-        assert(word.right <= 1);
-        assert(word.top >= 0);
-        assert(word.top <= word.bottom);
-        assert(word.bottom <= 1);
-    }
+    try common.words_found(arena.allocator(), region, &paragraphs);
+    assert(paragraphs[0].text.len <= source.bytes.len);
 }
 
 /// A chapter's style sheet, as one an SVG is written into gives it: a starting file's

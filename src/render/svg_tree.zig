@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const css = @import("../text/css.zig");
 const xml = @import("../base/xml.zig");
+const numbers = @import("../gfx/svg_numbers.zig");
 const svg_style = @import("svg_style.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
 
@@ -130,6 +131,23 @@ pub const Document = struct {
         return doc.by_id(href[1..]);
     }
 
+    /// The style of element `index`, whose parent is styled `parent`, its lengths'
+    /// percentages of `viewport`: the reading of the rules that match it charged to
+    /// `budget`, but not `element_work`, which whoever visits it pays.
+    pub fn style_of(
+        doc: *const Document,
+        index: u32,
+        parent: *const svg_style.Style,
+        viewport: svg_style.Viewport,
+        budget: *Budget,
+    ) svg_style.Style {
+        assert(index < doc.nodes.len);
+        const declared: svg_style.Declared = .of(doc.nodes[index].element(), doc.sheet, budget);
+        const style = svg_style.computed(parent, &declared, viewport);
+        assert(style.font_size >= 0);
+        return style;
+    }
+
     /// The first value of `name` along the chain of `href`s from paint server `node`,
     /// each taking what it doesn't say from the next (13.2.2, 13.2.3, 13.3).
     pub fn chain_attribute(doc: *const Document, node: u32, name: []const u8) ?[]const u8 {
@@ -142,6 +160,20 @@ pub const Document = struct {
             at = doc.by_href(element_at) orelse return null;
         }
         return null;
+    }
+
+    /// The length paint server `node` says for `name`, or takes along its chain: null for
+    /// none, or one that isn't a length.
+    pub fn chain_length(doc: *const Document, node: u32, name: []const u8) ?numbers.Length {
+        return numbers.length_of(doc.chain_attribute(node, name) orelse return null);
+    }
+
+    /// Whether paint server `node`'s numbers are in its element's box, by `units`, its
+    /// `gradientUnits` or `patternUnits` (13.2.2, 13.3: `objectBoundingBox`, the default),
+    /// rather than user space.
+    pub fn chain_in_box(doc: *const Document, node: u32, units: []const u8) bool {
+        const said = doc.chain_attribute(node, units) orelse return true;
+        return !std.mem.eql(u8, said, "userSpaceOnUse");
     }
 
     /// The work an element's drawing takes before anything of it is painted: its

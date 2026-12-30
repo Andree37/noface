@@ -16,7 +16,7 @@ test {
     _ = @import("screens/reader/note_store.zig");
     _ = @import("epub/epub.zig");
     _ = @import("epub/cuts.zig");
-    _ = @import("epub/inline_style.zig");
+    _ = @import("epub/styles.zig");
     _ = @import("epub/lists.zig");
     _ = @import("epub/math.zig");
     _ = @import("epub/picture.zig");
@@ -170,6 +170,7 @@ test {
     _ = @import("gfx/picture_cache.zig");
     _ = @import("setup.zig");
     _ = @import("input/idle.zig");
+    _ = @import("text/css.zig");
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
     _ = @import("text/line_break.zig");

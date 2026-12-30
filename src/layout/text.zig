@@ -83,6 +83,15 @@ const lower_parts = 8;
 /// Lists take at most a third of the line for how far in they're set, however deep one
 /// is, so their text keeps the rest.
 const list_inset_parts = 3;
+/// The book's own margins take at most a seventh of the line from each side, so a block
+/// set in, a list in it with a long marker too, keeps room for its text.
+const block_inset_parts = 7;
+comptime {
+    // A marker moves its text over to two thirds of the line (`Inset`)
+    assert(2 * list_inset_parts + 2 * block_inset_parts < list_inset_parts * block_inset_parts);
+}
+/// Small capitals are uppercased this many bytes of them at a time, at most.
+const capitals_bytes_max = 64;
 /// Half a line is left below a picture, before the text goes on.
 const picture_gap_parts = 2;
 
@@ -303,8 +312,8 @@ const Source = struct {
         var italic = para.look.italic;
         for (para.runs) |run| {
             if (at < run.start or at >= run.end) continue;
-            bold = bold or run.bold;
-            italic = italic or run.italic;
+            bold = run.bold orelse bold;
+            italic = run.italic orelse italic;
         }
         return face(s.layout, s.font, bold, italic, para.look.size);
     }
@@ -325,14 +334,15 @@ const Source = struct {
     }
 };
 
-/// Part of a word set in one way: its text, a slice of the paragraph's or what its
-/// markup shows there (`book_model.Insert`), and the font and level it's in.
+/// Part of a word set in one way: its text, a slice of the paragraph's, that in
+/// capitals (good until the next piece), or what its markup shows there
+/// (`book_model.Insert`), and the font and level it's in.
 const Piece = struct {
     text: []const u8,
+    bytes: u32, // The paragraph's own it stands for: none for what its markup shows
     font: *Font,
     level: book_model.Level,
     target: ?u32, // The note it refers to, if it's a note's mark
-    inserted: bool, // Not the paragraph's own text
 
     /// How far below the line's baseline its own is: up, for a raised one, is less.
     fn drop(piece: *const Piece, line_height: i32) i32 {
@@ -355,6 +365,7 @@ const Pieces = struct {
     insert: u32, // The next of the paragraph's inserts
     run: u32 = 0, // The first of its runs, and of its links, not passed yet
     link: u32 = 0,
+    capitals: [capitals_bytes_max]u8 = undefined, // The last piece's, if set in them
 
     fn init(source: *const Source, start: u32, end: u32) Pieces {
         const para = source.paragraph();
@@ -390,30 +401,31 @@ const Pieces = struct {
                 // Like the character it's beside
                 var piece = try p.styled(if (insert.side == .before) p.at else p.at - 1);
                 piece.text = insert.text;
-                piece.inserted = true;
+                piece.bytes = 0;
                 return piece;
             }
         }
         if (p.at == p.end) return null;
-        var piece = try p.styled(p.at);
-        if (p.insert < inserts.len) {
-            const until = inserts[p.insert].at - p.at;
-            piece.text = piece.text[0..@min(piece.text.len, until)];
-        }
-        assert(piece.text.len > 0);
-        p.at += @intCast(piece.text.len);
+        const piece = try p.styled(p.at);
+        assert(piece.bytes > 0);
+        p.at += piece.bytes;
         return piece;
     }
 
-    /// The text from byte `at` that's set as its first character is, to the word's end
-    /// at most. Each call's is no earlier than the last's.
+    /// The text from byte `at` that's set as its first character is, to the next insert or
+    /// the word's end at most. Each call's is no earlier than the last's.
     fn styled(p: *Pieces, at: u32) !Piece {
         const source = p.source;
         const para = source.paragraph();
         assert(at < p.end);
         var end = p.end;
+        if (p.insert < para.inserts.len) {
+            const until = para.inserts[p.insert].at;
+            if (until > at) end = @min(end, until);
+        }
         var bold = para.look.bold;
         var italic = para.look.italic;
+        var small_caps = para.look.small_caps;
         var level: book_model.Level = .base;
         while (p.run < para.runs.len and para.runs[p.run].end <= at) p.run += 1;
         for (para.runs[p.run..]) |run| {
@@ -423,8 +435,9 @@ const Pieces = struct {
             }
             if (at >= run.end) continue;
             end = @min(end, run.end);
-            bold = bold or run.bold;
-            italic = italic or run.italic;
+            bold = run.bold orelse bold;
+            italic = run.italic orelse italic;
+            small_caps = run.small_caps orelse small_caps;
             if (run.level != .base) level = run.level;
         }
         if (at < p.bold_end) {
@@ -443,16 +456,54 @@ const Pieces = struct {
             target = link.target;
             level = .raised; // A note's mark, whether its markup raises it or not
         }
-        // A step smaller off its line; the smallest text has none to go
-        const size = if (level == .base) para.look.size else para.look.size -| 1;
         assert(end > at);
+        const cased: Cased = if (small_caps)
+            p.in_capitals(at, end)
+        else
+            .{ .text = para.text[at..end], .bytes = end - at, .small = false };
+        // A step smaller off its line, or as a small capital; the smallest text has none
+        // to go
+        const smaller = level != .base or cased.small;
+        const size = if (smaller) para.look.size -| 1 else para.look.size;
         return .{
-            .text = para.text[at..end],
+            .text = cased.text,
+            .bytes = cased.bytes,
             .font = try face(source.layout, source.font, bold, italic, size),
             .level = level,
             .target = target,
-            .inserted = false,
         };
+    }
+
+    /// Text as it's shown, `small` for small capitals, and the paragraph's bytes it is.
+    const Cased = struct { text: []const u8, bytes: u32, small: bool };
+
+    /// The text from byte `at`, to `end` at most, as small capitals have it (CSS Fonts 3,
+    /// 6.6): its small letters as capitals, or those that have none as they are, whichever
+    /// it starts with, an accent written apart going with its letter.
+    fn in_capitals(p: *Pieces, at: u32, end: u32) Cased {
+        assert(at < end);
+        const text = p.source.paragraph().text[at..end];
+        var it: unicode.Characters = .{ .text = text };
+        var small: ?bool = null;
+        var bytes: u32 = 0;
+        var used: u32 = 0;
+        while (it.next()) |character| {
+            const upper = unicode.uppercase(character.cp);
+            const is_small = upper != character.cp;
+            if (small == null) small = is_small;
+            if (is_small != small.? and !unicode.is_combining(character.cp)) break;
+            var encoded: [4]u8 = undefined; // UTF-8's longest
+            const length = std.unicode.utf8Encode(upper, &encoded) catch |err| switch (err) {
+                // Decoded from the paragraph's text, or its capital: neither can be
+                error.Utf8CannotEncodeSurrogateHalf, error.CodepointTooLarge => unreachable,
+            };
+            if (used + length > p.capitals.len) break;
+            @memcpy(p.capitals[used..][0..length], encoded[0..length]);
+            used += length;
+            bytes = it.at;
+        }
+        assert(bytes > 0); // The first fits
+        return .{ .text = p.capitals[0..used], .bytes = bytes, .small = small.? };
     }
 };
 
@@ -475,18 +526,31 @@ fn word_cut(source: *const Source, start: u32, end: u32, avail: f32) !u32 {
     var used: f32 = 0;
     while (try pieces.next()) |piece| {
         const width = try piece.font.measure(piece.text);
-        if (used + width > avail and !piece.inserted) {
+        if (used + width > avail and piece.bytes > 0) {
             const fitting = try piece.font.fit(piece.text, @max(avail - used, 0));
             const part = try piece.font.measure(piece.text[0..fitting]);
-            if (at == start or used + part <= avail) at += fitting;
+            const own = source.paragraph().text[at..][0..piece.bytes];
+            if (at == start or used + part <= avail) at += own_bytes(own, piece.text[0..fitting]);
             break;
         }
         used += width;
-        if (!piece.inserted) at += @intCast(piece.text.len);
+        at += piece.bytes;
     }
     assert(at > start);
     assert(at <= end);
     return at;
+}
+
+/// How many bytes of `own` the text `shown` of it is: as many characters.
+fn own_bytes(own: []const u8, shown: []const u8) u32 {
+    var shown_characters: unicode.Characters = .{ .text = shown };
+    var characters: unicode.Characters = .{ .text = own };
+    while (shown_characters.next() != null) {
+        assert(characters.at < own.len);
+        _ = characters.next();
+    }
+    assert(characters.at <= own.len);
+    return characters.at;
 }
 
 /// Draws the word at bytes `start` to `end` from `x`, on the line `place` gives: each
@@ -681,7 +745,9 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     const style = ParagraphStyle.of(para, layout);
     const space = try paragraph_font.measure(" ");
     const text = para.text;
+    const sides: Sides = .of(&look, font, lines.line_width);
     const inset = try list_inset(font, para.list_depth, lines.line_width);
+    const text_left = sides.left + inset.text;
     var marker = try PlacedMarker.of(para, lines.byte, paragraph_font, inset);
     var at = lines.byte;
     var indent: f32 = if (marker) |m|
@@ -695,16 +761,16 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
         while (at < text.len and (text[at] == ' ' or text[at] == '\n')) at += 1;
         if (at >= text.len) break;
         if (at_stop(layout, source.para_index, at)) return at;
-        const avail = lines.line_width - inset.text - indent;
+        const avail = lines.line_width - text_left - sides.right - indent;
         const line = try fill_line_to_stop(source, at, avail, style.plain, space);
         const baseline = top.* + paragraph_font.ascent;
         if (baseline > lines.bottom) return at; // The page is full
         const gap = line_gap(&line, style.justify, avail, space);
         const used = line.width() + gap * @as(f32, @floatFromInt(line.gaps()));
-        const left = line_left(layout, look.alignment, inset.text + indent, avail, used);
+        const left = line_left(layout, look.alignment, text_left + indent, avail, used);
         if (lines.target) |page| {
             if (marker) |*m| {
-                const x = @as(f32, @floatFromInt(layout.margin_x)) + m.start;
+                const x = @as(f32, @floatFromInt(layout.margin_x)) + sides.left + m.start;
                 try paragraph_font.draw(page, x, baseline, m.text());
             }
             try draw_line(page, source, &line, &.{
@@ -724,6 +790,26 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     top.* += space_lines(look.space_after, font);
     return null;
 }
+
+/// How far in from the text's edges the book sets a paragraph, a letter or verse say, in
+/// pixels: its ems those of the reader's own text.
+const Sides = struct {
+    left: f32,
+    right: f32,
+
+    fn of(look: *const book_model.Look, font: *const Font, line_width: f32) Sides {
+        assert(line_width > 0);
+        const most = line_width / block_inset_parts;
+        const tenth = font.em() / 10;
+        const sides: Sides = .{
+            .left = @min(@as(f32, @floatFromInt(look.left)) * tenth, most),
+            .right = @min(@as(f32, @floatFromInt(look.right)) * tenth, most),
+        };
+        assert(sides.left >= 0);
+        assert(sides.right >= 0);
+        return sides;
+    }
+};
 
 /// How far in a list's text is set from the text's edge, and how far the list it's
 /// inside is: its marker stands between them. A longer one moves the text over, to
@@ -827,7 +913,7 @@ const ParagraphStyle = struct {
 
     fn of(para: *const Paragraph, layout: *const Layout) ParagraphStyle {
         const look = para.look;
-        const body_size = look.size == book_model.normal_size;
+        const body_size = look.size == book_model.normal_size and !look.heading;
         const alignment = look.alignment;
         // Headings and centred lines aren't body text
         const plain = body_size and
@@ -1739,4 +1825,82 @@ test "a blank line carried onto a page takes no room, nor keeps a picture or pag
     const title = [_]Paragraph{ spacer, .{ .text = "Two", .page_start = true } };
     const titled = try layout_page(&font, null, geometry, &title, .{}, &layout, null);
     try std.testing.expectEqual(book_model.Pos{ .para = 2, .byte = 0 }, titled);
+}
+
+test "small capitals are measured, cut and drawn as capitals, a step smaller" {
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const runs = [_]book_model.Run{
+        .{ .start = 0, .end = 12, .small_caps = true },
+        .{ .start = 12, .end = 13, .small_caps = false },
+    };
+    const text = "Ma\u{00f1}ana\u{00df}7d.x";
+    const paras = [_]Paragraph{
+        .{ .text = text, .runs = &runs, .look = .{ .small_caps = true } },
+    };
+    const source: Source = .{
+        .layout = &layout,
+        .font = &faces.regular,
+        .paras = &paras,
+        .para_index = 0,
+    };
+    var pieces: Pieces = .init(&source, 0, text.len);
+    const want = [_]struct { []const u8, bool }{
+        .{ "M", false }, .{ "A\u{00d1}ANA", true }, .{ "\u{00df}7", false },
+        .{ "D", true },  .{ ".", false },           .{ "x", false },
+    };
+    var width: f32 = 0;
+    for (want) |expected| {
+        const piece = (try pieces.next()).?;
+        try std.testing.expectEqualStrings(expected[0], piece.text);
+        try std.testing.expectEqual(expected[1], piece.font == &faces.small);
+        width += try piece.font.measure(piece.text);
+    }
+    try std.testing.expectEqual(null, try pieces.next());
+    try std.testing.expectEqual(width, try word_width(&source, 0, text.len));
+    // Cut after a character of the paragraph's, whatever its capital's bytes
+    const cut = try word_cut(&source, 0, text.len, width / 3);
+    try std.testing.expect(!unicode.inside_character(text[cut]));
+    try std.testing.expect(try word_width(&source, 0, cut) <= width / 3);
+    try std.testing.expectEqual(@as(u32, 3), own_bytes("\u{0131}a", "IA"));
+}
+
+test "a block the book sets in keeps clear of both edges, however far in it asks" {
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const part = "a letter set in from the text round it ";
+    const text = part ++ part ++ part ++ part ++ part ++ part;
+    const paras = [_]Paragraph{
+        .{ .text = text, .look = .{ .alignment = .left } },
+        .{ .text = text, .look = .{ .left = 10, .right = 20, .alignment = .left } },
+        .{ .text = text, .look = .{ .left = 300, .right = 300, .alignment = .left } },
+    };
+    const out = try std.testing.allocator.create(TestPage);
+    defer std.testing.allocator.destroy(out);
+    const line_width = TestPage.test_width - 2 * layout.margin_x;
+    const em = faces.regular.em();
+    const most = @as(f32, @floatFromInt(line_width)) / block_inset_parts;
+    const lefts = [_]f32{ 0, em, most };
+    const rights = [_]f32{ 0, 2 * em, most };
+    for (lefts, rights, 0..) |left, right, para| {
+        out.* = .{};
+        try out.draw(&faces.regular, &paras, .{ .para = @intCast(para) }, layout);
+        for (out.hits.words[0..out.hits.word_count]) |word| {
+            if (word.para != para) break;
+            const start = @as(f32, @floatFromInt(layout.margin_x)) + left;
+            const end = @as(f32, @floatFromInt(layout.margin_x + line_width)) - right;
+            try std.testing.expect(@as(f32, @floatFromInt(word.x)) >= @floor(start));
+            try std.testing.expect(@as(f32, @floatFromInt(word.x + word.w)) <= end);
+        }
+    }
+}
+
+test "a heading at the text's own size is neither indented, hyphenated nor justified" {
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const heading: Paragraph = .{ .text = "Title", .look = .{ .heading = true } };
+    const style: ParagraphStyle = .of(&heading, &layout);
+    try std.testing.expect(!style.plain);
+    try std.testing.expect(!style.indented);
+    try std.testing.expect(!style.justify);
 }

@@ -82,7 +82,8 @@ const saved_file = @import("../../base/saved_file.zig");
 /// measured as it's drawn, a step smaller, and a word styled in part as each part is
 /// (layout/text.zig `Pieces`). An EPUB's lists are set in, with their items' markers;
 /// its quotations have their marks; and text it hides takes no room. The words in its
-/// SVGs count among the book's (render/svg_words.zig).
+/// SVGs count among the book's (render/svg_words.zig). And it's set as its style sheets
+/// say (epub/styles.zig): sizes, alignment, margins, small capitals and what's hidden.
 const layout_version: u32 = 20;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

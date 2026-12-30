@@ -38,8 +38,12 @@ pub const Link = struct { start: u32, end: u32, target: u32, inside: bool = fals
 pub const Look = struct {
     bold: bool = false,
     italic: bool = false,
+    small_caps: bool = false, // Its small letters set as small capitals
     size: u8 = normal_size, // Index into `size_scales`
     alignment: Alignment = .auto,
+    heading: bool = false, // Its book's own: never set as body text, whatever its size
+    left: u16 = 0, // How far in from each margin it's set, in tenths of an em
+    right: u16 = 0,
     space_before: u8 = 0, // Tenths of a line
     space_after: u8 = 0,
 
@@ -81,8 +85,17 @@ pub fn size_class(rem: f64) u8 {
 /// lowered under it (an index, a chemical formula's count), a step smaller than its line.
 pub const Level = enum { base, raised, lowered };
 
-/// Bold, italic, or raised or lowered text over part of a paragraph.
-pub const Run = struct { start: u32, end: u32, bold: bool, italic: bool, level: Level = .base };
+/// Text over part of a paragraph set otherwise than its look has it: bold or regular,
+/// slanted or upright, in small capitals or not, each null where it's as the look says;
+/// or raised or lowered.
+pub const Run = struct {
+    start: u32,
+    end: u32,
+    bold: ?bool = null,
+    italic: ?bool = null,
+    small_caps: ?bool = null,
+    level: Level = .base,
+};
 
 /// Text a paragraph shows that the book doesn't write but its markup asks for (CSS
 /// Generated Content 3): a quotation's marks, a fraction's bar. Beside the paragraph's
@@ -521,7 +534,7 @@ test "a book that is bold throughout reads as regular" {
 }
 
 test "a few bold headings stay bold" {
-    const runs = [_]Run{.{ .start = 0, .end = 1, .bold = true, .italic = false }};
+    const runs = [_]Run{.{ .start = 0, .end = 1, .bold = true }};
     var ps = [_]Paragraph{
         .{ .text = "Chapter", .look = .{ .bold = true } },
         .{ .text = "b", .runs = &runs },
@@ -529,7 +542,7 @@ test "a few bold headings stay bold" {
     };
     plain_body(&ps);
     try std.testing.expect(ps[0].look.bold);
-    try std.testing.expect(ps[1].runs[0].bold);
+    try std.testing.expect(ps[1].runs[0].bold.?);
 }
 
 test "offsets count characters, not bytes" {

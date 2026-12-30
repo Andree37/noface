@@ -1150,7 +1150,8 @@ pub const Painter = struct {
         }
 
         /// The run has ended: the painter it was begun from put back, and the cell's next
-        /// run, or, all of them drawn, null, its tile made.
+        /// run, or, all of them drawn, null, its tile made, unless the page's budget is
+        /// spent (tile.zig `Tile.finish`).
         pub fn end(cell: *const CellRun, painter: *Painter) ?u32 {
             assert(painter.raster.between_shapes());
             assert(painter.masks == cell.under.masks); // One page's masks

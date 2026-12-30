@@ -591,8 +591,9 @@ pub const RowCounts = struct {
 
     pub fn deinit(counts: *RowCounts, alloc: std.mem.Allocator) void {
         assert(counts.firsts.len == counts.lasts.len);
-        alloc.free(counts.firsts);
+        // The last made first: a bump region takes back only what's at its end
         alloc.free(counts.lasts);
+        alloc.free(counts.firsts);
         counts.* = undefined;
     }
 

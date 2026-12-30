@@ -620,13 +620,13 @@ const Drawing = struct {
         assert(drawing.cells_drawn > 0); // The walk ends only the cells it begun
         drawing.cells_drawn -= 1;
         const ended = &drawing.cells[drawing.cells_drawn];
+        assert(ended.run.tile == ended.was.tile);
         drawing.device = ended.device;
         if (ended.run.end(&drawing.painter)) |next| {
             drawing.pending = ended.was;
             drawing.pending.?.run = next;
             return ended.was.cell;
         }
-        assert(ended.was.tile.made);
         // Its content let go of, and any a cell inside it handed back and the walk
         // refused: the room as it was before the cell's content was unpacked
         drawing.pending = null;
@@ -2541,6 +2541,29 @@ test "a page of more patterns than its tiles' memory holds paints in every one" 
     objects.items[3] = try test_files.stream(alloc, "", content.items);
     const pixels = try drawn(alloc, try test_files.pdf(alloc, objects.items));
     for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 0), pixel);
+}
+
+test "a tiling pattern whose cell spends the page's time leaves what was drawn before it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Lines of dashes too many to draw: the page's time runs out in the cell, its tile
+    // left unmade
+    var cell: std.ArrayList(u8) = .empty;
+    try cell.appendSlice(alloc, "0 g 1 w [0.001 0.001] 0 d ");
+    for (0..3000) |_| try cell.appendSlice(alloc, "0 5 m 100 5 l S ");
+    const pixels = try drawn(alloc, try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /D 5 0 R >> >> >>",
+        try test_files.stream(alloc, "", "0 g 0 0 50 60 re f " ++
+            "/Pattern cs /D scn 50 0 50 60 re f"),
+        try test_files.stream(alloc, "/PatternType 1 /PaintType 1 /TilingType 1 " ++
+            "/XStep 100 /YStep 100 /BBox [0 0 100 100]", cell.items),
+    }));
+    try std.testing.expectEqual(@as(u8, 0), pixels[10]);
+    try std.testing.expectEqual(@as(u8, 255), pixels[90]);
 }
 
 test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {

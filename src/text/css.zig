@@ -109,12 +109,6 @@ pub const Selector = struct {
     }
 };
 
-/// A rule: its selector, and its declarations' text (`Declarations`).
-pub const Rule = struct {
-    selector: Selector,
-    declarations: []const u8,
-};
-
 /// Selectors written together, comma-separated, and the declarations they share (5.2.1).
 pub const Group = struct {
     selectors: []const u8,
@@ -213,37 +207,38 @@ pub const Declarations = struct {
     }
 };
 
-/// Puts in `order` the places of `rules`, in the order they apply, each over the one
-/// before: from the least specific, the later of two alike after the earlier (6.4.1).
-/// Once a sheet, not once an element: a book has thousands of both.
-pub fn sort(rules: []const Rule, order: []u32) void {
-    assert(order.len == rules.len);
+/// Puts in `order` the places of the rules, each its selector in `selectors`, in the order
+/// they apply, each over the one before: from the least specific, the later of two alike
+/// after the earlier (6.4.1). Once a sheet, not once an element: a book has thousands of
+/// both.
+pub fn sort(selectors: []const Selector, order: []u32) void {
+    assert(order.len == selectors.len);
     for (order, 0..) |*place, index| place.* = @intCast(index);
-    std.sort.block(u32, order, rules, less_specific); // Keeps equals' order
-    if (order.len > 1) assert(!less_specific(rules, order[order.len - 1], order[0]));
+    std.sort.block(u32, order, selectors, less_specific); // Keeps equals' order
+    if (order.len > 1) assert(!less_specific(selectors, order[order.len - 1], order[0]));
 }
 
-fn less_specific(rules: []const Rule, left: u32, right: u32) bool {
-    assert(left < rules.len);
-    assert(right < rules.len);
-    return rules[left].selector.specificity() < rules[right].selector.specificity();
+fn less_specific(selectors: []const Selector, left: u32, right: u32) bool {
+    assert(left < selectors.len);
+    assert(right < selectors.len);
+    return selectors[left].specificity() < selectors[right].specificity();
 }
 
 /// The places of the rules that match an element, in the order they apply, as `sort` put
 /// them.
 pub const Matching = struct {
-    rules: []const Rule,
+    selectors: []const Selector,
     order: []const u32,
     element: *const Element,
     at: u32 = 0,
 
     pub fn next(matching: *Matching) ?u32 {
-        assert(matching.order.len == matching.rules.len);
+        assert(matching.order.len == matching.selectors.len);
         while (matching.at < matching.order.len) {
             const place = matching.order[matching.at];
             matching.at += 1;
-            assert(place < matching.rules.len);
-            if (matching.rules[place].selector.matches(matching.element)) return place;
+            assert(place < matching.selectors.len);
+            if (matching.selectors[place].matches(matching.element)) return place;
         }
         return null;
     }
@@ -390,16 +385,16 @@ test "a sheet's rules are read past comments and at-rules, to a block never clos
 
 test "rules apply from the least specific, the later of two alike last" {
     var groups: Groups = .{ .text = "#a{} .b{} p{} .c{} *{} .d{}" };
-    var rules: [6]Rule = undefined;
-    for (&rules) |*rule| {
+    var selectors: [6]Selector = undefined;
+    for (&selectors) |*selector| {
         const group = groups.next().?;
-        var selectors = group.each();
-        rule.* = .{ .selector = selectors.next().?, .declarations = group.declarations };
+        var each = group.each();
+        selector.* = each.next().?;
     }
     var order: [6]u32 = undefined;
-    sort(&rules, &order);
+    sort(&selectors, &order);
     const element: Element = .of("p", " id='a' class='c b'");
-    var matching: Matching = .{ .rules = &rules, .order = &order, .element = &element };
+    var matching: Matching = .{ .selectors = &selectors, .order = &order, .element = &element };
     for ([_]u32{ 4, 2, 1, 3, 0 }) |place| try std.testing.expectEqual(place, matching.next().?);
     try std.testing.expect(matching.next() == null);
 }

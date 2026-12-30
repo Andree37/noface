@@ -66,8 +66,8 @@ const saved_file = @import("../../base/saved_file.zig");
 /// 15 has its breaks made again, and 0.5.0's (12) are still laid out once.
 /// 17: an EPUB's spine item or picture noface can't read is read by its manifest
 /// fallbacks, a picture in the spine is a page, and a picture the manifest doesn't list
-/// isn't drawn (epub/epub.zig `spine_content`, `listed_picture`); and a data URL's
-/// JPEG or PNG is drawn (`data_picture`). An SVG is a picture laid out at its root's
+/// isn't drawn (epub/epub.zig `spine_content`, epub/pictures.zig); and a data URL's
+/// JPEG or PNG is drawn (epub/data_url.zig). An SVG is a picture laid out at its root's
 /// size, a file in the spine or named by `img`, or written into a chapter, which is one
 /// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`). A
 /// WebP is a picture laid out at its canvas's size (gfx/webp.zig), not left out.
@@ -77,7 +77,7 @@ const saved_file = @import("../../base/saved_file.zig");
 /// UAX #14), not only at spaces: after a hyphen or a slash, between ideographs, never
 /// before closing punctuation, so lines and the pages they make fall otherwise. And
 /// an EPUB's preformatted text (`<pre>`) keeps its lines and indents, a size smaller
-/// (epub/epub.zig `keep_lines`).
+/// (epub/draft.zig `add_preformatted`).
 /// 20: raised and lowered text (`sup`, `sub`, a formula's powers, a note's mark) is
 /// measured as it's drawn, a step smaller, and a word styled in part as each part is
 /// (layout/text.zig `Pieces`). An EPUB's lists are set in, with their items' markers;

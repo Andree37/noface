@@ -5,6 +5,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const zip_write = @import("../epub/zip_write.zig");
 const epub = @import("../epub/epub.zig");
+const epub_package = @import("../epub/package.zig");
 const memory = @import("../base/memory.zig");
 const xml = @import("../base/xml.zig");
 const article_mod = @import("article.zig");
@@ -253,7 +254,7 @@ test "an article's book opens as an EPUB, its title, author, text and pictures r
     // A PNG's signature for the first; the second couldn't be fetched
     const pictures = [_]?[]const u8{ "\x89PNG\r\n\x1a\nrest", null };
     const book = try made(alloc, article, &pictures, "https://site.org/x", "2026-12-18T00:00:00Z");
-    const about = try epub.info(alloc, book, false);
+    const about = try epub_package.info(alloc, book, false);
     try std.testing.expectEqualStrings("Pins & needles", about.title);
     try std.testing.expectEqualStrings("A Writer", about.author);
     var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);

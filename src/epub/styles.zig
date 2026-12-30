@@ -15,6 +15,9 @@ const book = @import("../model/book.zig");
 const css = @import("../text/css.zig");
 const list_marker = @import("../text/list_marker.zig");
 const xml = @import("../base/xml.zig");
+const memory = @import("../base/memory.zig");
+const paths = @import("paths.zig");
+const zip = @import("zip.zig");
 
 /// The most a chapter's sheets hold together: InDesign's and calibre's take some tens
 /// of kilobytes.
@@ -24,7 +27,7 @@ const rules_max = 4096;
 /// The most kinds of element (tag, classes, id) a chapter's styles are kept for.
 const known_max = 4096;
 /// The most sheets a chapter's head has read: books link one or two.
-pub const sheets_max = 64;
+const sheets_max = 64;
 /// The most sheets' files looked for over a book, each among all its files.
 const book_files_max = 4096;
 /// The most sheet text read over a book, its chapters linking different ones.
@@ -113,8 +116,8 @@ pub const Said = struct {
                 const read = read_own(book.Look.Alignment, value, alignment_of);
                 said.alignment = read orelse said.alignment;
             },
-            .margin => said.set_sides(value, &said.margin_left, &said.margin_right),
-            .padding => said.set_sides(value, &said.padding_left, &said.padding_right),
+            .margin => set_sides(value, &said.margin_left, &said.margin_right),
+            .padding => set_sides(value, &said.padding_left, &said.padding_right),
             .margin_left => said.margin_left = length_of(value) orelse said.margin_left,
             .margin_right => said.margin_right = length_of(value) orelse said.margin_right,
             .padding_left => said.padding_left = length_of(value) orelse said.padding_left,
@@ -158,7 +161,7 @@ pub const Said = struct {
 
     /// The left and right of a shorthand's one to four sides (8.3).
     // Assertions: it reads the book's own style, which may hold anything.
-    fn set_sides(_: *const Said, value: []const u8, left: *?Length, right: *?Length) void {
+    fn set_sides(value: []const u8, left: *?Length, right: *?Length) void {
         var words = std.mem.tokenizeAny(u8, value, xml.whitespace);
         const top = words.next() orelse return;
         const second = words.next() orelse top;
@@ -446,7 +449,7 @@ fn tenths(ems: f32) u16 {
 pub const Styles = struct {
     /// What the sheets' text is read into, let go of when a chapter's sheets change.
     memory: std.heap.FixedBufferAllocator,
-    rules: []css.Rule,
+    selectors: []css.Selector, // Each rule's
     said: []Said, // What each rule says
     order: []u32, // They apply in, once a chapter's are all there (`settle`)
     count: u32 = 0,
@@ -464,20 +467,62 @@ pub const Styles = struct {
     pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Styles {
         var styles: Styles = .{
             .memory = .init(try alloc.alloc(u8, text_bytes_max)),
-            .rules = try alloc.alloc(css.Rule, rules_max),
+            .selectors = try alloc.alloc(css.Selector, rules_max),
             .said = try alloc.alloc(Said, rules_max),
             .order = try alloc.alloc(u32, rules_max),
         };
         try styles.known.ensureTotalCapacity(alloc, known_max);
         try styles.ids.ensureTotalCapacity(alloc, rules_max);
         assert(styles.count == 0);
-        assert(styles.order.len == styles.rules.len);
+        assert(styles.order.len == styles.selectors.len);
         return styles;
+    }
+
+    /// The rules of the sheets the head of the chapter `xhtml`, in the folder `dir`, names
+    /// among `files` or holds, unless they're the chapter before's: as most of a book's
+    /// are. One that isn't in the book, or is damaged, or past the room for them, is
+    /// passed over.
+    pub fn read(
+        styles: *Styles,
+        xhtml: []const u8,
+        dir: []const u8,
+        files: []const zip.Entry,
+        scratch: *memory.Budget,
+    ) void {
+        assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
+        defer assert(styles.count <= rules_max);
+        const at = scratch.mark();
+        defer scratch.rewind(at);
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(dir);
+        var named: Head = .{ .t = .{ .data = xhtml } };
+        for (0..sheets_max) |_| switch (named.next() orelse break) {
+            inline .file, .text => |said, kind| {
+                hasher.update(@tagName(kind));
+                hasher.update(said);
+            },
+        };
+        if (styles.is_of(hasher.final())) return;
+        var head: Head = .{ .t = .{ .data = xhtml } };
+        for (0..sheets_max) |_| switch (head.next() orelse break) {
+            .file => |href| {
+                if (!styles.take_file()) continue;
+                const path = paths.resolve(scratch.allocator(), dir, href) catch continue;
+                const entry = zip.find(files, path) orelse continue;
+                const memory_left = styles.room(@intCast(entry.size)) orelse continue;
+                styles.add(zip.read(memory_left, &entry) catch continue);
+            },
+            .text => |text| {
+                const memory_left = styles.room(@intCast(text.len)) orelse continue;
+                styles.add(memory_left.dupe(u8, text) catch continue);
+            },
+        };
+        styles.settle();
     }
 
     /// Whether the rules are those of the sheets `key` stands for: when not, there are
     /// none now, theirs to be added.
-    pub fn is_of(styles: *Styles, key: u64) bool {
+    fn is_of(styles: *Styles, key: u64) bool {
         assert(styles.count <= rules_max);
         if (styles.key == key) return true;
         styles.memory.reset();
@@ -490,7 +535,7 @@ pub const Styles = struct {
     }
 
     /// Whether another sheet's file may be looked for: counted, while the book's last.
-    pub fn take_file(styles: *Styles) bool {
+    fn take_file(styles: *Styles) bool {
         assert(styles.files_left <= book_files_max);
         if (styles.files_left == 0) return false;
         styles.files_left -= 1;
@@ -498,7 +543,7 @@ pub const Styles = struct {
     }
 
     /// Room for a sheet of `size` bytes, while the chapter's and the book's lasts.
-    pub fn room(styles: *Styles, size: u32) ?std.mem.Allocator {
+    fn room(styles: *Styles, size: u32) ?std.mem.Allocator {
         if (size > styles.bytes_left) return null;
         if (size > styles.memory.buffer.len - styles.memory.end_index) return null;
         styles.bytes_left -= size;
@@ -508,7 +553,7 @@ pub const Styles = struct {
 
     /// The rules of a sheet's `text`, which stays in `room`, after those before; those
     /// that say nothing read here are left out, as most do.
-    pub fn add(styles: *Styles, text: []const u8) void {
+    fn add(styles: *Styles, text: []const u8) void {
         assert(styles.known.count() == 0); // Before any element
         var groups: css.Groups = .{ .text = text };
         while (groups.next()) |group| {
@@ -518,10 +563,7 @@ pub const Styles = struct {
             var selectors = group.each();
             while (selectors.next()) |selector| {
                 if (styles.count == rules_max) return;
-                styles.rules[styles.count] = .{
-                    .selector = selector,
-                    .declarations = group.declarations,
-                };
+                styles.selectors[styles.count] = selector;
                 styles.said[styles.count] = said;
                 styles.count += 1;
                 if (selector.id) |id| styles.ids.putAssumeCapacity(hash_of(id), {});
@@ -531,9 +573,9 @@ pub const Styles = struct {
     }
 
     /// The chapter's sheets are all added: its elements may be styled.
-    pub fn settle(styles: *Styles) void {
+    fn settle(styles: *Styles) void {
         assert(styles.count <= rules_max);
-        css.sort(styles.rules[0..styles.count], styles.order[0..styles.count]);
+        css.sort(styles.selectors[0..styles.count], styles.order[0..styles.count]);
         assert(styles.ids.count() <= styles.count);
     }
 
@@ -569,7 +611,7 @@ pub const Styles = struct {
         styles.tests_left -= @intCast(work);
         var said: Said = .{};
         var matching: css.Matching = .{
-            .rules = styles.rules[0..styles.count],
+            .selectors = styles.selectors[0..styles.count],
             .order = styles.order[0..styles.count],
             .element = &element,
         };
@@ -586,14 +628,14 @@ fn hash_of(id: []const u8) u64 {
 
 /// A chapter's sheets, in the order its head gives them (HTML, 4.2.4 and 4.2.6): a file
 /// linked, or a `<style>`'s text.
-pub const Head = struct {
+const Head = struct {
     t: xml.Tokenizer,
     in_style: bool = false,
 
-    pub const Sheet = union(enum) { file: []const u8, text: []const u8 };
+    const Sheet = union(enum) { file: []const u8, text: []const u8 };
 
     // Assertions: it reads the book's own markup, which may hold anything.
-    pub fn next(head: *Head) ?Sheet {
+    fn next(head: *Head) ?Sheet {
         // Bounded: each token moves on through the markup
         while (head.t.next()) |token| switch (token) {
             .open => |tag| {

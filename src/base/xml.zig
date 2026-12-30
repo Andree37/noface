@@ -230,8 +230,9 @@ pub fn without_mark(data: []const u8) []const u8 {
 }
 
 /// `text`, an attribute's value say, with its entities decoded (XML 1.0, 3.3.3), into
-/// `alloc`.
+/// `alloc`: itself when it has none, so it lasts as long as `text` does and no longer.
 pub fn decoded(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
+    if (std.mem.indexOfScalar(u8, text, '&') == null) return text;
     var out: std.ArrayList(u8) = .empty;
     try decode(&out, alloc, text);
     assert(out.items.len <= text.len); // An entity is never shorter than what it stands for

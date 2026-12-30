@@ -392,7 +392,7 @@ pub fn text_index_from_0_2(paragraphs: []const Paragraph, old: u32) u32 {
 /// Amazon's number (`Paragraph.position`) for the character 0.2.0 numbered `old`, which
 /// counted only the paragraphs it read, each its characters and one more after.
 pub fn position_from_0_2(paragraphs: []const Paragraph, old: u32) u32 {
-    var old_position: u32 = 1; // As epub.zig's `parse_positions` starts
+    var old_position: u32 = 1; // As `number_positions` starts
     for (paragraphs) |p| {
         if (p.skipped_by_0_2) continue;
         const span = p.numbered() + 1;
@@ -479,7 +479,6 @@ pub const Book = struct {
     paragraphs: []Paragraph,
     chapters: []Chapter = &.{},
     sections: u32,
-    missing_refs: u32,
     /// Its pages laid out by the file itself (a PDF): a paragraph a page, its text, the
     /// page drawn as the file draws it rather than set by noface's layout.
     fixed_layout: bool = false,
@@ -500,7 +499,6 @@ pub fn fixed(paragraphs: []Paragraph, ink: []const ?page_ink.Shape) Book {
     return .{
         .paragraphs = paragraphs,
         .sections = @intCast(paragraphs.len),
-        .missing_refs = 0,
         .fixed_layout = true,
         .page_ink = ink,
     };

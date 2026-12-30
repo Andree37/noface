@@ -176,7 +176,8 @@ pub const Viewport = struct {
 /// source: each source has room of its own, so a chapter's many rules never crowd out
 /// those of an SVG written into it.
 pub const Sheet = struct {
-    rules: [rules_max * sources_max]css.Rule = undefined,
+    selectors: [rules_max * sources_max]css.Selector = undefined, // Each rule's
+    declarations: [rules_max * sources_max][]const u8 = undefined,
     count: u32 = 0,
     /// The order they apply in, once they're all there (`settle`).
     order: [rules_max * sources_max]u32 = undefined,
@@ -188,7 +189,7 @@ pub const Sheet = struct {
     pub fn source_begun(sheet: *Sheet) void {
         assert(sheet.count <= sheet.count_most);
         sheet.count_most = sheet.count + rules_max;
-        assert(sheet.count_most <= sheet.rules.len);
+        assert(sheet.count_most <= sheet.selectors.len);
     }
 
     /// The rules in a style sheet's `text` added after those before: what isn't a rule
@@ -206,7 +207,7 @@ pub const Sheet = struct {
     /// The sheet is whole: its rules may match elements.
     pub fn settle(sheet: *Sheet) void {
         assert(sheet.count <= sheet.count_most);
-        css.sort(sheet.rules[0..sheet.count], sheet.order[0..sheet.count]);
+        css.sort(sheet.selectors[0..sheet.count], sheet.order[0..sheet.count]);
         sheet.ordered = sheet.count;
         assert(sheet.ordered <= sheet.order.len);
     }
@@ -225,10 +226,8 @@ pub const Sheet = struct {
         var selectors = group.each();
         while (selectors.next()) |selector| {
             if (sheet.count == sheet.count_most) return;
-            sheet.rules[sheet.count] = .{
-                .selector = selector,
-                .declarations = group.declarations,
-            };
+            sheet.selectors[sheet.count] = selector;
+            sheet.declarations[sheet.count] = group.declarations;
             sheet.count += 1;
         }
         assert(sheet.count <= sheet.count_most);
@@ -244,7 +243,7 @@ pub const Declared = struct {
     /// `element`'s, the reading of the rules that match it charged to `budget`: once
     /// it's spent, those left aren't read, as nothing more is drawn.
     pub fn of(element: css.Element, sheet: *const Sheet, budget: *Budget) Declared {
-        assert(sheet.count <= sheet.rules.len);
+        assert(sheet.count <= sheet.selectors.len);
         var declared: Declared = .{};
         for (std.enums.values(Property), &declared.values) |property, *value| {
             value.* = xml.attribute(element.attributes, property_names[@backingInt(property)]);
@@ -263,15 +262,15 @@ pub const Declared = struct {
         sheet: *const Sheet,
         budget: *Budget,
     ) void {
-        assert(sheet.count <= sheet.rules.len);
+        assert(sheet.count <= sheet.selectors.len);
         assert(sheet.ordered == sheet.count); // It's settled
         var matching: css.Matching = .{
-            .rules = sheet.rules[0..sheet.count],
+            .selectors = sheet.selectors[0..sheet.count],
             .order = sheet.order[0..sheet.count],
             .element = &element,
         };
         while (matching.next()) |index| {
-            const text = sheet.rules[index].declarations;
+            const text = sheet.declarations[index];
             if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
             declared.from_text(text);
         }

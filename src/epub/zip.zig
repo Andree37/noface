@@ -188,6 +188,13 @@ pub fn stored_bytes(e: *const Entry) ?[]const u8 {
     return e.data;
 }
 
+/// The contents, as `read` gives them, of the file named `name`.
+pub fn read_named(alloc: std.mem.Allocator, list: []const Entry, name: []const u8) ![]const u8 {
+    assert(list.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
+    const entry = find(list, name) orelse return error.MissingFile;
+    return read(alloc, &entry);
+}
+
 /// A file's contents: a stored one's bytes in the archive, not a copy, or a deflated
 /// one inflated into `alloc`.
 pub fn read(alloc: std.mem.Allocator, e: *const Entry) ![]const u8 {

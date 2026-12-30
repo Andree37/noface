@@ -151,7 +151,7 @@ fn place_words(
             .end = found_word.end,
             .box_is_line = false, // Its font's size: a letter's tail may reach past it
         };
-        if (layout_text.is_marked(marks, index, word.start, word.end)) {
+        if (layout_text.any_marked(marks, index, word.start, word.end)) {
             underline.draw_in(page, &word);
         }
         hits.add_word(word);

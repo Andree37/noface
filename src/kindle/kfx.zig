@@ -369,8 +369,8 @@ const Parser = struct {
                     try runs.append(p.alloc, .{
                         .start = bytes.start,
                         .end = bytes.end,
-                        .bold = look.bold,
-                        .italic = look.italic,
+                        .bold = if (look.bold) true else null,
+                        .italic = if (look.italic) true else null,
                     });
                 }
             }

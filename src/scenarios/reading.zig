@@ -649,6 +649,23 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "a book is set as its style sheet says, at the reader's own size and margins",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(
+                    arena.allocator(),
+                    &.{made_book.styled},
+                    made_book.one_entry,
+                );
+                const styled: World = .{ .custom_epub = book, .snapshot = .styled };
+                const page = try play_on(styled, &.{});
+                try expect(page.looks_right, "the styled page looks different");
+            }
+        }.run,
+    },
+    .{
         .name = "reading time stops while the device is locked or a picture is shown whole, " ++
             "and counts again once the page is back",
         .run = struct {

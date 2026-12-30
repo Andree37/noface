@@ -32,6 +32,30 @@ pub const text_marks = "<p>Water is H<sub>2</sub>O, and a square mile is 1 mi<su
     "<p>So <math><mi>y</mi> <mo>=</mo> <mfrac><mrow><mi>a</mi> <mo>+</mo> <mi>b</mi></mrow>" ++
     "<mn>2</mn></mfrac> <mo>\u{d7}</mo> <msup><mi>x</mi><mn>3</mn></msup></math>.</p>";
 
+/// The style sheet every chapter links, by classes only `styled` has.
+const sheet = ".head { text-align: center; font-weight: normal; font-variant: small-caps }" ++
+    " .lead { font-variant: small-caps } .slanted, .letter cite { font-style: italic }" ++
+    " .strong { font-weight: 700 } .upright { font-style: normal }" ++
+    " .letter { margin: 1em 2em; font-size: 80% } .signed { text-align: right }" ++
+    " .verse { margin-left: 3em; font-style: italic } .big { font-size: 1.5em }" ++
+    " .gone { display: none } ul.plain { list-style: none; padding-left: 0 }" ++
+    " q.bare { quotes: none }";
+
+/// A chapter set by that sheet in every way it's followed: a heading and an opening in
+/// small capitals, words slanted, bold and upright again, a letter set in and small, verse,
+/// large text, a list and a quotation without their marks, and text hidden.
+pub const styled = "<h1 class=\"head\">The Letter from Ulm</h1>" ++
+    "<p><span class=\"lead\">The post came early</span>, and with it a <span " ++
+    "class=\"slanted\">very <span class=\"upright\">long</span> letter</span>, sealed " ++
+    "<span class=\"strong\">twice</span>.<span class=\"gone\"> Never shown.</span></p>" ++
+    "<div class=\"letter\"><p>Dear friend, the river has frozen as far as the bridge, and " ++
+    "we walk to the market over the ice.</p><p class=\"signed\">Your brother</p></div>" ++
+    long_paragraph ++
+    "<p class=\"verse\">The garden sleeps in white,<br/>the river keeps the light.</p>" ++
+    "<p class=\"big\">A larger line.</p>" ++
+    "<ul class=\"plain\"><li>bread</li><li>apples</li></ul>" ++
+    "<p>They wrote <q class=\"bare\">come soon</q>, and no more.</p>";
+
 /// A drawing with words in it, a chapter of its own: labels beside and in its shapes, the
 /// lowest set first and along a slope, and room with none.
 pub const labelled_drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" " ++
@@ -46,7 +70,7 @@ pub const labelled_drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"
 
 /// An EPUB 3 (EPUB 3.3) of `chapters`, each a body's inner XHTML, in its spine in
 /// order as c0.xhtml, c1.xhtml and on; its contents `nav`, the inner of its toc nav's
-/// top <ol> (EPUB 3.3, 7.4); a picture at "p.jpg". In `alloc`.
+/// top <ol> (EPUB 3.3, 7.4); a picture at "p.jpg", and `sheet`. In `alloc`.
 pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const u8) ![]const u8 {
     assert(chapters.len > 0); // A spine holds an item at least (EPUB 3.3, 5.7)
     var manifest: std.ArrayList(u8) = .empty;
@@ -59,7 +83,8 @@ pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const
         try spine.print(alloc, "<itemref idref=\"c{d}\"/>", .{i});
         const name = try std.fmt.allocPrint(alloc, "OEBPS/c{d}.xhtml", .{i});
         const page = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" ++
-            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>c</title></head>" ++
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>c</title>" ++
+            "<link rel=\"stylesheet\" type=\"text/css\" href=\"book.css\"/></head>" ++
             "<body>{s}</body></html>";
         const xhtml = try std.fmt.allocPrint(alloc, page, .{body});
         try files.append(alloc, .{ name, xhtml });
@@ -72,6 +97,7 @@ pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const
         \\<dc:creator>t</dc:creator><dc:language>en</dc:language></metadata>
         \\<manifest>
         \\<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+        \\<item id="sheet" href="book.css" media-type="text/css"/>
         \\{s}<item id="pic" href="p.jpg" media-type="image/jpeg"/></manifest>
         \\<spine>{s}</spine></package>
     , .{ manifest.items, spine.items });
@@ -92,6 +118,7 @@ pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const
         .{ "META-INF/container.xml", container },
         .{ "OEBPS/content.opf", opf },
         .{ "OEBPS/nav.xhtml", nav_doc },
+        .{ "OEBPS/book.css", sheet },
         .{ "OEBPS/p.jpg", picture_bytes },
     };
     var archive: zip_write.Archive = .{};

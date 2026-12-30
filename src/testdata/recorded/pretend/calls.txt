@@ -102,6 +102,8 @@
 -- run
 ## powers, lists, quotations and formulas are set as the book's tags mark them, and what it hides isn't shown
 -- run
+## a book is set as its style sheet says, at the reader's own size and margins
+-- run
 ## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
 -- run
 -- run

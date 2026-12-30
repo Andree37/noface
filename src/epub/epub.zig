@@ -1,7 +1,7 @@
 //! EPUB books, read into the same model.Book as Kindle books: paragraphs with their
 //! look, bold and italic runs, pictures, links between them, and the contents.
-//! Only what a reader needs from the markup is kept; stylesheets aren't read, so
-//! headings, emphasis, lists, quotations and formulas come from the tags themselves. An
+//! Only what a reader needs from the markup is kept: headings, emphasis, lists,
+//! quotations and formulas, by their tags and the book's style sheets (styles.zig). An
 //! SVG is a picture, whether it's a file the markup or the spine names or written into a
 //! chapter's markup, with the pictures it names read for it (`Builder.with_parts`);
 //! render/svg.zig draws it.
@@ -14,8 +14,8 @@ const zip = @import("zip.zig");
 const xml = @import("../base/xml.zig");
 const list_marker = @import("../text/list_marker.zig");
 const quotes = @import("../text/quotes.zig");
-const inline_style = @import("inline_style.zig");
 const cuts = @import("cuts.zig");
+const styles_mod = @import("styles.zig");
 const lists = @import("lists.zig");
 const math = @import("math.zig");
 const picture = @import("picture.zig");
@@ -151,11 +151,28 @@ fn anchor_key(file: []const u8, id: ?[]const u8) AnchorKey {
     return h.final();
 }
 
-/// Headings' looks, h1 to h4; h5 and h6 look like h4. Sizes index `book.size_scales`.
-const heading_looks = [_]book.Look{
-    .{ .bold = true, .size = 4, .alignment = .center, .space_before = 10, .space_after = 6 },
-    .{ .bold = true, .size = 3, .space_before = 8, .space_after = 4 },
-    .{ .bold = true, .size = 2, .space_before = 6, .space_after = 3 },
+/// How headings are set by their tags, h1 to h4; h5 and h6 as h4. Sizes are a step of
+/// `book.size_scales` each.
+const heading_styles = [_]Said{
+    .{
+        .bold = true,
+        .size = .{ .root = book.size_scales[4] },
+        .alignment = .center,
+        .space_before = 10,
+        .space_after = 6,
+    },
+    .{
+        .bold = true,
+        .size = .{ .root = book.size_scales[3] },
+        .space_before = 8,
+        .space_after = 4,
+    },
+    .{
+        .bold = true,
+        .size = .{ .root = book.size_scales[2] },
+        .space_before = 6,
+        .space_after = 3,
+    },
     .{ .bold = true, .space_before = 4, .space_after = 2 },
 };
 const heading_levels = 6;
@@ -183,11 +200,16 @@ const picture_names = [_][]const u8{ "img", "image" };
 /// How preformatted text (`<pre>`, code and verse set as written) is laid out: its own
 /// lines kept, a size smaller, and ragged, so neither indented nor justified (layout
 /// sets only body-size text so), as a browser sets it apart in a fixed-width face.
-const preformatted_look: book.Look = .{
-    .size = book.normal_size - 1,
+const preformatted_style: Said = .{
+    .size = .{ .root = book.size_scales[book.normal_size - 1] },
     .alignment = .left,
     .space_before = 4,
     .space_after = 4,
+};
+/// A quotation set apart is in from both margins, as HTML has it (15.3.3: 40 pixels).
+const quotation_style: Said = .{
+    .margin_left = .{ .root = 2.5 },
+    .margin_right = .{ .root = 2.5 },
 };
 /// The spaces a tab in preformatted text stands for, as editors show code.
 const tab_spaces = 4;
@@ -196,12 +218,11 @@ const tab_spaces = 4;
 const no_break_space = "\u{00a0}";
 
 comptime {
-    assert(heading_looks.len <= heading_levels);
-    for (heading_looks) |look| {
-        assert(look.bold);
+    assert(heading_styles.len <= heading_levels);
+    for (heading_styles) |said| {
+        assert(said.bold.?);
         // A heading is never set smaller than the text around it
-        assert(look.size >= book.normal_size);
-        assert(look.size < book.size_scales.len);
+        if (said.size) |size| assert(size.root > 1);
     }
     // A line break is a block, which `start_block` keeps in its block's look
     assert(eql_any("br", &block_names));
@@ -508,18 +529,30 @@ fn cover_item(p: *const Package) ?Package.Item {
     return null;
 }
 
-/// Where a heading tag puts its text: bigger and bold, the largest centred.
-fn heading_look(name: []const u8) ?book.Look {
-    if (name.len != 2 or name[0] != 'h' or name[1] < '1' or name[1] > '6') return null;
-    const level = name[1] - '1';
-    assert(level < heading_levels);
-    const look = heading_looks[@min(level, heading_looks.len - 1)];
-    assert(look.bold);
-    return look;
+/// How a heading's tag sets it: null for any other tag.
+fn heading_style(name: []const u8) ?Said {
+    if (name.len != 2 or name[0] != 'h') return null;
+    if (name[1] < '1' or name[1] > '0' + heading_levels) return null;
+    const index = @min(name[1] - '1', heading_styles.len - 1);
+    assert(index < heading_styles.len);
+    return heading_styles[index];
+}
+
+/// How an element's tag alone has it set (HTML, 15.3): in a heading, what sets text apart
+/// as a block is the heading's own.
+// Assertions: a damaged book's tag may have any name, or none.
+fn tag_style(name: []const u8, in_heading: bool) Said {
+    if (eql_any(name, &bold_names)) return .{ .bold = true };
+    if (eql_any(name, &italic_names)) return .{ .italic = true };
+    if (lists.is_list(name)) return .{ .marks = .tagged };
+    if (std.mem.eql(u8, name, "blockquote")) return quotation_style;
+    if (in_heading) return .{};
+    if (std.mem.eql(u8, name, "pre")) return preformatted_style;
+    return heading_style(name) orelse .{};
 }
 
 fn is_block(name: []const u8) bool {
-    const block = eql_any(name, &block_names) or heading_look(name) != null;
+    const block = eql_any(name, &block_names) or heading_style(name) != null;
     // Closing a tag ends a paragraph or a style, never both
     if (block) {
         assert(!eql_any(name, &bold_names));
@@ -606,18 +639,33 @@ const Shelves = struct {
 /// An insert noted as its paragraph is read, and whether the book hides it.
 const Shown = struct { insert: book.Insert, hidden: bool };
 
-/// Whether the book hides what `tag` holds: HTML's `hidden` (6.1), or its own style.
+/// Whether HTML hides what `tag` holds: by its `hidden` (6.1), or a formula's other
+/// version of itself.
 fn hides(tag: *const xml.Tag) bool {
     if (eql_any(tag.name, &annotation_names)) return true;
-    if (xml.attribute(tag.attributes, "hidden") != null) return true;
-    const style = xml.attribute(tag.attributes, "style") orelse return false;
-    const display = inline_style.value(style, "display") orelse return false;
-    assert(display.len < style.len);
-    return std.ascii.eqlIgnoreCase(display, "none");
+    return xml.attribute(tag.attributes, "hidden") != null;
 }
 
 /// A link before its target is known: from where, to which anchor.
 const PendingLink = struct { paragraph: u32, start: u32, end: u32, target: AnchorKey };
+
+const Said = styles_mod.Said;
+const Style = styles_mod.Style;
+
+/// The most elements open inside each other that have styles of their own: one deeper is
+/// styled as the last of them.
+const open_max = 256;
+
+/// An element open in the body, and its style.
+const Open = struct { name: []const u8, block: bool, style: Style };
+
+/// How the text being read is set otherwise than its paragraph's look.
+const Setting = struct {
+    bold: ?bool = null,
+    italic: ?bool = null,
+    small_caps: ?bool = null,
+    level: book.Level = .base,
+};
 
 /// Builds paragraphs from one spine file's body.
 const Builder = struct {
@@ -638,26 +686,33 @@ const Builder = struct {
     links: std.ArrayList(PendingLink) = .empty,
     text: std.ArrayList(u8) = .empty,
     runs: std.ArrayList(book.Run) = .empty,
-    look: book.Look = .{},
-    bold: u32 = 0, // How many bold tags are open
-    italic: u32 = 0,
+    styles: styles_mod.Styles,
+    usual: styles_mod.Usual = .{},
+    /// The elements open in the body, outermost first, those past `open_max` counted
+    /// alone; and the innermost block's style, its paragraphs'.
+    open: [open_max]Open = undefined,
+    open_count: u32 = 0,
+    open_past: u32 = 0,
+    block_style: Style = .{},
+    setting: Setting = .{},
+    /// The least and most size of the paragraph's text so far that's shown.
+    size_least: f32 = std.math.floatMax(f32),
+    size_most: f32 = 0,
     raised: u32 = 0, // How many tags raising text, and in a formula, its parts
     lowered: u32 = 0,
-    run_start: ?u32 = null, // Where the current bold or italic stretch began
+    run_start: ?u32 = null, // Where the text set as `setting` began, when it's set apart
     // A link not yet closed: where its text starts, and where it goes
     /// A link started: in which paragraph (the one being built), where, and to what.
     link: ?struct { paragraph: u32, start: u32, target: []const u8 } = null,
     section: u32 = 0,
     starts: book.PageStarts = .{}, // Which paragraphs start a page
-    /// Headings open (<h1> to <h6>), the blocks inside them theirs, and the outermost's
-    /// look, which a block inside keeps.
+    /// Headings open (<h1> to <h6>), the blocks inside them theirs.
     heading_depth: u32 = 0,
-    heading_look_open: ?book.Look = null,
     file: []const u8 = "",
     dir: []const u8 = "", // The chapter file's folder, for the paths it refers to
     in_body: bool = false,
     /// The chapter's style sheet (`chapter_styles`), once an SVG written into it needs it.
-    styles: ?[]const u8 = null,
+    svg_styles: ?[]const u8 = null,
     skipping: ?[]const u8 = null, // Inside <head>, <style> or <script>: no text
     /// Preformatted elements open (`<pre>`): their text keeps its lines and indents.
     preformatted: u32 = 0,
@@ -691,7 +746,7 @@ const Builder = struct {
         return @intCast(length);
     }
 
-    /// Closes the bold or italic stretch running so far, before the style changes.
+    /// Closes the stretch set apart running so far, before the setting changes.
     fn end_run(b: *Builder) !void {
         const start = b.run_start orelse return;
         b.run_start = null;
@@ -702,9 +757,10 @@ const Builder = struct {
         try b.runs.append(b.alloc, .{
             .start = start,
             .end = end,
-            .bold = b.bold > 0,
-            .italic = b.italic > 0,
-            .level = b.level(),
+            .bold = b.setting.bold,
+            .italic = b.setting.italic,
+            .small_caps = b.setting.small_caps,
+            .level = b.setting.level,
         });
     }
 
@@ -715,11 +771,107 @@ const Builder = struct {
         return if (b.lowered > 0) .lowered else .base;
     }
 
+    /// The style of the text being read: the innermost element's.
+    fn style(b: *const Builder) *const Style {
+        assert(b.open_count <= open_max);
+        return if (b.open_count == 0) &b.block_style else &b.open[b.open_count - 1].style;
+    }
+
+    /// What's said of the element `tag` opens, by its tag alone `usual`. How far in a list
+    /// or its item is set is the layout's, by how deep it is, so its markers have room.
+    fn said_of(b: *Builder, tag: *const xml.Tag, usual: *const Said) Said {
+        assert(b.in_body);
+        var said = b.styles.of(tag, usual);
+        if (lists.is_list(tag.name) or std.mem.eql(u8, tag.name, "li")) {
+            said.margin_left = null;
+            said.padding_left = null;
+            assert(is_block(tag.name));
+        }
+        return said;
+    }
+
+    /// Goes into the element `tag` opens, said to be styled as `said`.
+    fn enter(b: *Builder, tag: *const xml.Tag, said: *const Said) !void {
+        assert(!tag.self_closing);
+        if (b.closes_before(tag.name)) try b.leave(tag.name);
+        if (b.open_count == open_max) {
+            b.open_past += 1;
+            return;
+        }
+        const body = std.mem.eql(u8, tag.name, "body");
+        const block = is_block(tag.name);
+        const styled: Style = if (body) .of_body(said) else .of(b.style(), said);
+        // Its text before the block is a paragraph already, in the style round it
+        if (block) assert(b.text.items.len == 0);
+        b.open[b.open_count] = .{ .name = tag.name, .block = block, .style = styled };
+        b.open_count += 1;
+        if (block) b.block_style = styled;
+        try b.settle_setting();
+        assert(b.open_count > 0);
+    }
+
+    /// Whether the block being read ends as `name` opens: a paragraph or a list's item
+    /// left unclosed, at the next one (HTML, 13.1.2.4).
+    fn closes_before(b: *const Builder, name: []const u8) bool {
+        if (!std.mem.eql(u8, name, "p") and !std.mem.eql(u8, name, "li")) return false;
+        assert(is_block(name));
+        var at = b.open_count;
+        while (at > 0) {
+            at -= 1;
+            if (b.open[at].block) return std.mem.eql(u8, b.open[at].name, name);
+        }
+        return false;
+    }
+
+    /// Comes out of the innermost element open named `name`, and of those left open in
+    /// it; a stray closing tag does nothing.
+    fn leave(b: *Builder, name: []const u8) !void {
+        if (b.open_past > 0) {
+            b.open_past -= 1;
+            return;
+        }
+        var at = b.open_count;
+        while (at > 0) {
+            at -= 1;
+            if (std.mem.eql(u8, b.open[at].name, name)) break;
+        } else return;
+        b.open_count = at;
+        b.block_style = .{};
+        while (at > 0) {
+            at -= 1;
+            if (!b.open[at].block) continue;
+            b.block_style = b.open[at].style;
+            break;
+        }
+        try b.settle_setting();
+        assert(b.open_count < open_max);
+        assert(b.open_past == 0);
+    }
+
+    /// The text from here on is set as the elements open say: where that's not as it was,
+    /// a run ends and another starts.
+    fn settle_setting(b: *Builder) !void {
+        assert(b.in_body);
+        const now = b.style();
+        const block = &b.block_style;
+        const setting: Setting = .{
+            .bold = if (now.bold != block.bold) now.bold else null,
+            .italic = if (now.italic != block.italic) now.italic else null,
+            .small_caps = if (now.small_caps != block.small_caps) now.small_caps else null,
+            .level = b.level(),
+        };
+        if (std.meta.eql(setting, b.setting)) return;
+        try b.end_run();
+        assert(b.run_start == null);
+        b.setting = setting;
+        b.start_run();
+        assert(std.meta.eql(b.setting, setting));
+    }
+
     fn start_run(b: *Builder) void {
         // Every run started has ended first
         assert(b.run_start == null);
-        const styled = b.bold > 0 or b.italic > 0 or b.level() != .base;
-        if (styled) b.run_start = b.text_length();
+        if (!std.meta.eql(b.setting, Setting{})) b.run_start = b.text_length();
         if (b.run_start) |start| assert(start == b.text.items.len);
     }
 
@@ -742,7 +894,10 @@ const Builder = struct {
         }
         if (book.is_blank(b.text.items[start..])) return;
         b.inked_end = b.text_length();
-        if (b.hidden == null) b.shown_end = b.inked_end;
+        if (b.hidden != null) return;
+        b.shown_end = b.inked_end;
+        b.size_least = @min(b.size_least, b.style().rem);
+        b.size_most = @max(b.size_most, b.style().rem);
     }
 
     /// Leaves out the white space in the text from `start` that's a formula's markup. One
@@ -842,6 +997,8 @@ const Builder = struct {
         b.cuts.clear();
         b.inked_end = 0;
         b.shown_end = 0;
+        b.size_least = std.math.floatMax(f32);
+        b.size_most = 0;
         b.start_run();
         assert(b.text.items.len == 0);
         assert(b.runs.items.len == 0);
@@ -960,9 +1117,13 @@ const Builder = struct {
         const left_out = if (b.shown_end > 0) try b.take_cuts() else &.{};
         assert(b.text.items.len > 0);
         const in_heading = b.heading_depth > 0;
+        // Its size is its block's, or its words' own where all of them share one
+        const one_size = b.size_least == b.size_most;
+        const look = b.block_style.look(if (one_size) b.size_most else b.block_style.rem);
+        if (!hidden and !in_heading) b.usual.count(&look, b.text_length());
         const index = try b.made.append(b.alloc, .{
             .text = try b.alloc.dupe(u8, b.text.items),
-            .look = b.look,
+            .look = look,
             .runs = try b.alloc.dupe(book.Run, b.runs.items),
             .inserts = try b.settle_inserts(hidden),
             // An item's marker waits for the first of it that's shown
@@ -1102,8 +1263,8 @@ const Builder = struct {
         defer b.scratch.rewind(at);
         var image = found;
         image.data = try b.alloc.dupe(u8, markup);
-        if (b.styles == null) b.styles = try b.chapter_styles(xhtml);
-        image.styles = b.styles.?;
+        if (b.svg_styles == null) b.svg_styles = try b.chapter_styles(xhtml);
+        image.styles = b.svg_styles.?;
         image = try b.with_parts(image, b.dir);
         // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
         try b.add_image(image, b.skipped_by_0_2 or image.parts.len == 0);
@@ -1113,7 +1274,7 @@ const Builder = struct {
     /// into the book's memory, once a chapter, as the markup goes before a picture is
     /// drawn. What's past `svg_markup_bytes_max` is left out, as an SVG's own would be.
     fn chapter_styles(b: *Builder, xhtml: []const u8) ![]const u8 {
-        assert(b.styles == null);
+        assert(b.svg_styles == null);
         // Its size first, so it's copied once, straight into the book's memory
         var size: u32 = 0;
         var counted: StyleTexts = .{ .t = .{ .data = xhtml } };
@@ -1175,8 +1336,9 @@ const Builder = struct {
         // this one has none
         try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
         b.in_body = false;
-        b.styles = null;
+        b.svg_styles = null;
         b.skipping = null;
+        try b.read_styles(xhtml);
         var t = xml.Tokenizer{ .data = xhtml };
         var svg: ?InlineSvg = null;
         // Bounded: each token moves on through the markup
@@ -1192,7 +1354,7 @@ const Builder = struct {
                 .text => |text| if (b.in_body and b.skipping == null) try b.add_text(text),
                 .open => |tag| if (b.opens_svg(&tag)) {
                     svg = .{ .start = t.token_start };
-                    b.start_hidden(&tag);
+                    b.start_hidden(&tag, b.styles.of(&tag, &.{}).hidden orelse false);
                     if (xml.attribute(tag.attributes, "id")) |id| try b.note_anchor(id);
                 } else try b.open_tag(&tag),
                 .close => |name| try b.close_tag(name),
@@ -1203,10 +1365,9 @@ const Builder = struct {
         // Bold or italic left open closes with the chapter: its last stretch keeps the
         // style, and nothing of it, not even where its run began, reaches the next
         try b.end_run();
-        b.bold = 0;
-        b.italic = 0;
         b.raised = 0;
         b.lowered = 0;
+        b.setting = .{};
         try b.flush();
         // As do lists, quotations, formulas, and what an unclosed element hides
         b.hidden = null;
@@ -1219,9 +1380,45 @@ const Builder = struct {
         b.heading_depth = 0;
         // A preformatted element a chapter leaves open ends with it, as the others do
         b.preformatted = 0;
-        b.heading_look_open = null;
+        // And every element's style
+        b.open_count = 0;
+        b.open_past = 0;
+        b.block_style = .{};
         assert(b.text.items.len == 0);
         assert(b.run_start == null);
+    }
+
+    /// The rules of the sheets the chapter's head names or holds, unless it's the chapter
+    /// before's: as most of a book's are. One that isn't in the book, or is damaged, or
+    /// past the room for them, is passed over.
+    fn read_styles(b: *Builder, xhtml: []const u8) !void {
+        assert(!b.in_body);
+        assert(b.open_count == 0); // The chapter before's are all closed
+        const at = b.scratch.mark();
+        defer b.scratch.rewind(at);
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(b.dir);
+        var named: styles_mod.Head = .{ .t = .{ .data = xhtml } };
+        while (named.next()) |sheet| switch (sheet) {
+            inline .file, .text => |said, kind| {
+                hasher.update(@tagName(kind));
+                hasher.update(said);
+            },
+        };
+        if (b.styles.is_of(hasher.final())) return;
+        var head: styles_mod.Head = .{ .t = .{ .data = xhtml } };
+        while (head.next()) |sheet| switch (sheet) {
+            .file => |href| {
+                const path = try resolve(b.scratch.allocator(), b.dir, href);
+                const entry = zip.find(b.files, path) orelse continue;
+                const room = b.styles.room(@intCast(entry.size)) orelse continue;
+                b.styles.add(zip.read(room, &entry) catch continue);
+            },
+            .text => |text| {
+                const room = b.styles.room(@intCast(text.len)) orelse continue;
+                b.styles.add(room.dupe(u8, text) catch continue);
+            },
+        };
     }
 
     /// Copies into the book what a chapter's markup leaves waiting for the next: a
@@ -1253,24 +1450,25 @@ const Builder = struct {
             return;
         }
         if (xml.attribute(tag.attributes, "id")) |id| try b.note_anchor(id);
+        const usual = tag_style(tag.name, b.heading_depth > 0);
         if (is_block(tag.name)) try b.start_block(tag.name);
-        b.start_hidden(tag);
+        const said = b.said_of(tag, &usual);
+        b.start_hidden(tag, said.hidden orelse false);
+        const holds = !tag.self_closing and !eql_any(tag.name, &void_names);
+        if (holds) try b.enter(tag, &said);
         if (!tag.self_closing) b.start_list(tag);
         if (b.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
         if (std.mem.eql(u8, tag.name, "pre") and !tag.self_closing) {
             b.preformatted += 1;
-            if (b.heading_depth == 0) b.look = preformatted_look;
         }
         // A tag that closes itself ("<i/>", "<a id='x'/>") holds no text to style or link
         if (!tag.self_closing) {
-            if (eql_any(tag.name, &bold_names)) try b.nest_style(&b.bold, .in);
-            if (eql_any(tag.name, &italic_names)) try b.nest_style(&b.italic, .in);
-            if (eql_any(tag.name, &raised_names)) try b.nest_style(&b.raised, .in);
-            if (eql_any(tag.name, &lowered_names)) try b.nest_style(&b.lowered, .in);
+            if (eql_any(tag.name, &raised_names)) try b.nest_level(.raised, .in);
+            if (eql_any(tag.name, &lowered_names)) try b.nest_level(.lowered, .in);
             if (std.mem.eql(u8, tag.name, "a")) b.start_link(tag);
-            if (std.mem.eql(u8, tag.name, "q")) {
+            if (std.mem.eql(u8, tag.name, "q") and b.style().quoted) {
                 try b.insert(.before, quotes.of(b.language, b.quotations).open);
                 b.quotations += 1;
             }
@@ -1291,12 +1489,10 @@ const Builder = struct {
             if (std.mem.eql(u8, skipped, name)) b.skipping = null;
             return;
         }
-        if (eql_any(name, &bold_names)) try b.nest_style(&b.bold, .out);
-        if (eql_any(name, &italic_names)) try b.nest_style(&b.italic, .out);
-        if (eql_any(name, &raised_names)) try b.nest_style(&b.raised, .out);
-        if (eql_any(name, &lowered_names)) try b.nest_style(&b.lowered, .out);
+        if (eql_any(name, &raised_names)) try b.nest_level(.raised, .out);
+        if (eql_any(name, &lowered_names)) try b.nest_level(.lowered, .out);
         if (std.mem.eql(u8, name, "a")) try b.end_link();
-        if (std.mem.eql(u8, name, "q") and b.quotations > 0) {
+        if (std.mem.eql(u8, name, "q") and b.quotations > 0 and b.style().quoted) {
             b.quotations -= 1;
             try b.insert_closing(quotes.of(b.language, b.quotations).close);
         }
@@ -1305,19 +1501,17 @@ const Builder = struct {
             try b.flush();
             b.end_list(name);
             if (std.mem.eql(u8, name, "pre") and b.preformatted > 0) b.preformatted -= 1;
-            if (heading_look(name) != null and b.heading_depth > 0) b.heading_depth -= 1;
-            if (b.heading_depth == 0) b.heading_look_open = null;
-            // Back to the heading's look inside one, a preformatted one's inside that,
-            // else the text's own
-            b.look = b.heading_look_open orelse if (b.preformatted > 0) preformatted_look else .{};
+            if (heading_style(name) != null and b.heading_depth > 0) b.heading_depth -= 1;
             assert(b.text.items.len == 0);
         }
-        if (!eql_any(name, &void_names)) try b.end_hidden(name); // It closed as it opened
+        if (eql_any(name, &void_names)) return; // It closed as it opened
+        try b.leave(name);
+        try b.end_hidden(name);
     }
 
-    /// Hides what `tag` holds when the book does (`hides`), up to where it closes, or the
-    /// block it's in does when it's left open.
-    fn start_hidden(b: *Builder, tag: *const xml.Tag) void {
+    /// Hides what `tag` holds when the book does, by its style, `unshown`, or `hides`, up
+    /// to where it closes, or the block it's in does when it's left open.
+    fn start_hidden(b: *Builder, tag: *const xml.Tag, unshown: bool) void {
         assert(b.in_body);
         if (b.hidden) |*hidden| {
             assert(hidden.open > 0);
@@ -1325,7 +1519,7 @@ const Builder = struct {
             if (is_block(tag.name)) hidden.blocks += 1;
             return;
         }
-        if (!hides(tag)) return;
+        if (!unshown and !hides(tag)) return;
         b.hidden = .{ .name = tag.name, .open = 1, .blocks = 0, .start = b.text_length() };
         assert(b.hidden != null);
     }
@@ -1355,7 +1549,8 @@ const Builder = struct {
         assert(b.text.items.len == 0); // A block: the text before it has ended
         if (b.hidden != null) return;
         b.marker = null;
-        if (b.lists.item(tag)) |marker| b.marker = .{ .marker = marker, .depth = b.lists.depth };
+        const marker = b.lists.item(tag, b.style().marks) orelse return;
+        b.marker = .{ .marker = marker, .depth = b.lists.depth };
     }
 
     /// Comes out of the list `name` closes, or of an item: one with no text marks none.
@@ -1387,13 +1582,16 @@ const Builder = struct {
         try b.nest_level(closing.level, .out);
     }
 
-    /// Text of a formula going to `level` or coming back from it.
+    /// Text going to level `to`, or coming back from it.
     fn nest_level(b: *Builder, to: book.Level, way: Way) !void {
-        switch (to) {
-            .base => {},
-            .raised => try b.nest_style(&b.raised, way),
-            .lowered => try b.nest_style(&b.lowered, way),
-        }
+        const depth = switch (to) {
+            .base => return,
+            .raised => &b.raised,
+            .lowered => &b.lowered,
+        };
+        if (way == .out and depth.* == 0) return; // A stray closing tag
+        if (way == .in) depth.* += 1 else depth.* -= 1;
+        try b.settle_setting();
         assert(b.raised > 0 or b.lowered > 0 or b.level() == .base);
     }
 
@@ -1407,42 +1605,24 @@ const Builder = struct {
         assert(b.waiting_anchors.items.len > 0);
     }
 
-    /// A block begins a paragraph, in its heading's look if it is one. A line break
-    /// stays in its block's look: "<h2><img/><br/>Chapter I.</h2>" is still a heading
+    /// A block begins a paragraph, a heading noted if it is one. A line break stays in
+    /// its block's look: "<h2><img/><br/>Chapter I.</h2>" is still a heading
     /// after the picture.
     fn start_block(b: *Builder, name: []const u8) !void {
         assert(is_block(name));
         try b.flush();
         assert(b.text.items.len == 0);
         if (std.mem.eql(u8, name, "br")) return;
-        const heading = heading_look(name) orelse {
-            // A block inside a heading is the heading's, in its look
-            b.look = b.heading_look_open orelse .{};
-            return;
-        };
+        if (heading_style(name) == null) return;
         // The book's top heading, a title, outside any other: it may start a page, from
         // what leads into it, its picture (made first) with it
         if (std.mem.eql(u8, name, "h1") and b.heading_depth == 0) {
             if (b.starts.top_heading()) |lead| b.made.at(lead).page_start = true;
         }
-        if (b.heading_depth == 0) b.heading_look_open = heading;
         b.heading_depth += 1;
-        b.look = b.heading_look_open.?;
     }
 
     const Way = enum { in, out };
-
-    /// A style (bold, italic, raised, lowered) going in or out: the text so far ends its
-    /// run, a new one starts.
-    fn nest_style(b: *Builder, depth: *u32, way: Way) !void {
-        const of_look = depth == &b.bold or depth == &b.italic;
-        assert(of_look or depth == &b.raised or depth == &b.lowered);
-        if (way == .out and depth.* == 0) return; // A stray closing tag
-        try b.end_run();
-        assert(b.run_start == null);
-        if (way == .in) depth.* += 1 else depth.* -= 1;
-        b.start_run();
-    }
 
     /// A link within the book (not to the web) starts here.
     fn start_link(b: *Builder, tag: *const xml.Tag) void {
@@ -1885,12 +2065,20 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
         .region = scratch,
         .limit = scratch.bytes.len,
     };
+    const start = markup.mark();
+    defer markup.rewind(start);
     const files = try zip.entries(alloc, data);
     var p = try read_package(alloc, files);
     try p.list_paths(alloc);
-    var b = Builder{ .alloc = alloc, .scratch = &markup, .files = files, .package = &p };
-    const each_chapter = markup.mark();
-    defer markup.rewind(each_chapter);
+    var b = Builder{
+        .alloc = alloc,
+        .scratch = &markup,
+        .files = files,
+        .package = &p,
+        // Into the book's own memory when scratch hasn't the room, as a chapter is
+        .styles = styles_mod.Styles.init(markup.allocator()) catch try .init(alloc),
+    };
+    const each_chapter = markup.mark(); // Past the styles' own
     for (p.spine, 0..) |id, index| {
         const item = p.item(id) orelse continue;
         markup.rewind(each_chapter);
@@ -1921,6 +2109,7 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
     }
     if (b.made.count == 0) return error.EmptyBook;
     const paragraphs = try b.made.join(alloc);
+    b.usual.settle(paragraphs);
     book.number_positions(paragraphs);
     try b.resolve_links(paragraphs);
     notes.mark_notes(paragraphs);
@@ -1984,9 +2173,10 @@ test "a small EPUB reads into paragraphs, styles, links and contents" {
     const body = b.paragraphs[1];
     try std.testing.expectEqualStrings("Some bold and italic text, with a note.1", body.text);
     try std.testing.expectEqual(@as(usize, 2), body.runs.len);
-    try std.testing.expect(body.runs[0].bold and !body.runs[0].italic);
+    try std.testing.expectEqual(true, body.runs[0].bold);
+    try std.testing.expectEqual(null, body.runs[0].italic);
     try std.testing.expectEqualStrings("bold", body.text[body.runs[0].start..body.runs[0].end]);
-    try std.testing.expect(body.runs[1].italic);
+    try std.testing.expectEqual(true, body.runs[1].italic);
     try std.testing.expectEqual(@as(usize, 1), body.links.len);
     try std.testing.expectEqual(@as(usize, 2), b.chapters.len);
     try std.testing.expectEqualStrings("Two", b.chapters[1].title);
@@ -2032,6 +2222,7 @@ test "a chapter with many deflated pictures opens in the chapter scratch" {
         .scratch = budget,
         .files = &files,
         .package = &package,
+        .styles = try .init(arena.allocator()),
     };
     try b.chapter("c.xhtml", markup.items);
     try b.flush();
@@ -2067,6 +2258,7 @@ test "a heading's text after a picture and a line break stays a heading" {
         .scratch = &test_scratch.budget,
         .files = &files,
         .package = &package,
+        .styles = try .init(arena.allocator()),
     };
     try b.chapter(
         "c.xhtml",
@@ -2092,6 +2284,7 @@ test "preformatted text keeps its lines and indents, set apart, and the text aft
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
     // Once its lines ran together into one justified paragraph, its indents lost
     try b.chapter("c.xhtml", "<html><body><pre>\nfn main() {\r\n  go();\n\tdone();\n}\n</pre>" ++
@@ -2102,7 +2295,13 @@ test "preformatted text keeps its lines and indents, set apart, and the text aft
     const indented = "fn main() {\n" ++ nbsp ++ nbsp ++ "go();\n" ++
         nbsp ++ nbsp ++ nbsp ++ nbsp ++ "done();\n}";
     try std.testing.expectEqualStrings(indented, paragraphs[0].text);
-    try std.testing.expectEqual(preformatted_look, paragraphs[0].look);
+    const set_apart: book.Look = .{
+        .size = book.normal_size - 1,
+        .alignment = .left,
+        .space_before = 4,
+        .space_after = 4,
+    };
+    try std.testing.expectEqual(set_apart, paragraphs[0].look);
     try std.testing.expectEqualStrings("After it.", paragraphs[1].text);
     try std.testing.expectEqual(book.normal_size, paragraphs[1].look.size);
 }
@@ -2118,6 +2317,7 @@ test "a chapter's file and an <h1> start a page; a title's next lines don't" {
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
     b.starts.section(); // As the spine's walk does for each chapter's file
     try b.chapter(
@@ -2157,6 +2357,7 @@ fn test_page_starts(xhtml: []const u8, out: []bool) !u32 {
         .scratch = &test_scratch.budget,
         .files = &files,
         .package = &package,
+        .styles = try .init(arena.allocator()),
     };
     b.starts.section(); // As the spine's walk does for each chapter's file
     try b.chapter("c.xhtml", xhtml);
@@ -2215,6 +2416,7 @@ test "a note reference ending in a space at a paragraph's end stays inside it" {
             .scratch = &test_scratch.budget,
             .files = &.{},
             .package = &test_no_package,
+            .styles = try .init(alloc),
         };
         const html = try std.fmt.allocPrint(alloc, "<html><body><p>Some text, with a note." ++
             "{s}<p id=\"fn1\">1 The note.</p></body></html>", .{ending});
@@ -2260,7 +2462,7 @@ test "a series place that isn't a number in range counts as none" {
     try std.testing.expectEqualStrings("Tales & Lies", p.series_name);
 }
 
-test "bold left open at a chapter's end styles its last words and nothing after" {
+test "bold left open ends with what it's in: a paragraph, or the chapter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var test_scratch: TestScratch = undefined;
@@ -2271,13 +2473,16 @@ test "bold left open at a chapter's end styles its last words and nothing after"
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
-    try b.chapter("a.xhtml", "<html><body><p><b>x</p>Bold to the end</body></html>");
+    try b.chapter("a.xhtml", "<html><body><p><b>x</p>Its <b>bold to the end</body></html>");
     try b.chapter("b.xhtml", "<html><body>Hello</body></html>");
     const paragraphs = try b.made.join(b.alloc);
     try std.testing.expectEqual(@as(usize, 3), paragraphs.len);
-    try std.testing.expect(paragraphs[1].runs[0].bold);
-    try std.testing.expectEqual(@as(u32, 15), paragraphs[1].runs[0].end);
+    try std.testing.expectEqual(@as(usize, 1), paragraphs[1].runs.len);
+    try std.testing.expectEqual(true, paragraphs[1].runs[0].bold.?);
+    try std.testing.expectEqual(@as(u32, 4), paragraphs[1].runs[0].start);
+    try std.testing.expectEqual(@as(u32, 19), paragraphs[1].runs[0].end);
     try std.testing.expectEqualStrings("Hello", paragraphs[2].text);
     try std.testing.expectEqual(@as(usize, 0), paragraphs[2].runs.len);
 }
@@ -2293,6 +2498,7 @@ test "an empty link goes nowhere, and doesn't stop the reader" {
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
     try b.chapter("c.xhtml", "<html><body><p><a href=\"\">here</a></p></body></html>");
     try std.testing.expectEqual(@as(usize, 0), b.links.items.len);
@@ -2310,6 +2516,7 @@ test "an id after a chapter's last paragraph, and an empty chapter, keep their o
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
     const chapters = [_][2][]const u8{
         .{ "c1.xhtml", "<html><body><p>One.</p><div id=\"late\"></div></body></html>" },
@@ -2341,6 +2548,7 @@ test "every link lands on the paragraph its target names, the first of an id twi
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(alloc),
     };
     const chapters = [_][2][]const u8{
         .{
@@ -2381,6 +2589,7 @@ test "a '#' written as %23 in a link or a file's name is a name like any other" 
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(alloc),
     };
     // Named as `parse` names it: decoded, a '#' in its name
     try b.chapter(
@@ -2401,11 +2610,12 @@ test "a '#' written as %23 in a link or a file's name is a name like any other" 
     try std.testing.expect(anchor_key("a#b", null) != anchor_key("a", "b"));
 }
 
-test "headings h1 to h6 each have a look, and other tags none" {
-    try std.testing.expectEqual(@as(u8, 4), heading_look("h1").?.size);
-    try std.testing.expectEqual(heading_look("h4").?, heading_look("h6").?);
-    try std.testing.expect(heading_look("h7") == null);
-    try std.testing.expect(heading_look("hr") == null);
+test "headings h1 to h6 each have a style, and other tags none" {
+    const largest = Style.of(&.{}, &heading_style("h1").?);
+    try std.testing.expectEqual(@as(u8, 4), largest.look(largest.rem).size);
+    try std.testing.expectEqual(heading_style("h4").?, heading_style("h6").?);
+    try std.testing.expect(heading_style("h7") == null);
+    try std.testing.expect(heading_style("hr") == null);
     try std.testing.expect(is_block("h5"));
     try std.testing.expect(!is_block("b"));
 }
@@ -2492,6 +2702,7 @@ test "a tag that closes itself styles and links nothing; a link a block cuts cov
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(arena.allocator()),
     };
     const markup = "<html><body><p>An <i class=\"icon\"/>icon and <a href=\"#n\"/>more.</p>" ++
         "<p>Long <a href=\"#n1\">x</p><p>other words</a> here.</p>" ++
@@ -2499,7 +2710,7 @@ test "a tag that closes itself styles and links nothing; a link a block cuts cov
     try b.chapter("c.xhtml", markup);
     const paragraphs = try b.made.join(b.alloc);
     try std.testing.expectEqualStrings("An icon and more.", paragraphs[0].text);
-    for (paragraphs[0].runs) |r| try std.testing.expect(!r.italic);
+    for (paragraphs[0].runs) |r| try std.testing.expect(!(r.italic orelse false));
     // Of the links cut by a new paragraph, what's in the paragraph after the cut
     try std.testing.expectEqual(@as(usize, 2), b.links.items.len);
     for (b.links.items) |l| {
@@ -2579,6 +2790,7 @@ test "broken markup is read or refused, never crashes, in each of the book's rea
             .scratch = &test_scratch.budget,
             .files = &.{},
             .package = &test_no_package,
+            .styles = try .init(alloc),
         };
         b.chapter("c.xhtml", broken) catch {}; // Ignored: refused is as good as read
         // The package, from a container that points at it
@@ -2627,6 +2839,7 @@ test "a book of many paragraphs leaves no outgrown list behind in its memory" {
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(alloc),
     };
     try b.chapter("c.xhtml", html.items);
     try b.keep_pending();
@@ -2719,6 +2932,7 @@ test "a data URL's picture is drawn, base64 or percent-encoded, and anything els
         .scratch = &test_scratch.budget,
         .files = &.{},
         .package = &test_no_package,
+        .styles = try .init(alloc),
     };
     const html = try std.fmt.allocPrint(alloc, "<html><body><p>See:</p><img src=\"{s}\"/>" ++
         "</body></html>", .{urls[0]});
@@ -2901,6 +3115,7 @@ const TestChapter = struct {
             .scratch = &t.scratch.budget,
             .files = &.{},
             .package = &test_no_package,
+            .styles = try .init(t.arena.allocator()),
         };
     }
 
@@ -2950,8 +3165,7 @@ test "a list's items are marked by its kind, its start, and their own numbers" {
         "<ul style=\"list-style-type:none\"><li>bare</li></ul>" ++
         "<ol reversed=\"\"><li>uncounted</li></ol>" ++
         "<ol reversed=\"\" start=\"2\"><li>two</li><li>one</li></ol><p>After</p></body></html>");
-    const Style = list_marker.Style;
-    const want = [_]struct { []const u8, u8, ?Style, i32 }{
+    const want = [_]struct { []const u8, u8, ?list_marker.Style, i32 }{
         .{ "Before", 0, null, 0 },      .{ "i", 1, .lower_alpha, 9 },
         .{ "still i", 1, null, 0 },     .{ "aa", 1, .lower_alpha, 27 },
         .{ "not counted", 1, null, 0 }, .{ "ab", 1, .lower_alpha, 28 },
@@ -3142,4 +3356,42 @@ test "markup of any shape keeps its marks beside its text and its places in it" 
             _ = try t.shown(p); // In order
         }
     }
+}
+
+test "a chapter is styled by the sheets it links and holds, each part for as long as it lasts" {
+    var t: TestChapter = undefined;
+    try t.init();
+    defer t.deinit();
+    const sheet = ".i{font-style:italic}.sc{font-variant:small-caps}.gone{display:none}" ++
+        ".letter{margin:0 2em;font-size:80%}h2{font-weight:normal}.c{text-align:center}";
+    t.builder.files = &.{
+        .{ .name = "a.css", .method = .store, .data = sheet, .size = sheet.len },
+    };
+    const paragraphs = try t.read("<html><head><link rel=\"stylesheet\" href=\"a.css\"/>" ++
+        "<link rel=\"stylesheet\" href=\"none.css\"/><style>.b{font-weight:bold}</style></head>" ++
+        "<body class=\"letter\"><h2>Plain <b>bold</b></h2>" ++
+        "<p class=\"c b\">A<span class=\"i\">b<i style=\"font-style:normal\">c</i></span></p>" ++
+        "<div class=\"letter\"><p>In <span class=\"sc\">caps</span></p><br/>still</div>" ++
+        "<p>x<span class=\"gone\">y</span>z</p><p>left open<p class=\"i\">and shut</p>" ++
+        "<p><span class=\"letter\">All small</span></p></body></html>");
+    try std.testing.expectEqual(@as(u64, 8), paragraphs.len);
+    const heading, const styled, const letter, const still, const cut = paragraphs[0..5].*;
+    try std.testing.expect(!heading.look.bold);
+    try std.testing.expectEqual(true, heading.runs[0].bold.?);
+    try std.testing.expectEqual(@as(u16, 0), heading.look.left); // The body's are the page's
+    try std.testing.expect(styled.look.bold);
+    try std.testing.expectEqual(book.Look.Alignment.center, styled.look.alignment);
+    try std.testing.expectEqual(@as(u64, 1), styled.runs.len); // "b" alone
+    try std.testing.expectEqual(true, styled.runs[0].italic.?);
+    try std.testing.expectEqual(@as(u32, 2), styled.runs[0].end);
+    try std.testing.expectEqual(true, letter.runs[0].small_caps.?);
+    for ([_]book.Paragraph{ letter, still }) |p| {
+        try std.testing.expectEqual(@as(u16, 16), p.look.left); // Two of its own ems
+        try std.testing.expectEqual(@as(u16, 16), p.look.right);
+        try std.testing.expectEqual(book.normal_size - 1, p.look.size);
+    }
+    try std.testing.expectEqualStrings("xz", cut.text);
+    try std.testing.expect(!paragraphs[5].look.italic);
+    try std.testing.expect(paragraphs[6].look.italic);
+    try std.testing.expectEqual(book.normal_size - 1, paragraphs[7].look.size);
 }

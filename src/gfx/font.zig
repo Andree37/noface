@@ -124,6 +124,14 @@ pub const Font = struct {
         return true;
     }
 
+    /// An em at its size, in pixels: what a book's lengths are counted in.
+    pub fn em(f: *const Font) f32 {
+        const px = @as(f32, @floatFromInt(truetype.units_per_em(&f.info))) * f.scale;
+        assert(std.math.isFinite(px));
+        assert(px >= 0);
+        return px;
+    }
+
     fn reference(f: *const Font) glyph_cache.FontRef {
         assert(f.id > 0);
         assert(std.math.isFinite(f.scale));

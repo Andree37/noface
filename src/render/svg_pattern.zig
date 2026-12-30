@@ -22,7 +22,6 @@ const svg_header = @import("../gfx/svg_header.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
-const path_mod = @import("path.zig");
 const svg_path = @import("svg_path.zig");
 const svg_style = @import("svg_style.zig");
 const svg_tree = @import("svg_tree.zig");
@@ -70,16 +69,15 @@ const Pattern = struct {
         const viewed = doc.chain_attribute(node, "viewBox") orelse "";
         const view_box = svg_header.view_box_of(viewed);
         const fit = doc.chain_attribute(node, "preserveAspectRatio") orelse "";
-        const units = doc.chain_attribute(node, "patternUnits") orelse "";
         const content_units = doc.chain_attribute(node, "patternContentUnits") orelse "";
         const transform = doc.chain_attribute(node, "patternTransform") orelse "";
         const in_content_box = std.mem.eql(u8, content_units, "objectBoundingBox");
         return .{
-            .x = length(doc, node, "x") orelse none,
-            .y = length(doc, node, "y") orelse none,
-            .width = length(doc, node, "width") orelse none,
-            .height = length(doc, node, "height") orelse none,
-            .in_box = !std.mem.eql(u8, units, "userSpaceOnUse"),
+            .x = doc.chain_length(node, "x") orelse none,
+            .y = doc.chain_length(node, "y") orelse none,
+            .width = doc.chain_length(node, "width") orelse none,
+            .height = doc.chain_length(node, "height") orelse none,
+            .in_box = doc.chain_in_box(node, "patternUnits"),
             .content_in_box = in_content_box and view_box == null,
             .view_box = view_box,
             .fit = svg_header.fit_of(fit),
@@ -152,8 +150,8 @@ const Look = struct {
         assert(finite(&look.content));
         return .{
             .node = node,
-            .to_device = @bitCast(numbers_of(&look.to_device)),
-            .content = @bitCast(numbers_of(&look.content)),
+            .to_device = @bitCast(look.to_device.numbers()),
+            .content = @bitCast(look.content.numbers()),
             .viewport = @bitCast([2]f32{ look.viewport.width, look.viewport.height }),
         };
     }
@@ -177,10 +175,8 @@ pub const Cell = struct {
 /// cell to be drawn first, after which it's asked for again.
 pub const Ready = union(enum) { tiled: tile.Tiled, gray: u8, nothing, cell: Cell };
 
-/// A cell being drawn: the painter it was begun from, put back as it ends, and the path
-/// its own builds, in the room that painter's leaves, and how deeply the clips' masks
-/// were saved as it began.
-const Drawn = struct { cell: Cell, under: Painter, path: path_mod.Path, saved_depth: u32 };
+/// A cell being drawn, and its run.
+const Drawn = struct { cell: Cell, run: Painter.CellRun };
 
 /// The document's patterns as they're painted in: each read once, each look of one
 /// numbered, its tile made once, and the cells being drawn, innermost last.
@@ -270,15 +266,9 @@ pub const Patterns = struct {
         cell: *const Cell,
     ) error{OutOfMemory}!void {
         assert(patterns.drawn_count < cells_max); // As `ready` checks
-        assert(!cell.tile.made);
         const drawn = &patterns.drawn[patterns.drawn_count];
-        drawn.* = .{
-            .cell = cell.*,
-            .under = painter.*,
-            .path = painter.path.rest(),
-            .saved_depth = painter.masks.depth,
-        };
-        painter.* = try drawn.under.for_cell(cell.tile.run_page(cell.run), &drawn.path);
+        drawn.cell = cell.*;
+        try drawn.run.begin(painter, cell.tile, cell.run);
         patterns.drawn_count += 1;
     }
 
@@ -286,18 +276,12 @@ pub const Patterns = struct {
     /// the cell handed back for its next run, or, all of them drawn, its tile made.
     pub fn ended(patterns: *Patterns, painter: *Painter) ?Cell {
         assert(patterns.drawn_count > 0);
-        assert(painter.raster.between_shapes());
         patterns.drawn_count -= 1;
         const drawn = &patterns.drawn[patterns.drawn_count];
-        assert(painter.masks.depth == drawn.saved_depth); // Its content's clips put back
-        painter.counts.deinit(painter.work); // Its own, made with it
-        painter.* = drawn.under;
-        painter.raster.resize(painter.page.width, painter.page.height);
         var cell = drawn.cell;
-        cell.run += 1;
-        if (cell.run < cell.tile.plan.run_count()) return cell;
-        cell.tile.finish(painter.budget);
-        return null;
+        cell.run = drawn.run.end(painter) orelse return null;
+        assert(cell.run > 0);
+        return cell;
     }
 };
 
@@ -316,16 +300,7 @@ fn content_of(doc: *const svg_tree.Document, node: u32) ?u32 {
     return null;
 }
 
-/// The length pattern `node` says for `name`, or takes along its chain.
-fn length(doc: *const svg_tree.Document, node: u32, name: []const u8) ?numbers.Length {
-    return numbers.length_of(doc.chain_attribute(node, name) orelse return null);
-}
-
-fn numbers_of(matrix: *const Matrix) [6]f32 {
-    return .{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
-}
-
 fn finite(matrix: *const Matrix) bool {
-    for (numbers_of(matrix)) |number| if (!std.math.isFinite(number)) return false;
+    for (matrix.numbers()) |number| if (!std.math.isFinite(number)) return false;
     return true;
 }

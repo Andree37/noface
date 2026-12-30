@@ -198,7 +198,7 @@ fn made_of(
     if (!painter.budget.spend(shading.given_ramp_work)) return .none; // The picture's time spent
     const ramp = try painter.work.create(shading.Ramp);
     ramp.* = .of_grays(&stops.ramp());
-    const bounded = units_are_box(doc, node);
+    const bounded = doc.chain_in_box(node, "gradientUnits");
     const kind = doc.nodes[node].kind;
     assert(kind == .linear_gradient or kind == .radial_gradient); // As `gradient_ink` checks
     const made = if (kind == .linear_gradient)
@@ -282,18 +282,10 @@ fn coordinate(
     bounded: bool,
     whole: f32,
 ) f64 {
-    const text = doc.chain_attribute(node, name) orelse return default;
-    const length = numbers.length_of(text) orelse return default;
+    const length = doc.chain_length(node, name) orelse return default;
     if (bounded) return length.share();
     const px = length.px(numbers.font_size_default, whole) orelse return default;
     return px;
-}
-
-/// Whether the gradient's coordinates are in its element's box (13.2.2,
-/// `gradientUnits`: `objectBoundingBox`, the default) rather than user space.
-fn units_are_box(doc: *const svg_tree.Document, node: u32) bool {
-    const units = doc.chain_attribute(node, "gradientUnits") orelse return true;
-    return !std.mem.eql(u8, units, "userSpaceOnUse");
 }
 
 fn gradient_transform(doc: *const svg_tree.Document, node: u32) Matrix {

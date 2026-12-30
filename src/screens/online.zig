@@ -120,8 +120,7 @@ pub fn ask_sync(a: *app.App) void {
     // is never before the sync's time is over (`Health.sync_waited`)
     const now_s = os.boot_s();
     watch_downloads(a, os.now_us());
-    a.health.sync_asked(now_s);
-    a.downloads.sync_asked(now_s);
+    a.downloads.sync_asked(&a.health, now_s);
     assert(a.health_watch.next_look_us() != null); // How it ends is heard
 }
 

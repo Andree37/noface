@@ -199,7 +199,7 @@ const Ask = union(enum) {
     none, // None asked, or a sync was heard to end since
     asked: u64, // What's read next was said before it
     under_way: u64, // All said before it is read: a sync ending in its time is taken for it
-    unheard, // Its time is over, no end of it heard
+    unheard: u64, // Its time is over, no end of it heard
 
     /// Whether its end is still waited for.
     fn open(ask: Ask) bool {
@@ -340,9 +340,11 @@ pub const Health = struct {
         assert(!h.unsettled);
         switch (h.ask) {
             .none, .unheard => return,
-            .asked, .under_way => |asked_s| if (sync_in_time(asked_s, now_s)) return,
+            .asked, .under_way => |asked_s| {
+                if (sync_in_time(asked_s, now_s)) return;
+                h.ask = .{ .unheard = asked_s };
+            },
         }
-        h.ask = .unheard;
         h.settle();
         if (h.sync != .failed) assert(h.problem != .sync_failing);
     }

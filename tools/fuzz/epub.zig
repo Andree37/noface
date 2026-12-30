@@ -72,7 +72,7 @@ pub const Format = struct {
         // Refused or read, either is an answer
         _ = core.epub.cover_of(alloc, input) catch null;
         if (core.epub.parse(alloc, &f.scratch, input)) |book| {
-            words_found(alloc, &f.scratch, book.paragraphs) catch |err| {
+            common.words_found(alloc, &f.scratch, book.paragraphs) catch |err| {
                 std.debug.panic("fuzz epub: {t}", .{err});
             };
             for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
@@ -88,27 +88,6 @@ pub const Format = struct {
         f.tally.note(if (read) .read else .refused);
     }
 };
-
-/// The words in a book's drawings found in `scratch`, as they are when it opens
-/// (formats.zig `open_epub`): each some of its paragraph's text.
-fn words_found(
-    alloc: Allocator,
-    scratch: *core.memory.Region,
-    paragraphs: []core.book.Paragraph,
-) error{OutOfMemory}!void {
-    assert(scratch.empty());
-    const limit = scratch.bytes.len;
-    var budget: core.memory.Budget = .{ .name = "words", .region = scratch, .limit = limit };
-    try core.svg_words.find_all(alloc, &budget, paragraphs);
-    assert(scratch.empty());
-    for (paragraphs) |*paragraph| {
-        const picture = if (paragraph.image) |*image| image else continue;
-        for (picture.words) |word| {
-            assert(word.start < word.end);
-            assert(word.end <= paragraph.text.len);
-        }
-    }
-}
 
 /// The side of the box a book's pictures are drawn in: small, as a picture's work is
 /// mostly its own, whatever it's drawn at.

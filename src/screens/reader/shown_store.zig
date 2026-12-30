@@ -119,10 +119,6 @@ comptime {
     assert(@typeInfo(Matrix).@"struct".field_names.len == device_numbers);
 }
 
-fn numbers_of(matrix: Matrix) [device_numbers]f32 {
-    return .{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
-}
-
 fn matrix_of(numbers: [device_numbers]f32) Matrix {
     return .{
         .a = numbers[0],
@@ -226,7 +222,7 @@ pub fn save(
         .width = size.width,
         .height = size.height,
         .packed_len = @intCast(packed_bytes.len),
-        .device = numbers_of(showing.device),
+        .device = showing.device.numbers(),
     };
     if (!file.write_parts(store.path, &.{ std.mem.asBytes(&header), packed_bytes })) return;
     store.held = index;

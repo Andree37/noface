@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const css = @import("../text/css.zig");
 const xml = @import("../base/xml.zig");
+const numbers = @import("../gfx/svg_numbers.zig");
 const svg_style = @import("svg_style.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
 
@@ -159,6 +160,20 @@ pub const Document = struct {
             at = doc.by_href(element_at) orelse return null;
         }
         return null;
+    }
+
+    /// The length paint server `node` says for `name`, or takes along its chain: null for
+    /// none, or one that isn't a length.
+    pub fn chain_length(doc: *const Document, node: u32, name: []const u8) ?numbers.Length {
+        return numbers.length_of(doc.chain_attribute(node, name) orelse return null);
+    }
+
+    /// Whether paint server `node`'s numbers are in its element's box, by `units`, its
+    /// `gradientUnits` or `patternUnits` (13.2.2, 13.3: `objectBoundingBox`, the default),
+    /// rather than user space.
+    pub fn chain_in_box(doc: *const Document, node: u32, units: []const u8) bool {
+        const said = doc.chain_attribute(node, units) orelse return true;
+        return !std.mem.eql(u8, said, "userSpaceOnUse");
     }
 
     /// The work an element's drawing takes before anything of it is painted: its

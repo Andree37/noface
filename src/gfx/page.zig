@@ -247,12 +247,7 @@ const Blend = struct {
             @memset(pixels, blend.value);
             return;
         }
-        const v: f32 = @floatFromInt(blend.value);
-        for (pixels) |*pixel| {
-            const old: f32 = @floatFromInt(pixel.*);
-            // Between the old gray and the new, so not below 0
-            pixel.* = @intCast(raster.round_whole(old + (v - old) * coverage));
-        }
+        for (pixels) |*pixel| pixel.* = raster.moved(pixel.*, blend.value, coverage);
     }
 
     /// The page's pixels from the shape's first on.

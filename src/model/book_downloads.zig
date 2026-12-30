@@ -46,9 +46,6 @@ pub const Sync = union(enum) {
     failed: struct { reason: sync_health.Reason, at_s: u64 },
 };
 
-/// What noface last did about a sync, and when.
-const SyncAsk = union(enum) { none, asked: u64, unconnected: u64 };
-
 /// A book noface asked for, by its catalog key, with its GUID: when the reader asked, and
 /// whether the store was (screens/online.zig `ask_download`).
 const Ask = struct { key: catalog.Id, guid: catalog.Id, at_s: u64, sent: Sent = .held };
@@ -69,7 +66,9 @@ const asked_s_max = std.time.s_per_day;
 pub const Downloads = struct {
     asks: [asks_max]Ask = undefined,
     count: u32 = 0,
-    sync_ask: SyncAsk = .none,
+    /// When a sync was last wanted and not asked for, as Wi-Fi didn't connect: null once
+    /// one is asked for. When that was is `Health.ask`'s.
+    sync_unconnected_s: ?u64 = null,
 
     /// The reader asked for book `e` at `now_s`: the store hears of it then, or later
     /// (`sent`), and what `h` heard of its download before is over.
@@ -90,42 +89,43 @@ pub const Downloads = struct {
         assert(d.asked_lately(e.key, now_s).?.at_s == now_s);
     }
 
-    /// Noface asked the device to sync at `now_s`.
-    pub fn sync_asked(d: *Downloads, now_s: u64) void {
+    /// Noface asked the device to sync at `now_s`, which `h` listens for the end of.
+    pub fn sync_asked(d: *Downloads, h: *Health, now_s: u64) void {
         assert(d.count <= asks_max);
-        d.sync_ask = .{ .asked = now_s };
+        d.sync_unconnected_s = null;
+        h.sync_asked(now_s);
+        assert(h.ask != .none);
     }
 
     /// A sync was wanted, and isn't asked for at `now_s`: Wi-Fi didn't connect.
     pub fn sync_unconnected(d: *Downloads, now_s: u64) void {
         assert(d.count <= asks_max);
-        d.sync_ask = .{ .unconnected = now_s };
+        d.sync_unconnected_s = now_s;
     }
 
     /// How the last sync is doing or went, as `h` heard, at `now_s`: the one noface asked for
     /// while its end is waited for, or its time was over with none heard; else the last heard
     /// to end, which may be the device's own.
     pub fn sync_of(d: *const Downloads, h: *const Health, now_s: u64) Sync {
-        if (h.ask != .none) assert(d.sync_ask != .none); // Both told as it's asked
-        switch (d.sync_ask) {
-            .none => {},
-            .unconnected => |at_s| {
-                const ended_s = switch (h.sync) {
-                    .unknown => 0,
-                    .worked => |w| w.at_s,
-                    .failed => |f| f.at_s,
-                };
-                if (ended_s <= at_s) return .unconnected; // None since
+        if (d.sync_unconnected_s) |at_s| {
+            assert(at_s <= now_s);
+            const ended_s = switch (h.sync) {
+                .unknown => 0,
+                .worked => |w| w.at_s,
+                .failed => |f| f.at_s,
+            };
+            if (ended_s <= at_s) return .unconnected; // None since
+        } else switch (h.ask) {
+            .none => {}, // None asked, or one was heard to end since
+            .unheard => |at_s| {
+                assert(at_s <= now_s);
+                return .{ .unheard = at_s };
             },
-            .asked => |at_s| switch (h.ask) {
-                .none => {}, // One was heard to end since
-                .unheard => return .{ .unheard = at_s },
-                // The device may have slept through its time, nothing looking since
-                .asked, .under_way => {
-                    assert(at_s <= now_s); // On a clock that only goes on
-                    const open = sync_health.sync_in_time(at_s, now_s);
-                    return if (open) .{ .under_way = at_s } else .{ .unheard = at_s };
-                },
+            // The device may have slept through its time, nothing looking since
+            .asked, .under_way => |at_s| {
+                assert(at_s <= now_s); // On a clock that only goes on
+                const open = sync_health.sync_in_time(at_s, now_s);
+                return if (open) .{ .under_way = at_s } else .{ .unheard = at_s };
             },
         }
         return switch (h.sync) {
@@ -404,8 +404,7 @@ test "a sync is under way till one is heard to end, or its time is over" {
     var d: Downloads = .{};
     const t = test_now_s;
     try testing.expectEqual(Sync.unknown, d.sync_of(&h, t));
-    h.sync_asked(t);
-    d.sync_asked(t);
+    d.sync_asked(&h, t);
     hear(&d, &h, t + 1, &.{});
     try testing.expectEqual(Sync{ .under_way = t }, d.sync_of(&h, t + quiet_s - 1));
     try testing.expectEqual(Sync{ .unheard = t }, d.sync_of(&h, t + quiet_s)); // Slept through
@@ -416,8 +415,7 @@ test "a sync is under way till one is heard to end, or its time is over" {
     try testing.expectEqual(worked, d.sync_of(&h, t + quiet_s + 10));
     // The next one fails
     const again = t + 2 * quiet_s;
-    h.sync_asked(again);
-    d.sync_asked(again);
+    d.sync_asked(&h, again);
     hear(&d, &h, again + 1, &.{});
     hear(&d, &h, again + 5, &.{ ended(1, .completed), .{ .sync_failed = .timed_out } });
     const failed = d.sync_of(&h, again + 10).failed;

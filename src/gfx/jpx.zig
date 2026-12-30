@@ -78,7 +78,7 @@ pub const Components = union(enum) {
 };
 
 /// How a picture is decoded: its components read as `colour` says, taken as
-/// `components` says, its work taken from `budget` (gfx/raster.zig's pieces of work).
+/// `components` says, its work taken from `budget` (gfx/work_budget.zig).
 pub const Reading = struct {
     colour: ColourReading,
     components: Components,

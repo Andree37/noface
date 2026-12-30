@@ -17,17 +17,17 @@
 //! the pixels are the same. Most shapes (a letter, a line of a table, a word's
 //! underline) fit in one band.
 //!
-//! A page's drawing does at most so many pieces of work (`Budget`, render/page_work.zig
-//! `page_work_max`), what its time on the device allows: each edge made, each cell an
-//! edge steps through as it's stepped, each pixel a shape's rows and columns reach.
-//! Past it, the rest of the page is passed over. One shape holds at most the edges its
-//! room does in the rows it's made for: past it, its edges are counted row by row in
+//! A page's drawing does at most so many pieces of work (work_budget.zig,
+//! render/page_work.zig `page_work_max`), what its time on the device allows: each edge
+//! made, each cell an edge steps through as it's stepped, each pixel a shape's rows and
+//! columns reach. Past it, the rest of the page is passed over. One shape holds at most
+//! the edges its room does in the rows it's made for: past it, its edges are counted row by row in
 //! one pass, and it's made again in windows of rows chosen from the counts, each
 //! holding no more (`RowCounts`, render/page_work.zig `window_from`), a row alone
 //! reached by more drawn in batches of edges. So a page of millions of dashes, or of
 //! millions of shapes each as large as the page, is drawn in bounded time and memory,
 //! and a shape of millions of edges is drawn whole while its time lasts. A glyph's
-//! shape is charged to no budget: its size bounds its work.
+//! shape is charged as any is, but never cut short by it: its size bounds its work.
 //!
 //! A point far past any page (a damaged file's, a number near the largest a float
 //! holds) is brought within `coordinate_most` along its edge before the edge is made,
@@ -55,7 +55,29 @@ pub const Rule = enum { nonzero, even_odd };
 pub const Point = struct { x: f32, y: f32 };
 
 /// Pixels from the first to one past the last column and row.
-pub const Box = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
+pub const Box = struct {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+
+    /// The part of `box` inside `other`: nothing, its corners together, where they don't
+    /// meet.
+    pub fn intersection(box: Box, other: Box) Box {
+        assert(box.x0 <= box.x1);
+        assert(box.y0 <= box.y1);
+        assert(other.x0 <= other.x1);
+        assert(other.y0 <= other.y1);
+        const x0 = @max(box.x0, other.x0);
+        const y0 = @max(box.y0, other.y0);
+        return .{
+            .x0 = x0,
+            .y0 = y0,
+            .x1 = @max(x0, @min(box.x1, other.x1)),
+            .y1 = @max(y0, @min(box.y1, other.y1)),
+        };
+    }
+};
 
 /// From here up every f32 is a whole even number: 24 bits of significand.
 const whole_from: f32 = 1 << (std.math.floatMantissaBits(f32) + 1);
@@ -1211,6 +1233,15 @@ fn nearest_edge(value: f32, most_pixel: u32) u32 {
     const edge = round_whole(value);
     assert(edge <= most_pixel);
     return edge;
+}
+
+/// Byte `below` moved toward `toward` by `share` of the way, from 0 to 1, rounded to the
+/// nearest. Inline, and its share the caller's to assert: it's each pixel's.
+pub inline fn moved(below: u8, toward: u8, share: f32) u8 {
+    const from: f32 = @floatFromInt(below);
+    const to: f32 = @floatFromInt(toward);
+    // Between the two, so not below 0
+    return @intCast(round_whole(from + (to - from) * share));
 }
 
 /// `@intFromFloat(@round(value))` for `value` no less than 0: a half rounded up.

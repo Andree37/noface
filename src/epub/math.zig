@@ -8,6 +8,7 @@ const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 const unicode = @import("../text/unicode.zig");
 const xml = @import("../base/xml.zig");
+const spacing = @import("spacing.zig");
 
 /// What an element is to a line of text.
 const Kind = enum {
@@ -167,7 +168,7 @@ pub const Math = struct {
             m.spaced = false;
             return .kept;
         }
-        const trimmed = std.mem.trim(u8, written, xml.whitespace);
+        const trimmed = std.mem.trim(u8, written, spacing.whitespace);
         if (trimmed.len == 0) {
             defer m.spaced = false;
             return if (m.spaced) .kept else .dropped;
@@ -226,7 +227,7 @@ fn fence(
     assert(default.len > 0);
     assert(std.mem.eql(u8, tag.name, "mfenced"));
     const written = xml.attribute(tag.attributes, name) orelse return default;
-    return std.mem.trim(u8, try xml.decoded(alloc, written), xml.whitespace);
+    return std.mem.trim(u8, try xml.decoded(alloc, written), spacing.whitespace);
 }
 
 /// Whether an operator is set with space round it between two parts (MathML 3, C.4: the

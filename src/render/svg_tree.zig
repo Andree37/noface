@@ -200,6 +200,21 @@ const Reading = struct {
     passing: u32 = 0,
     /// Inside a `<style>` element: its text is its rules.
     in_style: bool = false,
+
+    /// Whether what's read next is a text's: straight in it, or in the `tspan`s and links
+    /// (17.1) of one. A link round shapes has no text of its own.
+    fn in_text(reading: *const Reading) bool {
+        assert(reading.open_count > 0);
+        assert(reading.open_count <= depth_max);
+        var depth = reading.open_count;
+        while (depth > 0) {
+            depth -= 1;
+            const kind = reading.nodes.items[reading.open[depth]].kind;
+            if (kind == .text) return true;
+            if (kind != .tspan and kind != .a) return false;
+        }
+        return false;
+    }
 };
 
 /// The document in `data`, read into `work`: null when it isn't an SVG (its first
@@ -254,7 +269,8 @@ fn opened(
         return;
     }
     if (std.mem.eql(u8, tag.name, "style")) {
-        reading.in_style = !tag.self_closing;
+        if (tag.self_closing) return;
+        if (css.for_screens(tag.attributes)) reading.in_style = true else reading.passing = 1;
         return;
     }
     const kind = kind_of(tag.name);
@@ -314,8 +330,7 @@ fn text_read(
     if (reading.passing > 0) return;
     if (reading.in_style) return sheet.add(text, budget);
     if (reading.open_count == 0) return;
-    const parent = reading.nodes.items[reading.open[reading.open_count - 1]].kind;
-    if (parent != .text and parent != .tspan) return;
+    if (!reading.in_text()) return;
     if (reading.nodes.items.len == elements_max) return;
     const run: Node = .{ .kind = .chars, .name = "", .attributes = text, .parent = undefined };
     _ = try add(work, reading, run);
@@ -375,6 +390,17 @@ test "a document is read into the elements drawn, those that aren't left out wit
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
     const page = "<html><svg/></html>";
     try std.testing.expect(try parse(arena.allocator(), page, "", &budget) == null);
+}
+
+test "a sheet of its own for print isn't read, one for screens is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const svg = "<svg><style media='print'>rect{fill:red} g{fill:red}</style>" ++
+        "<style media='print, screen'>rect{fill:blue}</style><rect id='r'/></svg>";
+    var budget: Budget = .unlimited;
+    const doc = (try parse(arena.allocator(), svg, "", &budget)).?;
+    try std.testing.expectEqual(@as(u32, 1), doc.sheet.count);
+    try std.testing.expect(doc.by_id("r") != null); // Read on past the sheet left out
 }
 
 test "elements past the depth kept aren't, nor what's inside them" {

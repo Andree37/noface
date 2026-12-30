@@ -170,7 +170,7 @@ pub const Draft = struct {
         try xml.decode(&d.text, d.alloc, raw);
         const written = d.text.items[start..];
         const spaced = written.len > 0 and
-            std.mem.indexOfScalar(u8, xml.whitespace, written[0]) != null;
+            std.mem.indexOfScalar(u8, spacing.whitespace, written[0]) != null;
         d.text.shrinkRetainingCapacity(spacing.collapse(d.text.items, start));
         if (d.text.items.len > 0) assert(d.text.items[0] != ' ');
         assert(d.text.items.len >= start);

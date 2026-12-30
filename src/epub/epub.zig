@@ -72,6 +72,7 @@ const Chapter = struct {
     /// The element whose contents the book hides: its name, how many of that name are
     /// open from it on, and the blocks open inside it.
     hidden: ?struct { name: []const u8, open: u32, blocks: u32 } = null,
+    link_target: ?[]const u8 = null, // What the link open goes to, as it's written
     lists: lists.Lists = .{},
     /// The marker for the first paragraph shown of the item just opened, and how many
     /// lists deep the item is.
@@ -163,9 +164,6 @@ const Builder = struct {
     links: links_mod.Links = .{},
     usual: styles_mod.Usual = .{},
     starts: book.PageStarts = .{}, // Which paragraphs start a page
-    /// What the link open goes to, as it's written: one a chapter leaves open goes on into
-    /// the next.
-    link_target: ?[]const u8 = null,
 
     /// None yet. What `styles` holds outlives the builder; `package`'s paths are listed.
     fn init(
@@ -244,18 +242,18 @@ const Builder = struct {
         try b.end_chapter();
     }
 
-    /// The chapter's markup has ended: its last paragraph does, and what's left open in
-    /// it but a link, whose target is kept as the markup goes.
+    /// The chapter's markup has ended: its last paragraph does, and what's left open in it.
     fn end_chapter(b: *Builder) !void {
         // A run keeps its style to the end, and nothing of it, not even where it began,
         // reaches the next chapter
         try b.draft.set(.{});
+        try b.end_link();
         try b.flush();
         if (b.chapter.hidden != null) try b.draft.show();
         b.chapter = .{};
-        if (b.link_target) |target| b.link_target = try b.alloc.dupe(u8, target);
         assert(b.draft.is_empty());
         assert(b.draft.hidden_start == null);
+        assert(b.draft.link_start == null);
     }
 
     fn add_text(b: *Builder, raw: []const u8) !void {
@@ -560,7 +558,7 @@ const Builder = struct {
         const href = xml.attribute(tag.attributes, "href") orelse return;
         if (href.len == 0) return; // Nowhere to go, and `end_link` reads its first byte
         if (std.mem.indexOf(u8, href, "://") != null) return;
-        b.link_target = href;
+        b.chapter.link_target = href;
         b.draft.start_link();
         assert(b.draft.link_start != null);
     }
@@ -568,13 +566,13 @@ const Builder = struct {
     /// The link that started ends here, its target found from this chapter: "#note1" or
     /// "notes.xhtml#note1".
     fn end_link(b: *Builder) !void {
-        const href = b.link_target orelse return;
+        const c = &b.chapter;
+        const href = c.link_target orelse return;
         assert(href.len > 0);
-        b.link_target = null;
+        c.link_target = null;
         const start = b.draft.end_link() orelse return;
         const at = b.scratch.mark();
         defer b.scratch.rewind(at);
-        const c = &b.chapter;
         const file = if (href[0] == '#')
             c.file
         else
@@ -979,6 +977,22 @@ test "every link lands on the paragraph its target names, the first of an id twi
     for (links, &targets) |l, *target| target.* = l.target;
     std.mem.sort(u32, &targets, {}, std.sort.asc(u32));
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, &targets);
+}
+
+test "a link left open ends with its chapter" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    try t.chapter("c1.xhtml", "<html><body><p>One <a href=\"#n\">two</p></body></html>");
+    try t.chapter("c2.xhtml", "<html><body><p id=\"n\">Three<a id=\"m\"></a></p></body></html>");
+    try t.chapter("c3.xhtml", "<html><body><p>Four <a href=\"c2.xhtml#n\">five");
+    const paragraphs = try t.paragraphs();
+    try std.testing.expectEqual(@as(usize, 3), paragraphs.len);
+    try std.testing.expectEqual(@as(usize, 0), paragraphs[1].links.len);
+    const links = paragraphs[2].links;
+    try std.testing.expectEqual(@as(usize, 1), links.len);
+    try std.testing.expectEqual(@as(u32, 1), links[0].target);
+    try std.testing.expectEqualStrings("five", paragraphs[2].text[links[0].start..links[0].end]);
 }
 
 test "a '#' written as %23 in a link or a file's name is a name like any other" {

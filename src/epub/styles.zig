@@ -142,7 +142,7 @@ pub const Said = struct {
         var italic = false;
         var bold = false;
         var small_caps = false;
-        var words = std.mem.tokenizeAny(u8, value, xml.whitespace);
+        var words = std.mem.tokenizeAny(u8, value, css.whitespace);
         while (words.next()) |word| {
             const slash = std.mem.indexOfScalar(u8, word, '/') orelse word.len;
             if (size_of(word[0..slash])) |size| {
@@ -162,7 +162,7 @@ pub const Said = struct {
     /// The left and right of a shorthand's one to four sides (8.3).
     // Assertions: it reads the book's own style, which may hold anything.
     fn set_sides(value: []const u8, left: *?Length, right: *?Length) void {
-        var words = std.mem.tokenizeAny(u8, value, xml.whitespace);
+        var words = std.mem.tokenizeAny(u8, value, css.whitespace);
         const top = words.next() orelse return;
         const second = words.next() orelse top;
         _ = words.next(); // The bottom's
@@ -283,7 +283,7 @@ fn alignment_of(value: []const u8) ?book.Look.Alignment {
 /// The marks a list's items have: the shorthand's other words are a place and a picture.
 // Assertions: it reads the book's own style, which may hold anything.
 fn marks_of(value: []const u8) ?Marks {
-    var words = std.mem.tokenizeAny(u8, value, xml.whitespace);
+    var words = std.mem.tokenizeAny(u8, value, css.whitespace);
     while (words.next()) |word| {
         assert(word.len > 0);
         if (is(word, "none")) return .none;
@@ -350,15 +350,17 @@ fn length_of(value: []const u8) ?Length {
     return if (bare == 0) .{ .root = 0 } else null;
 }
 
-/// The most bytes a number is written in.
-const number_bytes_max = 16;
+/// Past any size or margin a page has: a number past it is damage. Those under it stay
+/// finite in every unit, added and multiplied.
+const number_most = 1e15;
 
+/// A number (4.3.1), however many digits it's written in.
 fn number_of(text: []const u8) ?f32 {
-    if (text.len == 0 or text.len > number_bytes_max) return null;
     if (std.mem.indexOfNone(u8, text, "+-.0123456789") != null) return null;
-    const number = std.fmt.parseFloat(f32, text) catch return null;
-    assert(!std.math.isNan(number));
-    assert(std.math.isFinite(number)); // Of so few digits, no exponent
+    const number = std.fmt.parseFloat(f32, text) catch return null; // None in no text
+    assert(!std.math.isNan(number)); // Of digits alone
+    if (@abs(number) > number_most) return null;
+    assert(std.math.isFinite(number));
     return number;
 }
 
@@ -640,11 +642,11 @@ const Head = struct {
         while (head.t.next()) |token| switch (token) {
             .open => |tag| {
                 if (std.mem.eql(u8, tag.name, "body")) return null;
-                if (!for_screens(tag.attributes)) continue;
+                if (!css.for_screens(tag.attributes)) continue;
                 if (std.mem.eql(u8, tag.name, "style")) head.in_style = !tag.self_closing;
                 if (!std.mem.eql(u8, tag.name, "link")) continue;
                 const relation = xml.attribute(tag.attributes, "rel") orelse continue;
-                if (!is(std.mem.trim(u8, relation, xml.whitespace), "stylesheet")) continue;
+                if (!is(std.mem.trim(u8, relation, css.whitespace), "stylesheet")) continue;
                 return .{ .file = xml.attribute(tag.attributes, "href") orelse continue };
             },
             .close => |name| if (std.mem.eql(u8, name, "style")) {
@@ -653,13 +655,6 @@ const Head = struct {
             .text => |text| if (head.in_style and text.len > 0) return .{ .text = text },
         };
         return null;
-    }
-
-    /// Whether a sheet is for a screen, by its `media`: another's (print's) isn't read.
-    fn for_screens(attributes: []const u8) bool {
-        const media = xml.attribute(attributes, "media") orelse return true;
-        const trimmed = std.mem.trim(u8, media, xml.whitespace);
-        return trimmed.len == 0 or is(trimmed, "all") or is(trimmed, "screen");
     }
 };
 
@@ -836,4 +831,10 @@ test "an element's own id costs nothing where no rule names it, long classes wha
     const tag: xml.Tag = .{ .name = "p", .attributes = long, .self_closing = false };
     _ = styles.of(&tag, &.{});
     try std.testing.expect(before - styles.tests_left > 100 * styles.count);
+}
+
+test "a number is read however long it's written, and one past any page isn't" {
+    try std.testing.expectApproxEqAbs(@as(f32, 4.0 / 3.0), number_of("1.3333333333333333").?, 1e-6);
+    try std.testing.expectEqual(@as(?f32, null), number_of(&@as([60]u8, @splat('9'))));
+    try std.testing.expectEqual(@as(?f32, null), number_of(""));
 }

@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
+const css = @import("../text/css.zig");
 const pictures = @import("pictures.zig");
 
 /// An SVG written into a chapter's markup, open: where its opening tag starts, and how
@@ -48,7 +49,8 @@ const StyleTexts = struct {
                 .open => |tag| if (!tag.self_closing and !texts.in_style) {
                     const start = texts.t.token_start;
                     if (std.mem.eql(u8, tag.name, "svg")) texts.svg = .{ .start = start };
-                    texts.in_style = std.mem.eql(u8, tag.name, "style");
+                    texts.in_style = std.mem.eql(u8, tag.name, "style") and
+                        css.for_screens(tag.attributes);
                 },
                 .close => |name| if (std.mem.eql(u8, name, "style")) {
                     texts.in_style = false;
@@ -83,4 +85,13 @@ pub fn chapter_styles(alloc: std.mem.Allocator, xhtml: []const u8) ![]const u8 {
     }
     assert(copied == size);
     return styles;
+}
+
+test "a chapter's SVGs are styled by its sheets for screens alone" {
+    const markup = "<html><head><style media='print'>.a{fill:red}</style>" ++
+        "<style>.b{fill:blue}</style></head><body><svg><style>.c{}</style></svg>" ++
+        "<style media='print, screen'>.d{}</style></body></html>";
+    const styles = try chapter_styles(std.testing.allocator, markup);
+    defer std.testing.allocator.free(styles);
+    try std.testing.expectEqualStrings(".b{fill:blue}.d{}", styles);
 }

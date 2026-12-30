@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
 const book = @import("../model/book.zig");
 const epub = @import("epub.zig");
+const package = @import("package.zig");
 const zip = @import("zip.zig");
 
 /// What reading an EPUB can fail with: epub.zig's own.
@@ -32,7 +33,7 @@ pub fn print(data: []const u8) ?u64 {
 /// to decide on: the book may well have a cover, with room to read it.
 pub fn cover(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!?[]const u8 {
     assert(sniff(data)); // Asked only of what said it's one
-    const found = epub.cover_of(alloc, data) catch |err| switch (err) {
+    const found = package.cover_of(alloc, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // A book that can't be read for its cover has none to show
         else => return null,

@@ -381,7 +381,7 @@ pub fn child(ctx: *const common.Context, id: []const u8, file: []const u8, out: 
     try core.setup.use_glyph_cache();
     var pictures: Pictures = .{ .alloc = ctx.gpa };
     const shown = try lay_out(ctx, &book, &pictures, out);
-    const info = core.epub.info(alloc, data, false) catch null;
+    const info = core.epub_package.info(alloc, data, false) catch null;
     const facts: Facts = .{ .book = &book, .shown = &shown, .pictures = &pictures, .info = info };
     const ended = if (check) |c| judge(c, &facts) else Verdict{ .status = .needs_eyes, .why = "" };
     const counted = "{d} pages, {d} words, {d} pictures drawn, {d} not";
@@ -479,7 +479,7 @@ const Facts = struct {
     book: *const Book,
     shown: *const Shown,
     pictures: *const Pictures,
-    info: ?core.epub.Info,
+    info: ?core.epub_package.Info,
 };
 
 const Verdict = struct { status: common.Status, why: []const u8 };
@@ -634,21 +634,21 @@ fn leads_to(book: *const Book, phrase: []const u8) bool {
     return false;
 }
 
-fn title_is(info: ?core.epub.Info, want: []const u8) bool {
+fn title_is(info: ?core.epub_package.Info, want: []const u8) bool {
     assert(want.len > 0);
     const i = info orelse return false;
     assert(i.title.len <= std.math.maxInt(u32));
     return std.mem.eql(u8, i.title, want);
 }
 
-fn author_first(info: ?core.epub.Info, want: []const u8) bool {
+fn author_first(info: ?core.epub_package.Info, want: []const u8) bool {
     assert(want.len > 0);
     const i = info orelse return false;
     assert(i.author.len <= std.math.maxInt(u32));
     return std.mem.startsWith(u8, i.author, want);
 }
 
-fn tidy(info: ?core.epub.Info) bool {
+fn tidy(info: ?core.epub_package.Info) bool {
     const i = info orelse return false;
     assert(i.title.len <= std.math.maxInt(u32));
     assert(i.author.len <= std.math.maxInt(u32));

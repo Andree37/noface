@@ -230,7 +230,6 @@ const Parser = struct {
     alloc: std.mem.Allocator,
     index: std.AutoHashMapUnmanaged(Key, []const u8) = .empty,
     paragraphs: std.ArrayList(book.Paragraph) = .empty,
-    missing: u32 = 0,
     positions: std.AutoHashMapUnmanaged(u64, u32) = .empty, // Element ID to paragraph
     raw_links: std.ArrayList(RawLink) = .empty,
     section: u32 = 0,
@@ -588,10 +587,7 @@ const Parser = struct {
             });
             return;
         }
-        if (item.kind != .struct_) {
-            p.missing += 1;
-            return;
-        }
+        if (item.kind != .struct_) return;
         const style = if (item.get(f_style)) |s| s.symbol() orelse 0 else 0;
         // An id is a number: one of another kind would key as 0, another element's
         const element_id = if (item.get(f_id)) |field| field.unsigned() else null;
@@ -609,11 +605,7 @@ const Parser = struct {
         const item_type = if (item.get(f_type)) |t| t.symbol() else null;
         if (item_type == type_image) try p.walk_item_image(item, style);
         if (item.get(f_content_ref)) |ref| {
-            if (try p.add_content(ref, style)) {
-                try p.walk_item_content(item);
-            } else {
-                p.missing += 1;
-            }
+            if (try p.add_content(ref, style)) try p.walk_item_content(item);
         }
         if (item.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
         if (item.get(f_story)) |story| {
@@ -621,8 +613,6 @@ const Parser = struct {
             const loaded = if (story.symbol()) |id| p.entity(id, t_story) else null;
             if (loaded) |s| {
                 if (s.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
-            } else {
-                p.missing += 1;
             }
         }
         assert(stack.count <= 2 * (depth + 1));
@@ -852,7 +842,6 @@ pub fn parse(alloc: std.mem.Allocator, data: []const u8) !book.Book {
         .paragraphs = try p.paragraphs.toOwnedSlice(alloc),
         .chapters = chapters,
         .sections = sections,
-        .missing_refs = p.missing,
     };
     assert(result.sections == p.section);
     for (result.chapters) |chapter| assert(chapter.para < result.paragraphs.len);
@@ -871,10 +860,7 @@ fn parse_sections(p: *Parser) !u32 {
 
     var count: u32 = 0;
     while (sections.next()) |s| {
-        const section = p.entity(s.symbol() orelse continue, t_section) orelse {
-            p.missing += 1;
-            continue;
-        };
+        const section = p.entity(s.symbol() orelse continue, t_section) orelse continue;
         count += 1;
         p.section = count;
         var templates = (section.get(f_section_item) orelse continue).items();

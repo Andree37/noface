@@ -136,6 +136,7 @@ pub const pdf_place = @import("screens/reader/pdf_place.zig");
 // (tools/conformance.zig), which open public test files as the reader opens books.
 pub const formats = @import("formats.zig");
 pub const epub = @import("epub/epub.zig");
+pub const epub_package = @import("epub/package.zig");
 pub const png_write = @import("gfx/png_write.zig");
 // The readers the fuzzers damage files for (tools/fuzz.zig), and the files they start from.
 pub const jpeg = @import("gfx/jpeg.zig");

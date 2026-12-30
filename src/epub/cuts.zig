@@ -41,6 +41,10 @@ pub const Cuts = struct {
         if (last.end == last.start) c.items.shrinkRetainingCapacity(c.items.items.len - 1);
     }
 
+    pub fn any(c: *const Cuts) bool {
+        return c.items.items.len > 0;
+    }
+
     pub fn clear(c: *Cuts) void {
         c.items.clearRetainingCapacity();
     }

@@ -65,12 +65,12 @@ pub const Format = struct {
         defer arena.deinit();
         const alloc = arena.allocator();
         var read = false;
-        if (core.epub.info(alloc, input, true)) |info| {
+        if (core.epub_package.info(alloc, input, true)) |info| {
             assert(info.title.len <= input.len);
             read = true;
         } else |_| {} // Ignored: refused, which `read` says
         // Refused or read, either is an answer
-        _ = core.epub.cover_of(alloc, input) catch null;
+        _ = core.epub_package.cover_of(alloc, input) catch null;
         if (core.epub.parse(alloc, &f.scratch, input)) |book| {
             common.words_found(alloc, &f.scratch, book.paragraphs) catch |err| {
                 std.debug.panic("fuzz epub: {t}", .{err});

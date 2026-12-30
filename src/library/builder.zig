@@ -24,7 +24,7 @@ const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
-const epub = @import("../epub/epub.zig");
+const epub_package = @import("../epub/package.zig");
 const picture_header = @import("../gfx/picture_header.zig");
 const pdf_info = @import("../pdf/info.zig");
 const pdf_cover = @import("../render/cover.zig");
@@ -823,7 +823,7 @@ fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
 fn read_epub(b: *Build, data: []const u8, cover_path: [:0]const u8) ?About {
     assert(data.len > 0);
     assert(b.scratch.region.?.kind == .bump);
-    const about = epub.info(b.scratch.allocator(), data, false) catch |err| switch (err) {
+    const about = epub_package.info(b.scratch.allocator(), data, false) catch |err| switch (err) {
         // A zip that's no EPUB: no container naming a package, or none noface reads
         error.NotZip, error.NoContainer, error.NoPackage => return null,
         // An EPUB damaged, or too large to read here: listed, never dropped
@@ -912,7 +912,7 @@ fn epub_picture(
     data: []const u8,
 ) error{ OutOfMemory, NoCover }![]const u8 {
     assert(data.len > 0);
-    const picture = epub.cover_of(alloc, data) catch |err| switch (err) {
+    const picture = epub_package.cover_of(alloc, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NoCover, // Damaged past finding it: none to show
     } orelse return error.NoCover;

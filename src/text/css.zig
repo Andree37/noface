@@ -179,6 +179,25 @@ pub const Groups = struct {
     }
 };
 
+/// White space (CSS 2.1, 4.1.1), a form feed among it, which XML's isn't.
+pub const whitespace = " \t\r\n\x0c";
+
+/// Whether a sheet is for a screen, by its element's `media` (CSS 2.1, 7.2.1): one of
+/// those it lists, or none listed. Another's (print's) isn't read, nor one that asks more
+/// of the screen.
+// Assertions: it reads the book's own attribute, which may hold anything.
+pub fn for_screens(attributes: []const u8) bool {
+    const media = xml.attribute(attributes, "media") orelse return true;
+    if (std.mem.trim(u8, media, whitespace).len == 0) return true;
+    var listed = std.mem.splitScalar(u8, media, ',');
+    while (listed.next()) |written| {
+        const medium = std.mem.trim(u8, written, whitespace);
+        if (std.ascii.eqlIgnoreCase(medium, "all")) return true;
+        if (std.ascii.eqlIgnoreCase(medium, "screen")) return true;
+    }
+    return false;
+}
+
 pub const Declaration = struct { name: []const u8, value: []const u8 };
 
 /// The declarations of a rule, or of a `style` attribute: `name: value; ...`.
@@ -201,7 +220,7 @@ pub const Declarations = struct {
             const name = bare(written[0..colon]) orelse continue;
             const said = bare(written[colon + 1 ..]) orelse continue;
             const value = said[0 .. std.mem.indexOf(u8, said, "!important") orelse said.len];
-            return .{ .name = name, .value = std.mem.trim(u8, value, xml.whitespace) };
+            return .{ .name = name, .value = std.mem.trim(u8, value, whitespace) };
         }
         return null;
     }
@@ -258,7 +277,7 @@ const names_bytes = 64;
 
 /// Whether `word` is one of the white-space-separated words of `words`.
 fn has_word(words: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, words, xml.whitespace);
+    var it = std.mem.tokenizeAny(u8, words, whitespace);
     while (it.next()) |own| {
         if (std.mem.eql(u8, own, word)) return true;
     }
@@ -326,7 +345,7 @@ fn bare(text: []const u8) ?[]const u8 {
     }
     assert(end >= start);
     if (skip_space_and_comments(text, end) < text.len) return null;
-    return std.mem.trim(u8, text[start..end], xml.whitespace);
+    return std.mem.trim(u8, text[start..end], whitespace);
 }
 
 /// Past white space and CSS comments (`/* */`).
@@ -334,7 +353,8 @@ fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     var at = from;
     // Bounded: each pass moves past a comment, or ends
     while (at < text.len) {
-        while (at < text.len and xml.is_space(text[at])) at += 1;
+        const past = std.mem.indexOfNonePos(u8, text, at, whitespace) orelse text.len;
+        at = @intCast(past);
         if (at == text.len) break;
         at = comment_end(text, at) orelse break;
     }
@@ -432,4 +452,20 @@ test "comments and strings may stand anywhere, what's in them never the sheet's 
     try std.testing.expectEqualStrings("n", declarations.next().?.name); // `m` is passed over
     try std.testing.expect(declarations.next() == null);
     try std.testing.expect(groups.next() == null); // The string took its line's end
+}
+
+test "a sheet is a screen's when its media says so, or nothing" {
+    for ([_][]const u8{ "", "media=''", "media='ALL'", "media='print, screen'" }) |attributes| {
+        try std.testing.expect(for_screens(attributes));
+    }
+    for ([_][]const u8{ "media='print'", "media='screen and (color)'" }) |attributes| {
+        try std.testing.expect(!for_screens(attributes));
+    }
+}
+
+test "a form feed is white space, as a line break is" {
+    var it: Declarations = .{ .text = "\x0c color:\x0cred\x0c;" };
+    const declaration = it.next().?;
+    try std.testing.expectEqualStrings("color", declaration.name);
+    try std.testing.expectEqualStrings("red", declaration.value);
 }

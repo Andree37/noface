@@ -254,7 +254,8 @@ fn opened(
         return;
     }
     if (std.mem.eql(u8, tag.name, "style")) {
-        reading.in_style = !tag.self_closing;
+        if (tag.self_closing) return;
+        if (css.for_screens(tag.attributes)) reading.in_style = true else reading.passing = 1;
         return;
     }
     const kind = kind_of(tag.name);

@@ -29,7 +29,7 @@ pub fn prepare(
         const encoded: image.Encoded = .{ .bytes = picture.data, .inflate_to = picture.inflate_to };
         return image.prepare_from(alloc, encoded, size);
     }
-    const pixels = try svg.draw(alloc, decoder_memory.lent(), &source_of(picture), size);
+    const pixels = try svg.draw(alloc, decoder_memory.lent(), &.of(picture), size);
     errdefer alloc.free(pixels);
     try image.dither(alloc, pixels, size.width);
     assert(pixels.len == @as(u64, size.width) * size.height);
@@ -53,7 +53,7 @@ pub fn whole(
     const own: rows.Size = .{ .width = picture.width, .height = picture.height };
     const decoders = decoder_memory.lent();
     const size = within(own, pixels_max, svg.width_most(decoders.limit));
-    const pixels = try svg.draw(alloc, decoders, &source_of(picture), size);
+    const pixels = try svg.draw(alloc, decoders, &.of(picture), size);
     const gray: decoded.Gray = .{ .pixels = pixels, .width = size.width, .height = size.height };
     gray.invariants();
     return gray;
@@ -79,16 +79,6 @@ pub fn fitted(
     const gray: decoded.Gray = .{ .pixels = pixels, .width = size.width, .height = size.height };
     gray.invariants();
     return gray;
-}
-
-fn source_of(picture: *const book.Image) svg.Source {
-    assert(picture.svg);
-    return .{
-        .bytes = picture.data,
-        .inflate_to = picture.inflate_to,
-        .parts = picture.parts,
-        .styles = picture.styles,
-    };
 }
 
 /// `own` scaled down to hold no more than `pixels_max` pixels and be no wider than

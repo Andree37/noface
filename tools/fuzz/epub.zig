@@ -2,8 +2,9 @@
 //! with one file inside damaged and the archive written again whole, so the damage
 //! reaches the markup readers. Each is read as the library reads a book (its title,
 //! author and cover) and as the reader opens one, its chapters read in the device's
-//! region for them, which each book leaves as it found it, and its pictures drawn as
-//! its pages draw them, an SVG's with the pictures it names.
+//! region for them, which each book leaves as it found it, its drawings' words found
+//! (render/svg_words.zig), and its pictures drawn as its pages draw them, an SVG's with the
+//! pictures it names.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -71,6 +72,9 @@ pub const Format = struct {
         // Refused or read, either is an answer
         _ = core.epub.cover_of(alloc, input) catch null;
         if (core.epub.parse(alloc, &f.scratch, input)) |book| {
+            words_found(alloc, &f.scratch, book.paragraphs) catch |err| {
+                std.debug.panic("fuzz epub: {t}", .{err});
+            };
             for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
             for (book.paragraphs) |paragraph| {
                 const picture = paragraph.image orelse continue;
@@ -84,6 +88,27 @@ pub const Format = struct {
         f.tally.note(if (read) .read else .refused);
     }
 };
+
+/// The words in a book's drawings found in `scratch`, as they are when it opens
+/// (formats.zig `open_epub`): each some of its paragraph's text.
+fn words_found(
+    alloc: Allocator,
+    scratch: *core.memory.Region,
+    paragraphs: []core.book.Paragraph,
+) error{OutOfMemory}!void {
+    assert(scratch.empty());
+    const limit = scratch.bytes.len;
+    var budget: core.memory.Budget = .{ .name = "words", .region = scratch, .limit = limit };
+    try core.svg_words.find_all(alloc, &budget, paragraphs);
+    assert(scratch.empty());
+    for (paragraphs) |*paragraph| {
+        const picture = if (paragraph.image) |*image| image else continue;
+        for (picture.words) |word| {
+            assert(word.start < word.end);
+            assert(word.end <= paragraph.text.len);
+        }
+    }
+}
 
 /// The side of the box a book's pictures are drawn in: small, as a picture's work is
 /// mostly its own, whatever it's drawn at.

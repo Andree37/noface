@@ -85,6 +85,7 @@ test {
     _ = @import("render/svg_paint.zig");
     _ = @import("render/svg_pattern.zig");
     _ = @import("render/svg_text.zig");
+    _ = @import("render/svg_words.zig");
     _ = @import("render/svg_path.zig");
     _ = @import("render/svg_style.zig");
     _ = @import("render/svg_tree.zig");

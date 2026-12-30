@@ -3,9 +3,10 @@
 //! from one tag to another repeated elsewhere, so elements nest deeper, tags don't
 //! nest, and `use`s name what's around them. Each is read for its size as the EPUB
 //! reader reads it (gfx/svg_header.zig), drawn at a size its bytes choose with the
-//! picture its `<image>`s name given as a book gives it (render/svg.zig), and drawn as
-//! a cover is, in its own shape (render/book_picture.zig). One the reader lays out, its
-//! root read, must be one the drawing draws.
+//! picture its `<image>`s name given as a book gives it (render/svg.zig), its words
+//! found (render/svg_words.zig), and drawn as a cover is, in its own shape
+//! (render/book_picture.zig). One the reader lays out, its root read, must be one the
+//! drawing draws.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -80,6 +81,7 @@ pub const Format = common.FileFormat(struct {
         };
         assert(pixels.len == size.width * size.height);
         gpa.free(pixels);
+        if (own) |laid_out| try words_found(gpa, &source, laid_out);
         const box: core.rows.Size = .{ .width = side_most, .height = side_most };
         const cover = core.book_picture.fitted(
             gpa,
@@ -97,6 +99,52 @@ pub const Format = common.FileFormat(struct {
         return .read;
     }
 });
+
+/// What words are found in, as the device's region is: kept until the fuzzer exits, as
+/// noface keeps its regions, and left empty by each input.
+var words_region: ?core.memory.Region = null;
+
+/// The words of `source`, a picture of `size` alone in a book, found as a book's are
+/// when it opens: each some of its text, in a box in the picture.
+fn words_found(
+    gpa: Allocator,
+    source: *const core.svg.Source,
+    size: core.rows.Size,
+) error{OutOfMemory}!void {
+    const bytes = core.setup.region_bytes.scratch;
+    if (words_region == null) {
+        words_region = core.memory.Region.reserve("words", .bump, bytes) catch
+            return error.OutOfMemory;
+    }
+    const region = &words_region.?;
+    assert(region.empty());
+    var scratch: core.memory.Budget = .{ .name = "words", .region = region, .limit = bytes };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var paragraphs = [_]core.book.Paragraph{.{ .text = "", .image = .{
+        .data = source.bytes,
+        .parts = source.parts,
+        .styles = source.styles,
+        .width = size.width,
+        .height = size.height,
+        .svg = true,
+    } }};
+    core.book.number_positions(&paragraphs);
+    try core.svg_words.find_all(arena.allocator(), &scratch, &paragraphs);
+    assert(region.empty());
+    const text = paragraphs[0].text;
+    assert(text.len <= source.bytes.len);
+    for (paragraphs[0].image.?.words) |word| {
+        assert(word.start < word.end);
+        assert(word.end <= text.len);
+        assert(word.left >= 0);
+        assert(word.left <= word.right);
+        assert(word.right <= 1);
+        assert(word.top >= 0);
+        assert(word.top <= word.bottom);
+        assert(word.bottom <= 1);
+    }
+}
 
 /// A chapter's style sheet, as one an SVG is written into gives it: a starting file's
 /// pattern painted in where the others have none.

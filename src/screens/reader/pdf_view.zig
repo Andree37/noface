@@ -151,7 +151,9 @@ fn place_words(
             .end = found_word.end,
             .box_is_line = false, // Its font's size: a letter's tail may reach past it
         };
-        if (marked(marks, word)) draw_underline(page, box, underline);
+        if (layout_text.is_marked(marks, index, word.start, word.end)) {
+            underline.draw_in(page, &word);
+        }
         hits.add_word(word);
     }
     assert(hits.word_count <= count);
@@ -182,24 +184,6 @@ fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?style.Rect {
     const bottom: u32 = @intFromFloat(y1);
     if (right <= left or bottom <= top) return null; // Less than a pixel
     return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
-}
-
-fn marked(marks: []const book_model.Mark, word: book_model.Word) bool {
-    assert(word.start < word.end);
-    for (marks) |mark| {
-        if (mark.para == word.para and word.start < mark.end and word.end > mark.start) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/// A highlight's line under a word, inside its box's foot so it stays on the page.
-fn draw_underline(page: Page, box: style.Rect, underline: layout_text.Underline) void {
-    assert(box.w > 0);
-    assert(box.h > 0);
-    const rows = @min(box.h, underline.thick_px);
-    page.fill_rect(box.x, box.y + box.h - rows, box.w, rows, style.black);
 }
 
 /// The area a test's page is shown in: of no device in particular, so every layout's

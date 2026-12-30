@@ -105,13 +105,16 @@ pub fn excerpt(s: []const u8, max: u32) []const u8 {
 }
 
 /// Amazon's short position for a place in paragraph `p`: its first position plus the
-/// characters before `byte`. Null for a paragraph Amazon doesn't number, and for a
-/// place past the largest position, which only a damaged book has. `locate` turns it
-/// back into a place.
+/// characters before `byte`. In a picture's words, past its start, the words' first
+/// position (`book_model.number_picture_words`). Null for a paragraph Amazon doesn't
+/// number, and for a place past the largest position, which only a damaged book has.
+/// `locate` turns it back into a place.
 pub fn short_at(p: *const book_model.Paragraph, byte: u32) ?u32 {
     assert(byte <= p.text.len);
-    const position = p.position orelse return null; // Not numbered
     const chars = p.characters_before(byte);
+    const in_picture = p.image != null and chars > 0;
+    const numbered = if (in_picture) p.words_position else p.position;
+    const position = numbered orelse return null; // Not numbered
     // A KFX's positions are sums of its own numbers, which stop at the largest
     const short = std.math.add(u32, position, chars) catch return null;
     assert(short >= position);
@@ -124,6 +127,13 @@ pub fn locate(
     short: u32,
 ) ?struct { para: u32, byte: u32 } {
     var found: ?struct { para: u32, position: u32 } = null;
+    // In a picture's words, numbered after all the text
+    for (paragraphs, 0..) |*p, i| {
+        const position = p.words_position orelse continue;
+        const size = p.image.?.stored_size(); // As many numbers as it was given
+        if (short < position or short - position > size) continue;
+        return .{ .para = @intCast(i), .byte = p.byte_at(short - position) };
+    }
     for (paragraphs, 0..) |p, i| {
         const position = p.position orelse continue; // Not numbered
         if (position > short) break;
@@ -350,6 +360,39 @@ test "short positions find paragraph and byte" {
     try std.testing.expectEqual(@as(u32, 1), b.para);
     try std.testing.expectEqual(@as(u32, 2), b.byte); // The accent takes two bytes
     try std.testing.expect(locate(&paras, 50) == null);
+}
+
+test "a picture's words are numbered after the text, which stays where it was" {
+    const picture: book_model.Image = .{ .data = "a dozen bytes", .width = 1, .height = 1 };
+    var drawing = picture;
+    drawing.svg = true;
+    var paras = [_]book_model.Paragraph{
+        .{ .text = "abc" },
+        .{ .text = "", .image = drawing },
+        .{ .text = "", .image = picture },
+        .{ .text = "", .image = drawing },
+        .{ .text = "def" },
+    };
+    book_model.number_positions(&paras);
+    const last = short_at(&paras[4], 3).?;
+    paras[1].text = "one two";
+    paras[3].text = "three";
+    book_model.number_positions(&paras);
+    book_model.number_picture_words(&paras);
+    try std.testing.expectEqual(last, short_at(&paras[4], 3).?);
+    // Every place of every paragraph is found again by its number
+    for (&paras, 0..) |*p, para| {
+        for (0..p.text.len + 1) |byte| {
+            const at = locate(&paras, short_at(p, @intCast(byte)).?).?;
+            try std.testing.expectEqual(para, at.para);
+            try std.testing.expectEqual(byte, at.byte);
+        }
+    }
+    // Another picture's words don't move with what's read of one
+    const three = short_at(&paras[3], 1).?;
+    paras[1].text = "";
+    book_model.number_picture_words(&paras);
+    try std.testing.expectEqual(three, short_at(&paras[3], 1).?);
 }
 
 test "notes become marks, split across paragraphs" {

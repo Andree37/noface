@@ -42,7 +42,22 @@ pub const Hit = struct {
 /// refresh that turns grays blinks a gray black as it comes or goes, where black and
 /// white change cleanly with the page. Its thickness, and how far up from the foot of
 /// its line's height it sits, under the descenders: the screen's to say, in pixels.
-pub const Underline = struct { thick_px: u32, above_foot_px: u32 };
+pub const Underline = struct {
+    thick_px: u32,
+    above_foot_px: u32,
+
+    /// The line under a word whose box is its letters' own, not its line's (a PDF's, or
+    /// one in a picture): inside the box's foot, so it stays on the page.
+    pub fn draw_in(underline: Underline, page: Page, word: *const book_model.Word) void {
+        assert(word.w > 0);
+        assert(word.h > 0);
+        const width: u32 = @intCast(word.w);
+        const height: u32 = @intCast(word.h);
+        const thick = @min(height, underline.thick_px);
+        const top = @as(u32, @intCast(word.y)) + height - thick;
+        page.fill_rect(@intCast(word.x), top, width, thick, 0x00);
+    }
+};
 
 /// The most words on one line.
 const max_words = 96;
@@ -51,7 +66,7 @@ comptime {
     assert(max_words > 1);
 }
 
-fn is_marked(marks: []const book_model.Mark, para: u32, start: u32, end: u32) bool {
+pub fn is_marked(marks: []const book_model.Mark, para: u32, start: u32, end: u32) bool {
     assert(start <= end);
     for (marks) |m| {
         if (m.para == para and start < m.end and end > m.start) return true;
@@ -1184,7 +1199,50 @@ fn draw_picture(
         .h = size.height,
         .target = para_index,
     });
+    const rect: PictureRect = .{ .x = @intCast(x), .y = top, .size = size };
+    for (picture.words) |*word| {
+        const placed = rect.word_at(word, para_index) orelse continue;
+        if (is_marked(layout.marks, para_index, word.start, word.end)) {
+            layout.underline.draw_in(page, &placed);
+        }
+        if (hits) |hits_kept| hits_kept.add_word(placed);
+    }
 }
+
+/// Where a picture is on the page.
+const PictureRect = struct {
+    x: i32,
+    y: i32,
+    size: PictureSize,
+
+    /// A word in the picture as a word of the page: null for one less than a pixel.
+    fn word_at(
+        rect: *const PictureRect,
+        word: *const book_model.PictureWord,
+        para_index: u32,
+    ) ?book_model.Word {
+        assert(word.start < word.end);
+        const width: f32 = @floatFromInt(rect.size.width);
+        const height: f32 = @floatFromInt(rect.size.height);
+        const left: i32 = @intFromFloat(word.left * width);
+        const top: i32 = @intFromFloat(word.top * height);
+        const right: i32 = @intFromFloat(word.right * width);
+        const bottom: i32 = @intFromFloat(word.bottom * height);
+        if (right <= left or bottom <= top) return null;
+        assert(right <= rect.size.width);
+        assert(bottom <= rect.size.height);
+        return .{
+            .x = rect.x + left,
+            .y = rect.y + top,
+            .w = right - left,
+            .h = bottom - top,
+            .para = para_index,
+            .start = word.start,
+            .end = word.end,
+            .box_is_line = false, // Its font's size: a letter's tail may reach past it
+        };
+    }
+};
 
 pub fn render_page(
     font: *Font,

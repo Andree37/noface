@@ -73,13 +73,21 @@ comptime {
     assert(unit_bytes % std.heap.page_size_max == 0);
 }
 
+/// Where a bump region's blocks start, a multiple of this: a block takes the room up to the
+/// next, so blocks freed last first leave none of it between them.
+const bump_align: u32 = @alignOf(u64);
+
+comptime {
+    assert(unit_bytes % bump_align == 0);
+}
+
 /// Address space taken from the system once, at startup, its pages coming in as they're
 /// first touched, handed out in blocks as its kind says.
 pub const Region = struct {
     name: []const u8,
     kind: Kind,
     bytes: []align(unit_bytes) u8,
-    /// A bump region's: where the next block goes.
+    /// A bump region's: where the next block goes, a multiple of `bump_align`.
     end: u32 = 0,
     /// The furthest `end` has been, ever.
     end_peak: u32 = 0,
@@ -206,7 +214,7 @@ pub const Region = struct {
         assert(at + block.len <= region.bytes.len);
         switch (region.kind) {
             .bump => {
-                if (at + block.len != region.end) return 0;
+                if (!region.is_last(block)) return 0;
                 region.end = at;
                 return block.len;
             },
@@ -233,7 +241,7 @@ pub const Region = struct {
             .bump => {
                 if (!region.is_last(block)) return new_len <= block.len;
                 if (at + new_len > region.bytes.len) return false;
-                region.bump_to(at + @as(u32, @intCast(new_len)));
+                region.bump_past(at, @intCast(new_len));
                 return true;
             },
             .heap => {
@@ -248,10 +256,12 @@ pub const Region = struct {
         }
     }
 
-    /// Whether `block` ends where the bump region does: the one block it takes back.
+    /// Whether `block` is the last the bump region handed out: the one block it takes back.
     fn is_last(region: *const Region, block: []u8) bool {
         assert(region.kind == .bump);
-        return region.offset_of(block.ptr) + block.len == region.end;
+        assert(block.len > 0);
+        const block_end = region.offset_of(block.ptr) + @as(u32, @intCast(block.len));
+        return std.mem.alignForward(u32, block_end, bump_align) == region.end;
     }
 
     /// Starts the region's peak again from what it holds now: a book's own, as it opens.
@@ -266,12 +276,15 @@ pub const Region = struct {
         assert(std.math.isPowerOfTwo(align_bytes));
         const start = std.mem.alignForward(u32, region.end, align_bytes);
         if (@as(u64, start) + len > region.bytes.len) return null;
-        region.bump_to(start + len);
+        region.bump_past(start, len);
         return region.bytes.ptr + start;
     }
 
-    fn bump_to(region: *Region, end: u32) void {
+    /// The region's end put past its last block, `len` bytes at `start`.
+    fn bump_past(region: *Region, start: u32, len: u32) void {
         assert(region.kind == .bump);
+        assert(start % bump_align == 0);
+        const end = std.mem.alignForward(u32, start + len, bump_align);
         assert(end <= region.bytes.len);
         region.end = end;
         region.end_peak = @max(region.end_peak, end);
@@ -857,6 +870,26 @@ test "a bump region's last block grows where it is, and comes back when freed" {
     try std.testing.expectEqual(@as(u64, 0), b.live);
 }
 
+test "blocks a bump region frees last first are all taken back, whatever their alignments" {
+    var region = try Region.reserve("test", .bump, unit_bytes);
+    defer region.release();
+    var b = Budget{ .name = "test", .region = &region, .limit = unit_bytes };
+    const a = b.allocator();
+    const kept = try a.alloc(u8, 3);
+    const end = region.end;
+    const odd = try a.alloc(u8, 5);
+    const wide = try a.alloc(u64, 2);
+    const one = try a.alloc(u8, 1);
+    const half = try a.alloc(u32, 3);
+    a.free(half);
+    a.free(one);
+    a.free(wide);
+    a.free(odd);
+    try std.testing.expectEqual(end, region.end);
+    try std.testing.expectEqual(kept.len, b.live);
+    try std.testing.expectEqual(0, b.stranded);
+}
+
 test "a loop's memory for each turn is rewound to what it keeps throughout" {
     var region = try Region.reserve("test", .bump, 2 << 20);
     defer region.release();
@@ -961,11 +994,11 @@ test "a bump region's budget counts the copies a list grown between other blocks
     defer region.release();
     var b = Budget{ .name = "test", .region = &region, .limit = region.bytes.len };
     const a = b.allocator();
-    var list: std.ArrayList(u8) = .empty;
+    var list: std.ArrayList(u64) = .empty;
     for (0..8) |i| {
-        try list.appendNTimes(a, 'x', 1000);
-        const after_the_list = 10 + i;
-        _ = try a.alloc(u8, after_the_list);
+        try list.appendNTimes(a, 'x', 125);
+        const after_the_list = 2 + i;
+        _ = try a.alloc(u64, after_the_list);
     }
     try std.testing.expect(b.stranded > 0);
     try std.testing.expectEqual(@as(u64, region.end), b.live);
@@ -991,8 +1024,8 @@ test "a block that can't grow in place, moved instead, isn't counted as refused"
     defer region.release();
     var b = Budget{ .name = "test", .region = &region, .limit = region.bytes.len };
     const a = b.allocator();
-    const block = try a.alloc(u8, 100);
-    const after_block = try a.alloc(u8, 16);
+    const block = try a.alloc(u8, 13 * bump_align);
+    const after_block = try a.alloc(u8, 2 * bump_align);
     try std.testing.expect(!a.resize(block, 200));
     try std.testing.expect(after_block.ptr == block.ptr + block.len);
     const moved = try a.realloc(block, 200);

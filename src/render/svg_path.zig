@@ -17,8 +17,6 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 /// The most commands one path data's commands may give: as many as its path holds
 /// points, each command a point at least, so past it nothing more could be drawn.
 const commands_max: u32 = painter_mod.path_room.points;
-/// A transform list of this many functions (7.6) or more is taken for damage.
-const transforms_max = 64;
 /// The longest a curve's quarter turns: an arc is cut into cubics of no more.
 const quarter_turn = std.math.pi / 2.0;
 /// A cubic's control points along the tangent at its ends, for the arc of a quarter of a
@@ -442,11 +440,12 @@ pub fn placement_matrix(placed: svg_header.Placement) Matrix {
 }
 
 /// A transform list (7.6) as one matrix, which takes a point through its last function
-/// first: null for one that doesn't read, or gives as many as `transforms_max`.
+/// first: null for one that doesn't read.
 pub fn transform_of(text: []const u8) ?Matrix {
     var s: numbers.Scanner = .{ .text = text };
     var matrix: Matrix = .{};
-    for (0..transforms_max) |_| {
+    const functions_most = text.len;
+    for (0..functions_most + 1) |_| {
         s.skip_separator();
         if (s.done()) return matrix;
         const name_start = s.at;
@@ -465,8 +464,9 @@ pub fn transform_of(text: []const u8) ?Matrix {
         s.at += 1;
         const one = function_matrix(name, values[0..count]) orelse return null;
         matrix = one.then(matrix);
+        assert(s.at > name_start);
     }
-    return null;
+    unreachable;
 }
 
 /// One transform function's matrix (7.6), null for a name or a count of numbers it
@@ -583,9 +583,9 @@ test "shapes and transforms are drawn where SVG puts them" {
     try std.testing.expect(transform_of("scale(1,2,3)") == null);
     try std.testing.expect(transform_of("translate(1") == null);
     try std.testing.expectEqual(Matrix{}, transform_of(" ").?);
-    const too_many: [transforms_max]["scale(1)".len]u8 = @splat("scale(1)".*);
-    try std.testing.expect(transform_of(std.mem.sliceAsBytes(too_many[1..])) != null);
-    try std.testing.expect(transform_of(std.mem.sliceAsBytes(&too_many)) == null);
+    const moves: [1000]["translate(1)".len]u8 = @splat("translate(1)".*);
+    const moved_by_each = transform_of(std.mem.sliceAsBytes(&moves)).?;
+    try std.testing.expectEqual(@as(f32, moves.len), moved_by_each.e);
     t.path.clear();
     var round: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
     const width = 10;

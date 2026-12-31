@@ -45,6 +45,7 @@ test {
     _ = @import("pdf/jbig2_generic.zig");
     _ = @import("pdf/jbig2_huffman.zig");
     _ = @import("pdf/jbig2_integer.zig");
+    _ = @import("pdf/jbig2_symbols.zig");
     _ = @import("pdf/content.zig");
     _ = @import("pdf/crypt.zig");
     _ = @import("pdf/document.zig");

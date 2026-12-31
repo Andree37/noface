@@ -13,6 +13,7 @@ const stand_in = @import("stand_in.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_draw = @import("text_draw.zig");
 const svg_paint = @import("svg_paint.zig");
+const svg_path = @import("svg_path.zig");
 const svg_pattern = @import("svg_pattern.zig");
 const svg_style = @import("svg_style.zig");
 const svg_tree = @import("svg_tree.zig");
@@ -177,6 +178,21 @@ pub fn characters_of(
         }
     }
     assert(chars.items.len >= before);
+}
+
+/// Text `node`'s box (7.11), its characters' from their faces' ascents to their descents, taken
+/// into `bounds`.
+pub fn take_in(
+    setting: *const Setting,
+    node: u32,
+    style: *const Style,
+    bounds: *svg_path.Bounds,
+) error{OutOfMemory}!void {
+    assert(setting.doc.nodes[node].kind == .text);
+    for (try laid(setting, node, style)) |*piece| {
+        assert(!(piece.width < 0));
+        bounds.take_in(piece.box(.of(piece.style)));
+    }
 }
 
 /// Text `node`'s pieces, styled `style`, laid out in the setting's scratch: each placed.

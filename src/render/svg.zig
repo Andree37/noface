@@ -223,6 +223,10 @@ const Opened = struct {
 /// Where a shape, a text or an image is drawn, and the clip it's drawn in: its parent's.
 const Placing = struct { placed: *const svg_walk.Placed, within: Clip };
 
+/// What's opened, for its bounding box: the innermost element the walk has entered, or a
+/// shape, a text or an image in it.
+const Subject = union(enum) { innermost, leaf: u32 };
+
 const Drawing = struct {
     painter: *Painter,
     servers: svg_paint.Servers,
@@ -235,6 +239,8 @@ const Drawing = struct {
     text_room: std.heap.ArenaAllocator,
     /// The walk whose steps it draws, and what each element entered in it opened.
     walk: *svg_walk.Walk,
+    /// One that goes through an element again to measure it, made the first time one is.
+    measuring: ?*svg_walk.Walk = null,
     kept: [svg_walk.frames_max]Opened = undefined,
 
     /// The document drawn from its root, filling `size`: what each element entered opens is
@@ -264,7 +270,8 @@ const Drawing = struct {
     ) error{OutOfMemory}!Opened {
         const placed = &entered.placed;
         assert(placed.style.displayed);
-        const opened = try drawing.open(&placed.style, null, within, placed.ctm, placed.viewport);
+        assert(drawing.walk.count > 0);
+        const opened = try drawing.open(placed, .innermost, within);
         const bounds = entered.clipped orelse return opened;
         return drawing.clip_box(opened, bounds.box, bounds.ctm);
     }
@@ -292,7 +299,7 @@ const Drawing = struct {
         const placing: Placing = .{ .placed = &leaf.placed, .within = within };
         switch (node.kind) {
             .text => try drawing.text(element, &placing),
-            .image => try drawing.placed_image(node, &placing),
+            .image => try drawing.placed_image(element, &placing),
             .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => {
                 try drawing.shape(element, &placing);
             },
@@ -367,7 +374,7 @@ const Drawing = struct {
         };
         if (fill == null and stroke == null) return;
         const within = placing.within;
-        const opened = try drawing.open(style, box, within, placed.ctm, viewport);
+        const opened = try drawing.open(placed, .{ .leaf = element }, within);
         defer drawing.close(&opened);
         var pen: svg_path.Pen = .{
             .path = painter.path,
@@ -428,16 +435,10 @@ const Drawing = struct {
         const placed = placing.placed;
         const style = &placed.style;
         const within = placing.within;
-        const opened = try drawing.open(style, null, within, placed.ctm, placed.viewport);
+        const opened = try drawing.open(placed, .{ .leaf = node }, within);
         defer drawing.close(&opened);
-        _ = drawing.text_room.reset(.retain_capacity);
         const painting: svg_text.Painting = .{
-            .setting = .{
-                .doc = drawing.walk.doc,
-                .budget = drawing.painter.budget,
-                .scratch = drawing.text_room.allocator(),
-                .viewport = placed.viewport,
-            },
+            .setting = drawing.text_setting(placed.viewport),
             .painter = drawing.painter,
             .servers = &drawing.servers,
             .clip = opened.clip,
@@ -446,31 +447,42 @@ const Drawing = struct {
         return svg_text.draw(&painting, node, style);
     }
 
+    /// What a text of `viewport` is laid out with, the room emptied of the one before.
+    fn text_setting(drawing: *Drawing, viewport: Viewport) svg_text.Setting {
+        assert(drawing.walk.budget == drawing.painter.budget);
+        assert(!(viewport.width < 0));
+        _ = drawing.text_room.reset(.retain_capacity);
+        return .{
+            .doc = drawing.walk.doc,
+            .budget = drawing.painter.budget,
+            .scratch = drawing.text_room.allocator(),
+            .viewport = viewport,
+        };
+    }
+
     /// `image` (5.7): the part its `href` names, a decoded picture's grays, placed in its
     /// viewport as its `preserveAspectRatio` says, clipped to it when it covers it.
     fn placed_image(
         drawing: *Drawing,
-        node: *const Node,
+        element: u32,
         placing: *const Placing,
     ) error{OutOfMemory}!void {
+        const node = &drawing.walk.doc.nodes[element];
         assert(node.kind == .image);
         const style = &placing.placed.style;
         const ctm = placing.placed.ctm;
         const index = drawing.part_of(node) orelse return;
         const own = drawing.parts[index].image;
         assert(own.width > 0);
-        const whole = placing.placed.viewport;
         const own_width: f32 = @floatFromInt(own.width);
         const own_height: f32 = @floatFromInt(own.height);
-        const x = length_of(node, "x", style, whole.width, 0);
-        const y = length_of(node, "y", style, whole.height, 0);
-        const width = length_of(node, "width", style, whole.width, own_width);
-        const height = length_of(node, "height", style, whole.height, own_height);
-        if (!(width > 0) or !(height > 0) or !style.visible) return;
+        const box = drawing.image_box(node, placing.placed) orelse return;
+        if (!style.visible) return;
+        const width = box.x1 - box.x0;
+        const height = box.y1 - box.y0;
         const scale = ctm.scale();
         const gray = try drawing.decoded_part(index, width * scale, height * scale) orelse return;
-        const box: Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
-        var opened = try drawing.open(style, box, placing.within, ctm, whole);
+        var opened = try drawing.open(placing.placed, .{ .leaf = element }, placing.within);
         defer drawing.close(&opened);
         const fit = svg_header.fit_of(node.attribute("preserveAspectRatio") orelse "");
         if (fit.slice) opened = try drawing.clip_box(opened, box, ctm);
@@ -484,12 +496,30 @@ const Drawing = struct {
         const from_unit_square: Matrix = .{
             .a = own_width * placed.scale_x,
             .d = -own_height * placed.scale_y,
-            .e = x + placed.move_x,
-            .f = y + placed.move_y + own_height * placed.scale_y,
+            .e = box.x0 + placed.move_x,
+            .f = box.y0 + placed.move_y + own_height * placed.scale_y,
         };
         const paint: Paint = .{ .clip = opened.clip };
         const at = from_unit_square.then(ctm);
         try picture.draw_grays(drawing.painter, at, &paint, gray.pixels, gray.width, gray.height);
+    }
+
+    /// The box `image` (5.7) `node`, placed as `placed`, gives its picture, as large as that is
+    /// each way it doesn't say: null for one of no room.
+    fn image_box(drawing: *const Drawing, node: *const Node, placed: *const svg_walk.Placed) ?Box {
+        assert(node.kind == .image);
+        const style = &placed.style;
+        const whole = placed.viewport;
+        const own: rows.Size = if (drawing.part_of(node)) |index| .{
+            .width = drawing.parts[index].image.width,
+            .height = drawing.parts[index].image.height,
+        } else .{ .width = 0, .height = 0 };
+        const x = length_of(node, "x", style, whole.width, 0);
+        const y = length_of(node, "y", style, whole.height, 0);
+        const width = length_of(node, "width", style, whole.width, @floatFromInt(own.width));
+        const height = length_of(node, "height", style, whole.height, @floatFromInt(own.height));
+        if (!(width > 0) or !(height > 0)) return null;
+        return .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
     }
 
     /// The part an `image`'s `href` names, as the book read it.
@@ -527,19 +557,19 @@ const Drawing = struct {
         return gray;
     }
 
-    /// What an element opens before it's drawn: its clip path (14.3.5) narrowing the clip
-    /// `within`, its lengths of `viewport`; then, for an opacity less than whole, a group (14.5).
+    /// What `subject`, placed as `placed`, opens before it's drawn: its clip path (14.3.5)
+    /// narrowing the clip `within`; then, for an opacity less than whole, a group (14.5).
     fn open(
         drawing: *Drawing,
-        style: *const Style,
-        box: ?Box,
+        placed: *const svg_walk.Placed,
+        subject: Subject,
         within: Clip,
-        ctm: Matrix,
-        viewport: Viewport,
     ) error{OutOfMemory}!Opened {
         assert(drawing.painter.raster.between_shapes());
+        const style = &placed.style;
+        assert(style.displayed);
         var opened: Opened = .{ .clip = within };
-        if (style.clip_path) |id| opened = try drawing.clip_path(opened, id, box, ctm, viewport);
+        if (style.clip_path) |id| opened = try drawing.clip_path(opened, id, placed, subject);
         const layers = &drawing.layers;
         if (style.opacity < 1 and layers.holds_another()) {
             const under: Paint = .{ .clip = opened.clip, .fill_alpha = style.opacity };
@@ -559,15 +589,69 @@ const Drawing = struct {
         assert(drawing.painter.path.contours.items.len == 0);
     }
 
-    /// The clip narrowed by the `clipPath` `id` names (14.3.5), its lengths of `viewport`: left
-    /// as it is for one that names none, or of a box (`clipPathUnits`) the element hasn't.
+    /// The box (7.11) of `subject`, placed as `placed`, in its own user space, all in it taken in
+    /// whether or not it's seen: null for one of no geometry.
+    fn box_of(
+        drawing: *Drawing,
+        placed: *const svg_walk.Placed,
+        subject: Subject,
+    ) error{OutOfMemory}!?Box {
+        assert(placed.style.displayed);
+        var bounds: svg_path.Bounds = .{};
+        switch (subject) {
+            .leaf => |element| try drawing.take_in(&bounds, element, placed),
+            .innermost => {
+                const to_its_space = placed.ctm.inverted() orelse return null;
+                const walk = drawing.walk;
+                const again = drawing.measuring orelse made: {
+                    const made = try drawing.painter.work.create(svg_walk.Walk);
+                    made.* = .{ .doc = walk.doc, .budget = walk.budget };
+                    drawing.measuring = made;
+                    break :made made;
+                };
+                again.start_inside(walk);
+                while (again.next()) |step| switch (step) {
+                    .leaf => |*leaf| {
+                        bounds.ctm = leaf.placed.ctm.then(to_its_space);
+                        try drawing.take_in(&bounds, leaf.element, &leaf.placed);
+                    },
+                    .entered, .ended => {},
+                };
+                assert(again.count == 0);
+            },
+        }
+        return bounds.box();
+    }
+
+    /// The geometry of a shape, a text or an image, placed as `placed`, taken into `bounds`.
+    fn take_in(
+        drawing: *Drawing,
+        bounds: *svg_path.Bounds,
+        element: u32,
+        placed: *const svg_walk.Placed,
+    ) error{OutOfMemory}!void {
+        const node = &drawing.walk.doc.nodes[element];
+        const style = &placed.style;
+        assert(style.displayed);
+        assert(is_shape(node.kind) or node.kind == .text or node.kind == .image);
+        if (node.kind == .text) {
+            const setting = drawing.text_setting(placed.viewport);
+            try svg_text.take_in(&setting, element, style, bounds);
+        } else if (node.kind == .image) {
+            if (drawing.image_box(node, placed)) |box| bounds.take_in(box);
+        } else {
+            geometry(node, style, placed.viewport, bounds);
+        }
+    }
+
+    /// The clip narrowed by the `clipPath` `id` names (14.3.5) for `subject`, placed as `placed`:
+    /// left as it is for one that names none, or of the box (`clipPathUnits`) of no geometry.
     fn clip_path(
         drawing: *Drawing,
         opened: Opened,
         id: []const u8,
-        box: ?Box,
-        ctm: Matrix,
-        viewport: Viewport,
+        placed: *const svg_walk.Placed,
+        subject: Subject,
     ) error{OutOfMemory}!Opened {
         assert(id.len > 0);
         const doc = drawing.walk.doc;
@@ -577,7 +661,7 @@ const Drawing = struct {
         var units: Matrix = .{};
         const said = node.attribute("clipPathUnits") orelse "";
         if (std.mem.eql(u8, said, "objectBoundingBox")) {
-            const reach = box orelse return opened;
+            const reach = try drawing.box_of(placed, subject) orelse return opened;
             units = .{
                 .a = reach.x1 - reach.x0,
                 .d = reach.y1 - reach.y0,
@@ -585,8 +669,8 @@ const Drawing = struct {
                 .f = reach.y0,
             };
         }
-        const placed = own_transform(node).then(units).then(ctm);
-        const rule = drawing.clip_shapes(clip_node, placed, viewport);
+        const to_pixels = own_transform(node).then(units).then(placed.ctm);
+        const rule = drawing.clip_shapes(clip_node, to_pixels, placed.viewport);
         const made = try drawing.narrowed(opened, rule);
         assert(made.clipped);
         return made;
@@ -883,6 +967,72 @@ test "the root's own clip path is of its viewport, as it opens before anything's
     const past_clip = test_gray(pixels, 10, 8, 5);
     try std.testing.expect(inside_clip < 64);
     try std.testing.expectEqual(@as(u8, 255), past_clip);
+}
+
+test "a clip path in units of a box is of the box of all that's in the group it clips" {
+    const alloc = std.testing.allocator;
+    const right_half = "<image x='20' width='20' height='40' preserveAspectRatio='none' " ++
+        "href='p.png'/>";
+    var black = [_]u8{0};
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const dot: Page = .{ .buf = &black, .width = 1, .height = 1, .stride = 1 };
+    const png = try png_write.gray(arena.allocator(), dot, &.{});
+    const parts = [_]book.Part{.{
+        .href = "p.png",
+        .image = .{ .data = png, .width = 1, .height = 1 },
+    }};
+    const forty_wide = [_][]const u8{
+        "<g clip-path='url(#left)'><rect width='40' height='40'/></g>",
+        "<g transform='translate(-40) scale(2)' clip-path='url(#left)'>" ++
+            "<g transform='translate(20)'><rect width='5' height='20'/>" ++
+            "<rect x='15' width='5' height='20'/><rect width='20' height='20'/></g></g>",
+        "<g clip-path='url(#left)'><rect width='20' height='40'/>" ++ right_half ++ "</g>",
+        "<use href='#both' clip-path='url(#left)'/>",
+        "<svg width='40' height='40' viewBox='0 0 4 4' clip-path='url(#left)'>" ++
+            "<rect width='4' height='4'/></svg>",
+    };
+    for (forty_wide) |group| {
+        const pixels = try test_half_clipped(group, &parts);
+        defer alloc.free(pixels);
+        try std.testing.expectEqual(@as(u8, 0), test_gray(pixels, 40, 10, 20));
+        try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 40, 30, 20));
+    }
+    const what_is_clipped_in_it_counts_whole = "<g clip-path='url(#left)'>" ++
+        "<g clip-path='url(#left)'><rect width='80' height='40'/></g></g>";
+    const pixels = try test_half_clipped(what_is_clipped_in_it_counts_whole, &.{});
+    defer alloc.free(pixels);
+    try std.testing.expectEqual(@as(u8, 0), test_gray(pixels, 40, 30, 20));
+}
+
+test "a clip path in units of a box clips a text by its characters' box" {
+    const alloc = std.testing.allocator;
+    const words = " x='0' y='30' font-size='20'>HHHH</text>";
+    const whole = try test_half_clipped("<text" ++ words, &.{});
+    defer alloc.free(whole);
+    const clipped = try test_half_clipped("<text clip-path='url(#left)'" ++ words, &.{});
+    defer alloc.free(clipped);
+    var inked: [2]u32 = .{ 0, 0 };
+    for ([_][]const u8{ whole, clipped }, &inked) |pixels, *count| {
+        for (pixels) |pixel| count.* += @intFromBool(pixel < 128);
+    }
+    try std.testing.expect(inked[1] > 0);
+    try std.testing.expect(inked[1] * 4 < inked[0] * 3);
+}
+
+/// `drawing`, in 40 by 40 pixels, where `left` clips to the left half of a box and `both` is a
+/// group filling the picture.
+fn test_half_clipped(drawing: []const u8, parts: []const book.Part) ![]u8 {
+    const alloc = std.testing.allocator;
+    const svg = try std.mem.concat(alloc, u8, &.{
+        "<svg width='40' height='40'><defs><g id='both'><rect width='40' height='40'/></g>",
+        "<clipPath id='left' clipPathUnits='objectBoundingBox'>",
+        "<rect width='0.5' height='1'/></clipPath></defs>",
+        drawing,
+        "</svg>",
+    });
+    defer alloc.free(svg);
+    return test_drawn(svg, 40, 40, parts);
 }
 
 test "a length past a float is as good as not given: a rectangle of none, nothing drawn" {

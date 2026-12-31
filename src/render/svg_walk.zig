@@ -91,6 +91,16 @@ pub const Walk = struct {
         return .{ .placed = placed };
     }
 
+    /// What the innermost element `other` has entered holds, gone through from its start: `next`
+    /// is null once it has ended.
+    pub fn start_inside(walk: *Walk, other: *const Walk) void {
+        assert(walk.count == 0);
+        assert(other.count > 0);
+        assert(walk.doc == other.doc);
+        const innermost = other.frames[other.count - 1];
+        walk.push(innermost);
+    }
+
     /// The next step: null once the root has ended. Past the budget, each element
     /// entered ends in turn.
     pub fn next(walk: *Walk) ?Step {

@@ -964,8 +964,10 @@ goes through the tree, for what draws it (`svg.zig`) and what finds its words
 - **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
   is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
   its tile whatever its `overflow`, and its content lies from the tile's corner whatever
-  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
-  is an opacity past the groups `transparency.zig` holds inside each other.
+  its units, as browsers lay it. An opacity past the groups `transparency.zig` holds inside
+  each other isn't applied.
+- **A box to clip by:** a `clip-path` in units of an element's box needs the box before the
+  element is drawn, so what's in a group is walked twice: once to measure it, once to draw it.
 - **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
   patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
   gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's

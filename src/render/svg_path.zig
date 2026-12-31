@@ -64,8 +64,9 @@ pub const Pen = struct {
 };
 
 /// Takes an element's geometry as `Pen` does, keeping the box its points and its curves'
-/// control points reach in user space, its bounding box (7.11).
+/// control points reach through `ctm`: in its own user space, its bounding box (7.11).
 pub const Bounds = struct {
+    ctm: Matrix = .{},
     at: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
     low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) },
@@ -96,6 +97,7 @@ pub const Bounds = struct {
     /// The box the points reach, null for none.
     pub fn box(bounds: *const Bounds) ?Box {
         if (!(bounds.low[0] <= bounds.high[0])) return null;
+        if (!(bounds.low[1] <= bounds.high[1])) return null;
         const reached: Box = .{
             .x0 = bounds.low[0],
             .y0 = bounds.low[1],
@@ -103,11 +105,22 @@ pub const Bounds = struct {
             .y1 = bounds.high[1],
         };
         assert(reached.x0 <= reached.x1);
-        assert(!(reached.y0 > reached.y1));
+        assert(reached.y0 <= reached.y1);
         return reached;
     }
 
-    fn reach(bounds: *Bounds, point: [2]f32) void {
+    /// A rectangle taken in by its corners.
+    pub fn take_in(bounds: *Bounds, rect: Box) void {
+        assert(!(rect.x0 > rect.x1));
+        assert(!(rect.y0 > rect.y1));
+        bounds.reach(.{ rect.x0, rect.y0 });
+        bounds.reach(.{ rect.x1, rect.y0 });
+        bounds.reach(.{ rect.x0, rect.y1 });
+        bounds.reach(.{ rect.x1, rect.y1 });
+    }
+
+    fn reach(bounds: *Bounds, given: [2]f32) void {
+        const point = bounds.ctm.apply(given[0], given[1]);
         bounds.low = .{ @min(bounds.low[0], point[0]), @min(bounds.low[1], point[1]) };
         bounds.high = .{ @max(bounds.high[0], point[0]), @max(bounds.high[1], point[1]) };
     }

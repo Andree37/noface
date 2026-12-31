@@ -1,13 +1,11 @@
 //! Hexadecimal digits as a PDF writes them (ISO 32000-1, 7.3.4.3 and 7.3.5): in hex
-//! strings, `#xx` name escapes, the ASCIIHex filter and a CMap's codes. Each digit is
-//! read here alone, `0`–`9`, `a`–`f` or `A`–`F`: nothing a number parser also takes (a
-//! sign, an underscore) is one.
+//! strings, `#xx` name escapes, the ASCIIHex filter and a CMap's codes.
 const std = @import("std");
 const assert = std.debug.assert;
 const postscript = @import("../base/postscript.zig");
 const digit = @import("../base/postscript.zig").hex_digit;
 
-/// The byte two hex digits make, the high one first; null unless both are digits.
+/// The byte two hex digits make, the high one first; null when either isn't a digit.
 pub fn byte(high: u8, low: u8) ?u8 {
     const high_value = digit(high) orelse return null;
     const low_value = digit(low) orelse return null;
@@ -17,9 +15,8 @@ pub fn byte(high: u8, low: u8) ?u8 {
     return out;
 }
 
-/// The bytes the hex digits `raw` make, into `out`, white space passed over and an odd
-/// last digit taken as followed by 0 (7.3.4.3): as many as `out` holds, the rest left.
-/// How many; null for a byte that's neither a digit nor white space.
+/// The bytes the hex digits `raw` make, white space passed over, put in `out` as many as
+/// it holds: how many, or null for a byte that's neither a digit nor white space.
 pub fn decode(out: []u8, raw: []const u8) ?u32 {
     var length: u32 = 0;
     var high: ?u4 = null;
@@ -44,7 +41,7 @@ pub fn decode(out: []u8, raw: []const u8) ?u32 {
     return length;
 }
 
-/// The bytes `decode` makes of `raw` at most: half its digits, rounded up.
+/// The room that holds all `decode` makes of `raw`.
 pub fn decoded_max(raw: []const u8) u32 {
     assert(raw.len <= std.math.maxInt(u32));
     return @intCast(raw.len / 2 + 1);
@@ -53,8 +50,7 @@ pub fn decoded_max(raw: []const u8) u32 {
 /// The hex digits `raw` as one number, white space passed over: a code a CMap gives.
 /// Null for a byte that's no digit, or for more digits than 32 bits hold.
 pub fn value(raw: []const u8) ?u32 {
-    const digits_max = 8; // A u32's
-    comptime assert(digits_max * 4 == @bitSizeOf(u32));
+    const digits_max = @divExact(@bitSizeOf(u32), @bitSizeOf(u4));
     var number: u32 = 0;
     var digits: u32 = 0;
     for (raw) |char| {
@@ -68,18 +64,21 @@ pub fn value(raw: []const u8) ?u32 {
     return number;
 }
 
-test "a byte is two hex digits, nothing else" {
+test "a byte is two hex digits, nothing a number parser also takes" {
     try std.testing.expectEqual(@as(?u8, 0x4a), byte('4', 'A'));
     try std.testing.expect(byte('+', '1') == null);
     try std.testing.expect(byte('1', '_') == null);
 }
 
-test "hex strings decode to bytes, an odd last digit followed by 0; codes to numbers" {
+test "hex strings decode to bytes, an odd last digit followed by 0, as many as fit" {
     var out: [4]u8 = undefined;
     try std.testing.expectEqual(@as(?u32, 3), decode(&out, "41 42\n3"));
     try std.testing.expectEqualSlices(u8, "AB0", out[0..3]);
     try std.testing.expectEqual(@as(?u32, 4), decode(&out, "0102030405"));
     try std.testing.expect(decode(&out, "4g") == null);
+}
+
+test "a code's hex digits are one number, of 32 bits at most" {
     try std.testing.expectEqual(@as(?u32, 0x1f600), value("0001 F600"));
     try std.testing.expect(value("123456789") == null);
 }

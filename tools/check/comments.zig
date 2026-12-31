@@ -13,6 +13,7 @@ pub const clean = [_][]const u8{
     "src/launcher/",
     "src/library/",
     "src/model/",
+    "src/pdf/",
     "src/platform/",
     "src/pretend/",
     "src/sys/",

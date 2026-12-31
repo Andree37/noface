@@ -1,10 +1,6 @@
 //! PDF functions (ISO 32000-1, 7.10): what a shading's colours and a separation's or a
 //! DeviceN's tints are worked out by. Each is read from the file once into a bounded
-//! form: a function and the parts a stitching function joins, and theirs, in one flat
-//! list read without recursion, at most `nodes_max` of them; a PostScript calculator's
-//! program compiled into steps whose jumps all go forward, so running it takes at most
-//! as many steps as it has. A function that can't be read is none (null), and what it
-//! was for isn't drawn: never a crash, never a hang.
+//! form. A function that can't be read is none (null), and what it was for isn't drawn.
 const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
@@ -21,7 +17,7 @@ const Dict = object.Dict;
 /// implementation limits give it (annex C, table C.1: 32 colourants).
 pub const values_max = 32;
 /// The most functions read for one use: a function, the parts its stitching joins, and
-/// theirs. A reference back to one of them is read again, so a loop ends here too.
+/// theirs, one read again for each reference to it.
 const nodes_max = 64;
 /// Stitching inside stitching this deep at most.
 const depth_max = 8;
@@ -46,9 +42,8 @@ pub const Functions = struct {
     /// The work one evaluation takes at most, for a page's budget (gfx/work_budget.zig).
     work: u32,
 
-    /// The function or array of functions `given` is, each taking `inputs` values,
-    /// read into `work`: null for one that can't be read, or gives more than
-    /// `values_max` outputs.
+    /// The function or array of functions `given` is, each taking `inputs` values, read
+    /// into `work`: null for none, or for more than `values_max` outputs.
     pub fn read(
         doc: *Document,
         work: std.mem.Allocator,
@@ -95,9 +90,10 @@ pub const Functions = struct {
     }
 };
 
-/// A function as read: its node and those its stitching joins, the first the function
-/// itself; each part's index after its stitching's.
+/// A function as read.
 const Function = struct {
+    /// Its own node first, then its stitching's parts and theirs, each past its
+    /// stitching's.
     nodes: []const Node,
     work: u32,
 
@@ -118,7 +114,6 @@ const Function = struct {
         queue.count = 1;
         var nodes: [nodes_max]Node = undefined;
         var index: u32 = 0;
-        // Each turn reads a node the queue holds, which holds no more than `nodes_max`
         while (index < queue.count) : (index += 1) {
             nodes[index] = try read_node(doc, work, &queue, index) orelse return null;
         }
@@ -133,8 +128,8 @@ const Function = struct {
         return function;
     }
 
-    /// The outputs `in` gives: through stitching to the part that works them out, then
-    /// clipped by each range on the way, the part's first.
+    /// The outputs `in` gives, one that is no number 0: through stitching to the part
+    /// that works them out, then clipped by each range on the way, the part's first.
     fn eval(function: *const Function, in: []const f64, out: []f64) void {
         assert(in.len == function.inputs());
         assert(out.len == function.outputs());
@@ -143,7 +138,6 @@ const Function = struct {
         var path: [depth_max + 1]u32 = undefined;
         var depth: u32 = 0;
         var at: u32 = 0;
-        // Each turn goes a stitching deeper, as deep as the nodes were read at most
         for (0..depth_max + 1) |_| {
             const node = &function.nodes[at];
             clip(x[0..node.domain.len], node.domain);
@@ -168,20 +162,19 @@ const Function = struct {
                     break;
                 },
             }
-        } else unreachable; // As deep as `depth_max`, as read
+        } else unreachable;
         for (0..depth) |back| {
             const node = &function.nodes[path[depth - 1 - back]];
             if (node.range.len == out.len) clip(out, node.range);
         }
-        // A number that isn't (a root of a negative, a log of none) is the least
         for (out) |*value| {
             if (!std.math.isFinite(value.*)) value.* = 0;
         }
     }
 };
 
-/// The functions still to read for one function: each object and how deep a stitching
-/// it is inside.
+/// The functions to read for one function: each object, and how many stitchings it's
+/// inside.
 const Queue = struct {
     objects: [nodes_max]Object = undefined,
     depths: [nodes_max]u32 = undefined,
@@ -201,8 +194,7 @@ const Queue = struct {
     }
 };
 
-/// A function's dictionary as read (7.10.1): its domain, its range (none when it gives
-/// none), its outputs and what works them out.
+/// A function's dictionary as read (7.10.1), its range empty when it gives none.
 const Node = struct {
     /// The work a calculator's operator takes, an output worked out, or a sample read
     /// into one.
@@ -233,14 +225,14 @@ const Kind = union(enum) {
 };
 
 /// Node `index` of `queue` read: null for one that can't be. A stitching's parts are
-/// added to the queue, read after it.
-// Assertions: it reads the file's own dictionary, which may hold anything.
+/// added to the queue, its outputs, theirs, left 0 (`joined`).
 fn read_node(
     doc: *Document,
     work: std.mem.Allocator,
     queue: *Queue,
     index: u32,
 ) error{OutOfMemory}!?Node {
+    assert(index < queue.count);
     const given = queue.objects[index];
     const dict = try doc.dict_of(given) orelse return null;
     const domain = try pairs(doc, work, dict.get("Domain")) orelse return null;
@@ -249,7 +241,8 @@ fn read_node(
     const kind_number = (try doc.deref(dict.get("FunctionType") orelse .null)).number();
     const number = kind_number orelse return null;
     if (number == 0) {
-        if (given != .ref) return null; // A stream is given by reference alone
+        // ISO 32000-1, 7.3.8.1
+        if (given != .ref) return null;
         const sampled = try read_sampled(doc, work, dict, given.ref, domain, range) orelse
             return null;
         return .{ .domain = domain, .range = range, .outputs = @intCast(range.len), .kind = .{
@@ -269,7 +262,6 @@ fn read_node(
         const depth = queue.depths[index] + 1;
         const stitching = try read_stitching(doc, work, dict, domain[0], queue, depth) orelse
             return null;
-        // Its outputs its parts', known once they're read (`joined`)
         return .{ .domain = domain, .range = range, .outputs = 0, .kind = .{
             .stitching = stitching,
         } };
@@ -284,8 +276,8 @@ fn read_node(
     return null;
 }
 
-/// Each stitching's outputs its parts', which must all give as many and take one input:
-/// false when they don't. Parts come after their stitching, so read from the last.
+/// Each stitching's outputs set to its parts', from the last node back as parts come after
+/// their stitching: false for parts that don't all give as many and take one input.
 fn joined(nodes: []Node) bool {
     assert(nodes.len >= 1);
     assert(nodes.len <= nodes_max);
@@ -299,7 +291,7 @@ fn joined(nodes: []Node) bool {
         };
         const outputs = nodes[stitching.parts[0]].outputs;
         for (stitching.parts) |part| {
-            assert(part > index); // Read after it
+            assert(part > index);
             if (nodes[part].outputs != outputs) return false;
             if (nodes[part].domain.len != 1) return false;
         }
@@ -312,9 +304,8 @@ fn joined(nodes: []Node) bool {
     return true;
 }
 
-/// An array of numbers as pairs, each its least then its most: null for one that
-/// isn't, `values_max` pairs at most; empty for none given.
-// Assertions: it reads the file's own array, which may hold anything.
+/// An array of numbers as pairs, `values_max` at most, each its least then its most a
+/// finite span away: null for one that isn't, empty for none given.
 pub fn pairs(
     doc: *Document,
     work: std.mem.Allocator,
@@ -329,16 +320,15 @@ pub fn pairs(
         const low = (try doc.deref(array[2 * index])).number() orelse return null;
         const high = (try doc.deref(array[2 * index + 1])).number() orelse return null;
         if (!std.math.isFinite(low) or !std.math.isFinite(high)) return null;
-        // A span past the largest number, each end within it: a share of it, 0 times
-        // infinity, would be no number at all
-        if (!std.math.isFinite(high - low)) return null;
+        const span = high - low;
+        if (!std.math.isFinite(span)) return null;
         pair.* = .{ low, high };
     }
+    assert(made.len <= values_max);
     return made;
 }
 
 /// An array of numbers, `values_max` at most: null for one that isn't.
-// Assertions: it reads the file's own array, which may hold anything.
 pub fn numbers(
     doc: *Document,
     work: std.mem.Allocator,
@@ -351,6 +341,7 @@ pub fn numbers(
         out.* = (try doc.deref(item)).number() orelse return null;
         if (!std.math.isFinite(out.*)) return null;
     }
+    assert(made.len <= values_max);
     return made;
 }
 
@@ -376,8 +367,7 @@ fn interpolate(x: f64, from: [2]f64, to: [2]f64) f64 {
 }
 
 /// A sampled function (7.10.2): a table of samples over its inputs' grid, each value
-/// interpolated linearly between the samples around it. Cubic interpolation (`/Order 3`)
-/// is read as linear, which it allows (7.10.2, table 39).
+/// interpolated linearly between those around it, cubic too, as table 39 allows.
 const Sampled = struct {
     size: []const u32,
     bits: u32,
@@ -397,8 +387,8 @@ const Sampled = struct {
             const e = std.math.clamp(interpolate(value, from, encode), 0, most);
             const whole = @floor(e);
             below[i] = @intFromFloat(whole);
-            // At the last sample there's none past it to step to
-            share[i] = if (below[i] + 1 < size) e - whole else 0;
+            const at_last_sample = below[i] + 1 == size;
+            share[i] = if (at_last_sample) 0 else e - whole;
             strides[i] = stride;
             stride *= size;
         }
@@ -415,8 +405,8 @@ const Sampled = struct {
                     index += (below[i] + @as(u32, @intCast(step))) * strides[i];
                 }
                 if (weight == 0) continue;
-                // Counted across every output of every grid point, as stored
-                const at = (@as(u64, index) * out.len + output) * sampled.bits;
+                const samples_before = @as(u64, index) * out.len + output;
+                const at = samples_before * sampled.bits;
                 const stored = filters.sample(sampled.samples, at, sampled.bits);
                 sum += weight * @as(f64, @floatFromInt(stored));
             }
@@ -454,9 +444,8 @@ fn read_sampled(
         pair.* = if (encode.len == size.len) encode[i] else .{ 0, @floatFromInt(s - 1) };
     }
     const unpacked = try doc.stream_bytes(work, ref, samples_bytes_max) orelse return null;
-    if (unpacked.bytes.len < div_ceil(u64, count * bits, 8)) {
-        return null; // Short: fewer samples than its grid
-    }
+    const whole_grid_bytes = div_ceil(u64, count * bits, 8);
+    if (unpacked.bytes.len < whole_grid_bytes) return null;
     const sampled: Sampled = .{
         .size = size,
         .bits = bits,
@@ -494,19 +483,21 @@ const Exponential = struct {
 };
 
 /// An exponential function's dictionary read: null for one that can't be.
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_exponential(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
 ) error{OutOfMemory}!?Exponential {
-    // An array of none read where none is given: 7.10.3's defaults, [0] and [1]
+    // ISO 32000-1, table 40
+    const c0_default = [_]f64{0};
+    const c1_default = [_]f64{1};
     const none: Object = .{ .array = &.{} };
     const c0_read = try numbers(doc, work, dict.get("C0") orelse none) orelse return null;
     const c1_read = try numbers(doc, work, dict.get("C1") orelse none) orelse return null;
-    const c0: []const f64 = if (c0_read.len == 0) &.{0} else c0_read;
-    const c1: []const f64 = if (c1_read.len == 0) &.{1} else c1_read;
+    const c0: []const f64 = if (c0_read.len == 0) &c0_default else c0_read;
+    const c1: []const f64 = if (c1_read.len == 0) &c1_default else c1_read;
     if (c0.len != c1.len) return null;
+    assert(c0.len >= 1);
     const n = (try doc.deref(dict.get("N") orelse .null)).number() orelse return null;
     if (!std.math.isFinite(n)) return null;
     return .{ .c0 = c0, .c1 = c1, .n = n };
@@ -538,7 +529,6 @@ const Stitching = struct {
 
 /// A stitching function's dictionary read, over `domain`, its parts added to `queue` at
 /// `depth`: null for one that can't be.
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_stitching(
     doc: *Document,
     work: std.mem.Allocator,
@@ -555,18 +545,8 @@ fn read_stitching(
     const encode = try pairs(doc, work, dict.get("Encode")) orelse return null;
     if (bounds.len + 1 != functions.array.len) return null;
     if (encode.len != functions.array.len) return null;
-    for (bounds[0..bounds.len -| 1], bounds[@min(bounds.len, 1)..]) |low, high| {
-        if (!(low <= high)) return null; // In order, as the pieces are
-    }
-    // Each piece's span a number, the domain's to its first bound, between its bounds
-    // and its last to the domain's end, as each piece's `x` is a share of it: bounds may
-    // lie past the domain (7.10.4, table 41), never so far that a span is infinite
-    var low = domain[0];
-    for (bounds) |bound| {
-        if (!std.math.isFinite(bound - low)) return null;
-        low = bound;
-    }
-    if (!std.math.isFinite(domain[1] - low)) return null;
+    if (!std.sort.isSorted(f64, bounds, {}, std.sort.asc(f64))) return null;
+    if (!pieces_finite(domain, bounds)) return null;
     const parts = try work.alloc(u16, functions.array.len);
     for (functions.array, parts) |item, *part| {
         part.* = queue.add(item, depth) orelse return null;
@@ -574,9 +554,23 @@ fn read_stitching(
     return .{ .parts = parts, .bounds = bounds, .encode = encode };
 }
 
+/// Whether every piece `bounds` cut `domain` into spans a finite number: a bound may lie
+/// past the domain (7.10.4, table 41), however far.
+fn pieces_finite(domain: [2]f64, bounds: []const f64) bool {
+    var piece_start = domain[0];
+    for (bounds) |bound| {
+        if (!std.math.isFinite(bound - piece_start)) return false;
+        piece_start = bound;
+    }
+    return std.math.isFinite(domain[1] - piece_start);
+}
+
+/// The function object `num` of `doc` is, of one input: null when it can't be read.
+fn test_read(doc: *Document, work: std.mem.Allocator, num: u32) !?Functions {
+    return Functions.read(doc, work, .{ .ref = .{ .num = num, .gen = 0 } }, 1);
+}
+
 test "a function whose domain, or a stitching's piece, spans past the largest number is refused" {
-    // Each end a number, near the largest: once, a share of the span, 0 times infinity,
-    // was no number, and drawing failed an assertion
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -594,58 +588,111 @@ test "a function whose domain, or a stitching's piece, spans past the largest nu
             "/Encode [0 1 0 1] >>",
     });
     var doc = try Document.open_objects(alloc, pdf, "");
-    const wide = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 2, .gen = 0 } }, 1);
-    try std.testing.expect(wide == null);
-    // A domain of one point, near the largest, spans nothing: read
-    const point = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 3, .gen = 0 } }, 1);
-    try std.testing.expect(point != null);
-    const far = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 5, .gen = 0 } }, 1);
-    try std.testing.expect(far == null);
-    const near = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 6, .gen = 0 } }, 1);
-    try std.testing.expect(near != null);
+    const past_the_largest = try test_read(&doc, alloc, 2);
+    try std.testing.expect(past_the_largest == null);
+    const of_one_point = try test_read(&doc, alloc, 3);
+    try std.testing.expect(of_one_point != null);
+    const bound_too_far = try test_read(&doc, alloc, 5);
+    try std.testing.expect(bound_too_far == null);
+    const bound_within = try test_read(&doc, alloc, 6);
+    try std.testing.expect(bound_within != null);
 }
 
-test "functions of each type are read from the file and worked out" {
+const test_sampled = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [3] /BitsPerSample 8";
+const test_up_then_down = "\x00\xff\x00";
+const test_exponential = "<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 2 >>";
+const test_calculator = "/FunctionType 4 /Domain [0 1] /Range [0 1]";
+
+test "a sampled function's value lies between the samples around it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const sampled = try test_files.stream(alloc, "/FunctionType 0 /Domain [0 1] " ++
-        "/Range [0 1] /Size [3] /BitsPerSample 8", "\x00\xff\x00");
-    const calculator = try test_files.stream(alloc, "/FunctionType 4 /Domain [0 1] " ++
-        "/Range [0 1]", "{ 1 exch sub }");
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog >>",
-        sampled,
-        "<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 2 >>",
-        "<< /FunctionType 3 /Domain [0 2] /Functions [3 0 R 5 0 R] /Bounds [1] " ++
-            "/Encode [0 1 0 1] >>",
-        calculator,
-        "<< /FunctionType 3 /Domain [0 1] /Functions [6 0 R] /Bounds [] /Encode [0 1] >>",
+        try test_files.stream(alloc, test_sampled, test_up_then_down),
+        try test_files.stream(alloc, test_sampled, test_up_then_down[0..2]),
     });
     var doc = try Document.open_objects(alloc, pdf, "");
+    const sampled = (try test_read(&doc, alloc, 2)).?;
+    var out: [1]f64 = undefined;
+    for ([_][2]f64{ .{ 0.125, 0.25 }, .{ 0.5, 1 }, .{ 0.75, 0.5 }, .{ 1, 0 } }) |case| {
+        sampled.eval(&.{case[0]}, &out);
+        try std.testing.expectApproxEqAbs(case[1], out[0], 1e-9);
+    }
+    const fewer_samples_than_its_grid = try test_read(&doc, alloc, 3);
+    try std.testing.expect(fewer_samples_than_its_grid == null);
+}
+
+test "an exponential function goes from C0 to C1, 0 to 1 when it gives none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        test_exponential,
+        "<< /FunctionType 2 /Domain [0 1] /N 2 >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const exponential = (try test_read(&doc, alloc, 2)).?;
     var out: [2]f64 = undefined;
-    // Sampled: up, then down again, a quarter of the way up at an eighth
-    const peak = (try Functions.read(&doc, alloc, .{ .ref = .{ .num = 2, .gen = 0 } }, 1)).?;
-    peak.eval(&.{0.125}, out[0..1]);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.25), out[0], 1e-9);
-    peak.eval(&.{0.5}, out[0..1]);
-    try std.testing.expectApproxEqAbs(@as(f64, 1), out[0], 1e-9);
-    const exponential = (try Functions.read(&doc, alloc, .{ .ref = .{ .num = 3, .gen = 0 } }, 1)).?;
     exponential.eval(&.{0.5}, &out);
     try std.testing.expectApproxEqAbs(@as(f64, 0.25), out[0], 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 0.75), out[1], 1e-9);
-    // Stitching: its first piece the exponential's, its second the calculator's, which
-    // gives one output where the first gives two: refused
-    const mixed = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 4, .gen = 0 } }, 1);
-    try std.testing.expect(mixed == null);
-    // A stitching of itself is read no deeper than it may be: refused, never a hang
-    const looped = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 6, .gen = 0 } }, 1);
-    try std.testing.expect(looped == null);
+    const by_default = (try test_read(&doc, alloc, 3)).?;
+    by_default.eval(&.{0.5}, out[0..1]);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), out[0], 1e-9);
+}
+
+test "an output that is no number, a power of 0 below none, is 0" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0.5] /C1 [1] /N -1 >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const endless = (try test_read(&doc, alloc, 2)).?;
+    var out: [1]f64 = undefined;
+    endless.eval(&.{0}, &out);
+    try std.testing.expectEqual(0, out[0]);
+}
+
+test "a stitching of parts giving unlike counts, or of itself, is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        test_exponential,
+        try test_files.stream(alloc, test_calculator, "{ 1 exch sub }"),
+        "<< /FunctionType 3 /Domain [0 2] /Functions [2 0 R 3 0 R] /Bounds [1] " ++
+            "/Encode [0 1 0 1] >>",
+        "<< /FunctionType 3 /Domain [0 1] /Functions [5 0 R] /Bounds [] /Encode [0 1] >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const two_outputs_then_one = try test_read(&doc, alloc, 4);
+    try std.testing.expect(two_outputs_then_one == null);
+    const of_itself = try test_read(&doc, alloc, 5);
+    try std.testing.expect(of_itself == null);
+}
+
+test "an array of functions gives each one's outputs in turn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        try test_files.stream(alloc, test_sampled, test_up_then_down),
+        try test_files.stream(alloc, test_calculator, "{ 1 exch sub }"),
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
     const array = [_]Object{
-        .{ .ref = .{ .num = 5, .gen = 0 } },
+        .{ .ref = .{ .num = 3, .gen = 0 } },
         .{ .ref = .{ .num = 2, .gen = 0 } },
     };
     const both = (try Functions.read(&doc, alloc, .{ .array = &array }, 1)).?;
+    var out: [2]f64 = undefined;
     both.eval(&.{0.25}, &out);
     try std.testing.expectApproxEqAbs(@as(f64, 0.75), out[0], 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), out[1], 1e-9);

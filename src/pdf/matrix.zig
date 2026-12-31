@@ -1,7 +1,6 @@
 //! A 2D affine transformation (ISO 32000-1, 8.3.3 and 8.3.4): how a PDF's spaces map
 //! one onto the next, from glyph to text to user space to the page and the device, and
-//! a rectangle lying square to one of them. Plain geometry, shared by the text the walk
-//! places and the renderer that draws it.
+//! a rectangle lying square to one of them.
 const std = @import("std");
 const assert = std.debug.assert;
 const Object = @import("object.zig").Object;
@@ -21,7 +20,6 @@ pub const Matrix = struct {
     }
 
     /// `matrix` then `other`: a point through `matrix` first.
-    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
     pub fn then(matrix: Matrix, other: Matrix) Matrix {
         return .{
             .a = matrix.a * other.a + matrix.b * other.c,
@@ -58,7 +56,6 @@ pub const Matrix = struct {
     }
 
     /// The box the corners of `box` bound through it: their least and most x and y.
-    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
     pub fn bounds(matrix: Matrix, box: Box) Box {
         const corners = [4][2]f32{
             matrix.apply(box.x0, box.y0), matrix.apply(box.x1, box.y0),
@@ -74,10 +71,10 @@ pub const Matrix = struct {
     }
 
     /// The matrix undoing `matrix`; null for one that squashes the plane flat.
-    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
     pub fn inverted(matrix: Matrix) ?Matrix {
         const signed_area = matrix.determinant();
-        if (!(@abs(signed_area) > 0)) return null; // None, or a NaN
+        const has_area = @abs(signed_area) > 0;
+        if (!has_area) return null;
         return .{
             .a = matrix.d / signed_area,
             .b = -matrix.b / signed_area,
@@ -89,7 +86,6 @@ pub const Matrix = struct {
     }
 
     /// Six numbers as a matrix; null when they aren't.
-    // Assertions: a reading of the content's operands, any of which may be anything.
     pub fn of(operands: []const Object) ?Matrix {
         if (operands.len != 6) return null;
         var values: [6]f32 = undefined;
@@ -106,15 +102,14 @@ pub const Matrix = struct {
 };
 
 /// A rectangle lying square to a space (a page's units, user space, a shading's space,
-/// device pixels): its least corner, then its most. A page's boxes are also finite, with
-/// room between their corners (`checked`), as the document reads them.
+/// device pixels): its least corner, then its most.
 pub const Box = struct {
     x0: f32,
     y0: f32,
     x1: f32,
     y1: f32,
 
-    /// `box`, a page's box's invariants asserted: what any made from numbers must pass.
+    /// `box`, asserted to be a page's: finite, with room between its corners.
     pub fn checked(box: Box) Box {
         assert(box.x0 < box.x1);
         assert(box.y0 < box.y1);
@@ -138,8 +133,7 @@ pub const Box = struct {
         return x >= box.x0 and x <= box.x1 and y >= box.y0 and y <= box.y1;
     }
 
-    /// The part of `box` inside `other`: empty, its corners together, where they don't
-    /// meet.
+    /// The part of `box` inside `other`, its corners together where they don't meet.
     pub fn intersection(box: Box, other: Box) Box {
         const both: Box = .{
             .x0 = @max(box.x0, other.x0),
@@ -160,5 +154,17 @@ test "a matrix and its inverse take a point there and back" {
     const again = back.apply(there[0], there[1]);
     try std.testing.expectApproxEqAbs(@as(f32, 5), again[0], 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 7), again[1], 0.001);
+}
+
+test "a matrix that squashes the plane flat, or has no number for its area, isn't undone" {
     try std.testing.expect((Matrix{ .a = 0, .d = 0 }).inverted() == null);
+    try std.testing.expect((Matrix{ .a = std.math.nan(f32) }).inverted() == null);
+    try std.testing.expect((Matrix{ .a = std.math.inf(f32), .d = 0 }).inverted() == null);
+}
+
+test "boxes that don't meet share an empty one" {
+    const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = 10, .y1 = 10 };
+    const apart = box.intersection(.{ .x0 = 20, .y0 = 4, .x1 = 30, .y1 = 6 });
+    try std.testing.expectEqual(apart.x0, apart.x1);
+    try std.testing.expectEqual(Box{ .x0 = 20, .y0 = 4, .x1 = 20, .y1 = 6 }, apart);
 }

@@ -1,9 +1,7 @@
 //! A page's text and where each character sits (ISO 32000-1, 9.4): its content walked
-//! (walk.zig) as the renderer walks it, each glyph's characters placed through the text
-//! and current transformation matrices, and the page's characters joined into text with
-//! spaces and line ends where the gaps between them fall. Boxes are in the page's own
-//! units, y up, as the content stream gives them; the reader turns them into screen
-//! places. Pictures, paths and colour are the renderer's and are passed over here.
+//! (walk.zig) as the renderer walks it, and its characters joined into text with spaces
+//! and line ends where the gaps between them fall. Boxes are in the page's own units, y
+//! up, as the content stream gives them.
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
@@ -26,18 +24,14 @@ const Dict = object.Dict;
 const space_gap = 0.25;
 /// A baseline moved by more than this share of the font size starts a new line.
 const line_gap = 0.5;
-/// The most work reading one page's text may do: as much as drawing it may
-/// (`device.page_work_max`). The walk charges reading the text what it charges drawing
-/// for the same operators (walk.zig `turn_work`, `byte_work`), and drawing also pays for
-/// what it draws and the patterns and masks it runs: so a page drawn whole has its text
-/// read whole, and a page's characters as it's drawn are the first of its text's. Past
-/// it, the rest of the page's text is left out.
+/// The most work reading one page's text may do, the rest left out: as much as drawing
+/// it, which pays as much for each operator and more, so a page drawn whole is read whole.
 pub const text_work_max: u64 = device.page_work_max(device.target);
 
 pub const Matrix = matrix.Matrix;
 pub const Char = walk.Char;
-/// A page's characters as its content places them: by `chars`, and by the renderer as
-/// it draws the page, each through the one walk (walk.zig), so the two agree to the bit.
+/// A page's characters as its content places them, the same to the bit by `chars` and
+/// by the renderer as it draws the page.
 pub const Collector = walk.Collector;
 
 /// The page's characters in the order the content stream draws them, read in `work`,
@@ -54,11 +48,8 @@ pub fn chars(
     return collector.list.items;
 }
 
-/// The page's characters put in `collector`, as `chars` reads them: all of them once it
-/// returns, but those past `text_work_max`, some of them when it fails, and the bytes
-/// walked for them counted either way. Its fonts found in `kept` when they're there,
-/// and kept there when there's room, for a book's pages read one after another
-/// (format.zig); null reads each in `work`.
+/// The page's characters put in `collector`, as `chars` reads them, some of them when it
+/// fails, the bytes walked counted either way; its fonts found or left in `kept`, if any.
 pub fn collect(
     doc: *Document,
     work: std.mem.Allocator,
@@ -76,19 +67,15 @@ pub fn collect(
     assert(budget.left <= text_work_max);
 }
 
-/// The fonts a book's pages are read in, kept from page to page while they're read one
-/// after another (format.zig), each read once, by its object's number, in memory of
-/// its own: a book sets the same few fonts on every page, and reading a font's
-/// `ToUnicode` map was a third of reading a page's text. A font's text never changes
-/// once read, so a kept one reads every page as one read for it would. Past its room,
-/// or its table's, fonts are read in each page's memory, as before.
+/// The fonts a book's pages are read in, by their objects' numbers, kept from page to
+/// page as far as there's room: reading them was a third of reading a page's text.
 pub const KeptFonts = struct {
     memory: std.heap.FixedBufferAllocator,
     map: std.AutoHashMapUnmanaged(u32, *Reading.Font),
     /// The room or the table ran out: no more kept.
     full: bool = false,
 
-    /// The most fonts kept: the table is made once, at its full size.
+    /// The most fonts kept.
     const fonts_max = 256;
     /// The memory fonts are kept in, a book's few dozen's room several times over: a
     /// simple font's text is two kilobytes, its `ToUnicode` map a few more.
@@ -105,7 +92,7 @@ pub const KeptFonts = struct {
 
     /// Font `read`, object `num`, copied into the kept memory: null when it's full.
     fn keep(kept: *KeptFonts, num: u32, read: *const text_font.Font) ?*Reading.Font {
-        assert(!kept.map.contains(num)); // Kept once, else found
+        assert(!kept.map.contains(num));
         if (kept.full) return null;
         if (kept.map.count() == fonts_max) return kept.filled();
         const alloc = kept.memory.allocator();
@@ -123,8 +110,8 @@ pub const KeptFonts = struct {
     }
 };
 
-/// The walk's sink for a page's text: it reads the fonts' text and draws nothing, the
-/// characters collected by the walk itself.
+/// The walk's sink for a page's text: it reads the fonts and draws nothing, as the walk
+/// collects the characters itself.
 const Reading = struct {
     doc: *Document,
     /// The page's memory, its fonts read into it.
@@ -136,20 +123,18 @@ const Reading = struct {
 
     /// A font as text is read in: its text's alone.
     const Font = struct { text: text_font.Font };
-    /// Nothing is painted, so no state of its own beside the walk's.
+    /// The walk's state, with none for painting.
     const State = walk.Graphics(Font, void);
-    /// A page's state as its text is read: in its own units, through a device that
-    /// leaves them as they are.
+    /// A page's state as its text is read, in the page's own units.
     const start: State = .{ .ctm = .{}, .paint = {} };
 
-    /// The font `named` gives, made the first time it's named: once a page, however
-    /// many `Tf`s name it, as each made would be kept in the page's memory.
+    /// The font `named` gives, made once a page, however many `Tf`s name it.
     pub fn font(reading: *Reading, named: Object) document.Error!?*Font {
         assert(reading.fonts.count() <= std.math.maxInt(u32));
         const name = walk.FontName.of(named) orelse return null;
         if (reading.fonts.get(name)) |found| return found;
         const font_made = try reading.font_of(named) orelse return null;
-        assert(!reading.fonts.contains(name)); // Made once, else found above
+        assert(!reading.fonts.contains(name));
         try reading.fonts.putNoClobber(reading.work, name, font_made);
         return font_made;
     }
@@ -173,8 +158,8 @@ const Reading = struct {
         return page_font;
     }
 
-    /// The walk has collected the glyph's characters, all that's read of it: a Type 3
-    /// glyph's description draws, so isn't run.
+    /// Nothing more to read: the walk has collected the glyph's characters, and a Type 3
+    /// glyph's description only draws.
     pub fn glyph(
         _: *Reading,
         _: *const State,
@@ -227,9 +212,8 @@ const Reading = struct {
     pub fn group_ended(_: *Reading, _: *State) document.Error!void {}
 };
 
-/// The page's text from its characters: a space where the gap to the next character
-/// on the line is wider than a word's, a line end where the baseline moves, as the
-/// content stream's order gives them.
+/// The page's text from its characters, in the content stream's order, with spaces and
+/// line ends between them (`separator`).
 pub fn page_text(alloc: std.mem.Allocator, page_chars: []const Char) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var joiner: Joiner = .{};
@@ -256,7 +240,7 @@ pub const Word = struct {
     /// A word starting with `char`, its bytes from `start` to `end`.
     fn of(char: Char, start: u32, end: u32) Word {
         assert(start < end);
-        assert(char.size > 0); // As the walk places a character, at a size
+        assert(char.size > 0);
         return .{
             .start = start,
             .end = end,
@@ -279,13 +263,13 @@ pub const Word = struct {
     }
 };
 
-/// The words of `page_chars` as `page_text` joins them, into `out`: as many as it
-/// holds, those past it left out. Says how many.
+/// The words of `page_chars` as `page_text` joins them, into `out`, as many as it holds:
+/// how many.
 pub fn words(page_chars: []const Char, out: []Word) u32 {
     assert(page_chars.len <= std.math.maxInt(u32));
     var joiner: Joiner = .{};
     var count: u32 = 0;
-    var open: ?Word = null; // The word being read, until a gap or a space ends it
+    var open: ?Word = null;
     for (page_chars) |char| {
         const joined = joiner.next(char) orelse continue;
         const ends = joined.gap.len > 0 or is_space(char.code_point);
@@ -318,14 +302,19 @@ fn put(out: []Word, count: u32, word: Word) u32 {
 /// ASCII's white space, and the space that doesn't break.
 pub fn is_space(code_point: u21) bool {
     if (code_point < 0x80) return std.ascii.isWhitespace(@intCast(code_point));
-    return code_point == 0xa0;
+    return code_point == no_break_space;
 }
+
+const no_break_space = 0xa0;
 
 /// Joins a page's characters one at a time as its text: what goes before each, and
 /// its bytes, the text's length kept as it grows.
 const Joiner = struct {
     previous: ?Char = null,
     bytes: u32 = 0,
+
+    /// The longest a character adds: a gap of one byte, and the character's.
+    const joined_bytes_max = 1 + 4;
 
     const Joined = struct {
         gap: []const u8,
@@ -339,7 +328,7 @@ const Joiner = struct {
 
     /// What `char` adds to the text, or null for a character that can't be written.
     fn next(joiner: *Joiner, char: Char) ?Joined {
-        assert(joiner.bytes <= std.math.maxInt(u32) - 8); // Room for a gap and a character
+        assert(joiner.bytes <= std.math.maxInt(u32) - joined_bytes_max);
         var joined: Joined = .{ .gap = "", .encoded = undefined, .len = 0 };
         const encoded = unicode.encode(char.code_point, &joined.encoded) orelse return null;
         joined.len = @intCast(encoded.len);
@@ -351,28 +340,25 @@ const Joiner = struct {
     }
 };
 
-/// What goes between two characters drawn one after the other: a line end when the
-/// baseline moved, a space for a word's gap, else nothing (one already drawn counts).
-/// Lines run the way their characters are set: across or down (9.7.4.3), so text set in
-/// columns is read down each.
+/// What goes between two characters drawn one after the other, along the line they're set
+/// on (9.7.4.3): a line end, a space for a word's gap that has none drawn, or nothing.
 fn separator(before: Char, after: Char) []const u8 {
     const size = @max(before.size, after.size);
     assert(before.size >= 0);
     assert(after.size >= 0);
     if (size == 0) return "";
-    if (before.writing != after.writing) return "\n"; // A line of the other way
+    if (before.writing != after.writing) return "\n";
     const previous = course(before);
     const next = course(after);
     if (@abs(next.line - previous.line) > size * line_gap) return "\n";
     if (before.code_point == ' ' or after.code_point == ' ') return "";
-    if (next.start - previous.end > size * space_gap) return " ";
-    if (next.end < previous.start) return " "; // Moved back on the same line: a new run of words
-    return "";
+    const word_gap = next.start - previous.end > size * space_gap;
+    const moved_back = next.end < previous.start;
+    return if (word_gap or moved_back) " " else "";
 }
 
-/// Where a character is on its line, read the way it's set: from its start to its end
-/// along it, as reading goes on (right across, down when set down), and the line's place
-/// across it.
+/// Where a character is on its line, read the way it's set: from its start to its end as
+/// reading goes on along it, and the line's place across it.
 const Course = struct { start: f32, end: f32, line: f32 };
 
 fn course(char: Char) Course {
@@ -406,15 +392,22 @@ test "a page's text comes out in words and lines, with kerning and forms" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A Q with no q before it restores nothing, as a careless file has it
-    const lines = "Q BT /F1 12 Tf 72 700 Td (Hello) Tj ( world) Tj 0 -14 Td " ++
+    const restore_of_nothing_saved = "Q ";
+    const lines = restore_of_nothing_saved ++
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj ( world) Tj 0 -14 Td " ++
         "[(Ke) -20 (rned) -1000 (gap)] TJ T* ET q 1 0 0 1 300 300 cm /X1 Do Q";
     const text = try text_of(alloc, lines);
     try std.testing.expectEqualStrings("Hello world\nKerned gap\nform", text);
 }
 
+test "words set back on the same line are apart from those before them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const set_back = "BT /F1 12 Tf 300 700 Td (b) Tj -200 0 Td (a) Tj ET";
+    try std.testing.expectEqualStrings("b a", try text_of(arena.allocator(), set_back));
+}
+
 test "text set down is read down each column, a column a line" {
-    // Identity-V: once each glyph went on across, and read as a line of its own
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -434,8 +427,8 @@ test "text set down is read down each column, a column a line" {
     var doc = try Document.open(alloc, pdf, "");
     const page_chars = try chars(&doc, alloc, doc.pages[0]);
     try std.testing.expectEqualStrings("AB C\nD", try page_text(alloc, page_chars));
-    // Each a font size under the last, from where it's set
-    try std.testing.expectEqual(page_chars[0].y0 - 10, page_chars[1].y0);
+    const font_size = 10;
+    try std.testing.expectEqual(page_chars[0].y0 - font_size, page_chars[1].y0);
     try std.testing.expectEqual(page_chars[0].x0, page_chars[1].x0);
     try std.testing.expectEqual(@as(f32, 700), page_chars[0].y1);
 }
@@ -453,11 +446,11 @@ test "a page's words are where its text has them, each boxed round its character
             };
         }
     }.char;
-    // "ab cd" on a line, a space drawn between them, then "ef" a line under
-    const page = [_]Char{
-        at('a', 0, 100),  at('b', 6, 100), at(' ', 12, 100), at('c', 18, 100),
-        at('d', 24, 100), at('e', 0, 80),  at('f', 6, 80),
+    const ab_cd_on_a_line = [_]Char{
+        at('a', 0, 100), at('b', 6, 100), at(' ', 12, 100), at('c', 18, 100), at('d', 24, 100),
     };
+    const ef_under_it = [_]Char{ at('e', 0, 80), at('f', 6, 80) };
+    const page = ab_cd_on_a_line ++ ef_under_it;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const joined = try page_text(arena.allocator(), &page);
@@ -470,8 +463,8 @@ test "a page's words are where its text has them, each boxed round its character
     }
     try std.testing.expectEqual(@as(f32, 30), out[1].x1);
     try std.testing.expectEqual(@as(f32, 80), out[2].y0);
-    // Past the room given, the rest are left out
-    try std.testing.expectEqual(@as(u32, 1), words(&page, out[0..1]));
+    const room_for_one = out[0..1];
+    try std.testing.expectEqual(@as(u32, 1), words(&page, room_for_one));
 }
 
 /// The text of a page showing `abc` in font `font`, with `extra` as object 6.
@@ -494,9 +487,6 @@ fn text_in_font(alloc: std.mem.Allocator, font: []const u8, extra: []const u8) !
 }
 
 test "a font's numbers of any size, and a font of nothing, are read without a crash" {
-    // `/Differences` from most of an i64 once overflowed as each name counted it up, and
-    // a font of an empty dictionary tripped an assertion it had `/Subtype`: each as the
-    // book opened
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -513,31 +503,32 @@ test "a font's numbers of any size, and a font of nothing, are read without a cr
 }
 
 test "a font's map that can't be read is passed over, the font read without it" {
-    // A `ToUnicode` stream of a filter noface hasn't: once the whole page's text was lost
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
-    const bogus = "<< /Filter /Bogus /Length 2 >>\nstream\nxx\nendstream";
-    try std.testing.expectEqualStrings("abc", try text_in_font(alloc, font, bogus));
+    const of_no_known_filter = "<< /Filter /Bogus /Length 2 >>\nstream\nxx\nendstream";
+    try std.testing.expectEqualStrings("abc", try text_in_font(alloc, font, of_no_known_filter));
 }
 
 test "a ToUnicode map of every code over and over is read to its most, not for each" {
-    // Two hundred ranges of every two-byte code: once thirteen million writes for each
-    // page, the book's opening hours long; now as many as one map holds
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     var map: std.ArrayList(u8) = .empty;
     try map.appendSlice(alloc, "beginbfrange ");
-    for (0..200) |i| try map.print(alloc, "<{X:0>2}0000> <{X:0>2}FFFF> <0041>\n", .{ i, i });
+    const ranges_of_65536_codes = 200;
+    for (0..ranges_of_65536_codes) |i| {
+        try map.print(alloc, "<{X:0>2}0000> <{X:0>2}FFFF> <0041>\n", .{ i, i });
+    }
     try map.appendSlice(alloc, "endbfrange");
     const stream = try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
         map.items.len, map.items,
     });
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
     const text = try text_in_font(alloc, font, stream);
-    try std.testing.expectEqual(3, try std.unicode.utf8CountCodepoints(text)); // One each
+    const codes_shown = "abc".len;
+    try std.testing.expectEqual(codes_shown, try std.unicode.utf8CountCodepoints(text));
     var doc = try Document.open(alloc, try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -552,10 +543,6 @@ test "a ToUnicode map of every code over and over is read to its most, not for e
 }
 
 test "a ligature's glyph is one character of the text, which search folds to its letters" {
-    // A font without `ToUnicode` naming a glyph `fi` (StandardEncoding's 0xAE, or by
-    // `/Differences`), as TeX's Type 1 fonts do: read as U+FB01, one character for its
-    // one glyph, so the book's character places stay the glyphs'; search and the
-    // dictionary fold it to "fi" (unicode.fold), so "find" matches "\u{FB01}nd"
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -571,7 +558,7 @@ fn text_around_saves(alloc: std.mem.Allocator, pairs: u32) ![]const u8 {
     const pair = "q Q ";
     const first = "BT /F1 12 Tf (a) Tj ET ";
     const last = "BT /F1 12 Tf (b) Tj ET";
-    assert(pairs * pair.len <= walk.content_size_max); // A content stream's
+    assert(pairs * pair.len <= walk.content_size_max);
     const content = try alloc.alloc(u8, @intCast(first.len + pairs * pair.len + last.len));
     @memcpy(content[0..first.len], first);
     for (0..pairs) |i| @memcpy(content[first.len + i * pair.len ..][0..pair.len], pair);
@@ -587,20 +574,17 @@ fn text_around_saves(alloc: std.mem.Allocator, pairs: u32) ![]const u8 {
     });
     var doc = try Document.open(alloc, pdf, "");
     const text = try page_text(alloc, try chars(&doc, alloc, doc.pages[0]));
-    assert(text.len <= first.len + last.len); // No more than its two words
+    assert(text.len <= "a b".len);
     return text;
 }
 
 test "a page's text is read as far as its work pays for, the rest left out" {
-    // `q Q`s between two words, more than a page's work pays for: once the text read had
-    // no budget, and read every operator however long that took, as the book opened
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const pair_work = 2 * walk.turn_work + "q Q ".len * walk.byte_work;
     const pairs_paid = text_work_max / pair_work;
     try std.testing.expectEqualStrings("a", try text_around_saves(alloc, pairs_paid + 1));
-    // Half as many are read past, to the word after them
     const both = try text_around_saves(alloc, pairs_paid / 2);
     try std.testing.expectEqualStrings("ab", both);
 }

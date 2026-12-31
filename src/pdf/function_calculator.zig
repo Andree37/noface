@@ -15,13 +15,13 @@ const program_bytes_max = 1 << 16;
 const program_steps_max = 1 << 12;
 /// The most a calculator's operand stack holds (annex C, table C.1).
 const stack_max = 100;
-/// A calculator's `if` and `ifelse` blocks inside one another this deep at most.
+/// The deepest a calculator's `if` and `ifelse` blocks nest in one another.
 const blocks_depth_max = 16;
 /// The degrees in a turn, which a calculator's angles are given in (7.10.5.2).
 const degrees_turn = 360;
 
 comptime {
-    assert(program_steps_max * 2 <= program_bytes_max); // A step is two bytes at least
+    assert(stack_max > values_max);
 }
 
 /// A value on a calculator's stack (7.10.5): an integer, a real or a boolean.
@@ -119,15 +119,15 @@ const Step = union(enum) {
 pub const Calculator = struct {
     steps: []const Step,
 
-    /// The program run on `x`, its outputs the values it leaves on the stack's top;
-    /// each the least (0, then clipped to the range) when the program fails.
+    /// The program run on `x`, its outputs the values it leaves on the stack's top, each
+    /// 0 when it fails.
     pub fn run(calculator: *const Calculator, x: []const f64, out: []f64) void {
         assert(x.len <= values_max);
         assert(out.len >= 1);
         var stack: Stack = .{};
         for (x) |value| {
             const pushed = stack.push(.real(value));
-            assert(pushed); // The stack holds more than any function's inputs
+            assert(pushed);
         }
         @memset(out, 0);
         if (!execute(calculator.steps, &stack)) return;
@@ -142,8 +142,7 @@ const Stack = struct {
     values: [stack_max]Value = undefined,
     count: u32 = 0,
 
-    /// False when it's full, or for a number that isn't one (a root of a negative, a
-    /// division by a fraction too small): the program fails, so every value held is one.
+    /// False when it's full, or for a value that isn't a finite number: every one held is.
     fn push(stack: *Stack, value: Value) bool {
         assert(stack.count <= stack_max);
         if (stack.count == stack_max) return false;
@@ -176,21 +175,19 @@ const Stack = struct {
     }
 };
 
-/// Runs `steps` on `stack`: false when the program fails (a value of the wrong kind,
-/// too few or too many on the stack, a division by none). Every jump goes forward, so
-/// each step is run once at most.
+/// Runs `steps` on `stack`, each once at most as every jump goes forward: false when the
+/// program fails.
 fn execute(steps: []const Step, stack: *Stack) bool {
     assert(steps.len <= program_steps_max);
     var at: u32 = 0;
-    for (0..steps.len + 1) |_| {
-        if (at >= steps.len) return true;
+    while (at < steps.len) {
         const step = steps[at];
         at += 1;
         switch (step) {
             .push => |value| if (!stack.push(value)) return false,
             .operator => |operator| if (!operate(stack, operator)) return false,
             .unless => |to| {
-                assert(to >= at); // Forward, as compiled
+                assert(to >= at);
                 const condition = stack.pop() orelse return false;
                 if (condition.kind != .boolean) return false;
                 if (condition.number == 0) at = to;
@@ -201,7 +198,8 @@ fn execute(steps: []const Step, stack: *Stack) bool {
             },
             .nothing => {},
         }
-    } else unreachable; // A step a turn, each later than the last
+    }
+    return true;
 }
 
 /// One operator run on `stack`: false when it fails.
@@ -227,7 +225,7 @@ fn operate(stack: *Stack, operator: Operator) bool {
 
 /// An operator of one value, on `a`: null when `a` is of the wrong kind.
 fn one(operator: Unary, a: Value) ?Value {
-    assert(std.math.isFinite(a.number)); // As the stack holds them
+    assert(std.math.isFinite(a.number));
     if (operator == .not) return not(a);
     if (a.kind == .boolean) return null;
     const x = a.number;
@@ -242,8 +240,8 @@ fn one(operator: Unary, a: Value) ?Value {
         .truncate => if (whole) a else .real(@trunc(x)),
         .cvi => cvi: {
             const truncated: Value = .integer(@trunc(x));
-            if (truncated.kind != .integer) return null; // Past an integer's reach
-            break :cvi truncated;
+            const fits = truncated.kind == .integer;
+            break :cvi if (fits) truncated else return null;
         },
         .cvr => .real(x),
         .sqrt => .real(@sqrt(x)),
@@ -251,7 +249,7 @@ fn one(operator: Unary, a: Value) ?Value {
         .log => .real(@log10(x)),
         .sin => .real(@sin(radians)),
         .cos => .real(@cos(radians)),
-        .not => unreachable, // Read above, as it takes booleans too
+        .not => unreachable,
     };
     assert(made.kind != .boolean);
     return made;
@@ -291,7 +289,6 @@ fn two(operator: Binary, a: Value, b: Value) ?Value {
         .sub => if (whole) .integer(x - y) else .real(x - y),
         .mul => if (whole) .integer(x * y) else .real(x * y),
         .div => if (y == 0) null else .real(x / y),
-        // Integers, or reals of whole values (`floor`'s), as other readers take them
         .idiv => if (!whole_values(x, y) or y == 0) null else .integer(@trunc(x / y)),
         .mod => if (!whole_values(x, y) or y == 0) null else .integer(@rem(x, y)),
         .atan => atan(x, y),
@@ -300,11 +297,11 @@ fn two(operator: Binary, a: Value, b: Value) ?Value {
         .gt => .boolean(x > y),
         .le => .boolean(x <= y),
         .lt => .boolean(x < y),
-        .@"and", .@"or", .xor, .bitshift, .eq, .ne => unreachable, // Read above
+        .@"and", .@"or", .xor, .bitshift, .eq, .ne => unreachable,
     };
 }
 
-/// Whether both numbers are whole, as `idiv` and `mod` take them.
+/// Whether both numbers are whole, as `idiv` and `mod` take them, integers or reals.
 fn whole_values(x: f64, y: f64) bool {
     return @trunc(x) == x and @trunc(y) == y;
 }
@@ -335,7 +332,7 @@ fn bitwise(operator: Binary, a: Value, b: Value) ?Value {
             const by: u5 = @intCast(@min(@abs(y), @bitSizeOf(i32) - 1));
             break :shift if (y >= 0) x << by else x >> by;
         },
-        .add, .sub, .mul, .div, .idiv, .mod, .atan, .exp => unreachable, // Not bitwise
+        .add, .sub, .mul, .div, .idiv, .mod, .atan, .exp => unreachable,
         .eq, .ne, .ge, .gt, .le, .lt => unreachable,
     };
     if (a.kind == .boolean) return .boolean(made != 0);
@@ -386,14 +383,13 @@ fn shuffled(stack: *Stack, operator: Shuffle) bool {
 }
 
 /// A calculator's stream, object `ref`, read and compiled: null for one that can't be.
-// Assertions: it reads the file's own stream, which may hold anything.
 pub fn read(
     doc: *Document,
     work: std.mem.Allocator,
     ref: object.Ref,
 ) error{OutOfMemory}!?Calculator {
     const unpacked = try doc.stream_bytes(work, ref, program_bytes_max) orelse return null;
-    if (unpacked.bytes.len > program_bytes_max) return null; // Unfiltered, the file's own
+    if (unpacked.bytes.len > program_bytes_max) return null;
     const steps = try compile(work, unpacked.bytes) orelse return null;
     return .{ .steps = steps };
 }
@@ -411,21 +407,18 @@ const Blocks = struct {
     depth: u32 = 0,
 };
 
-/// A program's text compiled into steps (7.10.5.1): its blocks' `if` and `ifelse` made
-/// jumps forward. Null for one that isn't a program: unbalanced braces, a block no
-/// `if` or `ifelse` takes, a word that names no operator, too many steps, or blocks too
-/// deep.
+/// A program's text compiled into steps (7.10.5.1), its blocks' `if` and `ifelse` made
+/// jumps forward: null for one that isn't a program, or is too long or too deep.
 fn compile(work: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?[]const Step {
     assert(text.len <= program_bytes_max);
     var tokens: Tokens = .{ .text = text };
     const first = tokens.next() orelse return null;
     if (first != .open) return null;
-    // Each step is made from a token of a byte at least
-    const steps = try work.alloc(Step, @min(text.len, program_steps_max));
+    const tokens_most = text.len;
+    const steps = try work.alloc(Step, @min(tokens_most, program_steps_max));
     var count: u32 = 0;
     var blocks: Blocks = .{};
-    for (0..text.len) |_| {
-        const token = tokens.next() orelse return null; // Never closed
+    while (tokens.next()) |token| {
         const depth = blocks.depth;
         if (token == .close and depth == 0) {
             if (blocks.waiting_count[0] != 0) return null;
@@ -462,7 +455,7 @@ fn compile(work: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?[]cons
         steps[count] = step;
         count += 1;
     }
-    return null; // More tokens than bytes: none
+    return null;
 }
 
 /// `if` (`single`) or `ifelse`, taking the blocks waiting at the current depth, made
@@ -479,7 +472,7 @@ fn conditional(steps: []Step, blocks: *Blocks, single: bool) bool {
         steps[taken[0].start] = .{ .unless = taken[0].end + 1 };
         return true;
     }
-    assert(taken[0].end + 1 == taken[1].start); // Nothing between them, as compiled
+    assert(taken[0].end + 1 == taken[1].start);
     steps[taken[0].start] = .{ .unless = taken[1].start };
     steps[taken[0].end] = .{ .jump = taken[1].end };
     return true;
@@ -489,17 +482,16 @@ fn conditional(steps: []Step, blocks: *Blocks, single: bool) bool {
 /// a word that's none of them.
 fn step_of(word: []const u8) ?Step {
     assert(word.len > 0);
-    assert(word[0] != '{'); // A brace is a token of its own
+    assert(word[0] != '{');
     if (eq(word, "true")) return .{ .push = .boolean(true) };
     if (eq(word, "false")) return .{ .push = .boolean(false) };
     if (Operator.of(word)) |operator| return .{ .operator = operator };
-    // A number as PDF writes one (7.3.3), as the file's own numbers are read
     const number = lexer.number(word) orelse return null;
     return switch (number) {
         .integer => |value| .{ .push = .integer(@floatFromInt(value)) },
         .real => |value| .{ .push = .real(value) },
         .name, .literal, .hex, .array_open, .array_close, .dict_open, .dict_close, .keyword => {
-            unreachable; // A word read as a number is one
+            unreachable;
         },
     };
 }
@@ -526,40 +518,73 @@ const Tokens = struct {
         tokens.at += 1;
         if (text[start] == '{') return .open;
         if (text[start] == '}') return .close;
-        // A word ends at white space or a delimiter (7.2.2), a brace among them
         tokens.at = postscript.regular_end(text, tokens.at);
         assert(tokens.at > start);
         return .{ .word = text[start..tokens.at] };
     }
 };
 
-test "a calculator's program runs its blocks by their conditions" {
+/// The one output of `program` run on `x`.
+fn test_run(program: []const u8, x: []const f64) !f64 {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const work = arena.allocator();
-    // 7.10.5.2's example of a dot function, and an `ifelse` inside an `if`
-    const program = "{ 360 mul sin 2 div exch 360 mul sin 2 div add }";
-    const steps = (try compile(work, program)).?;
+    const steps = (try compile(arena.allocator(), program)).?;
     var out: [1]f64 = undefined;
-    const calculator: Calculator = .{ .steps = steps };
-    calculator.run(&.{ 0.25, 0.25 }, &out);
-    try std.testing.expectApproxEqAbs(@as(f64, 1), out[0], 1e-9);
-    const branching = "{ dup 0.5 gt { dup 0.75 gt { pop 3 } { pop 2 } ifelse } { pop 1 } ifelse }";
-    const chosen: Calculator = .{ .steps = (try compile(work, branching)).? };
+    (Calculator{ .steps = steps }).run(x, &out);
+    return out[0];
+}
+
+// ISO 32000-1, 7.10.5.2
+test "a calculator's program works out the specification's example, a dot's spot function" {
+    const program = "{ 360 mul sin 2 div exch 360 mul sin 2 div add }";
+    const height = try test_run(program, &.{ 0.25, 0.25 });
+    try std.testing.expectApproxEqAbs(@as(f64, 1), height, 1e-9);
+}
+
+test "a calculator's program runs its blocks by their conditions, one inside another" {
+    const program = "{ dup 0.5 gt { dup 0.75 gt { pop 3 } { pop 2 } ifelse } { pop 1 } ifelse }";
     for ([_][2]f64{ .{ 0.1, 1 }, .{ 0.6, 2 }, .{ 0.9, 3 } }) |case| {
-        chosen.run(&.{case[0]}, &out);
-        try std.testing.expectEqual(case[1], out[0]);
+        try std.testing.expectEqual(case[1], try test_run(program, &.{case[0]}));
     }
-    const stack_moves = "{ 1 2 3 3 1 roll 2 index exch pop add add }";
-    const moved: Calculator = .{ .steps = (try compile(work, stack_moves)).? };
-    moved.run(&.{}, &out);
-    try std.testing.expectEqual(@as(f64, 7), out[0]); // 3 1 2, then 3 1 3
-    // Not programs: a block no `if` takes, braces left open, an unknown word
-    for ([_][]const u8{ "{ 1 { 2 } }", "{ 1 { 2 } if", "{ 1 frobnicate }", "1 2 add" }) |bad| {
-        try std.testing.expect(try compile(work, bad) == null);
+    const when_above_half = "{ dup 0.5 gt { pop 9 } if }";
+    try std.testing.expectEqual(9, try test_run(when_above_half, &.{0.6}));
+    try std.testing.expectEqual(0.1, try test_run(when_above_half, &.{0.1}));
+}
+
+test "a calculator's stack operators move, copy and drop its values" {
+    const top_two_as_digits = " exch 10 mul add";
+    const top_three_as_digits = top_two_as_digits ++ " exch 100 mul add }";
+    const cases = .{
+        .{ "{ 1 2 3 3 1 roll" ++ top_three_as_digits, 312 },
+        .{ "{ 3 4 5 exch pop" ++ top_two_as_digits ++ " }", 35 },
+        .{ "{ 4 5 2 copy" ++ top_two_as_digits ++ " }", 45 },
+        .{ "{ 3 4 5 2 index }", 3 },
+    };
+    inline for (cases) |case| try std.testing.expectEqual(case[1], try test_run(case[0], &.{}));
+}
+
+test "idiv and mod take a real of a whole value, and no other" {
+    try std.testing.expectEqual(3, try test_run("{ 7.5 floor 2 idiv }", &.{}));
+    try std.testing.expectEqual(1, try test_run("{ 7.0 2 mod }", &.{}));
+    try std.testing.expectEqual(0, try test_run("{ 7.5 2 idiv }", &.{}));
+}
+
+test "unbalanced braces, a block nothing takes and an unknown word are no program" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const damaged = [_][]const u8{
+        "{ 1 { 2 } }", "{ 1 { 2 } if", "{ 1 frobnicate }", "1 2 add", "",
+    };
+    for (damaged) |program| {
+        try std.testing.expect(try compile(arena.allocator(), program) == null);
     }
-    // A program that fails as it runs gives the least
-    const failing: Calculator = .{ .steps = (try compile(work, "{ 1 0 idiv }")).? };
-    failing.run(&.{}, &out);
-    try std.testing.expectEqual(@as(f64, 0), out[0]);
+}
+
+test "a program that fails as it runs, or leaves no output, gives 0" {
+    const failing = [_][]const u8{
+        "{ 1 0 idiv }", "{ -1 sqrt }", "{ add }", "{ true 1 add }", "{ pop }",
+    };
+    for (failing) |program| {
+        try std.testing.expectEqual(0, try test_run(program, &.{}));
+    }
 }

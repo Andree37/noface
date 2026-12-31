@@ -1,11 +1,6 @@
-//! The simple fonts' base encodings (ISO 32000-1, annex D) as the Unicode character each
-//! code stands for, 0 for none: Standard (a Type 1 font's own), WinAnsi and MacRoman,
-//! which a font names, Symbol and ZapfDingbats and Microsoft's Webdings and Wingdings
-//! (those fonts' own), and PDFDocEncoding, which text strings outside page content
-//! (titles, outline entries) use when they aren't UTF-16.
-//! Generated from the spec's tables: WinAnsi as Windows-1252, MacRoman as Mac OS Roman
-//! but for its euro (`mac_os_roman`), Standard and Symbol by the glyph names their tables
-//! give, read through the Adobe Glyph List.
+//! The simple fonts' base encodings (ISO 32000-1, annex D), Microsoft's symbol fonts' and
+//! PDFDocEncoding, as the Unicode character each code stands for, 0 for none. Generated
+//! from the spec's tables, their glyph names read through the Adobe Glyph List.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -118,13 +113,12 @@ pub const mac_roman: Table = .{
 };
 
 /// Mac OS's own Roman encoding, which a TrueType font's Mac Roman map is keyed by
-/// (9.6.6.4, table 115): MacRomanEncoding, but for the euro where that has the currency
-/// sign.
+/// (9.6.6.4, table 115): MacRomanEncoding with the euro in the currency sign's place.
 pub const mac_os_roman: Table = table: {
     var table = mac_roman;
     const currency_code = 0o333;
-    assert(table[currency_code] == 0x00A4);
-    table[currency_code] = 0x20AC;
+    assert(table[currency_code] == '¤');
+    table[currency_code] = '€';
     break :table table;
 };
 
@@ -163,9 +157,7 @@ pub const pdf_doc: Table = .{
     0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD, 0x00FE, 0x00FF,
 };
 
-/// The Symbol font's own encoding (annex D.5), its glyph names read through the Adobe
-/// Glyph List: the built-in one of a standard font, which a Symbol font naming no base
-/// encoding has.
+/// The Symbol font's own encoding (annex D.5), built into it.
 pub const symbol: Table = .{
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
@@ -201,10 +193,8 @@ pub const symbol: Table = .{
     0xF8F8, 0xF8F9, 0xF8FA, 0xF8FB, 0xF8FC, 0xF8FD, 0xF8FE, 0x0000,
 };
 
-/// The ZapfDingbats font's own encoding (annex D.6), as Adobe's Core 14 AFM file of the
-/// font gives it (its notice in standard_widths.zig), its glyph names read through the
-/// ITC Zapf Dingbats Glyph List (glyph_list.zig `dingbats_entries`): the built-in one
-/// of a standard font, which a ZapfDingbats font naming no base encoding has.
+/// The ZapfDingbats font's own encoding (annex D.6), built into it: from Adobe's Core 14
+/// AFM files (THIRD_PARTY_NOTICES.md), its names read through `glyph_list.dingbats_entries`.
 pub const zapf_dingbats: Table = .{
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
@@ -240,12 +230,8 @@ pub const zapf_dingbats: Table = .{
     0x27B8, 0x27B9, 0x27BA, 0x27BB, 0x27BC, 0x27BD, 0x27BE, 0x0000,
 };
 
-// Microsoft's symbol fonts' own encodings: the character Unicode gives each code's glyph
-// (ISO/IEC JTC1/SC2/WG2 N4384, section 7, "Source references for wingdings and webding
-// symbols", the list Unicode 7.0 took these fonts' signs in by), 0 for a code the list
-// leaves out, and the space at its own.
-
-/// Webdings.
+/// Microsoft's Webdings' own encoding, as the list Unicode took its symbols in by gives
+/// it (ISO/IEC JTC1/SC2/WG2 N4384, section 7), as the Wingdings' below.
 pub const webdings: Table = .{
     0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000,
     0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000, 0x00000,

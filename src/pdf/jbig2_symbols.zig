@@ -1,17 +1,13 @@
 //! JBIG2's text region decoding procedure (ITU-T T.88 | ISO/IEC 14492, 6.4): a bitmap
-//! drawn from symbol instances, each a symbol's bitmap or a refinement of it placed by
-//! its strip and S and T coordinates; and its symbol dictionary decoding procedure
-//! (6.5): symbols in height classes, each coded directly (6.5.8.1), as a refinement or an
-//! aggregation of symbols before it (6.5.8.2), or, Huffman coded, a height class's
-//! collective bitmap (6.5.9), then the symbols exported (6.5.10). Every value is read
-//! through the segment's coder (jbig2_coder.zig); every bitmap made is counted in the
-//! decoding's memory, and every pixel decoded or drawn in its work, so no count a
-//! damaged segment gives runs past either.
+//! drawn from symbol instances, each a symbol's bitmap or a refinement of it; and its
+//! symbol dictionary decoding procedure (6.5): symbols in height classes, then those
+//! exported. Every value is read through the segment's coder (jbig2_coder.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const bitmap = @import("jbig2_bitmap.zig");
 const coder_mod = @import("jbig2_coder.zig");
 const generic = @import("jbig2_generic.zig");
+const huffman = @import("jbig2_huffman.zig");
 const Bitmap = bitmap.Bitmap;
 const Memory = bitmap.Memory;
 const Work = bitmap.Work;
@@ -22,8 +18,7 @@ const Coder = coder_mod.Coder;
 /// A symbol instance's reference corner (7.4.3.1.1 bits 4 and 5).
 pub const Corner = enum(u2) { bottom_left = 0, top_left = 1, bottom_right = 2, top_right = 3 };
 
-/// A text region's parameters (table 9), but its values' tables and codes, which its
-/// coder holds.
+/// A text region's parameters (table 9); its values' tables and codes are its coder's.
 pub const Text = struct {
     width: u32,
     height: u32,
@@ -49,13 +44,13 @@ pub fn decode_text(memory: *Memory, coder: Coder, params: *const Text, work: *Wo
     var strip: Strip = .{ .t = -@as(i64, try coder.number(.delta_t)) * strips };
     var drawn: u32 = 0;
     const drawing: Drawing = .{ .memory = memory, .coder = coder, .params = params, .work = work };
-    // Each strip has an instance at least
-    for (0..params.instances) |_| {
-        if (drawn == params.instances) break;
+    while (drawn < params.instances) {
         strip.t += @as(i64, try coder.number(.delta_t)) * strips;
-        drawn += try decode_strip(&drawing, &region, &strip, params.instances - drawn);
+        const in_strip = try decode_strip(&drawing, &region, &strip, params.instances - drawn);
+        assert(in_strip > 0);
+        drawn += in_strip;
     }
-    assert(drawn <= params.instances);
+    assert(drawn == params.instances);
     assert(region.width == params.width);
     return region;
 }
@@ -68,9 +63,8 @@ const Drawing = struct { memory: *Memory, coder: Coder, params: *const Text, wor
 /// reached (STRIPT, FIRSTS and CURS, table 11).
 const Strip = struct { t: i64, first_s: i64 = 0, s: i64 = 0 };
 
-/// One strip's instances (6.4.5 3c), each drawn into `region`, to the out-of-band value
-/// that ends the strip: how many there were. `Damaged` for more than the `left` the
-/// region has still.
+/// One strip's instances (6.4.5 3c), each drawn into `region`: how many there were.
+/// `Damaged` for more than the `left` the region has still.
 fn decode_strip(drawing: *const Drawing, region: *Bitmap, strip: *Strip, left: u32) Error!u32 {
     assert(left > 0);
     const coder = drawing.coder;
@@ -79,7 +73,7 @@ fn decode_strip(drawing: *const Drawing, region: *Bitmap, strip: *Strip, left: u
     strip.s = strip.first_s;
     for (0..left) |index| {
         if (index > 0) {
-            const delta = try coder.value(.delta_s) orelse return @intCast(index); // Its end
+            const delta = try coder.value(.delta_s) orelse return @intCast(index);
             strip.s += @as(i64, delta) + params.ds_offset;
         }
         const t = strip.t + try coder.instance_t(params.log_strips);
@@ -89,8 +83,8 @@ fn decode_strip(drawing: *const Drawing, region: *Bitmap, strip: *Strip, left: u
         try drawing.work.drawn(symbol.width, symbol.height);
         place(region, symbol, params, strip, t);
     }
-    // The strip's end after the region's last instance: never another past it
-    if (try coder.value(.delta_s) != null) return error.Damaged;
+    const strip_ends = try coder.value(.delta_s) == null;
+    if (!strip_ends) return error.Damaged;
     assert(left <= params.instances);
     return left;
 }
@@ -153,23 +147,20 @@ fn place(region: *Bitmap, symbol: *const Bitmap, params: *const Text, strip: *St
     const height: i64 = symbol.height;
     const right = params.corner == .top_right or params.corner == .bottom_right;
     const bottom = params.corner == .bottom_left or params.corner == .bottom_right;
-    // Along S, the bitmap's extent before its reference corner and after it
-    const along: i64 = if (params.transposed) height else width;
-    const before = if (params.transposed) bottom else right;
-    if (before) strip.s += along - 1;
+    const extent_along_s: i64 = if (params.transposed) height else width;
+    const corner_at_its_end = if (params.transposed) bottom else right;
+    if (corner_at_its_end) strip.s += extent_along_s - 1;
     const s = strip.s;
-    // The corner at (S, T), or at (T, S) transposed; the bitmap's top left from it
     const corner_x = if (params.transposed) t else s;
     const corner_y = if (params.transposed) s else t;
     const x = if (right) corner_x - width + 1 else corner_x;
     const y = if (bottom) corner_y - height + 1 else corner_y;
     region.draw(symbol, x, y, params.operator);
-    if (!before) strip.s += along - 1;
-    assert(along >= 0);
+    if (!corner_at_its_end) strip.s += extent_along_s - 1;
+    assert(extent_along_s >= 0);
 }
 
-/// A symbol dictionary's parameters (table 13), but its values' tables, which its coder
-/// holds.
+/// A symbol dictionary's parameters (table 13); its values' tables are its coder's.
 pub const Dictionary = struct {
     huffman: bool,
     refine_aggregate: bool,
@@ -182,13 +173,13 @@ pub const Dictionary = struct {
 };
 
 /// The symbols a dictionary defines as it decodes them (SDNEWSYMS), after those it
-/// takes in, so a symbol can be built from any before it (6.5.8.2.4); and, when its
-/// height classes are collective bitmaps (Huffman coded, neither refined nor
-/// aggregated, 6.5.9), the widths of their symbols, cut from them (SDNEWSYMWIDTHS).
+/// takes in: each may be built from any before it (6.5.8.2.4).
 const Defined = struct {
     symbols: []*const Bitmap,
     inputs: u32,
     count: u32 = 0,
+    /// Whether its height classes are collective bitmaps (6.5.9), cut into symbols of
+    /// `widths` (SDNEWSYMWIDTHS).
     collective: bool,
     widths: []u32,
 };
@@ -201,6 +192,7 @@ pub fn decode_dictionary(
     params: *const Dictionary,
     work: *Work,
 ) Error![]const *const Bitmap {
+    assert(params.huffman == (coder == .huffman));
     const total = @as(u64, params.inputs.len) + params.new_count;
     const all = try memory.alloc(*const Bitmap, total);
     @memcpy(all[0..params.inputs.len], params.inputs);
@@ -212,14 +204,11 @@ pub fn decode_dictionary(
         .widths = try memory.alloc(u32, if (collective) params.new_count else 0),
     };
     var height: i64 = 0;
-    // Each height class has a symbol at least
-    for (0..params.new_count) |_| {
-        if (defined.count == params.new_count) break;
+    while (defined.count < params.new_count) {
         height += try coder.number(.delta_height);
         if (height < 0 or height > std.math.maxInt(u32)) return error.Damaged;
         try decode_height_class(memory, coder, params, work, &defined, @intCast(height));
     }
-    if (defined.count < params.new_count) return error.Damaged;
     assert(defined.count == params.new_count);
     assert(all.len == defined.inputs + defined.count);
     return exported(memory, coder, all);
@@ -237,9 +226,9 @@ fn decode_height_class(
     const first = defined.count;
     var width: i64 = 0;
     var total_width: u64 = 0;
-    for (0..params.new_count - first + 1) |_| {
-        const delta = try coder.value(.delta_width) orelse break; // The class's end
-        if (defined.count == params.new_count) return error.Damaged; // More than given
+    while (try coder.value(.delta_width)) |delta| {
+        const past_those_given = defined.count == params.new_count;
+        if (past_those_given) return error.Damaged;
         width += delta;
         if (width < 0 or width > std.math.maxInt(u32)) return error.Damaged;
         total_width += @intCast(width);
@@ -254,8 +243,9 @@ fn decode_height_class(
             defined.symbols[defined.inputs + defined.count] = &symbol[0];
         }
         defined.count += 1;
-    } else return error.Damaged; // No end to the class
-    if (defined.count == first) return error.Damaged; // A class of no symbols
+    }
+    const empty_class = defined.count == first;
+    if (empty_class) return error.Damaged;
     assert(defined.count <= params.new_count);
     if (defined.collective) {
         try collective_bitmap(memory, coder, work, defined, first, total_width, height);
@@ -263,8 +253,8 @@ fn decode_height_class(
     assert(defined.count > first);
 }
 
-/// A symbol's bitmap (6.5.8): coded directly, as a generic region (6.5.8.1, table 16),
-/// or by refinement and aggregation (6.5.8.2).
+/// A symbol's bitmap of its own (6.5.8), no part of a collective one: coded directly, as
+/// a generic region (6.5.8.1, table 16), or by refinement and aggregation (6.5.8.2).
 fn symbol_bitmap(
     memory: *Memory,
     coder: Coder,
@@ -274,12 +264,13 @@ fn symbol_bitmap(
     width: u32,
     height: u32,
 ) Error!Bitmap {
+    assert(!defined.collective);
     if (params.refine_aggregate) {
         return aggregate(memory, coder, params, work, defined, width, height);
     }
     const arithmetic = switch (coder) {
         .arithmetic => |arithmetic| arithmetic,
-        .huffman => unreachable, // Its symbols come from the collective bitmap
+        .huffman => unreachable,
     };
     try work.made(width, height);
     var symbol: Bitmap = try .init(memory, width, height, 0);
@@ -294,9 +285,8 @@ fn symbol_bitmap(
     return symbol;
 }
 
-/// A symbol coded by refinement and aggregation (6.5.8.2): of several instances, a text
-/// region of the symbols before it (table 17); of one, that symbol refined (6.5.8.2.2,
-/// table 18).
+/// A symbol coded by refinement and aggregation (6.5.8.2): several instances of those
+/// before it, a text region (table 17); or one refined (6.5.8.2.2, table 18).
 fn aggregate(
     memory: *Memory,
     coder: Coder,
@@ -356,12 +346,13 @@ fn collective_bitmap(
     total_width: u64,
     height: u32,
 ) Error!void {
+    assert(defined.collective);
     const coded = switch (coder) {
         .huffman => |coded| coded,
-        .arithmetic => unreachable, // Only a Huffman dictionary has one
+        .arithmetic => unreachable,
     };
     if (total_width > std.math.maxInt(u32)) return error.Damaged;
-    try work.drawn(total_width, height); // Made, then cut into its symbols
+    try work.drawn(total_width, height);
     const size = try coder.number(.bitmap_size);
     if (size < 0) return error.Damaged;
     var whole: Bitmap = try .init(memory, @intCast(total_width), height, 0);
@@ -384,8 +375,8 @@ fn collective_bitmap(
     assert(left == total_width);
 }
 
-/// The symbols exported (6.5.10): runs of export flags, alternately off and on, over
-/// the symbols taken in and those defined, each marked symbol exported in order.
+/// The symbols exported (6.5.10), in order: those runs of export flags, alternately off
+/// and on, mark among the symbols taken in and those defined.
 fn exported(
     memory: *Memory,
     coder: Coder,
@@ -395,8 +386,9 @@ fn exported(
     var index: u64 = 0;
     var flag = false;
     var count: u64 = 0;
-    // A run a turn, every other one of none at the most: one more than the symbols
-    for (0..all.len + 1) |_| {
+    const first_run_of_none = 1;
+    const runs_max = all.len + first_run_of_none;
+    for (0..runs_max) |_| {
         if (index == all.len) break;
         const run = try coder.number(.export_run);
         if (run < 0 or run > all.len - index) return error.Damaged;
@@ -416,4 +408,21 @@ fn exported(
     }
     assert(filled == count);
     return out;
+}
+
+test "export runs of no symbols are damaged, not read for ever" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 12);
+    defer memory.deinit();
+    var work: Work = .{ .left = 1 << 12 };
+    const runs_of_0: [8]u8 = @splat(0);
+    var coding: coder_mod.Huffman = .{
+        .bits = .{ .data = &runs_of_0 },
+        .work = &work,
+        .tables = .initFill(huffman.standard(1)),
+        .ids = .{ .fixed = 0 },
+        .refinement = &.{},
+    };
+    const symbol: Bitmap = try .init(&memory, 1, 1, 0);
+    const all = [_]*const Bitmap{ &symbol, &symbol };
+    try std.testing.expectError(error.Damaged, exported(&memory, .{ .huffman = &coding }, &all));
 }

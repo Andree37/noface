@@ -1,10 +1,7 @@
 //! What a font's codes in a page's strings mean as text (ISO 32000-1, 9.10): the Unicode
-//! characters each stands for and how wide it is, for search, words, the dictionary and
-//! highlights. A `ToUnicode` map wins when the font has one; else a simple font's
-//! encoding (its base, with `/Differences` read through the Adobe Glyph List). A
-//! composite font's codes are split by its CMap (cmap.zig), which gives each its CID,
-//! the glyph and the width it has. Drawing the glyphs is the renderer's; this is only
-//! what they say and where they sit.
+//! characters each stands for and how wide it is. A `ToUnicode` map wins when the font has
+//! one; else a simple font's encoding, or the CID a composite font's CMap (cmap.zig) gives.
+//! Drawing the glyphs is the renderer's; this is only what they say and where they sit.
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
@@ -34,8 +31,8 @@ pub const chars_max = 4;
 const missing_width_default = 0;
 /// Widths are in thousandths of a unit of text space (9.2.4).
 const thousandths = @import("text_state.zig").thousandths;
-/// Glyph space to text space for a font that gives none that can be drawn through: the
-/// thousandth of a unit of text space glyphs are in (9.2.4; 9.6.5, table 112).
+/// Glyph space to text space for a font that gives none that can be drawn through
+/// (9.2.4; 9.6.5, table 112).
 pub const glyph_space_default: Matrix = .{ .a = 0.001, .d = 0.001 };
 
 /// A `ToUnicode` map: code to characters.
@@ -61,18 +58,17 @@ pub const Chars = struct {
 /// other (9.7.4.3).
 pub const Writing = cmap_mod.Writing;
 
-/// How a glyph moves the text on (9.7.4.3), in thousandths of the font size: its
-/// displacement along the way it's set (its width across; down, its vertical
-/// displacement, below 0), and its position vector, from the origin its program draws
-/// it at to the one it's set from: none across.
+/// How a glyph moves the text on (9.7.4.3), in thousandths of the font size.
 pub const Metrics = struct {
     writing: Writing,
+    /// Its displacement along the way it's set: its width across, below 0 down.
     advance: f32,
+    /// Its position vector, from the origin its program draws it at to the one it's set
+    /// from: none across.
     origin: [2]f32,
 };
 
-/// One code read from a string: what it says, how it moves the text on, and whether it
-/// is the single-byte space, which word spacing (`Tw`) widens.
+/// One code read from a string: what it says and how it moves the text on.
 pub const Glyph = struct {
     code: u32,
     /// The glyph the code selects in a composite font's program: its CID, by the
@@ -80,15 +76,15 @@ pub const Glyph = struct {
     cid: u32,
     chars: Chars,
     metrics: Metrics,
+    /// Whether it's a one-byte 32, which word spacing (`Tw`) widens in any font (9.3.3).
     space: bool,
 };
 
 pub const Font = struct {
     kind: Kind,
     to_unicode: Map = .empty,
-    /// The font names an identity CMap (`/Identity-H` or `-V`) for its `ToUnicode`,
-    /// where a stream belongs: its codes, two bytes each, are read as the UTF-16
-    /// characters they spell, as writers giving that name mean.
+    /// The font names an identity CMap for its `ToUnicode`, where a stream belongs: its
+    /// two-byte codes are the UTF-16 characters they spell.
     identity_text: bool = false,
 
     /// A simple font, its codes one byte each, or a composite one, its codes as its CMap
@@ -105,16 +101,15 @@ pub const Font = struct {
         widths: [simple_codes]f32,
     };
 
-    /// A composite font: its CMap, the Chinese, Japanese or Korean collection its CIDs
-    /// are of (null for another, as `Identity`), and its descendant's metrics by CID
-    /// (9.7.4.3), each with the default for a CID they don't give: its widths (`/W`,
-    /// `/DW`), and set down, its vertical displacements and position vectors (`/W2`,
-    /// `/DW2`).
+    /// A composite font: its CMap, and its descendant's metrics by CID (9.7.4.3).
     pub const Composite = struct {
         cmap: cmap_mod.Cmap,
+        /// The Chinese, Japanese or Korean collection its CIDs are of; null for another.
         ordering: ?cjk.Ordering = null,
+        /// `/W`, and `/DW` for a CID it doesn't give.
         widths: CidMetrics(1) = .{},
         width_default: f32 = width_default,
+        /// `/W2`: vertical displacements and position vectors.
         verticals: CidMetrics(3) = .{},
         /// `/DW2`: the position vector's height and the vertical displacement; its
         /// width is half the glyph's own.
@@ -152,9 +147,7 @@ pub const Font = struct {
     }
 
     /// The font `dict` describes, its maps read from `doc` into `work`, the page's
-    /// memory (`copy` keeps it past the page). A map that can't be read (its stream
-    /// damaged, its filter unknown) is passed over: the font kept without it, as its
-    /// glyphs are still drawn, its codes read as the font says without the map.
+    /// memory (`copy` keeps it past the page): without a map that can't be read.
     pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!Font {
         assert(doc.is_open());
         const subtype_object: Object = dict.get("Subtype") orelse .null;
@@ -167,7 +160,7 @@ pub const Font = struct {
         font.identity_text = font.kind == .composite and identity_named(named);
         const data = try optional_stream(doc, work, dict.get("ToUnicode")) orelse return font;
         const selects = switch (font.kind) {
-            .simple => &cmap_mod.Cmap.identity, // A simple font's code is its glyph's
+            .simple => &cmap_mod.Cmap.identity,
             .composite => |*composite| &composite.cmap,
         };
         try read_cmap(work, data, &font.to_unicode, selects);
@@ -176,8 +169,7 @@ pub const Font = struct {
     }
 
     /// The font with all it points to copied into `alloc`, so it outlasts the page's
-    /// memory it was read into: its character map, and a composite font's CMap and
-    /// widths.
+    /// memory it was read into.
     pub fn copy(font: *const Font, alloc: std.mem.Allocator) error{OutOfMemory}!Font {
         var kept = font.*;
         switch (font.kind) {
@@ -198,9 +190,7 @@ pub const Font = struct {
     }
 
     /// Whether the widths the font gives its glyphs differ, those it gives none (0)
-    /// left out: a simple font's `/Widths` (or a standard font's own), a composite
-    /// font's `/W`. A font whose descriptor calls it fixed-pitch (9.8.2) while they
-    /// differ isn't, whatever its flag says.
+    /// left out: it isn't fixed-pitch then, whatever its descriptor's flag says (9.8.2).
     pub fn widths_vary(font: *const Font) bool {
         return switch (font.kind) {
             .simple => |*simple| differ(&simple.widths),
@@ -220,15 +210,13 @@ pub const Font = struct {
     pub fn mapped(font: *const Font, code: u32) ?Chars {
         if (font.to_unicode.get(code)) |chars| return chars;
         if (!font.identity_text) return null;
-        assert(font.kind == .composite); // Only a composite font's codes are UTF-16's
+        assert(font.kind == .composite);
         if (code > utf16.unit_max or code == 0 or utf16.is_surrogate(@intCast(code))) return null;
         return Chars.one(@intCast(code));
     }
 
     /// Code `code`, `len` bytes long, as a glyph: its characters by the `ToUnicode` map,
-    /// else a simple font's encoding, or the character a composite font's CID stands
-    /// for in its Chinese, Japanese or Korean collection (9.10.2); a composite font's
-    /// codes say nothing else.
+    /// else its simple font's encoding or its composite font's collection (9.10.2).
     fn glyph(font: *const Font, code: u32, len: u8) Glyph {
         assert(len >= 1);
         assert(len <= cmap_mod.code_bytes_max);
@@ -253,7 +241,6 @@ pub const Font = struct {
                     .cid = cid,
                     .chars = text orelse collection_chars(composite.ordering, cid),
                     .metrics = composite.metrics(cid),
-                    // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
                     .space = len == 1 and code == ' ',
                 };
             },
@@ -308,9 +295,8 @@ const cmap_size_max = 1 << 24;
 /// each vertical CJK CMap is named (9.7.5.2, table 118).
 const vertical_name_end = "-V";
 
-/// A composite font's `/Encoding`: a predefined CJK CMap by name (cjk_tables.zig),
-/// `Identity-H` or `-V`, or an embedded CMap. A name the standard doesn't predefine is
-/// read as the identity, set down when its name says so.
+/// A composite font's `/Encoding`: an embedded CMap, a predefined CJK one by name
+/// (cjk_tables.zig), or for any other name the identity, set down when the name says so.
 fn encoding_cmap(
     doc: *Document,
     work: std.mem.Allocator,
@@ -325,13 +311,12 @@ fn encoding_cmap(
     };
     assert(data.len <= cmap_size_max);
     const cmap = try cmap_mod.read(work, data);
-    assert(cmap.spaces_count > 0); // The identity's when it names none
+    assert(cmap.spaces_count > 0);
     return cmap;
 }
 
-/// A composite font's CMap, its collection, and its descendant's metrics (9.7.4.3),
-/// read into `work`. Its collection is its CMap's, a predefined one's, else its
-/// descendant's `/CIDSystemInfo`'s (9.10.2, its step b, and the font it applies to).
+/// A composite font's CMap, its descendant's metrics (9.7.4.3), and its collection: its
+/// predefined CMap's, else its descendant's (9.10.2, step b).
 fn read_composite(
     doc: *Document,
     work: std.mem.Allocator,
@@ -382,8 +367,7 @@ fn system_ordering(doc: *Document, descendant: Dict) error{OutOfMemory}!?cjk.Ord
 }
 
 /// The character collection CIDFont `descendant`'s `/CIDSystemInfo` names by its
-/// `/Ordering` (9.7.3, table 116): `Identity`, a CJK collection's or another; null
-/// for none given as a string.
+/// `/Ordering` (9.7.3, table 116); null for none given as a string.
 pub fn ordering_of(doc: *Document, descendant: Dict) error{OutOfMemory}!?[]const u8 {
     const system = try doc.dict_of(descendant.get("CIDSystemInfo")) orelse return null;
     const ordering = try doc.deref(system.get("Ordering") orelse .null);
@@ -398,19 +382,21 @@ fn identity_named(given: Object) bool {
 }
 
 /// The stream `given` refers to, a font's optional map, unpacked into `work`; null for
-/// none, or for one that can't be read, which is passed over.
-// Assertions: it reads the file's own stream, which may hold anything.
+/// none, or for one that can't be read or is larger than `cmap_size_max`.
 fn optional_stream(
     doc: *Document,
     work: std.mem.Allocator,
     given: ?Object,
 ) error{OutOfMemory}!?[]const u8 {
+    assert(doc.is_open());
     const map_object = given orelse return null;
-    if (map_object != .ref) return null; // A map is a stream, which only a reference can be
-    // Damaged, of a filter noface can't undo, or a picture codec's: no map
+    if (map_object != .ref) return null;
     const unpacked = try doc.stream_bytes(work, map_object.ref, cmap_size_max) orelse return null;
-    // Unfiltered, the file's own, as long as it is: past what a map may hold, none
-    if (unpacked.bytes.len > cmap_size_max) return null;
+    if (unpacked.bytes.len > cmap_size_max) {
+        const unfiltered = unpacked.read == 0;
+        assert(unfiltered);
+        return null;
+    }
     return unpacked.bytes;
 }
 
@@ -418,12 +404,8 @@ fn optional_stream(
 const simple_codes = 256;
 const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 
-/// A simple font's characters, its encoding's (`Encoding`), and its widths: its
-/// `/Widths` from `/FirstChar`; a code past `/FirstChar` to `/LastChar` the list leaves
-/// out, or every code when it gives none, as wide as its character in the standard
-/// font of its kind (`own_widths`), embedded or not: a standard font's own metrics, and
-/// for any other font the nearest metrics read without its program, as other readers
-/// fall back to a font's own (9.6.2.1 asks for widths but of the standard fonts).
+/// A simple font's characters, its encoding's, and its widths: its `/Widths`, else its
+/// `own_widths` for a code between `/FirstChar` and `/LastChar`, or for all with no list.
 fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     var simple: Font.Simple = .{
         .chars = (try Encoding.of(doc, dict)).chars(),
@@ -433,35 +415,31 @@ fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     for (&simple.widths, simple.chars) |*width, char| width.* = standard_width(own, char);
     const first_object = try doc.deref(dict.get("FirstChar") orelse .null);
     const list = try doc.deref(dict.get("Widths") orelse .null);
-    if (list != .array) return simple; // None given
+    if (list != .array) return simple;
     const first = first_object.int_in(u32, simple_code_bounds) orelse return simple;
     assert(first < simple_codes);
     const count: u32 = @intCast(@min(list.array.len, simple_codes - first));
-    // The codes it covers: to `/LastChar`, else as far as the list goes
     const last_object = try doc.deref(dict.get("LastChar") orelse .null);
     const last_listed = first + @max(count, 1) - 1;
     const last = @max(first, last_object.int_in(u32, simple_code_bounds) orelse last_listed);
-    // A Type 3 font's widths are in its glyph space (9.6.5), the others' in thousandths
     const widths_space = try type3_matrix(doc, dict) orelse glyph_space_default;
-    const scale = widths_space.a * thousandths;
-    // A code past those it covers is as wide as `/MissingWidth` says, 0 when it says
-    // none (9.6.2.1, table 122), not half an em: the font gives its widths
+    const to_thousandths = widths_space.a * thousandths;
     const missing = try missing_width(doc, dict) orelse missing_width_default;
     for (&simple.widths, 0..) |*width, code| {
-        if (code < first or code > last) width.* = missing * scale;
+        const covered = first <= code and code <= last;
+        if (!covered) width.* = missing * to_thousandths;
     }
     for (list.array[0..count], first..) |item, code| {
         const width = (try doc.deref(item)).number() orelse continue;
-        simple.widths[code] = @as(f32, @floatCast(width)) * scale;
+        simple.widths[code] = @as(f32, @floatCast(width)) * to_thousandths;
     }
     assert(first + count <= simple_codes);
     assert(last < simple_codes);
     return simple;
 }
 
-/// The metrics a simple font's codes take where it gives no widths: a standard font's
-/// own (9.6.2.2), else those of the standard font of its kind (`Described`), which its
-/// stand-in face is as wide as (render/stand_in.zig).
+/// The metrics a simple font's codes take where it gives no widths: a standard font's own
+/// (9.6.2.2), else those of the standard font of its kind (`Described.standard_like`).
 fn own_widths(doc: *Document, dict: Dict) error{OutOfMemory}!*const standard_widths.Font {
     const descriptor = try doc.dict_of(dict.get("FontDescriptor"));
     const described: Described = try .of(doc, dict, descriptor);
@@ -477,12 +455,13 @@ const width_default = 1000;
 /// displacement, a glyph set down an em below the last, its origin 880 above its own.
 const vertical_default: [2]f32 = .{ 880, -1000 };
 
-/// CIDs `first` to `last`: one metric each from `values[at..]` (`c [m1 m2 ...]`), or
-/// the one at `at` for all (`first last m`).
+/// CIDs `first` to `last`, and where their metrics are in `values`.
 const CidRun = struct {
     first: u32,
     last: u32,
     at: u32,
+    /// Whether each has its own from `at` on (`c [m1 m2 ...]`), or all the one there
+    /// (`first last m`).
     each: bool,
 
     /// Its CIDs from `first` to `last`, with their metrics (ranges.zig).
@@ -495,11 +474,11 @@ const CidRun = struct {
 };
 
 /// A composite font's metrics by CID (9.7.4.3), `count` numbers each: a width (`/W`),
-/// or a vertical displacement and position vector (`/W2`). Its runs of CIDs made
-/// disjoint and sorted (ranges.zig), each found by halves.
+/// or a vertical displacement and position vector (`/W2`).
 fn CidMetrics(comptime count: u32) type {
     comptime assert(count > 0);
     return struct {
+        /// Disjoint and sorted (ranges.zig).
         runs: []const CidRun = &.{},
         values: []const Metric = &.{},
 
@@ -527,8 +506,7 @@ fn CidMetrics(comptime count: u32) type {
 }
 
 /// The CID metrics, `count` numbers each, that array `list` gives (`/W` or `/W2`), read
-/// into `work`: its first `ranges.ranges_max` runs, where they overlap each CID the
-/// last's; a number in a run that isn't one taken as `fallback`'s.
+/// into `work`: its first `ranges.ranges_max` runs, where they overlap each CID the last's.
 fn read_cid_metrics(
     comptime count: u32,
     doc: *Document,
@@ -541,10 +519,7 @@ fn read_cid_metrics(
     var runs: std.ArrayList(CidRun) = .empty;
     var values: std.ArrayList([count]f32) = .empty;
     var index: u32 = 0;
-    // Each turn takes two items, or a run's two CIDs and its metric
-    for (0..items.len) |_| {
-        if (index + 1 >= items.len) break;
-        if (runs.items.len == ranges_mod.ranges_max) break;
+    while (index + 1 < items.len and runs.items.len < ranges_mod.ranges_max) {
         const first = (try doc.deref(items[index])).number() orelse break;
         const second = try doc.deref(items[index + 1]);
         if (second == .array) {
@@ -561,7 +536,7 @@ fn read_cid_metrics(
             index += 2 + count;
             const low = cid_of(first) orelse 0;
             const high = cid_of(last) orelse 0;
-            if (high < low) continue; // A range of none
+            if (high < low) continue;
             const at: u32 = @intCast(values.items.len);
             try values.append(work, metric);
             try runs.append(work, .{ .first = low, .last = high, .at = at, .each = false });
@@ -604,7 +579,6 @@ fn read_each(
 }
 
 /// A run's metric from `numbers`, each that isn't a number `fallback`'s.
-// Assertions: a reading of the file's numbers, any of which may be anything.
 fn metric_of(
     comptime count: u32,
     doc: *Document,
@@ -620,7 +594,6 @@ fn metric_of(
 }
 
 /// A range's metric from `numbers`; null when one isn't a number.
-// Assertions: a reading of the file's numbers, any of which may be anything.
 fn metric_numbers(
     comptime count: u32,
     doc: *Document,
@@ -651,17 +624,16 @@ fn standard(base_font: []const u8) ?*const standard_widths.Font {
 }
 
 /// The characters annex D's encodings give a code of their own that is typographically
-/// another's (D.2, notes to table D.2): the non-breaking space, WinAnsi's 240 and
-/// MacRoman's 312, is the space, and the soft hyphen, WinAnsi's 255, is the hyphen;
-/// the standard fonts' metrics give only those.
-const typeset_as = [_][2]u21{ .{ 0x00A0, ' ' }, .{ 0x00AD, '-' } };
+/// another's, whose metrics alone a standard font gives (D.2, notes to table D.2).
+const typeset_as = [_][2]u21{ .{ non_breaking_space, ' ' }, .{ soft_hyphen, '-' } };
+const non_breaking_space = 0x00A0;
+const soft_hyphen = 0x00AD;
 
 /// A standard font's width for `char`, as the glyph it's set in (`typeset_as`), its
 /// default for one it has none for.
 fn standard_width(font: *const standard_widths.Font, char: u21) f32 {
     const Width = standard_widths.Width;
     assert(font.widths.len > 0);
-    assert(font.default > 0 or font.widths.len > 0);
     var set_as = char;
     for (typeset_as) |pair| {
         if (pair[0] == char) set_as = pair[1];
@@ -694,35 +666,34 @@ pub const Family = enum { sans, serif, mono };
 pub const Style = struct { bold: bool, italic: bool };
 
 /// What a font says of itself that the kind of face it's drawn in without its program
-/// is chosen by: its name (`/BaseFont`, its subset tag left on or off), its
-/// descriptor's flags, weight and slant (9.8.2), those it doesn't give 0, and whether
-/// the widths it gives its glyphs differ (`Font.widths_vary`), none known while its
-/// widths are being read.
+/// is chosen by.
 pub const Described = struct {
+    /// Its `/BaseFont`, its subset tag left on or off.
     name: []const u8,
+    /// Its descriptor's flags, weight and slant (9.8.2), 0 for one it doesn't give.
     flags: u32 = 0,
     weight: f32 = 0,
     italic_angle: f32 = 0,
+    /// `Font.widths_vary`; false while its widths are being read.
     widths_vary: bool = false,
 
     /// What font `holder` (a simple font, or a composite one's descendant) and its
-    /// `descriptor` say: none of the descriptor's for a standard font given without one
-    /// (9.6.2.2).
-    // Assertions: it reads the font's dictionaries, data from outside the code.
+    /// `descriptor` say: a standard font may be given without one (9.6.2.2).
     pub fn of(doc: *Document, holder: Dict, descriptor: ?Dict) error{OutOfMemory}!Described {
+        assert(doc.is_open());
         const base_font = try doc.deref(holder.get("BaseFont") orelse .null);
         var described: Described = .{ .name = base_font.as_name() orelse "" };
         const given = descriptor orelse return described;
         described.flags = try flags_of(doc, given);
         described.weight = try number_in(doc, given, "FontWeight");
         described.italic_angle = try number_in(doc, given, "ItalicAngle");
+        assert(@abs(described.weight) <= number_size_max);
+        assert(@abs(described.italic_angle) <= number_size_max);
         return described;
     }
 
-    /// Monospaced for a fixed-pitch font whose widths don't differ (a flag its widths
-    /// belie is wrong: monospaced letters set at Arial's widths run into each other) or
-    /// a Courier, serif for a serif font, a Times or Symbol (the standard ones, whose
-    /// fonts may come with no descriptor at all), else sans.
+    /// Monospaced for a fixed-pitch font whose widths don't differ or a name that says so,
+    /// serif for a serif font or a name that says so, else sans.
     pub fn family(described: *const Described) Family {
         const name = described.name;
         const flags = described.flags;
@@ -749,8 +720,8 @@ pub const Described = struct {
         return chosen;
     }
 
-    /// The standard font of its kind (9.6.2.2), whose widths are those of the face it's
-    /// drawn in without its program (render/stand_in.zig, whose faces are as wide).
+    /// The standard font of its kind (9.6.2.2), as wide as the face it's drawn in without
+    /// its program (render/stand_in.zig).
     fn standard_like(described: *const Described) *const standard_widths.Font {
         const kind = described.style();
         const index = @as(u32, @intFromBool(kind.bold)) | @as(u32, @intFromBool(kind.italic)) << 1;
@@ -784,7 +755,7 @@ const flag_force_bold = 1 << 18;
 const weight_bold_min = 600;
 
 /// The parts of a font's name that say what it is: the standard fonts' own (9.6.2.2)
-/// and their usual stand-ins' (Courier New, Times New Roman).
+/// and those of the fonts set in their place (Courier New, Times New Roman).
 const mono_names = [_][]const u8{ "Courier", "Mono" };
 const serif_names = [_][]const u8{ "Times", "Symbol" };
 const bold_names = [_][]const u8{ "Bold", "Black", "Heavy", "Semibold", "Demi" };
@@ -821,20 +792,17 @@ fn number_in(doc: *Document, dict: Dict, key: []const u8) error{OutOfMemory}!f32
 /// Past any weight (1000 at most) or slant (90 degrees) a font may give.
 const number_size_max = 1000;
 
-/// A simple font's encoding as its dictionary gives it (9.6.6.1): the base encoding it
-/// names, if any, and the glyph names its `/Differences` put over that. With no base
-/// named, a font program's own encoding is its base: the standard Symbol font's its
-/// own (annex D.5), and Standard as the characters of any other's.
-/// The names are the document's, lasting while it's open.
+/// A simple font's encoding as its dictionary gives it (9.6.6.1).
 pub const Encoding = struct {
+    /// The base encoding it names; null for none, or one not in `Base`.
     base: ?Base = null,
+    /// The glyph names its `/Differences` put over that, the document's own bytes.
     differences: [simple_codes]?[]const u8 = @splat(null),
-    /// The characters of the font's own encoding, which no base named stands for.
+    /// The font program's own encoding, its base when it names none.
     own: Own = .standard,
 
-    /// The base encodings a font may name (annex D) whose characters are known.
-    /// MacExpertEncoding names an expert set's glyphs, which no table here gives: read
-    /// as none named, as an unknown name is.
+    /// The base encodings a font may name (annex D) whose characters are known: not
+    /// MacExpertEncoding, an expert set's glyphs.
     pub const Base = enum {
         standard,
         win_ansi,
@@ -848,14 +816,13 @@ pub const Encoding = struct {
                 .mac_roman => encodings.mac_roman,
             };
             assert(given[' '] == ' ');
-            assert(given['A'] == 'A'); // Each base encoding keeps ASCII's letters
+            assert(given['A'] == 'A');
             return given;
         }
     };
 
-    /// A font's own encoding, as far as it's known without its program: the standard
-    /// Symbol and ZapfDingbats fonts' (9.6.2.2), Microsoft's symbol fonts', else taken
-    /// for Standard.
+    /// A font's own encoding, as far as it's known by its name: Standard for any but the
+    /// standard Symbol and ZapfDingbats fonts (annex D.5, D.6) and Microsoft's symbol fonts.
     pub const Own = enum {
         standard,
         symbol,
@@ -866,7 +833,7 @@ pub const Encoding = struct {
         wingdings_3,
 
         /// The names Microsoft's symbol fonts' begin with (`Wingdings-Regular`,
-        /// `Wingdings 2,Bold`), one that begins another after it.
+        /// `Wingdings 2,Bold`), as `name_compact` makes them, one that begins another after it.
         const microsoft = [_]struct { []const u8, Own }{
             .{ "Wingdings2", .wingdings_2 },
             .{ "Wingdings3", .wingdings_3 },
@@ -875,7 +842,6 @@ pub const Encoding = struct {
         };
 
         /// The own encoding of the font named `name` (its `/BaseFont`).
-        // Assertions: it compares a name the file gives, whatever it is.
         fn named(name: []const u8) Own {
             const untagged = without_subset_tag(name);
             if (std.mem.eql(u8, untagged, "Symbol")) return .symbol;
@@ -888,9 +854,8 @@ pub const Encoding = struct {
             return .standard;
         }
 
-        /// Whether the font has none of a base encoding's characters: Microsoft's symbol
-        /// fonts, whose every glyph is a sign. A base named for one, as writers name one
-        /// for any font, says nothing of the characters its codes stand for.
+        /// Whether the font's every glyph is a sign, none of a base encoding's characters,
+        /// so a base named for it says nothing of what its codes stand for.
         fn only_signs(own: Own) bool {
             return switch (own) {
                 .standard, .symbol, .zapf_dingbats => false,
@@ -928,28 +893,25 @@ pub const Encoding = struct {
         if (given != .dict) return encoding;
         const differences = try doc.deref(given.dict.get("Differences") orelse return encoding);
         if (differences != .array) return encoding;
-        // The next code a name is given to: one past the codes for a number that's none
-        // of them, whose names are then passed over, so no count from any number overflows
+        const past_every_code = simple_codes;
         var code: u32 = 0;
         for (differences.array) |item| {
             const value = try doc.deref(item);
             switch (value) {
-                .integer => code = value.int_in(u32, simple_code_bounds) orelse simple_codes,
+                .integer => code = value.int_in(u32, simple_code_bounds) orelse past_every_code,
                 .name => |name| {
-                    if (code < simple_codes) encoding.differences[code] = name;
-                    code = @min(code + 1, simple_codes);
+                    if (code < past_every_code) encoding.differences[code] = name;
+                    code = @min(code + 1, past_every_code);
                 },
                 .null, .boolean, .real, .string, .array, .dict, .ref => {},
             }
         }
-        assert(code <= simple_codes);
+        assert(code <= past_every_code);
         return encoding;
     }
 
-    /// Each code's character: that of the base encoding named, or of the font's own when
-    /// none is or the font has none of a base's, or its difference's name read through the
-    /// Adobe Glyph List; a ZapfDingbats font's through its own list first, which names
-    /// the glyphs only that font has (`a1` to `a191`).
+    /// Each code's character: its difference's, else its base encoding's or the font's own.
+    /// A ZapfDingbats font's differences are read through its own glyph list first.
     pub fn chars(encoding: *const Encoding) [simple_codes]u21 {
         const base = if (encoding.own.only_signs()) null else encoding.base;
         var table = if (base) |named| named.table() else encoding.own.table();
@@ -958,11 +920,9 @@ pub const Encoding = struct {
             const dingbat = if (encoding.own == .zapf_dingbats) dingbat_listed(given) else null;
             char.* = dingbat orelse from_glyph_name(given);
         }
-        // Every encoding has the space: only a difference names another glyph there
-        assert(table[' '] == ' ' or encoding.differences[' '] != null);
-        // As do the encodings of Latin letters
+        if (encoding.differences[' '] == null) assert(table[' '] == ' ');
         const latin = encoding.own == .standard or base != null;
-        if (latin) assert(table['A'] == 'A' or encoding.differences['A'] != null);
+        if (latin and encoding.differences['A'] == null) assert(table['A'] == 'A');
         return table;
     }
 };
@@ -974,14 +934,11 @@ pub fn without_subset_tag(name: []const u8) []const u8 {
     return name[plus + 1 ..];
 }
 
-/// The longest name a PDF writes (annex C.2, table C.1): past it, a font's name is
-/// looked at no further.
+/// The longest name a PDF writes (annex C.2, table C.1).
 pub const name_compact_max = 127;
 
-/// Font name `name` as its family and style are matched by (9.6.2.2, 9.6.3): its subset
-/// tag left off, and the spaces, hyphens and underscores its words may be written with
-/// taken out, so "Times New Roman,Bold", "TimesNewRoman,Bold" and "ABCDEF+MS-PGothic"'s
-/// "MSPGothic" are read alike; as much of it as `out` holds.
+/// Font name `name` as its family and style are matched by (9.6.2.2, 9.6.3): without its
+/// subset tag, spaces, hyphens and underscores, as much of it as `out` holds.
 pub fn name_compact(name: []const u8, out: *[name_compact_max]u8) []const u8 {
     const untagged = without_subset_tag(name);
     var length: u32 = 0;
@@ -1007,11 +964,7 @@ pub fn type3_matrix(doc: *Document, dict: Dict) error{OutOfMemory}!?Matrix {
 }
 
 /// `given`, a font's matrix from its glyph space to text space (a Type 3 font's
-/// `/FontMatrix`, 9.6.5, or its program's own), when glyphs can be drawn through it:
-/// its numbers and the area it gives a unit square finite, and the plane not squashed
-/// flat, which would draw nothing anyone could see, nor any width. Else, or for none,
-/// `glyph_space_default` (9.2.4).
-// Assertions: it checks a font's own numbers, outside data, whatever they are.
+/// `/FontMatrix`, or its program's own), or the default for one glyphs can't be drawn by.
 pub fn glyph_space(given: ?Matrix) Matrix {
     const matrix = given orelse return glyph_space_default;
     const numbers = [_]f32{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
@@ -1019,7 +972,8 @@ pub fn glyph_space(given: ?Matrix) Matrix {
         if (!std.math.isFinite(number)) return glyph_space_default;
     }
     if (!std.math.isFinite(matrix.determinant())) return glyph_space_default;
-    if (matrix.inverted() == null) return glyph_space_default;
+    const squashed_flat = matrix.inverted() == null;
+    if (squashed_flat) return glyph_space_default;
     return matrix;
 }
 
@@ -1030,18 +984,18 @@ fn base_named(name: []const u8) ?Encoding.Base {
     return null;
 }
 
-/// The character a glyph name stands for: by the Adobe Glyph List, or as `uniXXXX`
-/// and `uXXXX[XX]` spell it; 0 for a name that says nothing (`g42`, `.notdef`).
+/// The character a glyph name stands for, a variant's (`a.sc`) its plain one's: by the
+/// Adobe Glyph List, or as `uniXXXX` and `uXXXX[XX]` spell it; 0 for a name of none.
 pub fn from_glyph_name(name: []const u8) u21 {
-    // A suffix after a dot names a variant of the same character: `a.sc`, `one.oldstyle`
-    const dot = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
-    const stem = if (dot > 0) name[0..dot] else name;
-    assert(stem.len <= name.len);
-    assert(dot <= name.len);
-    if (listed(stem)) |code| return code;
-    if (std.mem.startsWith(u8, stem, "uni") and stem.len == 7) return hex_code(stem[3..]);
-    if (stem.len >= 5 and stem.len <= 7 and stem[0] == 'u') return hex_code(stem[1..]);
-    return 0;
+    const variant_at = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
+    const plain = if (variant_at > 0) name[0..variant_at] else name;
+    assert(plain.len <= name.len);
+    if (listed(plain)) |code| return code;
+    if (std.mem.startsWith(u8, plain, "uni") and plain.len == "uniXXXX".len) {
+        return hex_code(plain["uni".len..]);
+    }
+    if (plain.len < "uXXXX".len or plain.len > "uXXXXXX".len) return 0;
+    return if (plain[0] == 'u') hex_code(plain["u".len..]) else 0;
 }
 
 /// The character the Adobe Glyph List gives `name`.
@@ -1068,11 +1022,8 @@ fn hex_code(digits: []const u8) u21 {
     return @intCast(value);
 }
 
-/// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
-/// the UTF-16BE characters they stand for. A map written with an encoding's operators,
-/// `cidchar` and `cidrange` (9.7.5.3), as some writers write one, is read as readers
-/// read it: each code the character its number gives (`put_cid_ranges`), unless they
-/// are the CIDs `selects`, the font's own encoding, gives the codes.
+/// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3), and those of
+/// an encoding's operators (`put_cid_ranges`) that aren't the font's own, `selects`.
 pub fn read_cmap(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -1082,50 +1033,44 @@ pub fn read_cmap(
     assert(data.len <= lexer.file_size_max);
     assert(selects.spaces_count > 0);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
-    // Which way its glyphs are set is the font's encoding's to say, not its characters'
     _ = try cmap_mod.scan(data, &writer);
     if (!encoding_again(writer.cid_ranges.items, selects)) try put_cid_ranges(&writer);
     assert(writer.written <= map_writes_max);
     assert(writer.cid_ranges.items.len <= ranges_mod.ranges_max);
 }
 
-/// Whether `ranges`, a `ToUnicode` map's `cidchar` and `cidrange` entries, give each
-/// code the CID `selects` gives it: the font's own encoding written again where the
-/// map belongs (its `Identity-H`, or the CMap it embeds), as writers do, which says
-/// nothing of what the codes are. None given is no encoding.
+/// Whether `ranges`, a `ToUnicode` map's `cidchar` and `cidrange` entries, are the font's
+/// own encoding `selects` written again, which says nothing of what its codes are.
 fn encoding_again(ranges: []const cmap_mod.CidRange, selects: *const cmap_mod.Cmap) bool {
     assert(ranges.len <= ranges_mod.ranges_max);
     if (ranges.len == 0) return false;
     var checked: u32 = 0;
     for (ranges) |cid_range| {
         assert(cid_range.first <= cid_range.last);
-        // As many codes as the map is ever written for: past them, taken as the same
         const count = @min(cid_range.last - cid_range.first, map_writes_max - checked);
         for (0..count + 1) |i| {
             const code = cid_range.first + @as(u32, @intCast(i));
             if (selects.cid(code) != cid_range.cid +| (code - cid_range.first)) return false;
         }
         checked += count;
-        if (checked == map_writes_max) break;
+        const as_many_as_are_ever_written = checked == map_writes_max;
+        if (as_many_as_are_ever_written) break;
     }
     return true;
 }
 
-/// The `cidchar` and `cidrange` entries a `ToUnicode` map was written with put in the
-/// map, each code the character its number gives, from the range's number on.
+/// The `cidchar` and `cidrange` entries (9.7.5.3) a `ToUnicode` map was written with put in
+/// the map: each code the character its number gives, no turn for a number of none.
 fn put_cid_ranges(writer: *MapWriter) error{OutOfMemory}!void {
     const ranges = writer.cid_ranges.items;
     assert(ranges.len <= ranges_mod.ranges_max);
-    // Only the codes whose numbers are characters are turned through, each turn a write
-    // the map counts (`full`): numbers past every character, or surrogates, are passed
-    // over whole, so a range of them takes nothing from the ranges after it
     for (ranges) |cid_range| {
         assert(cid_range.first <= cid_range.last);
         const number_last = @as(u64, cid_range.cid) + (cid_range.last - cid_range.first);
         for (char_numbers) |span| {
             const from = @max(cid_range.cid, span[0]);
             const to = @min(number_last, span[1]);
-            if (from > to) continue; // None of the range's numbers in it
+            if (from > to) continue;
             for (@intCast(from)..@intCast(to + 1)) |number| {
                 if (writer.full()) return;
                 const code = cid_range.first + @as(u32, @intCast(number - cid_range.cid));
@@ -1143,11 +1088,10 @@ const char_numbers = [_][2]u32{
     .{ utf16.surrogate_last + 1, code_point_max },
 };
 
-/// The most codes a whole `ToUnicode` map is read for: a font selects 65536 glyphs at
-/// most (a CID's most, `cid_max`), the map's memory a few megabytes then. And the most
-/// times it's written, codes given again counted each time: so no map of a few bytes
-/// (a range of every code, repeated) asks for millions of either.
+/// The most codes a whole `ToUnicode` map is read for: as many as the glyphs a font
+/// selects.
 const map_codes_max = cid_max + 1;
+/// The most times it's written, a code given again counted each time.
 const map_writes_max = 4 * map_codes_max;
 
 /// Writes a `ToUnicode` map's codes, `map_codes_max` of them at most, `map_writes_max`
@@ -1166,8 +1110,8 @@ const MapWriter = struct {
         return writer.written == map_writes_max or writer.map.count() == map_codes_max;
     }
 
-    /// A `bfchar` or `bfrange` entry of the map, as `cmap.scan` hands it, its
-    /// characters put in the map; an encoding's entries, of CIDs, have none.
+    /// An entry of the map, as `cmap.scan` hands it: its characters put in the map, or an
+    /// encoding's CIDs kept in `cid_ranges`.
     pub fn entry(
         writer: *MapWriter,
         section: cmap_mod.Section,
@@ -1178,16 +1122,18 @@ const MapWriter = struct {
         assert(!writer.full());
         switch (section) {
             .bf_char => try put_char(writer, held[0], held[1]),
-            // Two codes alone: its destination an array, its strings next in `tokens`
-            .bf_range => if (held.len == 2) {
-                try range_array(writer, tokens, held[0], held[1]);
-            } else {
-                try range(writer, held[0..3].*);
+            .bf_range => {
+                const destinations_next_in_tokens = held.len == 2;
+                if (destinations_next_in_tokens) {
+                    try range_array(writer, tokens, held[0], held[1]);
+                } else {
+                    try range(writer, held[0..3].*);
+                }
             },
             .cid_range => try writer.cid_range(cmap_mod.range_of(held[0], held[1], held[2])),
             .cid_char => try writer.cid_range(cmap_mod.range_of(held[0], held[0], held[1])),
-            .codespace => {}, // Which codes there are: no characters
-            .none => unreachable, // `scan` hands only a section's entries
+            .codespace => {},
+            .none => unreachable,
         }
     }
 
@@ -1200,12 +1146,13 @@ const MapWriter = struct {
         try writer.cid_ranges.append(writer.alloc, entry_range);
     }
 
-    /// `code`'s characters put in the map, unless it's full.
+    /// `code`'s characters put in the map, while it has room.
     fn put(writer: *MapWriter, code: u32, chars: Chars) error{OutOfMemory}!void {
         assert(chars.len <= chars_max);
         if (writer.full()) return;
         try writer.map.put(writer.alloc, code, chars);
         writer.written += 1;
+        assert(writer.map.count() <= writer.written);
     }
 };
 
@@ -1220,10 +1167,13 @@ fn code_of(token: lexer.Token) ?u32 {
 fn chars_of(token: lexer.Token) ?Chars {
     if (token != .hex) return null;
     assert(token.hex.len <= lexer.file_size_max);
-    // Two bytes a unit, two units a character at most
-    var bytes: [chars_max * 4]u8 = undefined;
+    const surrogate_pair_bytes = 4;
+    var bytes: [chars_max * surrogate_pair_bytes]u8 = undefined;
     const length = hex.decode(&bytes, token.hex) orelse return null;
-    if (length == 1) return Chars.one(bytes[0]); // One byte: Latin-1
+    if (length == 1) {
+        const latin_1 = bytes[0];
+        return Chars.one(latin_1);
+    }
     var out: Chars = .{};
     var decoder: utf16.Decoder = .{ .bytes = bytes[0..length] };
     for (0..chars_max) |_| {
@@ -1250,19 +1200,16 @@ fn range(writer: *MapWriter, entry: [3]lexer.Token) !void {
     if (high < low or chars.len == 0) return;
     assert(writer.written <= map_writes_max);
     assert(chars.len <= chars_max);
-    // Each turn but the last writes a code: no more turns than the map has room for
-    for (0..map_writes_max + 1) |i| {
+    const codes = @min(high - low, map_writes_max) + 1;
+    for (0..codes) |i| {
         if (writer.full()) return;
-        const code = low + @as(u32, @intCast(i));
-        try writer.put(code, chars);
-        if (code == high) return;
+        try writer.put(low + @as(u32, @intCast(i)), chars);
         const last = &chars.code_points[chars.len - 1];
         if (last.* < code_point_max) last.* += 1;
     }
 }
 
 /// `<low> <high> [<d1> <d2> ...]`: each code its own characters, while the map has room.
-// Assertions: it reads the map's words, which are the file's and never asserted.
 fn range_array(
     writer: *MapWriter,
     tokens: *Lexer,
@@ -1272,14 +1219,13 @@ fn range_array(
     const low = code_of(low_token) orelse return;
     const high = code_of(high_token) orelse return;
     var code: u64 = low;
-    // Each turn takes a token, and the stream has no more tokens than bytes
-    for (0..tokens.data.len - tokens.at + 1) |_| {
-        const token = (tokens.next() catch return) orelse return;
+    while (tokens.next() catch return) |token| {
         if (token == .array_close) return;
         if (code <= high) {
             if (chars_of(token)) |chars| try writer.put(@intCast(code), chars);
         }
         code += 1;
+        assert(tokens.at <= tokens.data.len);
     }
 }
 
@@ -1311,9 +1257,7 @@ test "a ToUnicode map's chars, ranges and arrays, surrogates joined" {
     try std.testing.expect(map.get(0x27) == null);
 }
 
-test "a ToUnicode map written as CID ranges gives their numbers; the identity, nothing" {
-    // Written with an encoding's operators, as some writers write one: once its codes
-    // said nothing, and a font left out drew none of its glyphs
+test "a ToUnicode map written as CID ranges gives their numbers; the font's own, nothing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1326,8 +1270,6 @@ test "a ToUnicode map written as CID ranges gives their numbers; the identity, n
     try std.testing.expectEqual(@as(u21, 'C'), map.get(0x26).?.slice()[0]);
     try std.testing.expectEqual(@as(u21, 0xE9), map.get(0x44).?.slice()[0]);
     try std.testing.expectEqual(@as(u32, 5), map.count());
-    // The font's own encoding where the map belongs, the identity or another, each
-    // code the CID it selects: nothing said of its characters
     var identity: Map = .empty;
     const same = "begincmap 2 begincidrange <0000> <00ff> 0 <0100> <01ff> 256 endcidrange";
     try read_cmap(alloc, same, &identity, &cmap_mod.Cmap.identity);
@@ -1339,22 +1281,18 @@ test "a ToUnicode map written as CID ranges gives their numbers; the identity, n
 }
 
 test "a ToUnicode map's CID ranges that write nothing take no turns from the ranges after" {
-    // Every range's numbers past Unicode, so no turn writes a code: once, each range
-    // turned as far as the map's writes, billions of turns in all, and the font's
-    // reading hung
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     var data: std.ArrayList(u8) = .empty;
     try data.appendSlice(alloc, "begincmap");
-    const section_entries = 100; // As many as a CMap's section holds (9.7.5.4)
-    for (0..ranges_mod.ranges_max / section_entries - 1) |_| {
-        try data.print(alloc, " {d} begincidrange", .{section_entries});
-        for (0..section_entries) |_| try data.appendSlice(alloc, " <0> <3ffff> 1114112");
+    const section_entries_max = 100;
+    const past_unicode = std.fmt.comptimePrint(" <0> <3ffff> {d}", .{code_point_max + 1});
+    for (0..ranges_mod.ranges_max / section_entries_max - 1) |_| {
+        try data.print(alloc, " {d} begincidrange", .{section_entries_max});
+        for (0..section_entries_max) |_| try data.appendSlice(alloc, past_unicode);
         try data.appendSlice(alloc, " endcidrange");
     }
-    // A range of real characters after them is read: once the ranges before, turned
-    // a code at a time, took every turn the map was allowed
     try data.appendSlice(alloc, " 1 begincidrange <41> <42> 65 endcidrange endcmap");
     var map: Map = .empty;
     try read_cmap(alloc, data.items, &map, &cmap_mod.Cmap.identity);
@@ -1396,12 +1334,31 @@ test "a simple font's encoding with differences, and its widths" {
     try std.testing.expect(glyphs.next().?.space);
     try std.testing.expectEqual(@as(u21, 0x20AC), glyphs.next().?.chars.slice()[0]);
     try std.testing.expect(glyphs.next() == null);
-    // Its encoding as named: the base, and each difference's glyph name as given
     const encoding = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F1"))).?);
     try std.testing.expectEqual(Encoding.Base.win_ansi, encoding.base.?);
     try std.testing.expectEqualStrings("fi", encoding.differences[66].?);
     try std.testing.expectEqualStrings("Euro", encoding.differences[128].?);
     try std.testing.expect(encoding.differences[65] == null);
+}
+
+test "a /Differences number that's no code gives its names to none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Type /Font /Subtype /Type1 /Encoding << /Differences " ++
+            "[-1 /a 9223372036854775807 /b /c 255 /d /e 65 /f] >> >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const dict = (try doc.dict_of(.{ .ref = .{ .num = 3, .gen = 0 } })).?;
+    const encoding = try Encoding.of(&doc, dict);
+    try std.testing.expectEqualStrings("d", encoding.differences[255].?);
+    try std.testing.expectEqualStrings("f", encoding.differences[65].?);
+    var given: u32 = 0;
+    for (encoding.differences) |name| given += @intFromBool(name != null);
+    try std.testing.expectEqual(2, given);
 }
 
 test "a font naming no base encoding, or one with no known table, leaves its own" {
@@ -1420,16 +1377,16 @@ test "a font naming no base encoding, or one with no known table, leaves its own
     const own = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F1"))).?);
     try std.testing.expect(own.base == null);
     try std.testing.expectEqualStrings("g3", own.differences['a'].?);
-    // As text, a name that says nothing is no character; a variant is its letter's
     const chars = own.chars();
-    try std.testing.expectEqual(@as(u21, 0), chars['a']);
+    const no_character = 0;
+    try std.testing.expectEqual(@as(u21, no_character), chars['a']);
     try std.testing.expectEqual(@as(u21, 'a'), chars['b']);
-    try std.testing.expectEqual(@as(u21, 'c'), chars['c']); // Standard's, under none
+    try std.testing.expectEqual(Encoding.Own.standard.table()['c'], chars['c']);
     const expert = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expect(expert.base == null);
 }
 
-test "the standard Symbol font's codes are its own encoding's Greek and signs" {
+test "the standard Symbol font's codes are its own encoding's Greek and signs, or its base's" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1444,16 +1401,15 @@ test "the standard Symbol font's codes are its own encoding's Greek and signs" {
     const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
     const font = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
     var glyphs = font.glyphs("aq");
-    try std.testing.expectEqual(@as(u21, 0x3B1), glyphs.next().?.chars.slice()[0]); // Alpha
-    try std.testing.expectEqual(@as(u21, 0x3B8), glyphs.next().?.chars.slice()[0]); // Theta
-    // A base encoding named is the font's, whatever its own
+    const alpha: u21 = 0x3B1;
+    const theta: u21 = 0x3B8;
+    try std.testing.expectEqual(alpha, glyphs.next().?.chars.slice()[0]);
+    try std.testing.expectEqual(theta, glyphs.next().?.chars.slice()[0]);
     const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expectEqual(@as(u21, 'a'), named.kind.simple.chars['a']);
 }
 
 test "the standard ZapfDingbats font's codes are its own encoding's dingbats, its names too" {
-    // Once read as Standard's letters, and its glyph names `a1` to `a191` as nothing:
-    // its card suits and checks were drawn as letters, or not at all
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1469,31 +1425,40 @@ test "the standard ZapfDingbats font's codes are its own encoding's dingbats, it
     const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
     const own = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
     var glyphs = own.glyphs("\x34\xab ");
-    try std.testing.expectEqual(@as(u21, 0x2714), glyphs.next().?.chars.slice()[0]); // Check
-    const spade = glyphs.next().?;
-    try std.testing.expectEqual(@as(u21, 0x2660), spade.chars.slice()[0]);
-    try std.testing.expectEqual(@as(f32, 626), spade.metrics.advance); // Its own width
+    const check: u21 = 0x2714;
+    const spade: u21 = 0x2660;
+    const club: u21 = 0x2663;
+    const spade_width: f32 = 626;
+    try std.testing.expectEqual(check, glyphs.next().?.chars.slice()[0]);
+    const second = glyphs.next().?;
+    try std.testing.expectEqual(spade, second.chars.slice()[0]);
+    try std.testing.expectEqual(spade_width, second.metrics.advance);
     try std.testing.expect(glyphs.next().?.space);
     const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
-    try std.testing.expectEqual(@as(u21, 0x2660), named.kind.simple.chars[1]);
-    try std.testing.expectEqual(@as(u21, 0x2663), named.kind.simple.chars[2]);
+    try std.testing.expectEqual(spade, named.kind.simple.chars[1]);
+    try std.testing.expectEqual(club, named.kind.simple.chars[2]);
 }
 
 test "Microsoft's symbol fonts' codes are their own signs, whatever base their file names" {
-    // Once read as the base's letters: a form's check boxes were drawn as ® and an ogonek
-    // (pdf.js corpus: issue7454)
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
+    const box = 0x1F78E;
+    const box_checked = 0x1F5F9;
+    const box_ticked = 0x2611;
+    const check = 0x2713;
+    const check_heavy = 0x2714;
+    const arrow = 0x1F852;
+    const registered = 0xAE;
     const fonts = [_]struct { []const u8, u8, u21 }{
-        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xA8, 0x1F78E }, // An empty box
-        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xFE, 0x1F5F9 }, // Checked
-        .{ "/ABCDEF+Wingdings,Bold /Encoding /WinAnsiEncoding", 0xFC, 0x2713 }, // A check
-        .{ "/Wingdings#202", 0x52, 0x2611 }, // Its name spaced
-        .{ "/Wingdings3", 0x67, 0x1F852 }, // An arrow
-        .{ "/Webdings", 0x61, 0x2714 },
-        .{ "/Wingdings /Encoding << /Differences [1 /a] >>", 1, 'a' }, // A name still names
-        .{ "/Helvetica /Encoding /MacRomanEncoding", 0xA8, 0xAE },
+        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xA8, box },
+        .{ "/Wingdings-Regular /Encoding /MacRomanEncoding", 0xFE, box_checked },
+        .{ "/ABCDEF+Wingdings,Bold /Encoding /WinAnsiEncoding", 0xFC, check },
+        .{ "/Wingdings#202", 0x52, box_ticked },
+        .{ "/Wingdings3", 0x67, arrow },
+        .{ "/Webdings", 0x61, check_heavy },
+        .{ "/Wingdings /Encoding << /Differences [1 /a] >>", 1, 'a' },
+        .{ "/Helvetica /Encoding /MacRomanEncoding", 0xA8, registered },
     };
     for (fonts) |font| {
         const pdf = try test_files.pdf(alloc, &.{
@@ -1511,17 +1476,14 @@ test "Microsoft's symbol fonts' codes are their own signs, whatever base their f
         const dict = (try doc.dict_of(listed_fonts.get("F1"))).?;
         const read = try Font.of(&doc, alloc, dict);
         try std.testing.expectEqual(font[2], read.kind.simple.chars[font[1]]);
-        // The base it names still names the glyphs of a program the file carries
-        const based = std.mem.indexOf(u8, font[0], "RomanEncoding") != null;
+        const names_mac_roman = std.mem.indexOf(u8, font[0], "RomanEncoding") != null;
         const encoding = try Encoding.of(&doc, dict);
-        if (based) try std.testing.expectEqual(Encoding.Base.mac_roman, encoding.base.?);
+        if (names_mac_roman) try std.testing.expectEqual(Encoding.Base.mac_roman, encoding.base.?);
         try std.testing.expectEqual(@as(u21, ' '), read.kind.simple.chars[' ']);
     }
 }
 
 test "a Type 3 font's widths are in its glyph space, a code they don't cover none wide" {
-    // Its widths were taken as thousandths whatever its matrix, and a code past them as
-    // half an em: a space it gives no width set its words half an em apart
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1538,10 +1500,9 @@ test "a Type 3 font's widths are in its glyph space, a code they don't cover non
     const dict = (try doc.dict_of(fonts.get("F1"))).?;
     const font = try Font.of(&doc, alloc, dict);
     var glyphs = font.glyphs("a b");
-    // 50 of a hundredth
-    try std.testing.expectEqual(@as(f32, 500), glyphs.next().?.metrics.advance);
+    const fifty_hundredths = 0.5 * thousandths;
+    try std.testing.expectEqual(@as(f32, fifty_hundredths), glyphs.next().?.metrics.advance);
     try std.testing.expectEqual(@as(f32, 0), glyphs.next().?.metrics.advance);
-    // Its codes read by the names its encoding gives, as any simple font's
     const names = (try Encoding.of(&doc, dict)).differences;
     try std.testing.expectEqualStrings("square", names['a'].?);
     try std.testing.expectEqualStrings("eacute", names['b'].?);
@@ -1558,7 +1519,6 @@ test "a font's name is matched however its words are spelled apart" {
     try std.testing.expect(std.mem.startsWith(u8, name, "TimesNewRoman"));
     try std.testing.expect(name_holds("Arial,Semi Bold", &bold_names));
     try std.testing.expect(!name_holds("ABCDEF+Calibri", &bold_names));
-    // As much as a PDF's longest name, and no more
     const long: [2 * name_compact_max]u8 = @splat('a');
     try std.testing.expectEqual(name_compact_max, name_compact(&long, &bytes).len);
 }
@@ -1566,21 +1526,18 @@ test "a font's name is matched however its words are spelled apart" {
 test "a font's matrix is taken when glyphs can be drawn through it, else thousandths" {
     const turned: Matrix = .{ .a = 0, .b = 0.002, .c = -0.002, .d = 0, .e = 5 };
     try std.testing.expectEqual(turned, glyph_space(turned));
-    // Any size an invertible matrix has, as a Type 3 font's may (9.6.5)
     const large: Matrix = .{ .a = 10, .d = 10 };
     try std.testing.expectEqual(large, glyph_space(large));
     const flat: Matrix = .{ .a = 0.001, .b = 0.001, .c = 0.001, .d = 0.001 };
     try std.testing.expectEqual(glyph_space_default, glyph_space(flat));
     const endless: Matrix = .{ .a = 0.001, .d = 0.001, .e = std.math.inf(f32) };
     try std.testing.expectEqual(glyph_space_default, glyph_space(endless));
-    const vast: Matrix = .{ .a = 1e30, .d = 1e30 }; // Its area past any f32
-    try std.testing.expectEqual(glyph_space_default, glyph_space(vast));
+    const area_past_any_f32: Matrix = .{ .a = 1e30, .d = 1e30 };
+    try std.testing.expectEqual(glyph_space_default, glyph_space(area_past_any_f32));
     try std.testing.expectEqual(glyph_space_default, glyph_space(null));
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {
-    // A CMap of one-byte codes: once every composite font was read two bytes a code, so
-    // "AB" was one glyph, code 0x4142, and said nothing
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1607,23 +1564,22 @@ test "a composite font's codes are split by its own CMap, each width by its CID"
     try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), first.cid);
     try std.testing.expectEqual(@as(f32, 700), first.metrics.advance);
     try std.testing.expectEqual(@as(f32, 710), glyphs.next().?.metrics.advance);
-    const space = glyphs.next().?;
-    try std.testing.expect(space.space); // A one-byte 32: word spacing widens it
+    try std.testing.expect(glyphs.next().?.space);
     try std.testing.expect(glyphs.next() == null);
-    // Each run found by its CID, a CID no run gives the default
     const composite = &font.kind.composite;
-    const want = [_][2]f32{ .{ 2, 200 }, .{ 7, 300 }, .{ 4, 1000 }, .{ 35, 710 }, .{ 99, 1000 } };
-    for (want) |pair| {
-        const set = composite.metrics(@intFromFloat(pair[0]));
-        try std.testing.expectEqual(pair[1], set.advance);
+    const default: f32 = 1000;
+    const want = [_]struct { u32, f32 }{
+        .{ 2, 200 }, .{ 7, 300 }, .{ 35, 710 }, .{ 4, default }, .{ 99, default },
+    };
+    for (want) |cid_and_width| {
+        const set = composite.metrics(cid_and_width[0]);
+        try std.testing.expectEqual(cid_and_width[1], set.advance);
         try std.testing.expectEqual(Writing.horizontal, set.writing);
         try std.testing.expectEqual([2]f32{ 0, 0 }, set.origin);
     }
 }
 
 test "a predefined CJK CMap splits codes as Adobe's does, each CID its collection's character" {
-    // Shift-JIS by name, with no ToUnicode map: once read as the identity, two bytes a
-    // code, the half-width "A" and あ (82 A0) a glyph of no character, at no CID's width
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1635,33 +1591,44 @@ test "a predefined CJK CMap splits codes as Adobe's does, each CID its collectio
         "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ryumin-Light " ++
             "/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> " ++
             "/W [231 [500]] >>",
-        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [7 0 R] >>",
-        "<< /Type /Font /Subtype /CIDFontType2 " ++
-            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> >>",
     });
     var doc = try Document.open(alloc, pdf, "");
     const sjis = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
     try std.testing.expectEqual(Writing.vertical, sjis.writing());
     try std.testing.expectEqual(cjk.Ordering.japan1, sjis.kind.composite.ordering.?);
+    const half_width_space: u21 = 0x2002;
     var glyphs = sjis.glyphs(" \x82\xa0");
     const space = glyphs.next().?;
     try std.testing.expectEqual(@as(u32, 231), space.cid);
-    try std.testing.expectEqual(@as(u21, 0x2002), space.chars.slice()[0]); // Half-width
+    try std.testing.expectEqual(half_width_space, space.chars.slice()[0]);
     try std.testing.expect(space.space);
     const hiragana = glyphs.next().?;
     try std.testing.expectEqual(@as(u32, 0x82a0), hiragana.code);
-    try std.testing.expectEqual(@as(u21, 0x3042), hiragana.chars.slice()[0]); // あ
+    try std.testing.expectEqual('あ', hiragana.chars.slice()[0]);
     try std.testing.expect(glyphs.next() == null);
-    // The identity, its collection the descendant's: 가 is CID 1086 of Korea1
-    const korean_dict = (try doc.dict_of(.{ .ref = .{ .num = 6, .gen = 0 } })).?;
-    const korean = try Font.of(&doc, alloc, korean_dict);
-    var korean_glyphs = korean.glyphs("\x04\x3e");
-    try std.testing.expectEqual(@as(u21, 0xac00), korean_glyphs.next().?.chars.slice()[0]);
+}
+
+test "a font of the identity CMap has its descendant's collection" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [4 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 " ++
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const dict = (try doc.dict_of(.{ .ref = .{ .num = 3, .gen = 0 } })).?;
+    const korean = try Font.of(&doc, alloc, dict);
+    var cid: [2]u8 = undefined;
+    std.mem.writeInt(u16, &cid, 1086, .big);
+    var glyphs = korean.glyphs(&cid);
+    try std.testing.expectEqual('가', glyphs.next().?.chars.slice()[0]);
 }
 
 test "a font set down advances by its vertical metrics, its origin moved by their vector" {
-    // Identity-V by name: once every glyph was set across, a column of text laid out
-    // as a row
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1677,17 +1644,19 @@ test "a font set down advances by its vertical metrics, its origin moved by thei
     const font = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
     try std.testing.expectEqual(Writing.vertical, font.writing());
     const composite = &font.kind.composite;
-    // None given: `/DW2`'s default, the vector's width half the glyph's own
-    const one = composite.metrics(1);
-    try std.testing.expectEqual(@as(f32, -1000), one.advance);
-    try std.testing.expectEqual([2]f32{ 300, 880 }, one.origin);
-    try std.testing.expectEqual([2]f32{ 400, 880 }, composite.metrics(9).origin);
-    // `/W2`'s own, by a CID's list and by a range
-    const two = composite.metrics(2);
-    try std.testing.expectEqual(@as(f32, -900), two.advance);
-    try std.testing.expectEqual([2]f32{ 300, 700 }, two.origin);
-    try std.testing.expectEqual(@as(f32, -500), composite.metrics(4).advance);
-    try std.testing.expectEqual([2]f32{ 250, 600 }, composite.metrics(3).origin);
+    const no_vertical_given = composite.metrics(1);
+    try std.testing.expectEqual(vertical_default[1], no_vertical_given.advance);
+    try std.testing.expectEqual([2]f32{ 600 / 2, vertical_default[0] }, no_vertical_given.origin);
+    const nothing_given = composite.metrics(9);
+    try std.testing.expectEqual([2]f32{ 800 / 2, vertical_default[0] }, nothing_given.origin);
+    const by_list = composite.metrics(2);
+    try std.testing.expectEqual(@as(f32, -900), by_list.advance);
+    try std.testing.expectEqual([2]f32{ 300, 700 }, by_list.origin);
+    for ([_]u32{ 3, 4 }) |cid| {
+        const by_range = composite.metrics(cid);
+        try std.testing.expectEqual(@as(f32, -500), by_range.advance);
+        try std.testing.expectEqual([2]f32{ 250, 600 }, by_range.origin);
+    }
 }
 
 test "a standard font with no widths given takes its own, by character" {
@@ -1708,18 +1677,17 @@ test "a font's kind is found by a descriptor's flags, weight and slant, or by it
     const fixed: Described = .{ .name = "Letter", .flags = flag_fixed_pitch | flag_force_bold };
     try std.testing.expectEqual(Family.mono, fixed.family());
     try std.testing.expectEqual(Style{ .bold = true, .italic = false }, fixed.style());
-    // Called fixed-pitch, its widths differing: once drawn monospaced, its letters ran
-    // into each other at the widths it gives them
-    const flags = flag_fixed_pitch | flag_force_bold;
-    const belied: Described = .{ .name = "Times", .flags = flags, .widths_vary = true };
-    try std.testing.expectEqual(Family.serif, belied.family());
     const named_only: Described = .{ .name = "ABCDEF+Arial,Bold" };
     try std.testing.expectEqualStrings("Helvetica-Bold", named_only.standard_like().name);
 }
 
+test "a font called fixed-pitch whose widths differ isn't drawn monospaced" {
+    const flags = flag_fixed_pitch | flag_force_bold;
+    const belied: Described = .{ .name = "Times", .flags = flags, .widths_vary = true };
+    try std.testing.expectEqual(Family.serif, belied.family());
+}
+
 test "a font giving no widths, or too few, is as wide as its own metrics, not half an em each" {
-    // Tahoma not embedded, `/FirstChar 32 /LastChar 255` and no `/Widths`: once, every
-    // code half an em, so its narrow letters stood apart and its wide ones overlapped
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1739,19 +1707,21 @@ test "a font giving no widths, or too few, is as wide as its own metrics, not ha
     const short_dict = (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?;
     const short = try Font.of(&doc, alloc, short_dict);
     const widths = short.kind.simple.widths;
-    try std.testing.expectEqual(@as(f32, 700), widths['H']); // Its own
-    try std.testing.expectEqual(standard_width(helvetica, 'i'), widths['i']); // Left out
-    try std.testing.expectEqual(@as(f32, missing_width_default), widths['j']); // Past LastChar
+    const left_out = 'i';
+    const past_last_char = 'j';
+    try std.testing.expectEqual(@as(f32, 700), widths['H']);
+    try std.testing.expectEqual(standard_width(helvetica, left_out), widths[left_out]);
+    try std.testing.expectEqual(@as(f32, missing_width_default), widths[past_last_char]);
 }
 
 test "a standard font's non-breaking space and soft hyphen are as wide as its space and hyphen" {
-    // WinAnsi's 240 drawn in Helvetica: once, the metrics having no non-breaking space,
-    // it took the font's default, twice the space's width
     for (&standard_widths.fonts) |*font| {
-        try std.testing.expectEqual(standard_width(font, ' '), standard_width(font, 0x00A0));
-        try std.testing.expectEqual(standard_width(font, '-'), standard_width(font, 0x00AD));
+        const space = standard_width(font, ' ');
+        const hyphen = standard_width(font, '-');
+        try std.testing.expectEqual(space, standard_width(font, non_breaking_space));
+        try std.testing.expectEqual(hyphen, standard_width(font, soft_hyphen));
     }
     const win_ansi = encodings.win_ansi;
-    try std.testing.expectEqual(@as(u21, 0x00A0), win_ansi[0o240]);
-    try std.testing.expectEqual(@as(u21, 0x00AD), win_ansi[0o255]);
+    try std.testing.expectEqual(@as(u21, non_breaking_space), win_ansi[0o240]);
+    try std.testing.expectEqual(@as(u21, soft_hyphen), win_ansi[0o255]);
 }

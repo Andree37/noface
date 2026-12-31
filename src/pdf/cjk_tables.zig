@@ -1,9 +1,7 @@
-//! Adobe's tables for the Chinese, Japanese and Korean character collections, carried
-//! in the program (cjk/, made by tools/cjk_tables.zig from Adobe's cmap-resources and
-//! mapping-resources-pdf, under their BSD licence, cjk/LICENSE.txt): each CMap the
-//! standard predefines (9.7.5.2, table 118), read in place by its name, and each
-//! collection's CIDs' characters, which text in a font of it without a `ToUnicode` map
-//! is read by (9.10.2), and its glyphs drawn by when the font isn't embedded.
+//! Adobe's tables for the Chinese, Japanese and Korean character collections (ISO 32000-1,
+//! 9.7.3), carried in the program: cjk/, made by tools/cjk_tables.zig, under
+//! cjk/LICENSE.txt. The CMaps the standard predefines (9.7.5.2, table 118), read in place,
+//! and the characters each collection's CIDs stand for (9.10.2).
 const std = @import("std");
 const assert = std.debug.assert;
 const cjk = @import("cjk.zig");
@@ -36,8 +34,7 @@ fn aligned(comptime path: []const u8) []align(@alignOf(cmap.CidRange)) const u8 
     return &copy;
 }
 
-/// The predefined CMap named `name`: its table, read through its base's; null for a
-/// name the standard doesn't predefine.
+/// The predefined CMap named `name`: its table, read through its base's.
 pub fn table(name: []const u8) ?cmap.Table {
     const index = cjk.index_of(name) orelse return null;
     const own = cmap.stored(cmap_tables[index]);
@@ -51,7 +48,7 @@ pub fn table(name: []const u8) ?cmap.Table {
     for (&found.layers) |*layer| {
         layer.* = cmap.stored(cmap_tables[at]).ranges;
         const base = cjk.predefined[at].base orelse break;
-        at = cjk.index_of(base).?; // Each base is listed (cjk.zig checks)
+        at = cjk.index_of(base).?;
     }
     assert(found.layers[0].len == own.ranges.len);
     assert(found.spaces.len > 0);
@@ -64,33 +61,47 @@ pub fn char(ordering: Ordering, cid: u32) u21 {
     assert(chars.len % @sizeOf(u32) == 0);
     if (cid >= chars.len / @sizeOf(u32)) return 0;
     const value = std.mem.readInt(u32, chars[cid * @sizeOf(u32) ..][0..4], .little);
-    assert(value <= std.math.maxInt(u21)); // Unicode's, as the tool wrote them
+    assert(value <= std.math.maxInt(u21));
     return @intCast(value);
 }
 
-test "a predefined CMap's codes select Adobe's CIDs, through its base's" {
-    // Shift-JIS: ASCII as the half-width Latin from 231, the ideographic space 633
-    const sjis = cmap.Cmap.of_table(table("90ms-RKSJ-H").?);
-    try std.testing.expectEqual(cmap.Code{ .value = 'A', .len = 1 }, sjis.next("A").?);
-    try std.testing.expectEqual(@as(u32, 231 + 'A' - ' '), sjis.cid('A'));
-    try std.testing.expectEqual(cmap.Code{ .value = 0x8140, .len = 2 }, sjis.next("\x81\x40").?);
-    try std.testing.expectEqual(@as(u32, 633), sjis.cid(0x8140));
-    // Set down: the long vowel mark turned, the rest as set across
+/// CIDs of Adobe-Japan1 the tests look for.
+const japan1 = struct {
+    const half_width_space = 231;
+    const ideographic_space = 633;
+    const one = 1200;
+};
+
+test "Shift-JIS codes select Adobe's CIDs, ASCII the half-width letters'" {
+    const across = cmap.Cmap.of_table(table("90ms-RKSJ-H").?);
+    try std.testing.expectEqual(cmap.Code{ .value = 'A', .len = 1 }, across.next("A").?);
+    try std.testing.expectEqual(@as(u32, japan1.half_width_space + 'A' - ' '), across.cid('A'));
+    const wide: cmap.Code = .{ .value = 0x8140, .len = 2 };
+    try std.testing.expectEqual(wide, across.next("\x81\x40").?);
+    try std.testing.expectEqual(@as(u32, japan1.ideographic_space), across.cid(0x8140));
+}
+
+test "a CMap set down turns the long vowel mark, and reads the rest through its base" {
+    const long_vowel_mark = 0x815b;
+    const ideograph = 0x889f;
+    const across = cmap.Cmap.of_table(table("90ms-RKSJ-H").?);
     const down = cmap.Cmap.of_table(table("90ms-RKSJ-V").?);
     try std.testing.expectEqual(cmap.Writing.vertical, down.writing);
-    try std.testing.expect(down.cid(0x815b) != sjis.cid(0x815b));
-    try std.testing.expectEqual(sjis.cid(0x889f), down.cid(0x889f));
-    // UTF-16 through the UCS-2 table it changes: 一 (U+4E00) is CID 1200 in Japan1
+    try std.testing.expect(down.cid(long_vowel_mark) != across.cid(long_vowel_mark));
+    try std.testing.expectEqual(across.cid(ideograph), down.cid(ideograph));
+}
+
+test "a UTF-16 CMap reads through the UCS-2 one it changes, and identity has no table" {
     const unicode = cmap.Cmap.of_table(table("UniJIS-UTF16-H").?);
-    try std.testing.expectEqual(@as(u32, 1200), unicode.cid(0x4e00));
+    try std.testing.expectEqual(@as(u32, japan1.one), unicode.cid('一'));
     try std.testing.expect(table("Identity-H") == null);
 }
 
-test "a collection's CIDs stand for Unicode's characters" {
+test "a collection's CIDs stand for Unicode's characters, one past its last for none" {
     try std.testing.expectEqual(@as(u21, ' '), char(.japan1, 1));
-    try std.testing.expectEqual(@as(u21, 0x4e00), char(.japan1, 1200)); // 一
-    try std.testing.expectEqual(@as(u21, 0x3000), char(.japan1, 633)); // Ideographic space
+    try std.testing.expectEqual(@as(u21, '一'), char(.japan1, japan1.one));
+    try std.testing.expectEqual(@as(u21, '\u{3000}'), char(.japan1, japan1.ideographic_space));
     try std.testing.expectEqual(@as(u21, 'A'), char(.gb1, 34));
-    try std.testing.expectEqual(@as(u21, 0xac00), char(.korea1, 1086)); // 가
-    try std.testing.expectEqual(@as(u21, 0), char(.korea1, 1 << 20)); // Past its last
+    try std.testing.expectEqual(@as(u21, '가'), char(.korea1, 1086));
+    try std.testing.expectEqual(@as(u21, 0), char(.korea1, 1 << 20));
 }

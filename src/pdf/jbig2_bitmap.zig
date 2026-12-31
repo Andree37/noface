@@ -1,18 +1,14 @@
 //! JBIG2's bitmaps (ITU-T T.88 | ISO/IEC 14492, 5.6): rows of bits, the first pixel of
 //! each byte its highest bit, a row a whole number of bytes, and their combination by the
-//! operators a region, a symbol instance or a pattern is drawn with (7.4.1.5, 6.4.5,
-//! 6.6.5.2, 8.2). Every bitmap a decoding makes is held in its `Memory`, whose bytes are
-//! counted against the most it's given; and every piece of its work, a pixel decoded or
-//! drawn, against the most it may do (`Work`). Past either, decoding stops, the page as
-//! composed so far kept.
+//! operators they're drawn with (7.4.1.5). What a decoding's bitmaps take is counted, in
+//! bytes (`Memory`) and in pieces of work (`Work`), against the most it's given.
 const std = @import("std");
 const assert = std.debug.assert;
 const mq = @import("../gfx/mq.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
-/// What a JBIG2 decoding stops with: data that can't be what the Recommendation says
-/// (`Damaged`), past the memory it's given (`TooLarge`) or the work it may do (`Spent`),
-/// or the memory under it running out, which isn't the data's.
+/// What a JBIG2 decoding stops with: data that can't be what the Recommendation says,
+/// past the memory it's given (`TooLarge`) or the work it may do (`Spent`), or no memory.
 pub const Error = error{ Damaged, TooLarge, Spent, OutOfMemory };
 
 /// The combination operators (7.4.1.5): a region's with the page, a symbol instance's
@@ -31,7 +27,6 @@ pub const Operator = enum(u3) {
     }
 
     /// `target`'s bits combined with `source`'s.
-    // Assertions: every byte of either is one to combine, by any operator.
     fn apply(operator: Operator, target: u8, source: u8) u8 {
         return switch (operator) {
             .@"or" => target | source,
@@ -82,16 +77,12 @@ pub const Memory = struct {
     }
 };
 
-/// The pieces of work a decoding may still do, each paid for as it's done: a piece is
-/// an arithmetic decision's time (E.3.2, the MQ decoder counts its own), and every other
-/// step is counted in as many as it takes of those, measured with the pdf.js corpus's
-/// JBIG2 pictures and a page-sized scan, so a page's budget sees what its picture takes.
-/// A step is paid for once it's done, a row or a value at a time: past what's left, the
-/// decoding stops there, and the work says it was spent: what was decoded is the page
-/// so far, not the whole of it.
+/// The pieces of work a decoding may still do, each paid for as it's done: a piece is an
+/// arithmetic decision's time (E.3.2), and every other step is as many as it takes.
 pub const Work = struct {
     left: u64,
     done: u64 = 0,
+    /// The decoding stopped here: what it made is the page so far, not the whole of it.
     spent: bool = false,
 
     /// What a piece takes of a page's work (gfx/work_budget.zig).
@@ -102,7 +93,7 @@ pub const Work = struct {
             work.spent = true;
             return error.Spent;
         }
-        assert(!work.spent); // Nothing is decoded past the first step it can't pay for
+        assert(!work.spent);
         work.left -= pieces;
         work.done += pieces;
         assert(work.done >= pieces);
@@ -140,23 +131,44 @@ pub const Work = struct {
     }
 };
 
-/// The pieces a renormalisation takes (E.3.3), past its decision's: fitted where every
-/// other decision renormalises (pdf.js's bitmap-trailing-7fff-stripped-harder) and where
-/// few do (a page-sized scan), 10.2 ns at the 2.4 ns a decision takes, 4.3 decisions'
-/// time, rounded up.
+/// The pieces a renormalisation takes past its decision's (E.3.3).
 const renormalisation_pieces = 5;
-/// The pieces a refined pixel's template takes past its decision (6.3.5.3): its pixels
-/// read from two bitmaps, measured at 1.3 to 1.7 decisions' time, rounded up.
+/// The pieces a refined pixel's template takes past its decision (6.3.5.3).
 pub const refined_pixel_pieces = 2;
-/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`): 9 ns a code in pdf.js's
-/// MMR coded pictures, at the 2.4 ns a decision takes, 3.8, rounded up and a piece more,
-/// so a code as slow as CCITT data's slowest (15 ns, render/picture.zig) is paid for too.
+/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`): one more than pictures'
+/// do on average, as CCITT data's slowest take 15 ns each (render/picture.zig).
 pub const mmr_code_pieces = 5;
-/// The contexts reset in a piece's time: each a byte written.
+/// The pieces a Huffman coded bit takes (Annex B).
+pub const huffman_bit_pieces = 1;
+/// The pieces a row takes to begin.
+pub const row_begun_pieces = 1;
+/// The pieces a run of a context's pixels takes to read, or a row they lie on to find.
+pub const context_run_pieces = 1;
+/// The reads of a row that a context is fed by, a group of pixels each, in a piece's time.
+pub const context_feeds_per_piece = 2;
+/// The contexts reset in a piece's time, a byte each.
 const contexts_per_piece = 16;
-/// The bytes a bitmap's filled or copied in a piece's time, a block at a time: far
-/// more, measured, than this.
+/// The bytes of a bitmap filled or copied in a piece's time.
 const made_bytes_per_piece = 64;
+
+/// What steps take, in tenths of a nanosecond, measured with the pdf.js corpus's JBIG2
+/// pictures and a page-sized scan.
+const measured = struct {
+    const decision = 24;
+    const renormalisation = 102;
+    const refined_pixel = 41;
+    const mmr_code = 90;
+    const context_run = 20;
+    const context_feed = 12;
+};
+
+comptime {
+    assert(renormalisation_pieces * measured.decision >= measured.renormalisation);
+    assert(refined_pixel_pieces * measured.decision >= measured.refined_pixel);
+    assert(mmr_code_pieces * measured.decision >= measured.mmr_code);
+    assert(context_run_pieces * measured.decision >= measured.context_run);
+    assert(measured.decision >= context_feeds_per_piece * measured.context_feed);
+}
 
 /// A bitmap: `height` rows of `width` pixels, each row `stride` bytes, the bits past its
 /// width 0.
@@ -189,8 +201,7 @@ pub const Bitmap = struct {
         assert(bitmap.bytes.len == @as(u64, bitmap.stride) * bitmap.height);
     }
 
-    /// The bits past each row's width made 0, as every bitmap keeps them: after its
-    /// rows are written whole (a collective bitmap's plain rows, 6.5.9).
+    /// The bits past each row's width made 0, as every bitmap keeps them.
     pub fn clear_past_width(bitmap: *Bitmap) void {
         const used = bitmap.width % 8;
         if (used == 0) return;
@@ -213,17 +224,16 @@ pub const Bitmap = struct {
         if (value == 1) byte.* |= bit else byte.* &= ~bit;
     }
 
-    /// Row `y` made a copy of the row above it, or every pixel 0 for the first: a typical
-    /// row (6.2.5.7 3c).
+    /// Row `y` made a typical one (6.2.5.7 3c): a copy of the row above it, 0s above the
+    /// first.
     pub fn copy_row_above(bitmap: *Bitmap, y: u32) void {
         const target = bitmap.row(y);
         if (y == 0) @memset(target, 0) else @memcpy(target, bitmap.row(y - 1));
         assert(target.len == bitmap.stride);
     }
 
-    /// Columns `first` to before `first + width` of every row, as a bitmap of their own:
-    /// one symbol of a height class's collective bitmap (6.5.5 4d), one pattern of a
-    /// pattern dictionary's (6.7.5 4a).
+    /// Columns `first` to before `first + width` of every row, as a bitmap of their own
+    /// (6.5.5 4d, 6.7.5 4a).
     pub fn columns(
         bitmap: *const Bitmap,
         memory: *Memory,
@@ -238,14 +248,14 @@ pub const Bitmap = struct {
     }
 
     /// `source` drawn with its top left pixel at `x`, `y`, each of its pixels combined
-    /// with the one under it by `operator`; what falls outside left out (6.4.5 3c viii,
-    /// 6.6.5.2, 8.2). A byte of the target at a time, its source bits shifted into place.
+    /// with the one under it by `operator` (6.4.5 3c viii, 6.6.5.2, 8.2).
     pub fn draw(target: *Bitmap, source: *const Bitmap, x: i64, y: i64, operator: Operator) void {
         const left = @max(x, 0);
         const right = @min(x + source.width, @as(i64, target.width));
         const top = @max(y, 0);
         const bottom = @min(y + source.height, @as(i64, target.height));
-        if (left >= right or top >= bottom) return; // Wholly outside
+        const wholly_outside = left >= right or top >= bottom;
+        if (wholly_outside) return;
         const columns_drawn: Columns = .{
             .x = x,
             .left = @intCast(left),
@@ -285,7 +295,7 @@ fn draw_row(into: []u8, from: []const u8, columns: Columns, operator: Operator) 
 }
 
 /// The pixel of `row` at `x`, the first of each byte its highest bit (6.2.5.1): 0
-/// outside it. A row's bits past its width are 0, so its bytes bound it.
+/// outside it.
 pub inline fn pixel_at(row: []const u8, x: i64) u32 {
     if (x < 0) return 0;
     const index: u64 = @intCast(x >> 3);
@@ -293,8 +303,7 @@ pub inline fn pixel_at(row: []const u8, x: i64) u32 {
     return row[@intCast(index)] >> @intCast(7 - (x & 7)) & 1;
 }
 
-/// The eight bits of `row` from bit `start` on, the first the highest: 0 for those
-/// outside it.
+/// The eight bits of `row` from bit `start` on, the first the highest, 0s outside it.
 pub fn bits_at(row: []const u8, start: i64) u8 {
     const index = @divFloor(start, 8);
     const shift: u4 = @intCast(@mod(start, 8));

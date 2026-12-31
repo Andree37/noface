@@ -1,38 +1,7 @@
-//! The Adobe Glyph List (glyphlist.txt, from adobe-type-tools/agl-aglfn): each glyph
-//! name a font's encoding may use, and the Unicode character it stands for, sorted by
-//! name for a binary search. Names that stand for more than one character are left
-//! out. And the ITC Zapf Dingbats Glyph List (zapfdingbats.txt, table version 2.0,
-//! from the same repository): the names of the ZapfDingbats font's glyphs (`a1` to
-//! `a191`), which only that font gives, and the characters they stand for. Generated
-//! from the lists; their notice, the same for both, as their licence asks:
-//!
-//! Copyright 2002-2019 Adobe (http://www.adobe.com/).
-//! Redistribution and use in source and binary forms, with or
-//! without modification, are permitted provided that the
-//! following conditions are met:
-//! Redistributions of source code must retain the above
-//! copyright notice, this list of conditions and the following
-//! disclaimer.
-//! Redistributions in binary form must reproduce the above
-//! copyright notice, this list of conditions and the following
-//! disclaimer in the documentation and/or other materials
-//! provided with the distribution.
-//! Neither the name of Adobe nor the names of its contributors
-//! may be used to endorse or promote products derived from this
-//! software without specific prior written permission.
-//! THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
-//! CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
-//! INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-//! MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-//! DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-//! CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-//! SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
-//! NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-//! LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-//! HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-//! CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
-//! OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-//! SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//! The Adobe Glyph List (glyphlist.txt): each glyph name a font's encoding may use that
+//! stands for one Unicode character, and that character. And the ITC Zapf Dingbats Glyph
+//! List (zapfdingbats.txt, table version 2.0), the names only that font gives. Generated
+//! from adobe-type-tools/agl-aglfn, whose notice is in THIRD_PARTY_NOTICES.md.
 
 pub const Entry = struct { name: []const u8, code: u21 };
 

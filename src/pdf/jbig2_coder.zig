@@ -1,11 +1,7 @@
 //! How a JBIG2 segment's values are coded (ITU-T T.88 | ISO/IEC 14492): by arithmetic
-//! coding, each kind of value through its own integer decoding procedure (Annex A), its
-//! symbol IDs through IAID, its bitmaps through the generic and refinement contexts
-//! (6.2, 6.3); or by Huffman coding, each kind of value through the table the segment
-//! selects (Annex B), its symbol IDs by their own table or fixed-length codes, a
-//! refinement's bitmap arithmetically coded in bytes of its own (6.4.11). The symbol
-//! dictionary and text region procedures (jbig2_symbols.zig) read every value through
-//! it, whichever coding their segment uses.
+//! coding (Annex A), or by Huffman coding (Annex B). The symbol dictionary and text
+//! region procedures (jbig2_symbols.zig) read every value through it, whichever coding
+//! their segment uses.
 const std = @import("std");
 const assert = std.debug.assert;
 const mq = @import("../gfx/mq.zig");
@@ -53,9 +49,8 @@ pub const Field = enum {
     refinement_size,
 };
 
-/// A segment's arithmetic decoding: one decoder over its data, the integer procedures'
-/// contexts, IAID's, and the generic and refinement contexts, each reset as the
-/// segment begins (E.3.7, 7.4.2.2 steps 3 to 5, 7.4.3.2 step 3).
+/// A segment's arithmetic decoding: one decoder over its data, and the contexts of each
+/// procedure, reset as the segment begins (E.3.7, 7.4.2.2 steps 3 to 5, 7.4.3.2 step 3).
 pub const Arithmetic = struct {
     decoder: mq.Decoder,
     work: *Work,
@@ -65,14 +60,14 @@ pub const Arithmetic = struct {
     refinement: []mq.Context,
 };
 
-/// A segment's Huffman decoding: its data's bits, the table of each kind of value, its
-/// symbol IDs' codes, and the refinement contexts each refined bitmap's own bytes are
-/// decoded in.
+/// A segment's Huffman decoding: its data's bits, the table of each kind of value, and
+/// its symbol IDs' codes.
 pub const Huffman = struct {
     bits: Bits,
     work: *Work,
     tables: std.EnumArray(Field, ?*const Table),
     ids: Ids,
+    /// The contexts each refined bitmap's own bytes are decoded in (6.4.11).
     refinement: []mq.Context,
 
     /// A symbol ID's codes: a text region segment's table (7.4.3.1.7), or, in a symbol
@@ -85,7 +80,7 @@ pub const Coder = union(enum) {
     arithmetic: *Arithmetic,
     huffman: *Huffman,
 
-    /// A value of kind `field`: null for the out-of-band value. `Damaged` for a kind a
+    /// A value of kind `field`, null for the out-of-band one: `Damaged` for a kind a
     /// Huffman segment selects no table for.
     pub fn value(coder: Coder, field: Field) Error!?i32 {
         return switch (coder) {
@@ -93,15 +88,15 @@ pub const Coder = union(enum) {
                 const procedure = arithmetic.integers.getPtr(field);
                 const decoded = try procedure.decode(&arithmetic.decoder);
                 try arithmetic.work.arithmetic(&arithmetic.decoder);
-                assert(arithmetic.decoder.decisions == 0); // Paid for
+                assert(arithmetic.decoder.decisions == 0);
                 return decoded;
             },
             .huffman => |coded| {
                 const table = coded.tables.get(field) orelse return error.Damaged;
                 const at = coded.bits.at;
                 const decoded = try table.decode(&coded.bits);
-                assert(coded.bits.at > at); // A code a bit at least
-                try coded.work.spend(coded.bits.at - at); // A bit a piece
+                assert(coded.bits.at > at);
+                try coded.work.spend((coded.bits.at - at) * bitmap.huffman_bit_pieces);
                 return decoded;
             },
         };
@@ -130,27 +125,27 @@ pub const Coder = union(enum) {
         };
     }
 
-    /// A symbol ID (6.4.10): its code in the segment's table, its fixed-length bits, or
-    /// IAID.
+    /// A symbol ID (6.4.10): IAID's, or its code in the segment's table, whose lines are
+    /// numbered by it (7.4.3.1.7), or its fixed-length bits.
     pub fn symbol_id(coder: Coder) Error!u32 {
         return switch (coder) {
             .arithmetic => |arithmetic| {
                 const id = arithmetic.id.decode(&arithmetic.decoder);
                 try arithmetic.work.arithmetic(&arithmetic.decoder);
-                assert(arithmetic.decoder.decisions == 0); // Paid for
+                assert(arithmetic.decoder.decisions == 0);
                 return id;
             },
             .huffman => |coded| {
                 const at = coded.bits.at;
                 const id: u32 = switch (coded.ids) {
                     .table => |table| id: {
-                        const index = try table.decode(&coded.bits) orelse return error.Damaged;
-                        break :id @intCast(index); // A line's own index (7.4.3.1.7)
+                        const line = try table.decode(&coded.bits) orelse return error.Damaged;
+                        break :id @intCast(line);
                     },
                     .fixed => |length| try plain(&coded.bits, length),
                 };
                 assert(coded.bits.at >= at);
-                try coded.work.spend(coded.bits.at - at); // A bit a piece
+                try coded.work.spend((coded.bits.at - at) * bitmap.huffman_bit_pieces);
                 return id;
             },
         };

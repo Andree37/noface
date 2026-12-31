@@ -1,8 +1,7 @@
-//! JBIG2's arithmetic integer decoding procedures (ITU-T T.88 | ISO/IEC 14492, Annex A):
-//! a value as a sign and a magnitude whose bits are each decoded in a context made of
-//! the bits before it (A.2, every procedure but IAID, each with 512 contexts of its own),
-//! and a symbol ID as a fixed number of bits, each decoded in a context made of all
-//! those before it (A.3, IAID). Each decodes through the MQ decoder (gfx/mq.zig).
+//! JBIG2's arithmetic integer decoding procedures (ITU-T T.88 | ISO/IEC 14492, Annex A),
+//! each bit decoded through the MQ decoder (gfx/mq.zig) in a context made of the bits
+//! before it: a value as a sign and a magnitude (A.2), and a symbol ID as a fixed number
+//! of bits (A.3, IAID).
 const std = @import("std");
 const assert = std.debug.assert;
 const mq = @import("../gfx/mq.zig");
@@ -25,17 +24,14 @@ pub const Integer = struct {
     pub fn decode(integer: *Integer, decoder: *mq.Decoder) Error!?i32 {
         var prev: u32 = 1;
         const sign = integer.bit(decoder, &prev);
-        // Figure A.1: each 1 a wider field, the last 32 bits wide
-        var magnitude: i64 = 0;
-        for (fields) |field| {
-            if (field.last or integer.bit(decoder, &prev) == 0) {
-                magnitude = field.offset + integer.bits(decoder, &prev, field.bits);
-                break;
-            }
-        } else unreachable; // The last field is always taken
+        const field = for (fields) |field| {
+            if (field.last or integer.bit(decoder, &prev) == 0) break field;
+        } else unreachable;
+        const magnitude = field.offset + integer.bits(decoder, &prev, field.bits);
         assert(magnitude >= 0);
-        assert(prev > 1); // Bits were decoded
-        if (sign == 1 and magnitude == 0) return null; // Out of band
+        assert(prev > 1);
+        const out_of_band = sign == 1 and magnitude == 0;
+        if (out_of_band) return null;
         const value = if (sign == 1) -magnitude else magnitude;
         return std.math.cast(i32, value) orelse error.Damaged;
     }
@@ -63,8 +59,8 @@ pub const Integer = struct {
     }
 };
 
-/// Figure A.1's fields: after a 0 at each turn, so many bits more, added to the offset;
-/// the last taken after five 1s.
+/// Figure A.1's fields, each taken after a 0, and passed for the next after a 1: so many
+/// bits more, added to the offset.
 const Field = struct { bits: u6, offset: i64, last: bool = false };
 const fields = [_]Field{
     .{ .bits = 2, .offset = 0 },
@@ -76,7 +72,8 @@ const fields = [_]Field{
 };
 
 comptime {
-    // Each field's values follow the last's (table A.1)
+    assert(fields[fields.len - 1].last);
+    // T.88, table A.1
     for (fields[0 .. fields.len - 1], fields[1..]) |field, next| {
         assert(field.offset + (1 << field.bits) == next.offset);
     }

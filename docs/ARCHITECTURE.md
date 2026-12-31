@@ -397,8 +397,10 @@ is drawn from (`Drawn`), so a problem come, gone or put away refreshes its own p
 without a flash (`show_moved_on`), on no tick more, and never under a finger: a page that has
 moved on is drawn once it lifts. The notice is a pill on the pager's band, its taps a
 fingertip tall over the foot of the last row's place and taken before a book's; that it's
-clear of the titles there is checked for every layout as it's built. A tap opens the page of
-syncs and downloads, so it's there only where the panel offers that page (`sync_services`).
+clear of the titles there is checked for every layout as it's built. It's in black and
+white, as is a tile's word for a download (`Coming`): the panel shows those cleanly without
+a flash. A tap opens the page of syncs and downloads, so it's there only where the panel
+offers that page (`sync_services`).
 
 How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:

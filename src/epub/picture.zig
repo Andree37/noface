@@ -1,8 +1,7 @@
-//! A picture's size from its header, without decoding it: JPEG, PNG, WebP and SVG, the
-//! formats noface can draw, each read by its own reader (gfx/picture_header.zig), so a
-//! picture is laid out exactly when it can be drawn. Layout needs sizes for every
-//! picture, decoding and drawing wait for its page. A picture the book keeps deflated is
-//! inflated only as far as its header: an SVG's, its root element.
+//! A picture's size from its header, without decoding it: JPEG, PNG, WebP and SVG, each read
+//! by its own reader (gfx/picture_header.zig), so a picture is laid out exactly when it can be
+//! drawn. One the book keeps deflated is inflated only as far as its header: an SVG's, its
+//! root element.
 const std = @import("std");
 const assert = std.debug.assert;
 const inflate = @import("../base/inflate.zig");
@@ -12,29 +11,25 @@ const zip = @import("zip.zig");
 
 const Size = picture_header.Size;
 
-/// The first piece of a deflated picture inflated: the least of a picture its size is
-/// read from. Each piece after doubles what's inflated, so a header far in costs twice
-/// its bytes at the most, and a picture's head takes no more of the chapter's scratch
-/// than that.
+/// The first piece of a deflated picture inflated, the least its size is read from; each piece
+/// after doubles what's inflated, so a header far in costs twice its bytes at the most.
 const head_size_first = picture_header.size_bytes_least;
-/// The most of a deflated picture inflated for its size: a header further in is taken
-/// for lost. Sixteen of JPEG's largest segments (64 KB each) before its frame, or PNG's
-/// chunks before IHDR: more than cameras and editors put there (their Exif, ICC and XMP).
-const head_size_max = 16 * (std.math.maxInt(u16) + 2);
+/// The most of a deflated picture inflated for its size: sixteen of JPEG's largest segments
+/// before its frame, or of PNG's chunks as large, more than cameras and editors put there.
+const jpeg_segment_max = std.math.maxInt(u16) + 2;
+const head_size_max = 16 * jpeg_segment_max;
 
 comptime {
     assert(head_size_first < head_size_max);
     assert(head_size_max <= std.math.maxInt(u32));
 }
 
-/// A picture in a book's zip, as the book keeps it: a stored one's bytes in the
-/// archive, a deflated one's still deflated, its size read from its header, which is
-/// inflated into `scratch` and handed back. Null for a file that isn't a picture noface
-/// can draw.
+/// A picture in a book's zip, as the book keeps it, stored or deflated, its header inflated
+/// into `scratch` and handed back. Null for a file that isn't a picture noface can draw.
 pub fn image(scratch: std.mem.Allocator, entry: *const zip.Entry) error{OutOfMemory}!?book.Image {
     if (zip.stored_bytes(entry)) |data| {
         const found = of_bytes(data) orelse return null;
-        assert(found.data.ptr == entry.data.ptr); // The archive's own bytes, never a copy
+        assert(found.data.ptr == entry.data.ptr);
         return found;
     }
     if (!zip.deflated(entry)) return null;
@@ -68,11 +63,8 @@ pub fn of_bytes(data: []const u8) ?book.Image {
 /// What a picture's header says: its size, and whether it's an SVG.
 const Header = struct { size: Size, svg: bool };
 
-/// The header of the picture `deflated` inflates to, from at most `head_size` bytes of
-/// its start: inflated a piece at a time into a head in `scratch`, which starts at the
-/// least a size is read from and doubles, where it is at the bump's end, until its
-/// header is read, the head holding what the inflater's copies look back over. The head
-/// is given back before it returns.
+/// The header of the picture `deflated` inflates to, from at most `head_size` bytes of its
+/// start, inflated into a head in `scratch` that doubles until its header is read.
 fn deflated_header(
     scratch: std.mem.Allocator,
     deflated: []const u8,
@@ -84,118 +76,129 @@ fn deflated_header(
     var head = try scratch.alloc(u8, @min(head_size_first, head_size));
     defer scratch.free(head);
     var inflated_size: u32 = 0;
-    // Each turn doubles the head, until it's `head_size`
     for (0..std.math.log2_int_ceil(u32, head_size_max) + 1) |_| {
         inflated_size = inflater.inflate(head, inflated_size);
-        if (inflater.status() == .damaged) return null; // No picture to lay out
+        if (inflater.status() == .damaged) return null;
         assert(inflated_size <= head.len);
         const read_head = head[0..inflated_size];
         if (picture_header.size(read_head)) |found| {
             return .{ .size = found, .svg = picture_header.is_svg(read_head) };
         }
-        // The data ended, or the head is as large as it grows, before a header was read
-        if (inflated_size < head.len) return null;
-        if (head.len == head_size) return null;
+        const data_ended = inflated_size < head.len;
+        if (data_ended or head.len == head_size) return null;
         head = try scratch.realloc(head, @min(head.len * 2, head_size));
     }
-    unreachable; // The head is full within its doublings
+    unreachable;
 }
 
-/// A PNG's start: its signature, then an IHDR chunk of a 300 by 200 picture, 8-bit
-/// gray, its checksum not read for its size.
+/// A PNG's start: its signature, then an IHDR chunk of a 300 by 200 picture, 8-bit gray, its
+/// checksum zeros.
 const test_png = test_png_with("IHDR".*);
 
-/// A PNG's start whose first chunk is of type `kind`, as `test_png`'s otherwise.
+/// A PNG's start whose first chunk is of type `kind`, all else as `test_png`'s.
 fn test_png_with(kind: [4]u8) [head_size_first + 4]u8 {
-    var png: [head_size_first + 4]u8 = @splat(0);
-    comptime assert(png.len - head_size_first == 4); // IHDR's checksum after its data
+    const checksum_bytes = 4;
+    var png: [head_size_first + checksum_bytes]u8 = @splat(0);
     @memcpy(png[0..8], picture_header.png_signature);
     std.mem.writeInt(u32, png[8..12], 13, .big);
     png[12..16].* = kind;
     std.mem.writeInt(u32, png[16..20], 300, .big);
     std.mem.writeInt(u32, png[20..24], 200, .big);
-    png[24] = 8; // Bit depth
+    const bit_depth = &png[24];
+    bit_depth.* = 8;
     assert(std.mem.eql(u8, png[12..16], &kind));
     return png;
 }
 
-test "sizes come from PNG and JPEG headers, as their decoders read them" {
-    const size = picture_header.size;
-    try std.testing.expectEqual(Size{ .width = 300, .height = 200 }, size(&test_png).?);
-    // The least a size is read from: a PNG's start cut any shorter has none
-    try std.testing.expect(size(test_png[0..head_size_first]) != null);
-    try std.testing.expect(size(test_png[0 .. head_size_first - 1]) == null);
-    try std.testing.expectEqual(Size{ .width = 80, .height = 50 }, size(&test_jpeg).?);
-    try std.testing.expect(size("GIF89a") == null);
-    // A PNG whose first chunk isn't its header has none to read the size from
-    try std.testing.expect(size(&test_png_with("IDAT".*)) == null);
-    // Bytes between a JPEG's segments that start none are passed over, as decoding
-    // passes over them, so the picture drawn is laid out
+const size_of = picture_header.size;
+
+test "a PNG's size comes from its first chunk whole, when that's its header" {
+    try std.testing.expectEqual(Size{ .width = 300, .height = 200 }, size_of(&test_png).?);
+    try std.testing.expect(size_of(test_png[0..head_size_first]) != null);
+    try std.testing.expect(size_of(test_png[0 .. head_size_first - 1]) == null);
+    try std.testing.expect(size_of(&test_png_with("IDAT".*)) == null);
+    try std.testing.expect(size_of("GIF89a") == null);
+}
+
+test "a JPEG's size comes from its frame header, past bytes that start no segment" {
+    try std.testing.expectEqual(Size{ .width = 80, .height = 50 }, size_of(&test_jpeg).?);
     const junk = "junk";
     const app0_end = 6;
     const padded = test_jpeg[0..app0_end].* ++ junk.* ++ test_jpeg[app0_end..].*;
-    try std.testing.expectEqual(Size{ .width = 80, .height = 50 }, size(&padded).?);
-    // A frame header cut short is no size, nor one the decoder can't read
-    try std.testing.expect(size(test_jpeg[0 .. test_jpeg.len - 1]) == null);
-    var twelve_bit = test_jpeg;
-    twelve_bit[test_jpeg_frame_at + 4] = 12;
-    try std.testing.expect(size(&twelve_bit) == null);
+    try std.testing.expectEqual(Size{ .width = 80, .height = 50 }, size_of(&padded).?);
 }
 
-/// SOI, an APP0 segment of length 4, then SOF0's whole header: 8-bit samples, height 50,
-/// width 80, three components sampled alike: the start of a JPEG, for tests here and of
-/// the books that hold one.
-pub const test_jpeg = [_]u8{
-    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, // SOI, APP0
-    0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x32, 0x00, 0x50, 0x03, // SOF0, its size
-    0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, // Its components
-};
-/// Where `test_jpeg`'s frame header starts, at its marker.
-const test_jpeg_frame_at = 8;
+test "a JPEG's frame header cut short, or one its decoder can't read, gives no size" {
+    try std.testing.expect(size_of(test_jpeg[0 .. test_jpeg.len - 1]) == null);
+    const sample_bits_at = test_jpeg_frame_at + 4;
+    var twelve_bit = test_jpeg;
+    twelve_bit[sample_bits_at] = 12;
+    try std.testing.expect(size_of(&twelve_bit) == null);
+}
 
-test "a deflated picture's size comes from inflating its header alone" {
-    const alloc = std.testing.allocator;
-    // Deflate's stored blocks: the picture as it is, in two pieces, after a long
-    // segment the size is read past
-    var picture: [70_000]u8 = @splat(0);
-    @memcpy(picture[0..4], test_jpeg[0..4]);
-    std.mem.writeInt(u16, picture[4..6], 60_000, .big);
+const test_jpeg_start = [_]u8{ 0xff, 0xd8 };
+const test_jpeg_app0 = [_]u8{ 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00 };
+/// Its frame header (T.81, B.2.2): 8-bit samples, 50 high, 80 wide, of three components.
+const test_jpeg_frame = [_]u8{ 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x32, 0x00, 0x50, 0x03 };
+const test_jpeg_components = [_]u8{ 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01 };
+/// The start of a JPEG of 80 by 50, for tests here and of the books that hold one.
+pub const test_jpeg = test_jpeg_start ++ test_jpeg_app0 ++ test_jpeg_frame ++ test_jpeg_components;
+const test_jpeg_frame_at = test_jpeg_start.len + test_jpeg_app0.len;
+
+/// A JPEG of 80 by 50 whose frame header is `test_far_frame_at` in, past a long segment.
+fn test_jpeg_far() [70_000]u8 {
+    var jpeg: [70_000]u8 = @splat(0);
+    const segment_at = test_jpeg_start.len;
+    @memcpy(jpeg[0..4], test_jpeg[0..4]);
+    const segment_bytes = test_far_frame_at - segment_at - 2;
+    std.mem.writeInt(u16, jpeg[segment_at + 2 ..][0..2], segment_bytes, .big);
     const frame = test_jpeg[test_jpeg_frame_at..];
-    @memcpy(picture[60_004..][0..frame.len], frame);
-    const deflated = try test_stored_blocks(alloc, &picture);
+    @memcpy(jpeg[test_far_frame_at..][0..frame.len], frame);
+    return jpeg;
+}
+const test_far_frame_at = 60_004;
+
+test "a deflated picture's size comes from inflating its header alone, its data kept as it is" {
+    const alloc = std.testing.allocator;
+    const jpeg = test_jpeg_far();
+    const deflated = try test_stored_blocks(alloc, &jpeg);
     defer alloc.free(deflated);
     const entry = zip.Entry{
         .name = "a.jpg",
         .method = .deflate,
         .data = deflated,
-        .size = 70_000,
+        .size = jpeg.len,
     };
     const found = (try image(alloc, &entry)).?;
-    try std.testing.expect(found.inflate_to != null);
-    try std.testing.expectEqual(@as(u32, 70_000), found.inflate_to.?);
-    try std.testing.expect(found.data.ptr == deflated.ptr); // Kept deflated, not copied
+    try std.testing.expectEqual(@as(?u32, jpeg.len), found.inflate_to);
+    try std.testing.expect(found.data.ptr == deflated.ptr);
     try std.testing.expectEqual(@as(u32, 80), found.width);
     try std.testing.expectEqual(@as(u32, 50), found.height);
+    const before_the_frame = 60_000;
+    try std.testing.expect(try deflated_header(alloc, deflated, before_the_frame) == null);
+    var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 1 });
+    try std.testing.expectError(error.OutOfMemory, image(failing.allocator(), &entry));
+}
+
+test "a stored picture is the archive's own bytes" {
     const stored = zip.Entry{
         .name = "a.jpg",
         .method = .store,
         .data = &test_jpeg,
         .size = test_jpeg.len,
     };
-    const kept = (try image(alloc, &stored)).?;
-    try std.testing.expect(kept.data.ptr == &test_jpeg); // The archive's own bytes
+    const kept = (try image(std.testing.allocator, &stored)).?;
+    try std.testing.expect(kept.data.ptr == &test_jpeg);
     try std.testing.expect(kept.inflate_to == null);
-    const broken = zip.Entry{ .name = "a.jpg", .method = .deflate, .data = "\xff\xff", .size = 9 };
-    try std.testing.expect(try image(alloc, &broken) == null);
-    // A header past what's inflated for one is taken for lost
-    try std.testing.expect(try deflated_header(alloc, deflated, 60_000) == null);
-    // A head that can't grow is no memory, never no picture
-    var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 1 });
-    try std.testing.expectError(error.OutOfMemory, image(failing.allocator(), &entry));
 }
 
-/// Raw deflate data holding `data` as it is, in stored blocks of up to 64 KB: for tests
-/// here and of the books that hold one.
+test "a deflated picture that won't inflate is none" {
+    const broken = zip.Entry{ .name = "a.jpg", .method = .deflate, .data = "\xff\xff", .size = 9 };
+    try std.testing.expect(try image(std.testing.allocator, &broken) == null);
+}
+
+/// Raw deflate data holding `data` as it is, in stored blocks: for tests here and of the books
+/// that hold one.
 pub fn test_stored_blocks(alloc: std.mem.Allocator, data: []const u8) ![]u8 {
     assert(data.len > 0);
     assert(data.len < 1 << 24);

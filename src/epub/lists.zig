@@ -6,8 +6,7 @@ const xml = @import("../base/xml.zig");
 const list_marker = @import("../text/list_marker.zig");
 const styles = @import("styles.zig");
 
-/// Lists one inside the other that are numbered; the items of one deeper have no
-/// marker. Books nest three or four.
+/// Lists one inside the other that are numbered; the items of one deeper have no marker.
 const lists_max = 16;
 
 /// Whether `name` is a list's element.
@@ -17,7 +16,8 @@ pub fn is_list(name: []const u8) bool {
 
 pub const Lists = struct {
     open_lists: [lists_max]List = undefined,
-    depth: u32 = 0, // How many are open, those past `lists_max` counted alone
+    /// How many are open, those past `lists_max` counted alone.
+    depth: u32 = 0,
 
     /// Goes into the list `tag` opens.
     pub fn open(l: *Lists, tag: *const xml.Tag) void {
@@ -49,13 +49,14 @@ pub const Lists = struct {
 
 /// A list open: how its items are marked, and the number its next item has.
 const List = struct {
-    style: ?list_marker.Style, // By its tag. Null: its items have no marker
+    /// By its tag; null for one whose items have no marker.
+    style: ?list_marker.Style,
     next: i32,
-    step: i32, // Down, for a reversed one
+    /// From an item's number to the next's: down, for a reversed list.
+    step: i32,
 
-    /// The list `tag` opens (HTML, 4.4.5 to 4.4.6). A reversed one's first number, when it
-    /// gives none, is how many items it holds, which isn't known as it opens: its items
-    /// have no marker, rather than wrong ones.
+    /// The list `tag` opens (HTML, 4.4.5 to 4.4.6). A reversed one that gives no first number
+    /// counts from how many items it holds, not known as it opens: they have no marker.
     fn of(tag: *const xml.Tag) List {
         const ordered = std.mem.eql(u8, tag.name, "ol");
         assert(ordered or std.mem.eql(u8, tag.name, "ul"));
@@ -108,3 +109,25 @@ const marker_types = std.StaticStringMap(list_marker.Style).initComptime(.{
     .{ "1", .decimal },     .{ "a", .lower_alpha }, .{ "A", .upper_alpha },
     .{ "i", .lower_roman }, .{ "I", .upper_roman },
 });
+
+test "a reversed list counts down from its start, and without one has no markers" {
+    var lists: Lists = .{};
+    const item: xml.Tag = .{ .name = "li", .attributes = "", .self_closing = false };
+    const from_three: xml.Tag = .{
+        .name = "ol",
+        .attributes = " reversed='' start='3'",
+        .self_closing = false,
+    };
+    lists.open(&from_three);
+    for ([_]i32{ 3, 2, 1 }) |number| {
+        try std.testing.expectEqual(number, lists.item(&item, .tagged).?.number);
+    }
+    lists.close();
+    const uncounted: xml.Tag = .{
+        .name = "ol",
+        .attributes = " reversed=''",
+        .self_closing = false,
+    };
+    lists.open(&uncounted);
+    try std.testing.expectEqual(null, lists.item(&item, .tagged));
+}

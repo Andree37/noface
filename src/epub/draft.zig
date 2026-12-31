@@ -1,6 +1,6 @@
-//! A paragraph of an EPUB being read: its text as the markup adds to it, and what lies in
-//! that text, its runs, links, inserts and what's left out, kept with it as it's trimmed
-//! and cut, until it's settled.
+//! A paragraph of an EPUB being read: its text as the markup adds to it, and what lies in that
+//! text, its runs, links, inserts and what's left out, kept with it as it's trimmed and cut,
+//! until it's settled.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
@@ -13,11 +13,11 @@ const spacing = @import("spacing.zig");
 
 /// The spaces a tab in preformatted text stands for, as editors show code.
 const tab_spaces = 4;
-/// U+00A0 NO-BREAK SPACE, in UTF-8: a preformatted line's indent, which layout keeps at
-/// a line's start, where it lets ordinary spaces go.
+/// A preformatted line's indent (U+00A0), which layout keeps at a line's start, where it lets
+/// ordinary spaces go.
 const no_break_space = "\u{00a0}";
 
-/// How text is set otherwise than its paragraph's look.
+/// How text is set apart from its paragraph's look.
 pub const Setting = struct {
     bold: ?bool = null,
     italic: ?bool = null,
@@ -30,53 +30,53 @@ const Shown = struct { insert: book.Insert, hidden: bool };
 
 /// What of the text so far has ink.
 const Extent = struct {
-    /// Where the last character with ink ends, and the last that's shown: nothing, or
-    /// only spaces, comes after them.
+    /// Where the last character with ink ends.
     inked_end: u32 = 0,
+    /// Where the last character with ink that's shown ends.
     shown_end: u32 = 0,
-    /// The least and most size of what's shown, against the book's.
+    /// The least size of what's shown, against the book's.
     size_least: f32 = std.math.floatMax(f32),
+    /// The most size of it.
     size_most: f32 = 0,
 };
 
-/// A paragraph read whole.
+/// A paragraph read whole: its text, runs and links the draft's own until it's cleared, its
+/// inserts and cuts made for the book.
 pub const Settled = struct {
-    // The draft's own, until it's cleared
     text: []const u8,
     runs: []const book.Run,
     links: []const links.Link,
-    // Made for the book
     inserts: []const book.Insert,
     cuts: []const book.Cut,
     /// The book hides it whole. It keeps its text, as it's still a paragraph (book.zig).
     hidden: bool,
-    /// The size all of its text has, against the book's; null when it's of several, or
-    /// none is shown.
+    /// The size all of its text has, against the book's; null when it's of several, or none is
+    /// shown.
     size: ?f32,
 };
 
+/// What the paragraph holds goes as it's cleared; how the markup sets its text, and what it
+/// has open, go on into the next.
 pub const Draft = struct {
-    alloc: std.mem.Allocator, // The book's memory
-
-    // The paragraph's, gone as it's cleared
+    /// The book's memory.
+    alloc: std.mem.Allocator,
     text: std.ArrayList(u8) = .empty,
     runs: std.ArrayList(book.Run) = .empty,
     links: std.ArrayList(links.Link) = .empty,
     /// What the markup shows beside the text so far (book.zig `Insert`).
     inserts: std.ArrayList(Shown) = .empty,
-    cuts: cuts.Cuts = .{}, // What's left out of the text as it's settled
+    /// What's left out of the text as it's settled.
+    cuts: cuts.Cuts = .{},
     extent: Extent = .{},
-
-    // The markup's, which go on into the next paragraph
     setting: Setting = .{},
     /// Where the text set as `setting` began, when it's set apart.
     run_start: ?u32 = null,
-    /// Where the text the book hides, or that's in a link, began, while it goes on.
+    /// Where the text the book hides began, while it goes on.
     hidden_start: ?u32 = null,
+    /// Where the text that's in a link began, while it goes on.
     link_start: ?u32 = null,
 
-    /// The text so far, in bytes. It comes from one chapter file, which the zip reader
-    /// keeps under `zip.size_max`, and decoding it only shrinks it.
+    /// The text so far, in bytes: of one chapter's file, which decoding only shrinks.
     pub fn length(d: *const Draft) u32 {
         const bytes = d.text.items.len;
         assert(bytes <= zip.size_max);
@@ -104,7 +104,7 @@ pub const Draft = struct {
     }
 
     fn start_run(d: *Draft) void {
-        assert(d.run_start == null); // Every run started has ended first
+        assert(d.run_start == null);
         if (!std.meta.eql(d.setting, Setting{})) d.run_start = d.length();
         if (d.runs.getLastOrNull()) |last| assert(last.end <= d.length());
     }
@@ -113,8 +113,8 @@ pub const Draft = struct {
         const start = d.run_start orelse return;
         d.run_start = null;
         const end = d.length();
-        assert(start <= end); // Text only grows until it's settled, which ends the run
-        if (d.runs.getLastOrNull()) |last| assert(last.end <= start); // In order, apart
+        assert(start <= end);
+        if (d.runs.getLastOrNull()) |last| assert(last.end <= start);
         if (end == start) return;
         try d.runs.append(d.alloc, .{
             .start = start,
@@ -140,8 +140,7 @@ pub const Draft = struct {
         assert(start <= d.text.items.len);
     }
 
-    /// The text from here on is a link's, up to `end_link`, its last paragraph's alone: a
-    /// link one ends inside ("<p><a>x</p><p>y</a>") covers what's after from its start.
+    /// The text from here on is a link's, up to `end_link`, its last paragraph's alone.
     pub fn start_link(d: *Draft) void {
         d.link_start = d.length();
         if (d.links.getLastOrNull()) |last| assert(last.end <= d.length());
@@ -165,7 +164,6 @@ pub const Draft = struct {
     /// Adds `raw`, markup's text, each run of its white space, which is layout, one space;
     /// whether it was spaced from what came before by its own.
     pub fn add(d: *Draft, raw: []const u8) !bool {
-        // Decoded onto the text, then squeezed where it lies: no copy
         const start = d.length();
         try xml.decode(&d.text, d.alloc, raw);
         const written = d.text.items[start..];
@@ -177,22 +175,21 @@ pub const Draft = struct {
         return spaced;
     }
 
-    /// Adds `raw`, preformatted text, as written: each of its line breaks one (a carriage
-    /// return's too), the line break opening the element dropped (HTML 13.2.6.4.7), each
-    /// tab as spaces, and each line's indent made no-break spaces.
+    /// Adds `raw`, preformatted text, as written (HTML, 13.2.6.4.7): each of its line breaks
+    /// one, each tab as spaces, and each line's indent made no-break spaces.
     pub fn add_preformatted(d: *Draft, raw: []const u8) !void {
         const start = d.length();
         try xml.decode(&d.text, d.alloc, raw);
         const written = try d.alloc.dupe(u8, d.text.items[start..]);
         defer d.alloc.free(written);
         d.text.shrinkRetainingCapacity(start);
-        assert(written.len <= raw.len); // Decoding only shrinks it
+        assert(written.len <= raw.len);
         var line_start = start == 0 or d.text.items[start - 1] == '\n';
         for (written, 0..) |byte, at| {
             if (byte == '\r' and at + 1 < written.len and written[at + 1] == '\n') continue;
             if (byte == '\n' or byte == '\r') {
-                // The line break right after <pre> is the markup's, not the text's
-                if (d.text.items.len > 0) try d.text.append(d.alloc, '\n');
+                const opens_the_element = d.text.items.len == 0;
+                if (!opens_the_element) try d.text.append(d.alloc, '\n');
                 line_start = true;
                 continue;
             }
@@ -208,19 +205,18 @@ pub const Draft = struct {
         assert(d.text.items.len >= start);
     }
 
-    /// Lays out the white space of the text from `start`, just added, as `space` has it:
-    /// left out when it's a formula's markup. One left out just before it is shown after
-    /// all when this text was `spaced` from what came before, its own space having gone
-    /// into that one, or is an operator's.
+    /// Lays out the white space of the text from `start`, just added, as `space` has it: left
+    /// out when it's a formula's markup. `spaced` text shows again the space before it.
     pub fn space_out(d: *Draft, start: u32, space: math.Space, spaced: bool) !void {
         assert(start <= d.text.items.len);
-        assert(d.extent.inked_end <= start); // Not measured yet
-        const wanted = switch (space) {
+        assert(d.extent.inked_end <= start);
+        const wants_space_before = switch (space) {
             .kept => spaced and d.hidden_start == null,
             .kept_before => true,
             .dropped => false,
         };
-        if (wanted and start > 0 and d.text.items[start - 1] == ' ') d.cuts.give_back(start - 1);
+        const has_space_before = start > 0 and d.text.items[start - 1] == ' ';
+        if (wants_space_before and has_space_before) d.cuts.give_back(start - 1);
         if (space != .dropped) return;
         for (d.text.items[start..], start..) |byte, at| {
             if (byte == ' ') try d.cuts.add(d.alloc, @intCast(at), @intCast(at + 1));
@@ -251,19 +247,19 @@ pub const Draft = struct {
         assert(d.inserts.items.len > 0);
     }
 
-    /// Shows `text` after what came last, closing what an insert before it opened. Around
-    /// nothing, neither is shown.
+    /// Shows `text` after what came last, closing what an insert before it opened: neither
+    /// round nothing.
     pub fn insert_closing(d: *Draft, text: []const u8) !void {
         if (text.len == 0) return;
         assert(d.extent.shown_end <= d.extent.inked_end);
         assert(d.extent.inked_end <= d.length());
         const hidden = d.hidden_start != null;
         const end = if (hidden) d.extent.inked_end else d.extent.shown_end;
-        // Bounded: each turn takes one away
         while (d.inserts.items.len > 0) {
             const last = d.inserts.items[d.inserts.items.len - 1];
             assert(last.insert.at <= d.text.items.len);
-            if (last.insert.at < end) break; // Something to show came after it
+            const shown_since = last.insert.at < end;
+            if (shown_since) break;
             const hidden_inside = last.hidden and !hidden;
             if (!hidden_inside and last.insert.side == .after) break;
             d.inserts.shrinkRetainingCapacity(d.inserts.items.len - 1);
@@ -272,9 +268,8 @@ pub const Draft = struct {
         try d.insert(.after, text);
     }
 
-    /// The paragraph, ended here: null when it has no text. What the book hides of it and
-    /// a formula's white space are out of its text, unless it's hidden whole. `clear`
-    /// before the next.
+    /// The paragraph, ended here: null when it has no text. One shown is without what the book
+    /// hides of it and its formulas' white space; one hidden whole keeps its text.
     pub fn settle(d: *Draft) !?Settled {
         try d.end_run();
         if (d.hidden_start) |start| try d.cuts.add(d.alloc, start, d.length());
@@ -300,7 +295,7 @@ pub const Draft = struct {
 
     /// Lets go of the paragraph settled. What was open in it goes on from the next's start.
     pub fn clear(d: *Draft) void {
-        assert(d.run_start == null); // It's settled
+        assert(d.run_start == null);
         d.text.clearRetainingCapacity();
         d.runs.clearRetainingCapacity();
         d.links.clearRetainingCapacity();
@@ -333,13 +328,12 @@ pub const Draft = struct {
     /// Takes the cuts out of the text, its runs, links and inserts moved with what's left;
     /// what went, for the paragraph to keep.
     fn take_cuts(d: *Draft) ![]const book.Cut {
-        assert(d.extent.shown_end > 0); // Something is left
+        assert(d.extent.shown_end > 0);
         if (!d.cuts.settle(d.text.items)) return &.{};
         d.move_ranges(book.Run, d.runs.items);
         d.move_ranges(links.Link, d.links.items);
         for (d.inserts.items) |*shown| shown.insert.at = d.cuts.moved(shown.insert.at);
         d.text.shrinkRetainingCapacity(d.cuts.take(d.text.items));
-        // Spaces the last cut leaves at the end aren't its text either: a character each
         const trimmed = d.trim_end();
         assert(!d.is_empty());
         return d.cuts.left_out(d.alloc, d.length(), trimmed);
@@ -354,9 +348,8 @@ pub const Draft = struct {
         }
     }
 
-    /// The inserts of the paragraph, its text settled, each against the character it's
-    /// shown beside, not a space between them, and in the order they're shown. One beside
-    /// none goes, and one the book hides from a paragraph that isn't.
+    /// The inserts of the paragraph, its text settled, each against the character it's shown
+    /// beside, in the order they're shown: those beside none, or hidden in one shown, gone.
     fn settle_inserts(d: *const Draft, hidden: bool) ![]const book.Insert {
         const text = d.text.items;
         assert(text.len > 0);
@@ -389,8 +382,8 @@ pub const Draft = struct {
     }
 };
 
-/// Ends each of `ranges` by `length`, where the text now ends: a space at the end they
-/// took in was trimmed after they ended. One left over no text is dropped.
+/// Ends each of `ranges` by `length`, where the text now ends once trimmed, one left over no
+/// text dropped.
 fn trim_ranges(comptime Range: type, ranges: *std.ArrayList(Range), length: u32) void {
     var kept: u32 = 0;
     for (ranges.items) |range| {
@@ -405,19 +398,30 @@ fn trim_ranges(comptime Range: type, ranges: *std.ArrayList(Range), length: u32)
     for (ranges.items) |range| assert(range.end <= length);
 }
 
-test "what goes on past a paragraph's end starts the next, what ended in it doesn't" {
+test "a paragraph's last space ends nothing, nor a run that took it in" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var d: Draft = .{ .alloc = arena.allocator() };
     _ = try d.add("One ");
     try d.set(.{ .bold = true });
-    d.start_link();
     _ = try d.add("two ");
     d.measure(0, 1);
     const one = (try d.settle()).?;
-    try std.testing.expectEqualStrings("One two", one.text); // Its last space ends nothing
+    try std.testing.expectEqualStrings("One two", one.text);
     try std.testing.expectEqual(@as(u32, "One two".len), one.runs[0].end);
-    try std.testing.expectEqual(@as(usize, 0), one.links.len); // Ended in no text of its
+    d.clear();
+    try std.testing.expect(try d.settle() == null);
+}
+
+test "a run and a link that go on past a paragraph's end start the next, which has the link" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var d: Draft = .{ .alloc = arena.allocator() };
+    try d.set(.{ .bold = true });
+    d.start_link();
+    _ = try d.add("two");
+    d.measure(0, 1);
+    try std.testing.expectEqual(@as(usize, 0), (try d.settle()).?.links.len);
     d.clear();
     _ = try d.add("three");
     try d.add_link(d.end_link().?, links.place("c.xhtml", null));
@@ -426,6 +430,4 @@ test "what goes on past a paragraph's end starts the next, what ended in it does
     try std.testing.expectEqual(true, next.runs[0].bold.?);
     try std.testing.expectEqual(@as(u32, 0), next.links[0].start);
     try std.testing.expectEqual(@as(?f32, 2), next.size);
-    d.clear();
-    try std.testing.expect(try d.settle() == null);
 }

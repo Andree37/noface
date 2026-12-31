@@ -1,9 +1,7 @@
-//! Zip archives written whole in memory (APPNOTE 4.3), with std.zip's records: each
-//! file's local header and its data as kept, then the central directory and the end
-//! record that places it. Without zip64, as the reader (zip.zig) reads them: an archive
-//! stays under 4 GB and 65535 files. Each file says it was made on Unix, so unzip
-//! keeps its mode. Written for noface's package, and for the tests and fuzzers that
-//! give the reader archives of their own.
+//! Zip archives written whole in memory (APPNOTE 4.3), with std.zip's records: each file's
+//! local header and its data as kept, then the central directory and the end record that
+//! places it. Without zip64, as zip.zig reads them. Written for noface's package, and for the
+//! tests and fuzzers that give the reader archives of their own.
 const std = @import("std");
 const assert = std.debug.assert;
 const records = @import("../base/record.zig");
@@ -15,12 +13,13 @@ const EndRecord = std.zip.EndRecord;
 
 /// What a file needs to be read: version 2.0, deflate's.
 const version_needed = 20;
-/// Made by Unix (3), version 3.0: so unzip keeps each file's mode.
-const version_made_by = (3 << 8) | 30;
+/// Made by Unix, by version 3.0 of the format: so unzip keeps each file's mode.
+const made_on_unix = 3;
+const version_made_by = (made_on_unix << 8) | 30;
 /// The general-purpose flag saying a file's sizes and checksum follow its data.
 const flag_sizes_after: u16 = 1 << 3;
-/// What follows the data of a file whose sizes come after it: a signature, its checksum,
-/// then its sizes, as Go's archive/zip writes them.
+/// What follows the data of a file whose sizes come after it, as Go's archive/zip writes them:
+/// a signature, its checksum, then its sizes.
 const sizes_after_signature = [4]u8{ 'P', 'K', 7, 8 };
 const sizes_after_size = sizes_after_signature.len + 3 * @sizeOf(u32);
 /// MS-DOS's attribute for a folder, in the low byte of an entry's external attributes,
@@ -52,8 +51,8 @@ pub const File = struct {
     /// When it was last changed, in MS-DOS's form: the date in the high half, the time
     /// in the low.
     time: u32,
-    /// Whether its sizes and checksum follow its data, zeros in its local header, as
-    /// Go's archive/zip writes them, rather than in its local header.
+    /// Whether its sizes and checksum follow its data, zeros in its local header, as Go's
+    /// archive/zip writes them.
     sizes_after: bool,
 };
 
@@ -79,10 +78,10 @@ pub const Archive = struct {
         assert((file.mode & mode_type_bits == mode_folder) == is_folder);
         if (is_folder) assert(file.contents.len == 0);
         if (file.method == .store) assert(std.mem.eql(u8, file.data, file.contents));
-        // No zip64: every offset and size in 32 bits
         const end = archive.out.items.len + @sizeOf(LocalHeader) + file.name.len +
             file.data.len + sizes_after_size;
-        assert(end + archive.directory.items.len <= std.math.maxInt(u32));
+        const without_zip64_max = std.math.maxInt(u32);
+        assert(end + archive.directory.items.len <= without_zip64_max);
         const offset: u32 = @intCast(archive.out.items.len);
         const sizes: Sizes = .{
             .checksum = std.hash.Crc32.hash(file.contents),
@@ -137,9 +136,8 @@ fn flags_of(file: *const File) @FieldType(LocalHeader, "flags") {
 }
 
 fn local_header(file: *const File, sizes: Sizes) LocalHeader {
-    // Sizes written after the data are zeros here, as Go writes them
-    const none: Sizes = .{ .checksum = 0, .compressed = 0, .size = 0 };
-    const said = if (file.sizes_after) none else sizes;
+    const unsaid: Sizes = .{ .checksum = 0, .compressed = 0, .size = 0 };
+    const said = if (file.sizes_after) unsaid else sizes;
     return .{
         .signature = std.zip.local_file_header_sig,
         .version_needed_to_extract = version_needed,
@@ -221,7 +219,6 @@ test "an archive written reads back whole, each file's mode and time kept" {
     try std.testing.expectEqual(@as(usize, 2), entries.len);
     try std.testing.expectEqualStrings("folder/text", entries[1].name);
     try std.testing.expectEqualStrings(text, try zip.read(arena.allocator(), &entries[1]));
-    // The directory keeps the mode in its high half, a folder's DOS bit in its low
     const directory = try zip.directory(whole);
     const first = records.read(CentralHeader, directory.bytes, .little);
     const second_at = @sizeOf(CentralHeader) + first.filename_len;

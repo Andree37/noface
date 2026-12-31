@@ -1,9 +1,7 @@
-//! EPUB books, read into the same model.Book as Kindle books: paragraphs with their
-//! look, bold and italic runs, pictures, links between them, and the contents.
-//! Only what a reader needs from the markup is kept: headings, emphasis, lists,
-//! quotations and formulas, by their tags (tags.zig) and the book's style sheets
-//! (styles.zig). An SVG is a picture, whether it's a file the markup or the spine names
-//! or written into a chapter's markup (inline_svg.zig).
+//! EPUB books, read into the same book.Book as Kindle books: paragraphs with their look, runs,
+//! pictures and links, and the contents. Of the markup only what a reader needs is kept, by
+//! its tags (tags.zig) and the book's style sheets (styles.zig). An SVG is a picture, whether
+//! a file or written into a chapter (inline_svg.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
@@ -32,47 +30,55 @@ const memory = @import("../base/memory.zig");
 const Package = package_mod.Package;
 const Said = styles_mod.Said;
 
-/// A chapter's markup, read in `scratch`. One too large for it is read into the book's
-/// own memory instead, as every chapter once was, so no book that opened stops opening.
+/// A chapter's markup, read in `scratch`, or in the book's own memory when it's too large for
+/// that; null for one missing or damaged in the archive.
 fn read_chapter(
     alloc: std.mem.Allocator,
     scratch: *memory.Budget,
     files: []const zip.Entry,
     path: []const u8,
-) ![]const u8 {
+) error{OutOfMemory}!?[]const u8 {
     assert(scratch.region.?.kind == .bump);
-    assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
-    return zip.read_named(scratch.allocator(), files, path) catch |err| switch (err) {
-        error.OutOfMemory => zip.read_named(alloc, files, path),
-        else => err,
-    };
+    assert(files.len <= zip.files_max);
+    return zip.read_if_sound(scratch.allocator(), files, path) catch
+        try zip.read_if_sound(alloc, files, path);
 }
 
 /// A chapter being read, and what's open where its markup has got to: all of it ends with
 /// the chapter, whatever its markup leaves open.
 const Chapter = struct {
-    file: []const u8 = "", // Its path in the archive
+    /// Its path in the archive.
+    file: []const u8 = "",
     section: u32 = 0,
-    /// It's one 0.2.0 couldn't find, so its paragraphs weren't in its numbering
-    /// (`Paragraph.skipped_by_0_2`).
+    /// 0.2.0 read none of it, a file it couldn't find or not the spine's own XHTML, so its
+    /// paragraphs weren't in its numbering (`Paragraph.skipped_by_0_2`).
     skipped_by_0_2: bool = false,
-    language: []const u8 = "", // As its `<html>` or `<body>` says
+    /// As its `<html>` or `<body>` says.
+    language: []const u8 = "",
     in_body: bool = false,
-    skipping: ?[]const u8 = null, // Inside <head>, <style> or <script>: no text
-    elements: elements_mod.Elements = .{}, // Those open in its body
-    raised: u32 = 0, // How many tags raising text, and in a formula, its parts
+    /// The `<head>`, `<style>` or `<script>` it's inside, which holds no text.
+    skipping: ?[]const u8 = null,
+    /// Those open in its body.
+    elements: elements_mod.Elements = .{},
+    /// How many tags raising text are open, a formula's raised parts among them.
+    raised: u32 = 0,
+    /// How many lowering it.
     lowered: u32 = 0,
-    heading_depth: u32 = 0, // Headings (<h1> to <h6>), the blocks inside them theirs
-    preformatted: u32 = 0, // `<pre>`s: their text keeps its lines and indents
-    quotations: u32 = 0, // `<q>`s
+    /// How many headings (<h1> to <h6>) are open: the blocks inside them are theirs.
+    heading_depth: u32 = 0,
+    /// How many `<pre>`s are, whose text keeps its lines and indents.
+    preformatted: u32 = 0,
+    /// How many `<q>`s are.
+    quotations: u32 = 0,
     formula: math.Math = .{},
-    /// The element whose contents the book hides: its name, how many of that name are
-    /// open from it on, and the blocks open inside it.
+    /// The element whose contents the book hides: its name, how many of that name are open
+    /// from it on, and the blocks open inside it.
     hidden: ?struct { name: []const u8, open: u32, blocks: u32 } = null,
-    link_target: ?[]const u8 = null, // What the link open goes to, as it's written
+    /// What the link open goes to, as it's written.
+    link_target: ?[]const u8 = null,
     lists: lists.Lists = .{},
-    /// The marker for the first paragraph shown of the item just opened, and how many
-    /// lists deep the item is.
+    /// The marker for the first paragraph shown of the item just opened, and how many lists
+    /// deep the item is.
     marker: ?struct { marker: list_marker.Marker, depth: u32 } = null,
 
     /// Its file's folder, which the paths in it are from.
@@ -80,14 +86,13 @@ const Chapter = struct {
         return std.fs.path.dirnamePosix(c.file) orelse "";
     }
 
-    /// Where text stands now. A power inside an index, which one step can't show, is
-    /// raised, as the power it is.
+    /// Where text stands now: a power inside an index is raised, as one step can't show both.
     fn level(c: *const Chapter) book.Level {
         if (c.raised > 0) return .raised;
         return if (c.lowered > 0) .lowered else .base;
     }
 
-    /// How the text being read is set otherwise than its block.
+    /// How the text being read is set apart from its block.
     fn setting(c: *const Chapter) draft_mod.Setting {
         const now = c.elements.style();
         assert(now.rem > 0);
@@ -105,14 +110,13 @@ const Chapter = struct {
     fn take_marker(c: *Chapter) ?list_marker.Marker {
         const waiting = c.marker orelse return null;
         assert(waiting.depth > 0);
-        assert(waiting.depth <= c.lists.depth); // Its list is open
+        assert(waiting.depth <= c.lists.depth);
         c.marker = null;
         return waiting.marker;
     }
 
-    /// Goes into the list `tag` opens, or marks the item it does. A hidden item isn't
-    /// counted, having no place in the list (CSS Lists 3, 4.4), and leaves the marker of
-    /// the one it's in for what's shown after it.
+    /// Goes into the list `tag` opens, or marks the item it does. A hidden item isn't counted,
+    /// having no place in the list (CSS Lists 3, 4.4).
     fn start_list(c: *Chapter, tag: *const xml.Tag) void {
         assert(!tag.self_closing);
         if (lists.is_list(tag.name)) return c.lists.open(tag);
@@ -127,42 +131,46 @@ const Chapter = struct {
     /// Comes out of the list `name` closes, or of an item: one with no text marks none.
     fn end_list(c: *Chapter, name: []const u8) void {
         assert(tags.is_block(name));
-        const depth = c.lists.depth; // Of the item `name` closes, or of the list's
+        const depth_before = c.lists.depth;
         const list = lists.is_list(name);
         if (list) c.lists.close();
         if (!list and !std.mem.eql(u8, name, "li")) return;
         const waiting = c.marker orelse return;
-        if (waiting.depth >= depth) c.marker = null;
-        assert(c.lists.depth <= depth);
+        if (waiting.depth >= depth_before) c.marker = null;
+        assert(c.lists.depth <= depth_before);
     }
 
     /// Whether `tag` opens an SVG written into the body's text, whose markup is a picture.
     fn opens_svg(c: *const Chapter, tag: *const xml.Tag) bool {
-        if (c.skipping != null) assert(c.in_body); // Nothing before it is read
-        if (!c.in_body or c.skipping != null) return false;
-        // One that closes itself holds nothing to draw
-        return !tag.self_closing and std.mem.eql(u8, tag.name, "svg");
+        if (c.skipping != null) assert(c.in_body);
+        const in_text = c.in_body and c.skipping == null;
+        const holds_drawing = !tag.self_closing;
+        return in_text and holds_drawing and std.mem.eql(u8, tag.name, "svg");
     }
 };
 
 /// Builds a book's paragraphs, a chapter at a time.
 const Builder = struct {
-    alloc: std.mem.Allocator, // The book's memory
-    /// The chapter's scratch, where its markup was read: a link's path is worked out there
-    /// and given back as soon as it's a place, so none pile up.
+    /// The book's memory.
+    alloc: std.mem.Allocator,
+    /// Where the chapter's markup is read, and a link's path worked out, given back as soon as
+    /// it's a place.
     scratch: *memory.Budget,
     files: []const zip.Entry,
     pictures: pictures_mod.Pictures,
     styles: styles_mod.Styles,
-    draft: draft_mod.Draft, // The paragraph being read
+    /// The paragraph being read.
+    draft: draft_mod.Draft,
     chapter: Chapter = .{},
 
     made: shelves.Shelves = .{},
     links: links_mod.Links = .{},
     usual: styles_mod.Usual = .{},
-    starts: book.PageStarts = .{}, // Which paragraphs start a page
+    /// Which paragraphs start a page.
+    starts: book.PageStarts = .{},
 
-    /// None yet. What `styles` holds outlives the builder; `package`'s paths are listed.
+    /// A book without paragraphs yet. What `styles` holds outlives the builder; `package`'s
+    /// paths are listed.
     fn init(
         alloc: std.mem.Allocator,
         scratch: *memory.Budget,
@@ -190,7 +198,7 @@ const Builder = struct {
     /// Begins the spine's `section`th file, at `file`, which starts a page and is a place
     /// links go to: the first paragraph after it, the next file's when it has none.
     fn begin(b: *Builder, file: []const u8, section: u32, skipped_by_0_2: bool) !void {
-        assert(b.draft.is_empty()); // The chapter before ended its last paragraph
+        assert(b.draft.is_empty());
         assert(section > 0);
         b.chapter = .{ .file = file, .section = section, .skipped_by_0_2 = skipped_by_0_2 };
         b.starts.section();
@@ -201,7 +209,6 @@ const Builder = struct {
     /// 3.3 Reading Systems, 5.4 Manifest: a core media type used in the spine).
     fn add_picture_chapter(b: *Builder, image: book.Image) !void {
         assert(image.width > 0);
-        // 0.2.0 read only XHTML in the spine
         assert(b.chapter.skipped_by_0_2);
         try b.add_image(try b.pictures.with_parts(image, b.chapter.dir()), true);
     }
@@ -215,7 +222,6 @@ const Builder = struct {
         b.styles.read(xhtml, c.dir(), b.files, b.scratch);
         var t = xml.Tokenizer{ .data = xhtml };
         var svg: ?inline_svg.InlineSvg = null;
-        // Bounded: each token moves on through the markup
         while (t.next()) |tok| {
             if (svg) |*open| {
                 if (!open.ends(tok)) continue;
@@ -236,15 +242,14 @@ const Builder = struct {
                 .close => |name| try b.close_tag(name),
             }
         }
-        // One left open runs to the chapter's end, as a forgiving reader takes it
-        if (svg) |open| try b.add_inline_svg(xhtml, open.start, t.position);
+        const left_open = svg;
+        if (left_open) |open| try b.add_inline_svg(xhtml, open.start, t.position);
         try b.end_chapter();
     }
 
-    /// The chapter's markup has ended: its last paragraph does, and what's left open in it.
+    /// The chapter's markup has ended: its last paragraph does, and what's left open in it, none
+    /// of it reaching the next chapter.
     fn end_chapter(b: *Builder) !void {
-        // A run keeps its style to the end, and nothing of it, not even where it began,
-        // reaches the next chapter
         try b.draft.set(.{});
         try b.end_link();
         try b.flush();
@@ -284,7 +289,6 @@ const Builder = struct {
         assert(settled.text.len > 0);
         const c = &b.chapter;
         const in_heading = c.heading_depth > 0;
-        // Its size is its block's, or its words' own where all of them share one
         const block = &c.elements.block_style;
         var look = block.look(settled.size orelse block.rem);
         look.heading = in_heading;
@@ -295,13 +299,11 @@ const Builder = struct {
             .look = look,
             .runs = try b.alloc.dupe(book.Run, settled.runs),
             .inserts = settled.inserts,
-            // An item's marker waits for the first of it that's shown
             .marker = if (shown) c.take_marker() else null,
             .list_depth = @intCast(@min(c.lists.depth, std.math.maxInt(u8))),
             .cuts = settled.cuts,
             .hidden = settled.hidden,
             .section = c.section,
-            // Hidden text starts no page: what's shown after it does
             .page_start = shown and b.starts.take(b.made.count, settled.text, in_heading),
             .skipped_by_0_2 = c.skipped_by_0_2,
         });
@@ -327,14 +329,13 @@ const Builder = struct {
         assert(b.made.count == index + 1);
     }
 
-    /// An SVG written into the chapter's markup `xhtml`, from `start` to `end`: its markup
-    /// copied into the book's memory, its size its root's, its parts from the chapter's
-    /// folder, its styles the chapter's. One past `pictures.svg_bytes_max` isn't kept.
+    /// An SVG written into the chapter's markup `xhtml`, from `start` to `end`, copied into the
+    /// book's memory: not one past `pictures.svg_bytes_max`, or whose root never ends.
     fn add_inline_svg(b: *Builder, xhtml: []const u8, start: u32, end: u32) !void {
         const markup = xhtml[start..end];
         assert(std.mem.startsWith(u8, markup, "<"));
         if (markup.len > pictures_mod.svg_bytes_max) return;
-        const found = picture.of_bytes(markup) orelse return; // Its root never ends
+        const found = picture.of_bytes(markup) orelse return;
         assert(found.svg);
         const at = b.scratch.mark();
         defer b.scratch.rewind(at);
@@ -343,8 +344,8 @@ const Builder = struct {
         image.data = try b.alloc.dupe(u8, markup);
         image.styles = try b.styles.kept_sheets(b.alloc);
         image = try b.pictures.with_parts(image, c.dir());
-        // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
-        try b.add_image(image, c.skipped_by_0_2 or image.parts.len == 0);
+        const parts_drawn_by_0_2 = image.parts.len > 0;
+        try b.add_image(image, c.skipped_by_0_2 or !parts_drawn_by_0_2);
     }
 
     fn open_tag(b: *Builder, tag: *const xml.Tag) !void {
@@ -356,30 +357,31 @@ const Builder = struct {
             if (xml.attribute(tag.attributes, "lang")) |language| c.language = language;
         }
         if (!c.in_body) {
-            // It styles no text itself, but rules may ask for what's in it
-            const root = std.mem.eql(u8, tag.name, "html") and !tag.self_closing;
-            if (root) c.elements.enter(&b.styles.placed(tag, c.elements.path()), &.{});
+            const rules_may_name = std.mem.eql(u8, tag.name, "html") and !tag.self_closing;
+            if (rules_may_name) {
+                c.elements.enter(&b.styles.placed(tag, c.elements.path()), &.{});
+            }
             return;
         }
-        assert(c.section > 0); // It's begun
+        assert(c.section > 0);
         if (tags.eql_any(tag.name, &tags.skipped_names) and !tag.self_closing) {
             c.skipping = tag.name;
             return;
         }
         if (xml.attribute(tag.attributes, "id")) |id| try b.note_place(id);
-        // As if it were closed: what it hid or marked ends with it too
-        if (c.elements.closes_before(tag.name)) try b.close_tag(tag.name);
+        const closes_one_left_open = c.elements.closes_before(tag.name);
+        if (closes_one_left_open) try b.close_tag(tag.name);
         const usual = tags.tag_style(tag.name, c.heading_depth > 0);
         if (tags.is_block(tag.name)) try b.start_block(tag.name);
         const placed = b.styles.placed(tag, c.elements.path());
         const said = b.said_of(&placed, &usual);
         b.start_hidden(tag, said.hidden orelse false);
-        // A tag that closes itself ("<i/>", "<a id='x'/>") holds no text to style or link
-        if (!tag.self_closing) try b.enter(tag, &placed, &said);
+        const holds_text = !tag.self_closing;
+        if (holds_text) try b.enter(tag, &placed, &said);
         if (c.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
-        if (!tag.self_closing) try b.start_text_part(tag);
+        if (holds_text) try b.start_text_part(tag);
         if (tags.eql_any(tag.name, &tags.picture_names)) {
             const src = xml.attribute(tag.attributes, "src") orelse
                 xml.attribute(tag.attributes, "href");
@@ -390,12 +392,11 @@ const Builder = struct {
         if (tag.self_closing or tags.eql_any(tag.name, &tags.void_names)) {
             try b.end_hidden(tag.name);
         }
-        // A block starts with nothing pending
         if (tags.is_block(tag.name)) assert(b.draft.is_empty());
     }
 
-    /// Goes into the element `tag` opens, said to be styled as `said`: one that can hold
-    /// text styles it, and a list or its item marks it.
+    /// Goes into the element `tag` opens, said to be styled as `said`: one that can hold text
+    /// styles it, and a list or its item marks it.
     fn enter(
         b: *Builder,
         tag: *const xml.Tag,
@@ -449,15 +450,15 @@ const Builder = struct {
             if (tags.heading_style(name) != null and c.heading_depth > 0) c.heading_depth -= 1;
             assert(b.draft.is_empty());
         }
-        if (tags.eql_any(name, &tags.void_names)) return; // It closed as it opened
+        const closed_as_it_opened = tags.eql_any(name, &tags.void_names);
+        if (closed_as_it_opened) return;
         c.elements.leave(name);
         try b.draft.set(c.setting());
         try b.end_hidden(name);
     }
 
-    /// What's said of the element `placed`, just opened, by its tag alone `usual`. How far
-    /// in a list or its item is set is the layout's, by how deep it is, so its markers
-    /// have room.
+    /// What's said of the element `placed`, just opened, by its tag alone `usual`. How far in a
+    /// list or its item is set is the layout's, which leaves its markers room.
     fn said_of(b: *Builder, placed: *const styles_mod.Placed, usual: *const Said) Said {
         assert(b.chapter.in_body);
         const name = placed.element.name;
@@ -470,8 +471,8 @@ const Builder = struct {
         return said;
     }
 
-    /// Hides what `tag` holds when the book does, by its style, `unshown`, or `hides`, up
-    /// to where it closes, or the block it's in does when it's left open.
+    /// Hides what `tag` holds when the book does, by its style, `unshown`, or `hides`, up to
+    /// where it closes, or, left open, to where the block it's in does.
     fn start_hidden(b: *Builder, tag: *const xml.Tag, unshown: bool) void {
         const c = &b.chapter;
         assert(c.in_body);
@@ -486,9 +487,8 @@ const Builder = struct {
         b.draft.hide();
     }
 
-    /// Shows the text again once the element that hid it closes, as `name` does, or the
-    /// block it's in. A block's paragraphs have ended first, so nothing of the next is
-    /// left out.
+    /// Shows the text again once the element that hid it closes, as `name` does, or the block
+    /// it's in, whose paragraphs have ended first.
     fn end_hidden(b: *Builder, name: []const u8) !void {
         const hidden = if (b.chapter.hidden) |*open| open else return;
         assert(b.chapter.in_body);
@@ -525,13 +525,14 @@ const Builder = struct {
     /// Text going to level `to`, or coming back from it.
     fn nest_level(b: *Builder, to: book.Level, way: Way) !void {
         const c = &b.chapter;
-        if (way == .in) assert(c.in_body); // A stray tag may close anywhere
+        if (way == .in) assert(c.in_body);
         const depth = switch (to) {
             .base => return,
             .raised => &c.raised,
             .lowered => &c.lowered,
         };
-        if (way == .out and depth.* == 0) return; // A stray closing tag
+        const closes_none_open = way == .out and depth.* == 0;
+        if (closes_none_open) return;
         if (way == .in) depth.* += 1 else depth.* -= 1;
         try b.draft.set(c.setting());
         assert(c.raised > 0 or c.lowered > 0 or c.level() == .base);
@@ -546,19 +547,18 @@ const Builder = struct {
         try b.links.note_inside(b.alloc, noted);
     }
 
-    /// A block begins a paragraph, a heading noted if it is one. A line break stays in
-    /// its block's look: "<h2><img/><br/>Chapter I.</h2>" is still a heading
-    /// after the picture.
+    /// A block begins a paragraph, a heading noted if it is one. A line break stays in its
+    /// block's look.
     fn start_block(b: *Builder, name: []const u8) !void {
         assert(tags.is_block(name));
         try b.flush();
         assert(b.draft.is_empty());
         if (std.mem.eql(u8, name, "br")) return;
         if (tags.heading_style(name) == null) return;
-        // The book's top heading, a title, outside any other: it may start a page, from
-        // what leads into it, its picture (made first) with it
-        if (std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 0) {
-            if (b.starts.top_heading()) |lead| b.made.at(lead).page_start = true;
+        const is_title = std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 0;
+        if (is_title) {
+            const leads_into_it = b.starts.top_heading();
+            if (leads_into_it) |lead| b.made.at(lead).page_start = true;
         }
         b.chapter.heading_depth += 1;
     }
@@ -567,7 +567,8 @@ const Builder = struct {
     fn start_link(b: *Builder, tag: *const xml.Tag) void {
         assert(std.mem.eql(u8, tag.name, "a"));
         const href = xml.attribute(tag.attributes, "href") orelse return;
-        if (href.len == 0) return; // Nowhere to go, and `end_link` reads its first byte
+        const goes_nowhere = href.len == 0;
+        if (goes_nowhere) return;
         if (std.mem.indexOf(u8, href, "://") != null) return;
         b.chapter.link_target = href;
         b.draft.start_link();
@@ -588,25 +589,24 @@ const Builder = struct {
             c.file
         else
             try paths.resolve(b.scratch.allocator(), c.dir(), href);
-        assert(c.section > 0); // In one begun
+        assert(c.section > 0);
         try b.draft.add_link(start, links_mod.place(file, paths.fragment_of(href)));
     }
 };
 
-/// What a spine item is read as: the first item of its manifest fallback chain noface
-/// reads (EPUB 3.3 Reading Systems, 5.4 Manifest), an XHTML chapter, or a picture
-/// standing as a page; its path in the archive.
+/// What a spine item is read as: the first item of its manifest fallback chain noface reads
+/// (EPUB 3.3 Reading Systems, 5.4 Manifest).
 const Content = struct {
     item: Package.Item,
+    /// In the archive.
     path: []const u8,
-    /// Null for a chapter's markup, to read.
+    /// A picture standing as a page; null for an XHTML chapter, its file not read yet, and
+    /// maybe missing.
     picture: ?book.Image,
 };
 
-/// The content of the spine's `item`, its path made in `alloc`, a picture's header read
-/// in `scratch`; null when noface reads nothing of its chain. XHTML is taken by its
-/// media type, its file read later, so a chapter missing in the archive is passed as
-/// it always was.
+/// The content of the spine's `item`, its path made in `alloc`, a picture's header read in
+/// `scratch`; null when noface reads nothing of its chain.
 fn spine_content(
     alloc: std.mem.Allocator,
     scratch: std.mem.Allocator,
@@ -615,12 +615,13 @@ fn spine_content(
     item: Package.Item,
 ) !?Content {
     assert(p.items.len > 0);
-    assert(p.spine.len > 0); // A spine's item
+    assert(p.spine.len > 0);
     var chain = p.chain(item);
     for (0..p.items.len) |_| {
         const candidate = chain.next() orelse break;
         const path = try paths.resolve(alloc, p.dir, candidate.href);
-        if (std.mem.indexOf(u8, candidate.media, "html") != null) {
+        const is_chapter = std.mem.indexOf(u8, candidate.media, "html") != null;
+        if (is_chapter) {
             return .{ .item = candidate, .path = path, .picture = null };
         }
         const image = try pictures_mod.drawable(scratch, files, path) orelse continue;
@@ -630,11 +631,8 @@ fn spine_content(
     return null;
 }
 
-/// Reads a whole EPUB. What the book keeps is allocated from `alloc`, an arena that
-/// lives as long as the book is open; the paragraphs point into it, and its pictures
-/// into `data`, which must stay mapped as long. Each chapter's markup is read in
-/// `scratch`, a bump region, and goes before the next is read: `scratch` is left as
-/// it was found.
+/// Reads a whole EPUB into `alloc`, an arena kept as long as the book. Its pictures stay in
+/// `data`, to be mapped as long; each chapter is read in `scratch`, left as it was found.
 pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8) !book.Book {
     assert(scratch.kind == .bump);
     const found_end = scratch.end;
@@ -649,14 +647,13 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
     const files = try zip.entries(alloc, data);
     var p = try package_mod.read(alloc, files);
     try p.list_paths(alloc);
-    // Into the book's own memory when scratch hasn't the room, as a chapter is
     const styles = styles_mod.Styles.init(markup.allocator()) catch
         try styles_mod.Styles.init(alloc);
     var b: Builder = .init(alloc, &markup, files, &p, styles);
-    const each_chapter = markup.mark(); // Past the styles' own
+    const past_styles = markup.mark();
     for (p.spine, 1..) |id, section| {
         const item = p.item(id) orelse continue;
-        markup.rewind(each_chapter);
+        markup.rewind(past_styles);
         const content = try spine_content(alloc, markup.allocator(), files, &p, item) orelse
             continue;
         if (content.picture) |image| {
@@ -664,16 +661,7 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
             try b.add_picture_chapter(image);
             continue;
         }
-        const xhtml = read_chapter(alloc, &markup, files, content.path) catch |err| {
-            // Out of memory this time: the book doesn't open, rather than open without a
-            // chapter and every paragraph after it numbered differently from before
-            if (err == error.OutOfMemory) return err;
-            // A chapter missing or damaged in the archive is passed, the same on every
-            // open, so the numbering holds
-            continue;
-        };
-        // A chapter 0.2.0 couldn't find, or a fallback, as it read only the spine's own
-        // XHTML: none of its paragraphs were in its numbering
+        const xhtml = try read_chapter(alloc, &markup, files, content.path) orelse continue;
         const fallen_back = !std.mem.eql(u8, content.item.id, item.id);
         const missed = fallen_back or !try paths.found_by_0_2(alloc, files, p.dir, item.href);
         try b.begin(content.path, @intCast(section), missed);
@@ -703,16 +691,17 @@ const test_jpeg_file: zip.Entry = .{
     .size = picture.test_jpeg.len,
 };
 
+/// Room left in a test's scratch that no chapter of the sample fits.
+const test_room_too_small = 16;
+
 test "running out of memory anywhere fails the open, never drops a chapter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
     defer scratch.release();
-    // No room in scratch either: every chapter's markup is read into the book's memory
-    scratch.end = @intCast(scratch.bytes.len - 16);
+    scratch.end = @intCast(scratch.bytes.len - test_room_too_small);
     defer scratch.end = 0;
     const whole = try parse(arena.allocator(), &scratch, sample);
-    // Counted once: the allocations a whole open makes, each made to fail in turn
     var counting = std.testing.FailingAllocator.init(arena.allocator(), .{});
     _ = try parse(counting.allocator(), &scratch, sample);
     for (0..counting.allocations) |fail_at| {
@@ -736,15 +725,6 @@ test "a small EPUB reads into paragraphs, styles, links and contents" {
     var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
     defer scratch.release();
     const b = try parse(alloc, &scratch, sample);
-    try std.testing.expect(scratch.empty()); // Each chapter's markup gone
-    try std.testing.expect(scratch.end_peak > 0); // Read there
-    // With no room in `scratch`, the markup is read into the book's memory instead
-    scratch.end = @intCast(scratch.bytes.len - 16);
-    const again = try parse(alloc, &scratch, sample);
-    try std.testing.expectEqual(scratch.bytes.len - 16, scratch.end);
-    try std.testing.expectEqual(b.paragraphs.len, again.paragraphs.len);
-    try std.testing.expectEqualStrings(b.paragraphs[1].text, again.paragraphs[1].text);
-    scratch.end = 0;
     try std.testing.expectEqualStrings("Chapter One", b.paragraphs[0].text);
     try std.testing.expect(b.paragraphs[0].look.bold);
     try std.testing.expect(b.paragraphs[0].look.size == 4);
@@ -765,10 +745,27 @@ test "a small EPUB reads into paragraphs, styles, links and contents" {
     try std.testing.expect(b.paragraphs[1].position.? > b.paragraphs[0].position.?);
 }
 
-test "a chapter with many deflated pictures opens in the chapter scratch" {
+test "a chapter's markup is read in scratch and gone from it, or in the book's memory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const in_scratch = try parse(alloc, &scratch, sample);
+    try std.testing.expect(scratch.empty());
+    try std.testing.expect(scratch.end_peak > 0);
+    const end_when_full: u32 = @intCast(scratch.bytes.len - test_room_too_small);
+    scratch.end = end_when_full;
+    defer scratch.end = 0;
+    const in_memory = try parse(alloc, &scratch, sample);
+    try std.testing.expectEqual(end_when_full, scratch.end);
+    try std.testing.expectEqual(in_scratch.paragraphs.len, in_memory.paragraphs.len);
+    const text = in_scratch.paragraphs[1].text;
+    try std.testing.expectEqualStrings(text, in_memory.paragraphs[1].text);
+}
+
+test "many deflated pictures, each larger than the chapter scratch, are sized by their heads" {
     const gpa = std.testing.allocator;
-    // Pictures larger than the whole scratch, kept deflated: each one's head, inflated
-    // for its size, takes what its header needs, not a share of the picture
     const picture_size: u32 = @intCast(2 * TestScratch.bytes);
     const jpeg = try gpa.alloc(u8, picture_size);
     defer gpa.free(jpeg);
@@ -798,12 +795,11 @@ test "a chapter with many deflated pictures opens in the chapter scratch" {
         try std.testing.expectEqual(@as(u32, 80), image.width);
         try std.testing.expectEqual(@as(?u32, picture_size), image.inflate_to);
     }
-    // At most a picture's path and the least a size is read from, at once
-    try std.testing.expect(t.scratch.region.end_peak < 1024);
+    const path_and_head_bytes_max = 1024;
+    try std.testing.expect(t.scratch.region.end_peak < path_and_head_bytes_max);
 }
 
 test "a heading's text after a picture and a line break stays a heading" {
-    // The picture there, stored, so it's added between the heading's tag and its text
     var t: TestChapter = undefined;
     try t.init(&.{test_jpeg_file});
     defer t.deinit();
@@ -811,17 +807,17 @@ test "a heading's text after a picture and a line break stays a heading" {
         "<html><body><h2><img src=\"x.jpg\"/><br/><br/>Chapter I.</h2>" ++
             "<p>It is a truth.</p></body></html>",
     );
-    try std.testing.expect(paragraphs[0].image != null); // The picture, first
-    try std.testing.expectEqualStrings("Chapter I.", paragraphs[1].text);
-    try std.testing.expect(paragraphs[1].look.size != book.normal_size); // Still a heading
-    try std.testing.expectEqual(book.normal_size, paragraphs[2].look.size);
+    const image, const heading, const text = paragraphs[0..3].*;
+    try std.testing.expect(image.image != null);
+    try std.testing.expectEqualStrings("Chapter I.", heading.text);
+    try std.testing.expect(heading.look.size != book.normal_size);
+    try std.testing.expectEqual(book.normal_size, text.look.size);
 }
 
 test "preformatted text keeps its lines and indents, set apart, and the text after it doesn't" {
     var t: TestChapter = undefined;
     try t.init(&.{});
     defer t.deinit();
-    // Once its lines ran together into one justified paragraph, its indents lost
     const paragraphs = try t.read("<html><body>" ++
         "<pre>\nfn main() {\r\n  go();\n\tdone();\n}\n</pre>" ++
         "<p>After   it.</p></body></html>");
@@ -848,13 +844,15 @@ test "a chapter's file and an <h1> start a page; a title's next lines don't" {
         "<html><body><p>About the book.</p><h1>THE TITLE</h1><h1>By</h1><h2>Part</h2>" ++
             "<p>It is a truth.</p></body></html>",
     );
-    try std.testing.expectEqual(@as(usize, 5), paragraphs.len);
-    try std.testing.expect(paragraphs[0].page_start); // The file's first
-    try std.testing.expectEqualStrings("THE TITLE", paragraphs[1].text);
-    try std.testing.expect(paragraphs[1].page_start); // The top heading
-    try std.testing.expect(!paragraphs[2].page_start); // The same title, its next line
-    try std.testing.expect(!paragraphs[3].page_start); // A lesser heading doesn't
-    try std.testing.expect(!paragraphs[4].page_start);
+    const want = [_]struct { []const u8, bool }{
+        .{ "About the book.", true }, .{ "THE TITLE", true },       .{ "By", false },
+        .{ "Part", false },           .{ "It is a truth.", false },
+    };
+    try std.testing.expectEqual(want.len, paragraphs.len);
+    for (want, paragraphs) |expected, p| {
+        try std.testing.expectEqualStrings(expected[0], p.text);
+        try std.testing.expectEqual(expected[1], p.page_start);
+    }
 }
 
 /// Reads `xhtml`, one chapter's file, whose paragraphs start pages as `want` has it.
@@ -869,28 +867,32 @@ fn expect_page_starts(xhtml: []const u8, want: []const bool) !void {
     for (want, paragraphs) |starts, p| try std.testing.expectEqual(starts, p.page_start);
 }
 
-test "a title starts a page from what leads into it, after running text, in any script" {
-    const T = true;
-    const F = false;
-    // A chapter's number at the file's start opens it, its title with it
+test "a chapter's number or label at its file's start opens it, its title with it" {
     try expect_page_starts("<html><body><p>1</p><h1>Loomings</h1><p>Call me.</p>" ++
-        "</body></html>", &.{ T, F, F });
-    // A label of more than one word leads in all the same
+        "</body></html>", &.{ true, false, false });
     try expect_page_starts("<html><body><p>Chapter 1</p><h1>Loomings</h1>" ++
-        "<p>Call me.</p></body></html>", &.{ T, F, F });
-    // Chapters sharing a file: the next chapter's number and ornament go with its title
-    const shared = "<html><body><h1>One</h1><p>It ended.</p><p>2</p>" ++
+        "<p>Call me.</p></body></html>", &.{ true, false, false });
+}
+
+test "a number and an ornament after running text start the page of the title they lead into" {
+    const two_chapters = "<html><body><h1>One</h1><p>It ended.</p><p>2</p>" ++
         "<p><img src=\"x.jpg\"/></p><h1>Two</h1><p>It began.</p></body></html>";
-    try expect_page_starts(shared, &.{ T, F, T, F, F, F });
-    // A title's picture, inside it, starts its page with it
+    try expect_page_starts(two_chapters, &.{ true, false, true, false, false, false });
+}
+
+test "a title's picture, inside it, starts its page with it" {
     try expect_page_starts("<html><body><p>It ended.</p><h1><img src=\"x.jpg\"/><br/>Two</h1>" ++
-        "</body></html>", &.{ T, T, F });
-    // A title's lines in blocks inside its headings stay one title
+        "</body></html>", &.{ true, true, false });
+}
+
+test "a title's lines in blocks inside its headings stay one title" {
     try expect_page_starts("<html><body><p>It ended.</p><h1><div>THE ROAD</div></h1>" ++
-        "<h1><div>By</div></h1></body></html>", &.{ T, T, F });
-    // Chinese and Japanese end their sentences with their own marks
+        "<h1><div>By</div></h1></body></html>", &.{ true, true, false });
+}
+
+test "a sentence ended by an ideographic full stop leads into no title" {
     try expect_page_starts("<html><body><h1>第一章</h1><p>吾輩は猫である。</p><h1>第二章</h1>" ++
-        "</body></html>", &.{ T, F, T });
+        "</body></html>", &.{ true, false, true });
 }
 
 test "a note reference ending in a space at a paragraph's end stays inside it" {
@@ -952,7 +954,6 @@ test "an id after a chapter's last paragraph, and an empty chapter, keep their o
     };
     for (chapters) |c| try t.chapter(c[0], c[1]);
     const paragraphs = &t.builder.links.paragraphs;
-    // Each lands on the paragraph after it, in its own chapter's name
     const want = [_]struct { u32, []const u8, ?[]const u8 }{
         .{ 0, "c1.xhtml", null }, .{ 1, "c1.xhtml", "late" },    .{ 1, "empty.xhtml", null },
         .{ 1, "c2.xhtml", null }, .{ 1, "empty.xhtml", "none" }, .{ 1, "c2.xhtml", "late" },
@@ -981,13 +982,16 @@ test "every link lands on the paragraph its target names, the first of an id twi
     };
     for (chapters) |c| try t.chapter(c[0], c[1]);
     const paragraphs = try t.paragraphs();
-    // Paragraphs: 0 the links, 1 "Own.", 2 "Two.", 3 the first "n", 4 the second
     const links = paragraphs[0].links;
     try std.testing.expectEqual(@as(usize, 3), links.len);
     var targets: [3]u32 = undefined;
     for (links, &targets) |l, *target| target.* = l.target;
     std.mem.sort(u32, &targets, {}, std.sort.asc(u32));
-    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, &targets);
+    const own = 1;
+    const second_file = 2;
+    const first_note = 3;
+    try std.testing.expectEqual(first_note + 2, paragraphs.len);
+    try std.testing.expectEqualSlices(u32, &.{ own, second_file, first_note }, &targets);
 }
 
 test "elements are styled by what they're in, a list's item's text by its list" {
@@ -1009,7 +1013,8 @@ test "elements are styled by what they're in, a list's item's text by its list" 
         try std.testing.expectEqualStrings(want[0], p.text);
         try std.testing.expectEqual(want[1], p.look.italic);
     }
-    try std.testing.expectEqual(@as(usize, 0), paragraphs[1].runs.len); // Not bold in it
+    const bold_undone = paragraphs[1].runs.len == 0;
+    try std.testing.expect(bold_undone);
     try std.testing.expect(paragraphs[2].hidden);
     try std.testing.expectEqual(book.Look.Alignment.right, paragraphs[5].look.alignment);
 }
@@ -1034,19 +1039,19 @@ test "a '#' written as %23 in a link or a file's name is a name like any other" 
     var t: TestChapter = undefined;
     try t.init(&.{});
     defer t.deinit();
-    // Named as `parse` names it: decoded, a '#' in its name
+    const name_decoded = "C#.xhtml";
     try t.chapter(
-        "C#.xhtml",
+        name_decoded,
         "<html><body><p><a href=\"C%23.xhtml#n\">one</a> <a href=\"%23n\">two</a> " ++
             "<a href=\"mailto:a@b.c?subject=Issue%231\">three</a></p>" ++
             "<p id=\"n\">Note.</p></body></html>",
     );
     const paragraphs = try t.paragraphs();
     try std.testing.expectEqual(@as(usize, 2), paragraphs.len);
-    // "one" names the '#' file and its note: it lands there
     const links = paragraphs[0].links;
     try std.testing.expect(links.len >= 1);
-    try std.testing.expectEqual(@as(u32, 1), links[0].target);
+    const note = 1;
+    try std.testing.expectEqual(@as(u32, note), links[0].target);
 }
 
 test "a tag that closes itself styles and links nothing; a link a block cuts covers what's after" {
@@ -1059,12 +1064,13 @@ test "a tag that closes itself styles and links nothing; a link a block cuts cov
     const paragraphs = try t.read(markup);
     try std.testing.expectEqualStrings("An icon and more.", paragraphs[0].text);
     for (paragraphs[0].runs) |r| try std.testing.expect(!(r.italic orelse false));
-    // Of the links cut by a new paragraph, what's in the paragraph after the cut
     try std.testing.expectEqual(@as(usize, 2), t.builder.links.made.items.len);
     for (t.builder.links.made.items) |made| {
         const l = made.link;
         const text = paragraphs[made.paragraph].text[l.start..l.end];
-        try std.testing.expect(std.mem.eql(u8, text, "other words") or std.mem.eql(u8, text, "1"));
+        const after_the_cut =
+            std.mem.eql(u8, text, "other words") or std.mem.eql(u8, text, "1");
+        try std.testing.expect(after_the_cut);
     }
 }
 
@@ -1086,9 +1092,7 @@ test "broken EPUBs are refused, never crash" {
     }
 }
 
-test "a chapter's broken markup is read, never crashes" {
-    // Straight to the reader, past the archive: a byte changed in a deflated file almost
-    // always fails to inflate, so it would seldom see markup broken
+test "a chapter's broken markup, with no archive to refuse it, is read, never crashes" {
     const chapter = "<html><body><h2 id=\"c\">Ch<i>a</i>p</h2>" ++
         "<p>Some <b>bold <a href=\"#n\">1</a></b> text.<br/><img src=\"x.jpg\"/></p>" ++
         "<p id=\"n\">A note &amp; more.</p></body></html>";
@@ -1112,8 +1116,8 @@ test "a book of many paragraphs leaves no outgrown list behind in its memory" {
     var html: std.ArrayList(u8) = .empty;
     defer html.deinit(std.testing.allocator);
     try html.appendSlice(std.testing.allocator, "<html><body>");
-    // Several shelves' worth, each paragraph with ids as Kobo's books have them
-    const count = 8 * shelves.Shelves.first_shelf;
+    const shelves_filled = 8;
+    const count = shelves_filled * shelves.Shelves.first_shelf;
     for (0..count) |i| {
         const paragraph = "<p id=\"p{d}\"><span id=\"k.{d}.1\">Some text.</span></p>";
         try html.print(std.testing.allocator, paragraph, .{ i, i });
@@ -1127,13 +1131,11 @@ test "a book of many paragraphs leaves no outgrown list behind in its memory" {
     try b.add_chapter(html.items);
     const paragraphs = try b.made.join(alloc);
     try std.testing.expectEqual(@as(usize, count), paragraphs.len);
-    // A list grown in place of shelves strands two or three times itself; the shelves
-    // strand nothing, and what's left over is the maps' and small lists' growth
-    const list_bytes = paragraphs.len * @sizeOf(book.Paragraph);
-    try std.testing.expect(budget.stranded < list_bytes);
+    const least_a_grown_list_strands = paragraphs.len * @sizeOf(book.Paragraph);
+    try std.testing.expect(budget.stranded < least_a_grown_list_strands);
 }
 
-test "a spine item read by its manifest fallbacks, a picture in the spine a page" {
+test "a spine item is read by its manifest fallbacks, a picture in the spine a page" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1158,14 +1160,12 @@ test "a spine item read by its manifest fallbacks, a picture in the spine a page
     var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
     defer scratch.release();
     const b = try parse(alloc, &scratch, data);
-    // The JSON's fallback, its two pictures (the PSD by its own fallback), not the
-    // one the manifest doesn't list; the spine's picture its page; the loop passed
     try std.testing.expectEqual(@as(usize, 4), b.paragraphs.len);
-    try std.testing.expectEqualStrings("Fallen back to.", b.paragraphs[0].text);
-    try std.testing.expect(b.paragraphs[0].skipped_by_0_2); // 0.2.0 read no JSON's
-    try std.testing.expect(b.paragraphs[1].image != null);
-    try std.testing.expect(b.paragraphs[2].image != null);
-    const page = b.paragraphs[3];
+    const by_fallback, const listed, const picture_by_fallback, const page = b.paragraphs[0..4].*;
+    try std.testing.expectEqualStrings("Fallen back to.", by_fallback.text);
+    try std.testing.expect(by_fallback.skipped_by_0_2);
+    try std.testing.expect(listed.image != null);
+    try std.testing.expect(picture_by_fallback.image != null);
     try std.testing.expect(page.image != null);
     try std.testing.expect(page.page_start);
     try std.testing.expectEqual(@as(u32, 2), page.section);
@@ -1192,7 +1192,6 @@ test "an SVG is a picture: in the spine, named by img, or written into a chapter
         "<item id=\"i\" href=\"art/icon.svg\" media-type=\"image/svg+xml\"/>" ++
         "<item id=\"j\" href=\"art/p.jpg\" media-type=\"image/jpeg\"/>" ++
         "</manifest><spine><itemref idref=\"s\"/><itemref idref=\"c\"/></spine></package>";
-    // Its picture named from its own folder, twice, and one the book hasn't
     const page = "<svg width='600' height='800'><image xlink:href='p.jpg'/>" ++
         "<image href='p.jpg'/><image href='gone.jpg'/></svg>";
     const chapter = "<html><body><p>Before <img src=\"art/icon.svg\"/> after.</p>" ++
@@ -1210,18 +1209,17 @@ test "an SVG is a picture: in the spine, named by img, or written into a chapter
     const b = try parse(alloc, &scratch, data);
     const p = b.paragraphs;
     try std.testing.expectEqual(@as(usize, 6), p.len);
-    // The spine's SVG a page, its parts each named once as written, found from its folder
-    const spine = p[0].image.?;
-    try std.testing.expect(spine.svg);
-    try std.testing.expectEqual(@as(u32, 800), spine.height);
-    try std.testing.expectEqual(@as(usize, 1), spine.parts.len);
-    try std.testing.expectEqualStrings("p.jpg", spine.parts[0].href);
-    try std.testing.expectEqual(@as(u32, 80), spine.parts[0].image.width);
+    const page_image = p[0].image.?;
+    try std.testing.expect(page_image.svg);
+    try std.testing.expectEqual(@as(u32, 800), page_image.height);
+    try std.testing.expectEqual(@as(usize, 1), page_image.parts.len);
+    try std.testing.expectEqualStrings("p.jpg", page_image.parts[0].href);
+    try std.testing.expectEqual(@as(u32, 80), page_image.parts[0].image.width);
     try std.testing.expectEqualStrings("Before", p[1].text);
-    try std.testing.expect(p[2].image.?.svg); // The img's
-    try std.testing.expect(p[2].skipped_by_0_2); // 0.2.0 drew no SVG
+    const named_by_img = p[2];
+    try std.testing.expect(named_by_img.image.?.svg);
+    try std.testing.expect(named_by_img.skipped_by_0_2);
     try std.testing.expectEqualStrings("after.", p[3].text);
-    // Written into the chapter: its markup whole, a copy, the nested svg inside it
     const written = p[4].image.?;
     try std.testing.expect(written.svg);
     try std.testing.expect(std.mem.startsWith(u8, written.data, "<svg viewBox"));
@@ -1252,17 +1250,18 @@ test "a chapter's styles reach the SVGs written into it, one copy for all, and n
     defer scratch.release();
     const p = (try parse(alloc, &scratch, data)).paragraphs;
     try std.testing.expectEqual(@as(usize, 4), p.len);
-    const styles = p[0].image.?.styles;
-    try std.testing.expectEqual(@as(usize, 2), styles.len); // Not the SVGs' own
+    const first, const second, const file, const next_chapters = p[0..4].*;
+    const styles = first.image.?.styles;
+    try std.testing.expectEqual(@as(usize, 2), styles.len);
     try std.testing.expectEqualStrings(".a{fill:red}", styles[0]);
     try std.testing.expectEqualStrings(".b{}", styles[1]);
-    try std.testing.expectEqual(styles.ptr, p[1].image.?.styles.ptr); // Kept once
-    try std.testing.expectEqual(@as(usize, 0), p[2].image.?.styles.len); // A file of its own
-    try std.testing.expectEqual(@as(usize, 0), p[3].image.?.styles.len); // Another chapter's
+    try std.testing.expectEqual(styles.ptr, second.image.?.styles.ptr);
+    try std.testing.expectEqual(@as(usize, 0), file.image.?.styles.len);
+    try std.testing.expectEqual(@as(usize, 0), next_chapters.image.?.styles.len);
 }
 
-/// An EPUB of `parts`, each a file's path and contents, stored, with a container
-/// naming the package `opf` at the archive's root.
+/// An EPUB of `parts`, each a file's path and contents, stored, with a container naming the
+/// package `opf` at the archive's root.
 fn test_epub(
     alloc: std.mem.Allocator,
     opf: []const u8,
@@ -1271,9 +1270,9 @@ fn test_epub(
     const container = "<container><rootfiles><rootfile full-path=\"p.opf\"/>" ++
         "</rootfiles></container>";
     assert(opf.len > 0);
-    assert(parts.len < std.math.maxInt(u16) - 2); // An archive's count of files is 16 bits
     var archive: zip_write.Archive = .{};
     const head = [_][2][]const u8{ .{ "META-INF/container.xml", container }, .{ "p.opf", opf } };
+    assert(head.len + parts.len <= zip.files_max);
     for ([_][]const [2][]const u8{ &head, parts }) |list| for (list) |part| {
         try archive.add(alloc, .{
             .name = part[0],
@@ -1317,7 +1316,7 @@ const TestScratch = struct {
     }
 
     fn deinit(t: *TestScratch) void {
-        assert(t.budget.live == 0); // Every path given back
+        assert(t.budget.live == 0);
         t.region.release();
     }
 };
@@ -1366,8 +1365,8 @@ const TestChapter = struct {
         return t.paragraphs();
     }
 
-    /// `p` as it's shown: its inserts in its text, raised parts after "^" and lowered
-    /// after "_", each run of them.
+    /// `p` as it's shown: its inserts, which must be in order, in its text, raised parts after
+    /// "^" and lowered after "_", each run of them.
     fn shown(t: *TestChapter, p: *const book.Paragraph) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         const alloc = t.builder.alloc;
@@ -1383,7 +1382,7 @@ const TestChapter = struct {
             }
             if (at < p.text.len) try out.append(alloc, p.text[at]);
         }
-        try std.testing.expectEqual(p.inserts.len, next); // In order, each beside text
+        try std.testing.expectEqual(p.inserts.len, next);
         return out.items;
     }
 };
@@ -1411,7 +1410,7 @@ test "a list's items are marked by its kind, its start, and their own numbers" {
     try std.testing.expectEqual(want.len, paragraphs.len);
     for (want, paragraphs) |expected, p| {
         const text, const depth, const style, const number = expected;
-        try std.testing.expectEqualStrings(text, p.text); // The marker is no part of it
+        try std.testing.expectEqualStrings(text, p.text);
         try std.testing.expectEqual(depth, p.list_depth);
         const marker: ?list_marker.Marker =
             if (style) |s| .{ .style = s, .number = number } else null;
@@ -1433,14 +1432,15 @@ test "quotations are marked beside their text, by the chapter's language, inside
 }
 
 test "a formula is a line of text: powers raised, fractions and fences with their signs" {
+    const w3c_cnt_mathml_support = "<mrow> <mi>x</mi> <mo>=</mo> <msup> <mfenced> <mrow> " ++
+        "<mi>a</mi> <mo>+</mo> <mi>b</mi> </mrow> </mfenced> <mn>2</mn> </msup> </mrow>";
+    const x_negated = "<mo>-</mo> <mi>x</mi>";
     const cases = [_]struct { []const u8, []const u8 }{
-        // The W3C's cnt-mathml-support
-        .{ "<mrow> <mi>x</mi> <mo>=</mo> <msup> <mfenced> <mrow> <mi>a</mi> <mo>+</mo> " ++
-            "<mi>b</mi> </mrow> </mfenced> <mn>2</mn> </msup> </mrow>", "x = (a + b)^2" },
+        .{ w3c_cnt_mathml_support, "x = (a + b)^2" },
         .{ "<msubsup> <mi>x</mi> <mi>i</mi> <mn>2</mn> </msubsup>", "x_i^2" },
         .{ "<mfrac> <mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow> <mn>2</mn> </mfrac>", "(a+b)/2" },
         .{ "<msqrt> <mi>x</mi> </msqrt> <mo> = </mo> <mn>3</mn>", "\u{221a}(x) = 3" },
-        .{ "<mo>-</mo> <mi>x</mi>", "-x" }, // A sign, not a difference
+        .{ x_negated, "-x" },
         .{ "<mi>sin</mi> <mi>x</mi> <mi>y</mi>", "sin xy" },
         .{ "<msup> <mi>H</mi> <mo>+</mo> </msup>", "H^+" },
         .{ "<mfenced open=\"[\" close=\"&gt;\" separators=\";\"><mi>a</mi><mi>b</mi>" ++
@@ -1477,13 +1477,13 @@ test "hidden text is out of what's shown, and every place after it where it was"
         "<div style=\"color:red; display: none\">Gone<div>too</div>and this</div>" ++
         "<p><span style=\"display:none\">All</span> </p><p>End<br hidden=\"\"/>line</p>" ++
         "</body></html>");
-    // "Seen not bold H2O." once, its places counted so still
+    const written_out = "Seen not bold H2O.";
     try std.testing.expectEqualStrings("Seen bold H2O.", paragraphs[1].text);
     try std.testing.expectEqualStrings("Seen bold H_2O.", try t.shown(&paragraphs[1]));
-    // "bold" is found where a book that showed it all had it
-    const bold_at: u32 = "Seen not ".len;
-    try std.testing.expectEqual(@as(u32, "Seen ".len), paragraphs[1].byte_at(bold_at));
-    try std.testing.expectEqual(bold_at, paragraphs[1].characters_before("Seen ".len));
+    const bold_written_at: u32 = @intCast(std.mem.indexOf(u8, written_out, "bold").?);
+    const bold_at: u32 = "Seen ".len;
+    try std.testing.expectEqual(bold_at, paragraphs[1].byte_at(bold_written_at));
+    try std.testing.expectEqual(bold_written_at, paragraphs[1].characters_before(bold_at));
     const bold = paragraphs[1].runs[0];
     try std.testing.expectEqualStrings("bold", paragraphs[1].text[bold.start..bold.end]);
     const want = [_]struct { []const u8, bool }{
@@ -1491,7 +1491,7 @@ test "hidden text is out of what's shown, and every place after it where it was"
         .{ "and this", true }, .{ "All", true }, .{ "End", false }, .{ "line", false },
     };
     try std.testing.expectEqual(want.len, paragraphs.len - 2);
-    var position = 1 + "One".len + 1 + "Seen not bold H2O.".len + 1;
+    var position = 1 + "One".len + 1 + written_out.len + 1;
     for (want, paragraphs[2..]) |expected, p| {
         try std.testing.expectEqualStrings(expected[0], p.text);
         try std.testing.expectEqual(expected[1], !p.flows());
@@ -1555,6 +1555,28 @@ test "a spine item that names no file is passed over" {
     try std.testing.expectEqualStrings("Read.", b.paragraphs[0].text);
 }
 
+test "a chapter missing from the archive is passed over, its fallback not read for it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const opf = "<package><manifest>" ++
+        "<item id=\"m\" href=\"gone.xhtml\" media-type=\"application/xhtml+xml\" " ++
+        "fallback=\"f\"/>" ++
+        "<item id=\"f\" href=\"f.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "</manifest><spine><itemref idref=\"m\"/><itemref idref=\"c\"/></spine></package>";
+    const data = try test_epub(alloc, opf, &.{
+        .{ "f.xhtml", "<html><body><p>Fallback.</p></body></html>" },
+        .{ "c.xhtml", "<html><body><p>Read.</p></body></html>" },
+    });
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const b = try parse(alloc, &scratch, data);
+    try std.testing.expectEqual(@as(usize, 1), b.paragraphs.len);
+    try std.testing.expectEqualStrings("Read.", b.paragraphs[0].text);
+    try std.testing.expectEqual(@as(u32, 2), b.paragraphs[0].section);
+}
+
 test "a picture the book hides is kept but not shown, and hides nothing after it" {
     var t: TestChapter = undefined;
     try t.init(&.{});
@@ -1570,9 +1592,7 @@ test "a picture the book hides is kept but not shown, and hides nothing after it
     try std.testing.expect(paragraphs[3].flows());
 }
 
-test "markup of any shape keeps its marks beside its text and its places in it" {
-    // Every tag that styles, lists, quotes, hides or makes a formula, opened and closed
-    // in any order: what's made holds the ranges the layout asserts
+test "tags opened and closed in any order make the ranges the layout asserts" {
     const parts = [_][]const u8{
         "<p>",      "</p>",            "<b>",             "</b>",              "<sup>",
         "</sup>",   "<sub>",           "</sub>",          "<q>",               "</q>",
@@ -1614,7 +1634,7 @@ test "markup of any shape keeps its marks beside its text and its places in it" 
                 .before => try std.testing.expect(p.text[shown.at] != ' '),
                 .after => try std.testing.expect(p.text[shown.at - 1] != ' '),
             };
-            _ = try t.shown(p); // In order
+            _ = try t.shown(p);
         }
     }
 }
@@ -1636,16 +1656,18 @@ test "a chapter is styled by the sheets it links and holds, each part for as lon
     const heading, const styled, const letter, const still, const cut = paragraphs[0..5].*;
     try std.testing.expect(!heading.look.bold);
     try std.testing.expectEqual(true, heading.runs[0].bold.?);
-    try std.testing.expectEqual(@as(u16, 0), heading.look.left); // The body's are the page's
+    const page_inset: u16 = 0;
+    try std.testing.expectEqual(page_inset, heading.look.left);
     try std.testing.expect(styled.look.bold);
     try std.testing.expectEqual(book.Look.Alignment.center, styled.look.alignment);
-    try std.testing.expectEqual(@as(u64, 1), styled.runs.len); // "b" alone
+    try std.testing.expectEqual(@as(u64, 1), styled.runs.len);
     try std.testing.expectEqual(true, styled.runs[0].italic.?);
     try std.testing.expectEqual(@as(u32, 2), styled.runs[0].end);
     try std.testing.expectEqual(true, letter.runs[0].small_caps.?);
+    const two_of_its_ems: u16 = 16;
     for ([_]book.Paragraph{ letter, still }) |p| {
-        try std.testing.expectEqual(@as(u16, 16), p.look.left); // Two of its own ems
-        try std.testing.expectEqual(@as(u16, 16), p.look.right);
+        try std.testing.expectEqual(two_of_its_ems, p.look.left);
+        try std.testing.expectEqual(two_of_its_ems, p.look.right);
         try std.testing.expectEqual(book.normal_size - 1, p.look.size);
     }
     try std.testing.expectEqualStrings("xz", cut.text);

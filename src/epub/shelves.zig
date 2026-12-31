@@ -3,17 +3,17 @@ const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 
-/// Paragraphs as they're made, on shelves that never move, each twice the one before:
-/// a list grown on the book's bump region would leave every copy it outgrew behind it.
-/// Joined into one slice once the book is read, the shelves then the only bytes left.
+/// Paragraphs as they're made, on shelves that never move, each twice the one before: a list
+/// grown on the book's bump region would leave every copy it outgrew behind it.
 pub const Shelves = struct {
     shelves: [shelves_max][]book.Paragraph = undefined,
-    shelf_count: u32 = 0, // Shelves made, the last being filled
-    count: u32 = 0, // Paragraphs on them
+    /// Shelves made, the last being filled.
+    shelf_count: u32 = 0,
+    /// Paragraphs on them.
+    count: u32 = 0,
 
     pub const first_shelf = 1024;
-    /// As many as a shelf's size fits a u32: some four billion paragraphs, far past what
-    /// a book's region holds, which runs out long before `append` says so itself.
+    /// As many as a shelf's size fits a u32: far more paragraphs than a book's region holds.
     const shelves_max = 22;
 
     comptime {
@@ -30,13 +30,13 @@ pub const Shelves = struct {
     /// The paragraph made `index`th, where it sits on its shelf.
     pub fn at(s: *Shelves, index: u32) *book.Paragraph {
         assert(index < s.count);
-        var first: u32 = 0; // The index the shelf's first paragraph has
+        var shelf_starts_at: u32 = 0;
         for (s.shelves[0..s.shelf_count], 0..) |shelf, k| {
             assert(shelf.len == @as(u32, first_shelf) << @intCast(k));
-            if (index < first + shelf.len) return &shelf[index - first];
-            first += @intCast(shelf.len);
+            if (index < shelf_starts_at + shelf.len) return &shelf[index - shelf_starts_at];
+            shelf_starts_at += @intCast(shelf.len);
         }
-        unreachable; // Below `count`: on a shelf made
+        unreachable;
     }
 
     /// Adds `p` after the others; its index.

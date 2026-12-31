@@ -1,14 +1,7 @@
-//! How a chapter's elements are styled (CSS 2.1): by the sheets it links and holds, read
-//! by text/css.zig, and the element's own `style`, over what HTML gives its tag; then
-//! inherited down the markup (6.2). Only what a reader leaves to the book is read: slant,
-//! weight, small capitals, size against the text round it, alignment, how far in a block
-//! is set, what's hidden, and a list's and a quotation's marks. The reader's own settings
-//! decide the rest, justified text too, and the size and margins most of the book is set
-//! at are the reader's (`Usual`).
-//!
-//! Untrusted, it's bounded: a chapter's sheets by `text_bytes_max` and `rules_max`, a
-//! book's by `book_bytes_max` read and `book_tests_max` rules tried on its elements,
-//! past which the tags alone style it.
+//! How a chapter's elements are styled (CSS 2.1): by the sheets it links and holds
+//! (text/css.zig), and the element's own `style`, over what HTML gives its tag; then
+//! inherited down the markup (6.2). Only what a reader leaves to the book is read, and past
+//! the limits here on a chapter's and a book's sheets the tags alone style it.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
@@ -20,13 +13,12 @@ const paths = @import("paths.zig");
 const zip = @import("zip.zig");
 const InlineSvg = @import("inline_svg.zig").InlineSvg;
 
-/// The most a chapter's sheets hold together: InDesign's and calibre's take some tens
-/// of kilobytes.
+/// The most a chapter's sheets hold together: InDesign's and calibre's take tens of kilobytes.
 const text_bytes_max = 1 << 20;
 /// The most of their rules kept, each selector of a group one.
 const rules_max = 4096;
-/// The most kinds of element (tag, classes, and the ids and attributes rules name), and
-/// the most places of them, a chapter's styles are kept for.
+/// The most kinds of element (tag, classes, and the ids and attributes rules name), and the
+/// most places of them, a chapter's styles are kept for.
 const known_max = 4096;
 /// The most places of rules kept as those that pick a kind of element, over all kinds.
 const picked_max = 1 << 16;
@@ -75,8 +67,8 @@ fn settled(comptime T: type, said: ?Own(T), inherited: T) T {
     };
 }
 
-/// Whether `value` asks for the parent's (6.2.1; `unset`, CSS Cascading 4, 7.3, does the
-/// same of a property that's inherited, as those asked of here are).
+/// Whether `value` asks for the parent's: `inherit` (6.2.1), or `unset`, as all the properties
+/// asked of here are inherited (CSS Cascading 4, 7.3).
 fn is_inherited(value: []const u8) bool {
     return is(value, "inherit") or is(value, "unset");
 }
@@ -92,11 +84,13 @@ pub const Said = struct {
     margin_right: ?Length = null,
     padding_left: ?Length = null,
     padding_right: ?Length = null,
-    space_before: ?u8 = null, // By its tag alone, in tenths of a line
+    /// By its tag alone, in tenths of a line.
+    space_before: ?u8 = null,
     space_after: ?u8 = null,
     hidden: ?bool = null,
     marks: ?Own(Marks) = null,
-    quoted: ?Own(bool) = null, // Whether `<q>` shows its marks
+    /// Whether `<q>` shows its marks.
+    quoted: ?Own(bool) = null,
 
     /// `text`'s declarations, each over what was said before.
     fn declare(said: *Said, text: []const u8) void {
@@ -108,10 +102,14 @@ pub const Said = struct {
     }
 
     /// `property` said to be `value`; one that isn't a value of it says nothing (4.2).
-    // Assertions: it reads the book's own style, which may hold anything.
     fn set(said: *Said, property: Property, value: []const u8) void {
         switch (property) {
-            .font => said.set_font(value),
+            .font => if (font_of(value)) |font| {
+                said.italic = font.italic;
+                said.bold = font.bold;
+                said.small_caps = font.small_caps;
+                said.size = font.size;
+            },
             .font_style => said.italic = read_own(bool, value, is_italic) orelse said.italic,
             .font_weight => said.bold = read_own(bool, value, is_bold) orelse said.bold,
             .font_variant => {
@@ -122,8 +120,16 @@ pub const Said = struct {
                 const read = read_own(book.Look.Alignment, value, alignment_of);
                 said.alignment = read orelse said.alignment;
             },
-            .margin => set_sides(value, &said.margin_left, &said.margin_right),
-            .padding => set_sides(value, &said.padding_left, &said.padding_right),
+            .margin => {
+                const sides = sides_of(value);
+                said.margin_left = sides.left orelse said.margin_left;
+                said.margin_right = sides.right orelse said.margin_right;
+            },
+            .padding => {
+                const sides = sides_of(value);
+                said.padding_left = sides.left orelse said.padding_left;
+                said.padding_right = sides.right orelse said.padding_right;
+            },
             .margin_left => said.margin_left = length_of(value) orelse said.margin_left,
             .margin_right => said.margin_right = length_of(value) orelse said.margin_right,
             .padding_left => said.padding_left = length_of(value) orelse said.padding_left,
@@ -132,49 +138,6 @@ pub const Said = struct {
             .list_style => said.marks = read_own(Marks, value, marks_of) orelse said.marks,
             .quotes => said.quoted = read_own(bool, value, is_quoted) orelse said.quoted,
         }
-    }
-
-    /// `font` (15.8): its words before the size, the size, then a family, not read. What it
-    /// leaves out starts over; without a size it's no font, and says nothing.
-    // Assertions: it reads the book's own style, which may hold anything.
-    fn set_font(said: *Said, value: []const u8) void {
-        if (is_inherited(value)) {
-            said.italic = .inherited;
-            said.bold = .inherited;
-            said.small_caps = .inherited;
-            said.size = inherited_size;
-            return;
-        }
-        var italic = false;
-        var bold = false;
-        var small_caps = false;
-        var words = std.mem.tokenizeAny(u8, value, css.whitespace);
-        while (words.next()) |word| {
-            const slash = std.mem.indexOfScalar(u8, word, '/') orelse word.len;
-            if (size_of(word[0..slash])) |size| {
-                said.italic = .{ .value = italic };
-                said.bold = .{ .value = bold };
-                said.small_caps = .{ .value = small_caps };
-                said.size = size;
-                return;
-            }
-            if (is(word, "normal")) continue;
-            italic = is_italic(word) orelse italic;
-            bold = is_bold(word) orelse bold;
-            small_caps = is_small_caps(word) orelse small_caps;
-        }
-    }
-
-    /// The left and right of a shorthand's one to four sides (8.3).
-    // Assertions: it reads the book's own style, which may hold anything.
-    fn set_sides(value: []const u8, left: *?Length, right: *?Length) void {
-        var words = std.mem.tokenizeAny(u8, value, css.whitespace);
-        const top = words.next() orelse return;
-        const second = words.next() orelse top;
-        _ = words.next(); // The bottom's
-        const fourth = words.next() orelse second;
-        right.* = length_of(second) orelse right.*;
-        left.* = length_of(fourth) orelse left.*;
     }
 
     /// What `over` says, over this.
@@ -242,7 +205,8 @@ fn is_italic(value: []const u8) ?bool {
 fn is_bold(value: []const u8) ?bool {
     if (is(value, "normal") or is(value, "lighter")) return false;
     if (is(value, "bold") or is(value, "bolder")) return true;
-    if (value.len != 3) return null; // 100 to 900
+    const hundreds = value.len == "900".len;
+    if (!hundreds) return null;
     const weight = std.fmt.parseInt(u32, value, 10) catch return null;
     assert(weight < 1000);
     return weight >= 600;
@@ -253,9 +217,57 @@ fn is_small_caps(value: []const u8) ?bool {
     return if (is(value, "small-caps") or is(value, "all-small-caps")) true else null;
 }
 
-/// `display` (9.2.4): whether its element makes no box, or one of any other kind CSS has
-/// for it.
-// Assertions: it reads the book's own style, which may hold anything.
+/// What `font` says: all of it, as what it leaves out starts over.
+const Font = struct { italic: Own(bool), bold: Own(bool), small_caps: Own(bool), size: Length };
+
+/// `font` (15.8): its words before the size, the size, then a family, not read; one without a
+/// size says nothing.
+fn font_of(value: []const u8) ?Font {
+    if (is_inherited(value)) {
+        return .{
+            .italic = .inherited,
+            .bold = .inherited,
+            .small_caps = .inherited,
+            .size = inherited_size,
+        };
+    }
+    var italic = false;
+    var bold = false;
+    var small_caps = false;
+    var words = std.mem.tokenizeAny(u8, value, css.whitespace);
+    while (words.next()) |word| {
+        const slash = std.mem.indexOfScalar(u8, word, '/') orelse word.len;
+        if (size_of(word[0..slash])) |size| {
+            return .{
+                .italic = .{ .value = italic },
+                .bold = .{ .value = bold },
+                .small_caps = .{ .value = small_caps },
+                .size = size,
+            };
+        }
+        if (is(word, "normal")) continue;
+        italic = is_italic(word) orelse italic;
+        bold = is_bold(word) orelse bold;
+        small_caps = is_small_caps(word) orelse small_caps;
+    }
+    return null;
+}
+
+const Sides = struct { left: ?Length = null, right: ?Length = null };
+
+/// The left and right of a shorthand's one to four sides, given from the top round to the
+/// left (8.3).
+fn sides_of(value: []const u8) Sides {
+    var words = std.mem.tokenizeAny(u8, value, css.whitespace);
+    var given: [4]?[]const u8 = undefined;
+    for (&given) |*side| side.* = words.next();
+    const top = given[0] orelse return .{};
+    const right = given[1] orelse top;
+    const left = given[3] orelse right;
+    return .{ .left = length_of(left), .right = length_of(right) };
+}
+
+/// `display` (9.2.4): whether its element makes no box, or one of another kind CSS has for it.
 fn is_hidden(value: []const u8) ?bool {
     if (is(value, "none")) return true;
     if (std.ascii.startsWithIgnoreCase(value, "table")) return false;
@@ -276,8 +288,8 @@ fn is_quoted(value: []const u8) ?bool {
     return if (value[0] == '"' or value[0] == '\'') true else null;
 }
 
-/// `text-align`: lines set to both margins or to the left are as the reader's own
-/// setting has the book's text.
+/// `text-align`: lines set to both margins or to the left are as the reader's own setting has
+/// the book's text.
 fn alignment_of(value: []const u8) ?book.Look.Alignment {
     if (is(value, "center")) return .center;
     if (is(value, "right") or is(value, "end")) return .right;
@@ -287,7 +299,6 @@ fn alignment_of(value: []const u8) ?book.Look.Alignment {
 }
 
 /// The marks a list's items have: the shorthand's other words are a place and a picture.
-// Assertions: it reads the book's own style, which may hold anything.
 fn marks_of(value: []const u8) ?Marks {
     var words = std.mem.tokenizeAny(u8, value, css.whitespace);
     while (words.next()) |word| {
@@ -314,8 +325,7 @@ const marker_words = [_]struct { []const u8, list_marker.Style }{
 const inherited_size: Length = .{ .own = 1 };
 
 /// `font-size` (15.7): a length, a share of the text round it, or a keyword, against a
-/// browser's usual text (HTML, 15.3.4).
-// Assertions: it reads the book's own style, which may hold anything.
+/// browser's usual text (HTML, 15.3.4); a size of nothing is none.
 fn size_of(value: []const u8) ?Length {
     const keywords = [_]struct { []const u8, Length }{
         .{ "xx-small", .{ .root = 0.56 } }, .{ "x-small", .{ .root = 0.63 } },
@@ -333,11 +343,11 @@ fn size_of(value: []const u8) ?Length {
     const zero = switch (length) {
         .own, .root => |ems| !(ems > 0),
     };
-    return if (zero) null else length; // A number alone is no size
+    return if (zero) null else length;
 }
 
-/// A length of text (4.3.2), a share of the line (`line_ems`), or 0: null for none,
-/// `auto` among them.
+/// A length of text (4.3.2), a share of the line (`line_ems`), or 0: null for none, `auto`
+/// among them.
 fn length_of(value: []const u8) ?Length {
     const px = 1.0 / @as(f32, em_px);
     const units = [_]struct { []const u8, f32, bool }{
@@ -356,15 +366,15 @@ fn length_of(value: []const u8) ?Length {
     return if (bare == 0) .{ .root = 0 } else null;
 }
 
-/// Past any size or margin a page has: a number past it is damage. Those under it stay
-/// finite in every unit, added and multiplied.
+/// Past any size or margin a page has: numbers under it stay finite in every unit, added and
+/// multiplied.
 const number_most = 1e15;
 
 /// A number (4.3.1), however many digits it's written in.
 fn number_of(text: []const u8) ?f32 {
     if (std.mem.indexOfNone(u8, text, "+-.0123456789") != null) return null;
-    const number = std.fmt.parseFloat(f32, text) catch return null; // None in no text
-    assert(!std.math.isNan(number)); // Of digits alone
+    const number = std.fmt.parseFloat(f32, text) catch return null;
+    assert(!std.math.isNan(number));
     if (@abs(number) > number_most) return null;
     assert(std.math.isFinite(number));
     return number;
@@ -375,9 +385,12 @@ pub const Style = struct {
     italic: bool = false,
     bold: bool = false,
     small_caps: bool = false,
-    rem: f32 = 1, // Its text's size against the book's
+    /// Its text's size against the book's.
+    rem: f32 = 1,
     alignment: book.Look.Alignment = .auto,
-    left: f32 = 0, // How far in it's set, its elements' margins together, in ems
+    /// How far in from the left it's set, its elements' margins together, in ems.
+    left: f32 = 0,
+    /// How far in from the right.
     right: f32 = 0,
     space_before: u8 = 0,
     space_after: u8 = 0,
@@ -410,8 +423,7 @@ pub const Style = struct {
         return style;
     }
 
-    /// The body's, as `said`: its size and margins are the page's, which are the
-    /// reader's.
+    /// The body's, as `said`, its size and margins the page's, which are the reader's.
     pub fn of_body(said: *const Said) Style {
         var style: Style = .of(&.{}, said);
         style.rem = 1;
@@ -447,10 +459,12 @@ pub const Style = struct {
     }
 };
 
+const tenths_per_em = 10;
+
 fn tenths(ems: f32) u16 {
     assert(ems >= 0);
     assert(ems <= line_ems);
-    return @intFromFloat(@round(ems * 10));
+    return @intFromFloat(@round(ems * tenths_per_em));
 }
 
 /// An element as the rules see it, with prints of what decides which match it: its kind,
@@ -464,9 +478,12 @@ const Range = struct { start: u32, count: u32 };
 pub const Styles = struct {
     /// What the sheets' text is read into, let go of when a chapter's sheets change.
     memory: std.heap.FixedBufferAllocator,
-    selectors: []css.Selector, // Each rule's
-    said: []Said, // What each rule says
-    order: []u32, // They apply in, once a chapter's are all there (`settle`)
+    /// Each rule's.
+    selectors: []css.Selector,
+    /// What each rule says.
+    said: []Said,
+    /// The order they apply in, once a chapter's are all there (`settle`).
+    order: []u32,
     count: u32 = 0,
     /// The sheets' texts, in `memory`, in the order they apply.
     sheets: [sheets_max][]const u8 = undefined,
@@ -475,15 +492,14 @@ pub const Styles = struct {
     kept: ?[]const []const u8 = null,
     /// Whether what an element is in decides any rule.
     nested: bool = false,
-    /// The ids, and the values of attributes, rules name, hashed: only an element with one
-    /// of them, or in one, may be styled otherwise than others of its tag and classes, in
-    /// the same.
+    /// The ids, and the values of attributes, rules name, hashed: an element with one of them,
+    /// or in one, may be styled as others of its tag and classes aren't.
     named: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The attributes rules name: elements are told apart by having them.
     attributes: [attributes_max][]const u8 = undefined,
     attribute_count: u32 = 0,
-    /// The rules whose subject each kind of element is, in the order they apply: a place
-    /// it's new in has only those to try.
+    /// The rules whose subject each kind of element is, in the order they apply: all that a
+    /// place it's new in has to try.
     picks: std.AutoHashMapUnmanaged(u64, Range) = .empty,
     picked: []u32,
     picked_count: u32 = 0,
@@ -512,10 +528,8 @@ pub const Styles = struct {
         return styles;
     }
 
-    /// The rules of the sheets the chapter `xhtml`, in the folder `dir`, names among
-    /// `files` or holds, unless they're the chapter before's: as most of a book's
-    /// are. One that isn't in the book, or is damaged, or past the room for them, is
-    /// passed over.
+    /// The rules of the sheets the chapter `xhtml`, in the folder `dir`, holds or names among
+    /// `files`, those it can read; kept when they're the chapter before's.
     pub fn read(
         styles: *Styles,
         xhtml: []const u8,
@@ -523,7 +537,7 @@ pub const Styles = struct {
         files: []const zip.Entry,
         scratch: *memory.Budget,
     ) void {
-        assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
+        assert(files.len <= zip.files_max);
         defer assert(styles.count <= rules_max);
         const at = scratch.mark();
         defer scratch.rewind(at);
@@ -591,11 +605,11 @@ pub const Styles = struct {
         return styles.memory.allocator();
     }
 
-    /// The rules of a sheet's `text`, which stays in `room`, after those before; those
-    /// that say nothing read here are left out, as most do.
+    /// The rules of a sheet's `text`, which stays in `room`, after those before: those that say
+    /// something read here.
     fn add(styles: *Styles, text: []const u8) void {
-        assert(styles.known.count() == 0); // Before any element
-        assert(styles.sheet_count < sheets_max); // No more are asked for
+        assert(styles.known.count() == 0);
+        assert(styles.sheet_count < sheets_max);
         styles.sheets[styles.sheet_count] = text;
         styles.sheet_count += 1;
         var groups: css.Groups = .of(text);
@@ -619,6 +633,7 @@ pub const Styles = struct {
     /// The ids and attributes `selector` names, among those rules do: whether there was
     /// room for them.
     fn take_names(styles: *Styles, selector: *const css.Selector) bool {
+        assert(styles.count < rules_max);
         var parts = selector.parts();
         while (parts.next()) |part| {
             if (part.attribute) |attribute| {
@@ -684,7 +699,8 @@ pub const Styles = struct {
     pub fn placed(styles: *const Styles, tag: *const xml.Tag, parent: u64) Placed {
         assert(styles.count <= rules_max);
         assert(styles.order.len == styles.selectors.len);
-        if (styles.count == 0) { // None to see its id or classes
+        const no_rule_asks_more = styles.count == 0;
+        if (no_rule_asks_more) {
             const plain: css.Element = .{
                 .name = tag.name,
                 .attributes = tag.attributes,
@@ -694,10 +710,10 @@ pub const Styles = struct {
             return .{ .element = plain, .kind = 0, .path = 0 };
         }
         const element: css.Element = .of(tag.name, tag.attributes);
-        // Each part's length or number with it, so no two elements' run together the same
         var hasher = std.hash.Wyhash.init(element.name.len);
         hasher.update(element.name);
-        hasher.update(std.mem.asBytes(&@as(u32, @intCast(element.classes.len))));
+        const classes_bytes: u32 = @intCast(element.classes.len);
+        hasher.update(std.mem.asBytes(&classes_bytes));
         hasher.update(element.classes);
         if (element.id) |id| {
             const name = hash_of("#", id);
@@ -706,7 +722,6 @@ pub const Styles = struct {
         for (styles.attributes[0..styles.attribute_count], 0..) |attribute, index| {
             const value = css.attribute_of(element.attributes, attribute) orelse continue;
             hasher.update(std.mem.asBytes(&@as(u32, @intCast(index))));
-            // A value no rule names tells it from none: a book's links each have their own
             const name = hash_of(attribute, value);
             if (styles.named.contains(name)) hasher.update(std.mem.asBytes(&name));
         }
@@ -762,7 +777,7 @@ pub const Styles = struct {
         }
         const order = styles.order[0..styles.count];
         const start = styles.picked_count;
-        if (order.len > picked_max - start) return order; // Any of them may pick it
+        if (order.len > picked_max - start) return order;
         if (styles.picks.count() == known_max) return order;
         var trying = styles.matching(&opened.element, &.{}, order) orelse return null;
         while (trying.next_subject()) |place| {
@@ -776,8 +791,7 @@ pub const Styles = struct {
         return styles.picked[start..][0..count];
     }
 
-    /// What the sheets say of it: kept, as a book's elements are of a few kinds, in a few
-    /// places.
+    /// What the sheets say of it, kept for the others of its kind in the same place.
     fn by_rules_of(
         styles: *Styles,
         opened: *const Placed,
@@ -809,14 +823,14 @@ fn hash_of(name: []const u8, value: []const u8) u64 {
 const Sheets = struct {
     t: xml.Tokenizer,
     svg: ?InlineSvg = null,
-    late: bool = false, // The body is being read, for the sheets in it
+    /// The body is being read, for the sheets in it.
+    late: bool = false,
     in_style: bool = false,
 
     const Sheet = union(enum) { file: []const u8, text: []const u8 };
 
-    // Assertions: it reads the book's own markup, which may hold anything.
     fn next(head: *Sheets) ?Sheet {
-        // Bounded: each token moves on through the markup
+        assert(head.t.position <= head.t.data.len);
         while (head.t.next()) |token| if (head.svg) |*open| {
             if (open.ends(token)) head.svg = null;
         } else switch (token) {
@@ -844,13 +858,11 @@ const Sheets = struct {
         return null;
     }
 
-    /// Whether a `<style>` comes later: in a chapter's body one hardly ever does, and
-    /// looking for one takes far less than reading all its markup for it.
+    /// Whether a `<style>` comes later, found without reading the markup before it.
     fn has_more(head: *const Sheets) bool {
         const markup = head.t.data;
         var at = head.t.position;
         assert(at <= markup.len);
-        // Bounded: each is further through the markup
         while (std.mem.indexOfScalarPos(u8, markup, at, '<')) |open| {
             assert(open >= at);
             at = @intCast(open + 1);
@@ -865,15 +877,15 @@ const Sheets = struct {
     }
 };
 
-/// How most of a book's text is set, by its characters: that size and those margins are
-/// the reader's own, and the rest is set against them. So a book whose every paragraph
-/// is small, or in a wide margin, reads at the size and in the margins the reader chose.
+/// How most of a book's text is set, by its characters: that size and those margins are the
+/// reader's own, and the rest is set against them.
 pub const Usual = struct {
     sizes: [book.size_scales.len]u64 = @splat(0),
     lefts: [insets]u64 = @splat(0),
     rights: [insets]u64 = @splat(0),
 
-    const insets = line_ems * 10 + 1; // Tenths of an em, none among them
+    /// The insets there may be, in tenths of an em, none among them.
+    const insets = line_ems * tenths_per_em + 1;
 
     /// `characters` more of the book's text, not a heading's, set in `look`.
     pub fn count(usual: *Usual, look: *const book.Look, characters: u32) void {
@@ -892,8 +904,8 @@ pub const Usual = struct {
         const right: u16 = @intCast(std.mem.indexOfMax(u64, &usual.rights));
         assert(left < insets);
         assert(right < insets);
-        const counted = usual.sizes[@intCast(size)] > 0;
-        const up = if (counted) book.normal_size - size else 0; // All headings: as they are
+        const only_headings = usual.sizes[@intCast(size)] == 0;
+        const up = if (only_headings) 0 else book.normal_size - size;
         for (paragraphs) |*p| {
             const largest: i32 = book.size_scales.len - 1;
             p.look.size = @intCast(std.math.clamp(p.look.size + up, 0, largest));
@@ -931,11 +943,13 @@ test "an element is styled by its tag, the sheets, then its own style, and its p
     const tag: xml.Tag = .{ .name = "p", .attributes = attributes, .self_closing = false };
     const usual: Said = .{ .italic = .{ .value = false }, .alignment = .{ .value = .right } };
     const said = test_said(&styles, &tag, &usual);
-    const style: Style = .of(&.{ .left = 1, .rem = 0.5 }, &said);
+    const parent: Style = .{ .left = 1, .rem = 0.5 };
+    const style: Style = .of(&parent, &said);
     try std.testing.expect(style.italic and style.bold and style.small_caps);
     try std.testing.expectEqual(book.Look.Alignment.center, style.alignment);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.45), style.rem, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.9), style.left, 0.001); // Its own ems
+    try std.testing.expectApproxEqAbs(parent.rem * 0.9, style.rem, 0.001);
+    const own_margin = 2 * style.rem;
+    try std.testing.expectApproxEqAbs(parent.left + own_margin, style.left, 0.001);
     const gone: xml.Tag = .{ .name = "p", .attributes = " class='gone'", .self_closing = false };
     try std.testing.expect(test_said(&styles, &gone, &.{}).hidden.?);
     const off: xml.Tag = .{ .name = "ul", .attributes = " class='off'", .self_closing = false };
@@ -995,12 +1009,15 @@ test "a chapter's rules are bounded, and rules tried on its elements over a book
     for (0..rules_max + 9) |i| try text.print(alloc, ".c{d}{{quotes:none}}", .{i});
     var styles = try test_styles(alloc, text.items);
     try std.testing.expectEqual(@as(u32, rules_max), styles.count);
-    styles.tests_left = rules_max + 1; // All of them, then the one that picks it
+    const one_that_picks_it = 1;
+    styles.tests_left = rules_max + one_that_picks_it;
     const first: xml.Tag = .{ .name = "p", .attributes = " class='c1'", .self_closing = false };
     const second: xml.Tag = .{ .name = "p", .attributes = " class='c2'", .self_closing = false };
     try std.testing.expect(!test_said(&styles, &first, &.{}).quoted.?.value);
-    try std.testing.expect(test_said(&styles, &second, &.{}).quoted == null); // None left to try
-    try std.testing.expect(!test_said(&styles, &first, &.{}).quoted.?.value); // Known already
+    try std.testing.expectEqual(@as(u32, 0), styles.tests_left);
+    try std.testing.expect(test_said(&styles, &second, &.{}).quoted == null);
+    const known_already = test_said(&styles, &first, &.{});
+    try std.testing.expect(!known_already.quoted.?.value);
     try std.testing.expect(styles.room(text_bytes_max + 1) == null);
 }
 
@@ -1055,7 +1072,7 @@ test "a number is read however long it's written, and one past any page isn't" {
     try std.testing.expectEqual(@as(?f32, null), number_of(""));
 }
 
-test "an element is styled by what it's in, each place of it known by its own" {
+test "an element is styled by what it's in, each place of it that rules tell apart known" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var styles = try test_styles(arena.allocator(), ".q p { font-style: italic } " ++
@@ -1069,7 +1086,8 @@ test "an element is styled by what it's in, each place of it known by its own" {
         .{ " data-type='x'", false, true },
         .{ " data-type='y'", false, false },
     };
-    for (0..2) |_| for (cases) |case| { // Known, the second time
+    const times_seen = 2;
+    for (0..times_seen) |_| for (cases) |case| {
         const round: xml.Tag = .{ .name = "div", .attributes = case[0], .self_closing = false };
         const outer = styles.placed(&round, 0);
         const inner = styles.placed(&tag, outer.path);
@@ -1078,7 +1096,9 @@ test "an element is styled by what it's in, each place of it known by its own" {
         try std.testing.expectEqual(case[2], said.bold != null);
         try std.testing.expect(said.alignment != null);
     };
-    try std.testing.expectEqual(@as(u32, 5), styles.known.count()); // An id none names is none
+    const id_no_rule_names = 1;
+    const places_told_apart = cases.len - id_no_rule_names;
+    try std.testing.expectEqual(@as(u32, places_told_apart), styles.known.count());
 }
 
 test "what no rule tells apart is one kind: links to anywhere, where one asks for a link" {

@@ -1,29 +1,36 @@
-//! What's left out of a paragraph's text as it's read: text the book hides, and the white
-//! space that's a formula's markup. Noted as the text comes, in order, and taken out once
-//! the paragraph has ended, so what lies in the text can be moved with what's left.
+//! What's left out of a paragraph's text: text the book hides, and the white space that's a
+//! formula's markup. Noted in order as the text is read, and taken out once the paragraph has
+//! ended, so what lies in the text can be moved with what's left.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 
-/// Bytes `start` to `end`; once settled, the characters they are, and how many bytes the
-/// cuts before it take.
-const Cut = struct { start: u32, end: u32, characters: u32 = 0, gone_before: u32 = 0 };
+/// Bytes `start` to `end` left out, ready to be taken once settled.
+const Cut = struct {
+    start: u32,
+    end: u32,
+    /// Settled: the characters they are.
+    characters: u32 = 0,
+    /// Settled: how many bytes the cuts before it take.
+    gone_before: u32 = 0,
+};
 
 pub const Cuts = struct {
-    items: std.ArrayList(Cut) = .empty, // In order, none touching another
+    /// In order, none touching another.
+    items: std.ArrayList(Cut) = .empty,
 
     /// Leaves out bytes `start` to `end`, the end of the text so far, with any parts of
     /// them left out already.
     pub fn add(c: *Cuts, alloc: std.mem.Allocator, start: u32, end: u32) !void {
         assert(start <= end);
         if (start == end) return;
-        // Bounded: each turn takes one away
         while (c.items.items.len > 0) {
             const last = &c.items.items[c.items.items.len - 1];
             if (last.start < start) {
-                if (last.end < start) break;
+                const touches = last.end >= start;
+                if (!touches) break;
                 assert(last.end <= end);
-                last.end = end; // They touch, or share a part: one cut
+                last.end = end;
                 return;
             }
             c.items.shrinkRetainingCapacity(c.items.items.len - 1);
@@ -53,16 +60,15 @@ pub const Cuts = struct {
         return cut.start < at;
     }
 
-    /// Makes them ready to be taken out of `text`, which has ended, and been trimmed,
-    /// since they were noted, and which they leave something of: one between two spaces
-    /// takes the second too. Whether any is left to take.
+    /// Makes them ready to be taken out of `text`, which has ended and been trimmed since they
+    /// were noted: one between two spaces takes the second too. Whether any is left to take.
     pub fn settle(c: *Cuts, text: []const u8) bool {
         var kept: u32 = 0;
         var gone: u32 = 0;
         for (c.items.items) |noted| {
             var cut = noted;
-            // The one before may have taken the space this one starts with
-            if (kept > 0) cut.start = @max(cut.start, c.items.items[kept - 1].end);
+            const taken_by_last = if (kept > 0) c.items.items[kept - 1].end else 0;
+            cut.start = @max(cut.start, taken_by_last);
             cut.end = @intCast(@min(cut.end, text.len));
             if (cut.start >= cut.end) continue;
             const spaced = cut.start == 0 or text[cut.start - 1] == ' ';
@@ -80,8 +86,8 @@ pub const Cuts = struct {
         return kept > 0;
     }
 
-    /// What they leave out, settled, as the paragraph keeps it: each where it was in the
-    /// text once they're out of it, `length` long once trimmed of `trimmed` characters.
+    /// What they leave out, settled, as the paragraph keeps it: each where it was in the text
+    /// left, `length` long once trimmed of `trimmed` characters.
     pub fn left_out(
         c: *const Cuts,
         alloc: std.mem.Allocator,
@@ -128,12 +134,12 @@ pub const Cuts = struct {
     }
 };
 
-test "a cut that starts inside the one before is one with it" {
+test "a cut that starts inside the one before is one with it, as hidden text in hidden text" {
     const alloc = std.testing.allocator;
     var cuts: Cuts = .{};
     defer cuts.items.deinit(alloc);
     try cuts.add(alloc, 1, 2);
-    try cuts.add(alloc, 2, 3); // The space the second hidden text starts with, then all of it
+    try cuts.add(alloc, 2, 3);
     try cuts.add(alloc, 2, 4);
     try std.testing.expectEqualSlices(Cut, &.{.{ .start = 1, .end = 4 }}, cuts.items.items);
 }
@@ -143,15 +149,18 @@ test "cuts leave a text with one space where they were, and move places with it"
     var cuts: Cuts = .{};
     defer cuts.items.deinit(alloc);
     var text = "\u{e9} hidden words here.".*;
-    try cuts.add(alloc, 3, 5); // "hi", then all of "hidden"
-    try cuts.add(alloc, 3, 9);
-    try cuts.add(alloc, 15, 16); // The space after "words", given back
-    cuts.give_back(15);
+    const hidden = "\u{e9} ".len;
+    const words = "\u{e9} hidden ".len;
+    const after_words = words + "words".len;
+    try cuts.add(alloc, hidden, hidden + 2);
+    try cuts.add(alloc, hidden, hidden + "hidden".len);
+    try cuts.add(alloc, after_words, after_words + 1);
+    cuts.give_back(after_words);
     try std.testing.expect(cuts.settle(&text));
-    try std.testing.expectEqual(@as(u32, 3), cuts.moved(3));
-    try std.testing.expectEqual(@as(u32, 3), cuts.moved(10)); // "words"
+    try std.testing.expectEqual(@as(u32, hidden), cuts.moved(hidden));
+    try std.testing.expectEqual(@as(u32, hidden), cuts.moved(words));
     try std.testing.expectEqualStrings("\u{e9} words here.", text[0..cuts.take(&text)]);
     const left_out = try cuts.left_out(alloc, "\u{e9} words here.".len, 0);
     defer alloc.free(left_out);
-    try std.testing.expectEqual(book.Cut{ .at = 3, .characters = "hidden ".len }, left_out[0]);
+    try std.testing.expectEqual(book.Cut{ .at = hidden, .characters = "hidden ".len }, left_out[0]);
 }

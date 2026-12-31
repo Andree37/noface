@@ -8,8 +8,8 @@ const tags = @import("tags.zig");
 const Said = styles.Said;
 const Style = styles.Style;
 
-/// The most elements open inside each other that have styles of their own: one deeper is
-/// styled as the last of them.
+/// The most elements open inside each other that have styles of their own, one deeper styled
+/// as the last of them.
 const open_max = 256;
 
 /// An element open, and its style.
@@ -21,7 +21,8 @@ pub const Elements = struct {
     /// Each as the sheets' rules see it, its names the chapter's markup.
     as_ruled: [open_max]css.Element = undefined,
     count: u32 = 0,
-    past: u32 = 0, // Those open past `open_max`, counted alone
+    /// Those open past `open_max`, counted alone.
+    past: u32 = 0,
     /// The innermost block's style, its paragraphs'.
     block_style: Style = .{},
 
@@ -118,7 +119,11 @@ test "leaving an element leaves those open in it, and a stray closing tag none" 
     e.leave("p");
     try std.testing.expectEqual(@as(u32, 1), e.count);
     try std.testing.expect(!e.block_style.bold);
-    // Past the most kept, only counted
+}
+
+test "elements open past the most kept are counted alone, and left again" {
+    var e: Elements = .{};
+    test_enter(&e, "body", &.{});
     for (0..2 * open_max) |_| test_enter(&e, "b", &.{});
     for (0..2 * open_max) |_| e.leave("b");
     try std.testing.expectEqual(@as(u32, 1), e.count);

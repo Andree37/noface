@@ -636,7 +636,7 @@ pub const Styles = struct {
         assert(styles.count < rules_max);
         var parts = selector.parts();
         while (parts.next()) |part| {
-            if (part.attribute) |attribute| {
+            for (part.attributes[0..part.attribute_count]) |attribute| {
                 if (!styles.take_attribute(attribute.name)) return false;
                 if (attribute.value) |value| {
                     if (!styles.take_name(hash_of(attribute.name, value))) return false;
@@ -1076,7 +1076,8 @@ test "an element is styled by what it's in, each place of it that rules tell apa
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var styles = try test_styles(arena.allocator(), ".q p { font-style: italic } " ++
-        "#x > p, [data-type='x'] p { font-weight: bold } p { text-align: center }");
+        "#x > p, [data-type='x'] p, [lang][data-type='z'] p { font-weight: bold } " ++
+        "p { text-align: center }");
     const tag: xml.Tag = .{ .name = "p", .attributes = "", .self_closing = false };
     const cases = [_]struct { []const u8, bool, bool }{
         .{ "", false, false },
@@ -1085,6 +1086,8 @@ test "an element is styled by what it's in, each place of it that rules tell apa
         .{ " id='y'", false, false },
         .{ " data-type='x'", false, true },
         .{ " data-type='y'", false, false },
+        .{ " data-type='z'", false, false },
+        .{ " lang='en' data-type='z'", false, true },
     };
     const times_seen = 2;
     for (0..times_seen) |_| for (cases) |case| {

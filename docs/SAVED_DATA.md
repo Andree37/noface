@@ -107,6 +107,8 @@ a size or a typeface finds them, and the words counted once for all of them.
   SVG's text are placed as its `tspan`s and the text round them say, a link's and the
   last of them no longer lost (render/svg_text.zig), so its lines count their words
   otherwise.
+- **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
+  from its `!`, and a rule for elements with several attributes (text/css.zig).
 
 ## A PDF's text and measures
 
@@ -374,6 +376,8 @@ or fitted. A raise has each saved cover made again once.
   (render/svg_text.zig), where they stood at the corner; the words of a link in a text,
   and the last of one in many `tspan`s, are drawn; and a style sheet of its own for
   print isn't read, and its rules for elements in others or children of them are.
+- **6:** an SVG's own style sheet read further: a declaration whose `important` stands
+  apart from its `!`, and a rule for elements with several attributes (text/css.zig).
 
 ## The page shown last
 

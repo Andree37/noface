@@ -1423,7 +1423,6 @@ fn place(
     };
     const count = glyph.chars.len;
     assert(count <= text_font.chars_max);
-    assert(!std.math.isNan(height));
     for (glyph.chars.slice(), 0..) |code_point, i| {
         const share = (to - from) / @as(f32, @floatFromInt(count));
         const start = from + share * @as(f32, @floatFromInt(i));

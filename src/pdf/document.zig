@@ -747,6 +747,7 @@ pub const Document = struct {
     /// A page tree node's `/Kids`: none for a node without, for one whose kids aren't an
     /// array, or for an array another node's kids were read from.
     fn kids(doc: *Document, node: Dict, entered: *Entered) error{OutOfMemory}![]const Object {
+        assert(doc.pages.len == 0);
         assert(entered.set.bit_length == doc.table.entries.len);
         const given = node.get("Kids") orelse return &.{};
         const found = try doc.deref(given);
@@ -933,6 +934,7 @@ pub const Reading = struct {
     pub fn end(reading: *Reading) void {
         const lent = reading.lent orelse return;
         assert(lent.doc.window_lent);
+        assert(reading.source == .streamed);
         reading.source.streamed.deinit(lent.alloc);
         lent.doc.window_lent = false;
         reading.lent = null;
@@ -1054,7 +1056,6 @@ fn decrypt_strings(
             depth -= 1;
         } else null;
     }
-    assert(depth == 0);
 }
 
 /// An array or a dictionary being walked by `decrypt_strings`, and how far.
@@ -1240,6 +1241,7 @@ test "a box past what 32 bits hold is taken as none given, so every box is finit
 /// The bodies of a document whose page tree is a chain of `nodes`, objects 2, 4 and so on,
 /// each with one page, the object after it, and the next node.
 fn test_page_chain(alloc: std.mem.Allocator, nodes: u32) ![][]const u8 {
+    assert(nodes > 0);
     var bodies: std.ArrayList([]const u8) = .empty;
     try bodies.append(alloc, "<< /Type /Catalog /Pages 2 0 R >>");
     for (0..nodes) |i| {
@@ -1253,6 +1255,7 @@ fn test_page_chain(alloc: std.mem.Allocator, nodes: u32) ![][]const u8 {
         try bodies.append(alloc, node);
         try bodies.append(alloc, "<< /Type /Page >>");
     }
+    assert(bodies.items.len == 1 + 2 * nodes);
     return bodies.items;
 }
 

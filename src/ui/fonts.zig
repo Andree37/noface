@@ -3,14 +3,16 @@ const Font = @import("../gfx/font.zig").Font;
 const Families = @import("../model/settings.zig").Families;
 
 pub const Fonts = struct {
-    title: *Font, // UI bold
-    small: *Font, // UI regular
+    /// The interface's bold.
+    title: *Font,
+    /// The interface's regular.
+    small: *Font,
     caption: *Font,
-    hero: *Font, // Book title, in the reading typeface
+    /// A book's title, in the reading typeface.
+    hero: *Font,
     cover: *Font,
-    /// The typefaces' regulars at interface size, for showing their names in
-    /// themselves: those on the Aa sheet's page of them, from `family_first`. Empty, or
-    /// null for one, where the interface font stands in.
+    /// The regulars of the typefaces on the Aa sheet's page of them, from `family_first`, at
+    /// interface size: null where the interface's own stands in.
     families: []const ?*Font = &.{},
     family_first: u32 = 0,
     /// The typefaces on offer, for the Aa sheet's grid of them.

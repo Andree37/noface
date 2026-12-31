@@ -1,14 +1,6 @@
-//! Panel icons, drawn as smooth vector shapes.
-//!
-//! An icon's outline is given in its own units around its middle, as a font's glyphs
-//! are: those numbers are its shape. A unit is a 300th of an inch, the grid the icons
-//! were drawn on, and the pen turns units into the screen's pixels by its density, so
-//! an icon is the same size on every device. What every icon shares is named here: the
-//! weights its lines are drawn at, so icons drawn side by side match.
-//!
-//! Every icon asserts the point it's drawn around is on the page it's drawn on: one
-//! centred off the page is a mistake in a screen's layout, and would draw nothing,
-//! or half of itself, without a word.
+//! Panel icons, drawn as smooth vector shapes. An icon's outline is given in units of its own
+//! grid round its middle, as a font's glyphs are, and drawn at one physical size on every
+//! screen. Each asserts that its middle is on the page it's drawn on.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
@@ -17,7 +9,7 @@ const Page = @import("../gfx/page.zig").Page;
 const Font = @import("../gfx/font.zig").Font;
 const quick_model = @import("../model/quick.zig");
 
-/// The icons' grid: units to the inch.
+/// The grid the icons are drawn on: its units to the inch.
 const grid_dpi = 300;
 /// One unit, in the screen's pixels.
 const unit: f32 = @as(f32, @floatFromInt(style.screen.dpi)) / grid_dpi;
@@ -142,17 +134,16 @@ pub fn ring_outer(radius: f32) f32 {
 pub fn airplane(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
-    const outline = [_][2]f32{
+    const nose_up = [_][2]f32{
         .{ 0, -36 }, .{ 4, -31 }, .{ 5, -11 },  .{ 33, 7 },  .{ 33, 14 },  .{ 5, 4 },
         .{ 4, 21 },  .{ 13, 29 }, .{ 13, 34 },  .{ 0, 29 },  .{ -13, 34 }, .{ -13, 29 },
         .{ -4, 21 }, .{ -5, 4 },  .{ -33, 14 }, .{ -33, 7 }, .{ -5, -11 }, .{ -4, -31 },
     };
-    // Drawn nose up, then turned to point up and right
-    var turned: [outline.len][2]f32 = undefined;
+    var nose_up_and_right: [nose_up.len][2]f32 = undefined;
     const c = @cos(pi / 4);
-    for (outline, &turned) |o, *r| r.* = .{ (o[0] - o[1]) * c, (o[0] + o[1]) * c };
+    for (nose_up, &nose_up_and_right) |o, *r| r.* = .{ (o[0] - o[1]) * c, (o[0] + o[1]) * c };
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    p.poly(outline.len, turned);
+    p.poly(nose_up.len, nose_up_and_right);
 }
 
 pub fn bluetooth(page: Page, cx: f32, cy: f32) void {
@@ -166,14 +157,15 @@ pub fn bluetooth(page: Page, cx: f32, cy: f32) void {
     p.line(17, 16, 0, 32, stroke.regular);
 }
 
-/// The Wi-Fi fan: `bars` of its three arcs, none for no signal, or all three for an
-/// icon that shows no signal (null: the panel's tile).
+/// The Wi-Fi fan, its middle at (`cx`, `cy`): `bars` of its three arcs, or all of them for an
+/// icon that shows no signal, null.
 pub fn wifi(page: Page, cx: f32, cy: f32, scale: f32, bars: ?u32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     assert(scale > 0);
-    // Drawn around its own middle, so it can share a line with text.
-    const p = Pen{ .page = page, .cx = cx, .cy = cy + 2 * scale * unit, .scale = scale * unit };
+    const pen_scale = scale * unit;
+    const pen_under_middle = 2 * pen_scale;
+    const p = Pen{ .page = page, .cx = cx, .cy = cy + pen_under_middle, .scale = pen_scale };
     p.disc(0, 24, 6, style.black);
     const radii = [_]f32{ 19, 34, 49 };
     if (bars) |b| assert(b <= radii.len);
@@ -208,12 +200,12 @@ fn arrow_head(p: Pen, radius: f32, degrees: f32) void {
     assert(degrees >= 0);
     const a = std.math.degreesToRadians(degrees);
     const end = [2]f32{ @cos(a) * radius, @sin(a) * radius };
-    const ahead = [2]f32{ -@sin(a), @cos(a) }; // Clockwise, on a screen whose y runs down
+    const clockwise = [2]f32{ -@sin(a), @cos(a) };
     const out = [2]f32{ @cos(a), @sin(a) };
     const length = 13;
     const half_base = 8;
     p.poly(3, .{
-        .{ end[0] + ahead[0] * length, end[1] + ahead[1] * length },
+        .{ end[0] + clockwise[0] * length, end[1] + clockwise[1] * length },
         .{ end[0] + out[0] * half_base, end[1] + out[1] * half_base },
         .{ end[0] - out[0] * half_base, end[1] - out[1] * half_base },
     });
@@ -226,17 +218,22 @@ pub fn house(page: Page, cx: f32, cy: f32) void {
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
     const w = stroke.regular;
-    // The roof, its eaves past the walls
-    p.line(-30, -2, 0, -28, w);
-    p.line(0, -28, 30, -2, w);
-    // The walls and the floor
-    p.line(-21, -10, -21, 26, w);
-    p.line(21, -10, 21, 26, w);
-    p.line(-21, 26, 21, 26, w);
-    // The door
-    p.line(-7, 26, -7, 10, w);
-    p.line(-7, 10, 7, 10, w);
-    p.line(7, 10, 7, 26, w);
+    const ridge_y = -28;
+    const eaves_x = 30;
+    const eaves_y = -2;
+    p.line(-eaves_x, eaves_y, 0, ridge_y, w);
+    p.line(0, ridge_y, eaves_x, eaves_y, w);
+    const wall_x = 21;
+    const wall_top = -10;
+    const floor_y = 26;
+    p.line(-wall_x, wall_top, -wall_x, floor_y, w);
+    p.line(wall_x, wall_top, wall_x, floor_y, w);
+    p.line(-wall_x, floor_y, wall_x, floor_y, w);
+    const door_x = 7;
+    const door_top = 10;
+    p.line(-door_x, floor_y, -door_x, door_top, w);
+    p.line(-door_x, door_top, door_x, door_top, w);
+    p.line(door_x, door_top, door_x, floor_y, w);
 }
 
 /// The reading lists followed: the usual sign for a feed, a dot in a corner with two
@@ -245,46 +242,49 @@ pub fn feed(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    // The arcs' centre, at the bottom left, and the dot on it, in from the corner
-    const corner = [2]f32{ -22, 22 };
-    p.disc(corner[0] + 5, corner[1] - 5, 6, style.black);
-    // From straight up round to the right, clockwise on a screen whose y runs down
-    for ([_]f32{ 22, 42 }) |radius| p.arc(corner[0], corner[1], radius, 270, 360, stroke.regular);
+    const bottom_left = [2]f32{ -22, 22 };
+    p.disc(bottom_left[0] + 5, bottom_left[1] - 5, 6, style.black);
+    const up = 270;
+    const right = 360;
+    for ([_]f32{ 22, 42 }) |radius| {
+        p.arc(bottom_left[0], bottom_left[1], radius, up, right, stroke.regular);
+    }
 }
 
-/// Width of the charge bar. Kept in u32: @min with a literal narrows the type.
-/// A whole battery, in percent: what the device reports (outside data) is held to it.
+/// A whole battery, in percent.
 const battery_full = quick_model.battery_full;
 
+/// The width of a charge bar `inner` wide when full, at `percent`, more than a whole
+/// battery shown as one.
 pub fn battery_fill(inner: u32, percent: u32) u32 {
     assert(inner > 0);
-    // The percent is the device's to report, so anything over a full charge is clamped.
     const level: u32 = @min(percent, battery_full);
     const fill = inner * level / battery_full;
     assert(fill <= inner);
     return fill;
 }
 
-/// A battery's outline at one size: its body, the terminal at its right, and the
-/// charge bar inside, `fill_pad` in from the outline all round.
+/// A battery at one size, in the icons' units: its body, the terminal at its right, and the
+/// charge bar inside.
 pub const Battery = struct {
     width: f32,
     height: f32,
     line: f32,
-    terminal_gap: f32, // From the body's right side to the terminal's middle
-    terminal_inset: f32, // The terminal's ends in from the body's top and bottom
+    /// From the body's right side to the terminal's middle.
+    terminal_gap: f32,
+    /// The terminal's ends, in from the body's top and bottom.
+    terminal_inset: f32,
     terminal_line: f32,
+    /// The charge bar's sides, in from the outline's.
     fill_pad: u32,
 
-    /// Its width as the status cluster lays it out: from its left to its terminal's
-    /// middle.
+    /// Its width in pixels as the status cluster lays it out, to its terminal's middle.
     pub fn span(b: Battery) f32 {
         return (b.width + b.terminal_gap) * unit;
     }
 };
 
 /// The quick panel's battery, and the status strips' smaller one.
-/// Sizes in the icons' units; `span` is in pixels, as the status cluster lays it out.
 pub const battery_large: Battery = .{
     .width = 78,
     .height = 36,
@@ -305,7 +305,6 @@ pub const battery_small: Battery = .{
 };
 
 comptime {
-    // The charge bar sits inside the outline, and the terminal on the body's side
     for ([_]Battery{ battery_large, battery_small }) |b| {
         assert(2 * b.fill_pad < b.height);
         assert(2 * b.terminal_inset < b.height);
@@ -317,7 +316,6 @@ comptime {
 pub fn battery(page: Page, size: Battery, x: f32, cy: f32, percent: u32) void {
     assert(inside(x, page.width));
     assert(inside(cy, page.height));
-    // Drawn from its left, along its middle
     const p = Pen{ .page = page, .cx = x, .cy = cy };
     const w = size.width;
     const h = size.height;
@@ -357,8 +355,7 @@ pub fn lines(page: Page, cx: f32, cy: f32) void {
     }
 }
 
-/// The toolbar's bookmark, filled when the page has one.
-/// A filled ribbon with a notch at the bottom, smooth on every edge like the outline.
+/// A bookmark on a page that has one: a filled ribbon with a notch at the bottom.
 pub fn bookmark_filled(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
@@ -397,13 +394,12 @@ pub fn search(page: Page, cx: f32, cy: f32) void {
     search_scaled(page, cx, cy, 1);
 }
 
-/// The magnifier at another size, centred on (`cx`, `cy`).
+/// The magnifier at another size, its lines as thick at any, centred on (`cx`, `cy`).
 pub fn search_scaled(page: Page, cx: f32, cy: f32, scale: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     assert(scale > 0);
     const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = scale * unit };
-    // Its lines keep their weight at any size: the scale draws the shape
     p.page.stroke_ring(p.x(-5), p.y(-5), p.size(17), stroke.regular * unit);
     p.page.stroke(p.x(8), p.y(8), p.x(23), p.y(23), stroke.heavy * unit);
 }
@@ -479,11 +475,11 @@ pub fn skip(page: Page, cx: f32, cy: f32, forward: bool) void {
     p.line(15 * direction, -18, 15 * direction, 18, stroke.heavy);
 }
 
-pub fn menu(page: Page, x: f32, y: f32) void {
-    assert(inside(x, page.width));
-    assert(inside(y, page.height));
-    // Drawn from its top left
-    const p = Pen{ .page = page, .cx = x, .cy = y };
+/// A menu's three lines, their top left at (`left`, `top`).
+pub fn menu(page: Page, left: f32, top: f32) void {
+    assert(inside(left, page.width));
+    assert(inside(top, page.height));
+    const p = Pen{ .page = page, .cx = left, .cy = top };
     for ([_]f32{ 0, 14, 28 }) |row| p.line(0, row, 44, row, stroke.regular);
 }
 
@@ -513,7 +509,6 @@ pub fn status_cluster(
     const gap = c.gap * unit;
     const battery_x = right - c.battery.span();
     battery(page, c.battery, battery_x, cy, quick.battery);
-    // As the bar shows it: the device's level (outside data) held to a whole battery
     const level: u8 = @intCast(@min(quick.battery, battery_full));
     var label: [std.fmt.count("{d}%", .{std.math.maxInt(u8)})]u8 = undefined;
     const percent = line_of(&label, "{d}%", .{level});
@@ -535,27 +530,23 @@ pub fn bolt(page: Page, cx: f32, cy: f32, size: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     assert(size > 0);
-    // Drawn 26 units tall, scaled to `size` pixels
+    const half_height = 13;
     const shape = [_][2]f32{
-        .{ 3, -13 }, .{ -7, 2 }, .{ -1, 2 }, .{ -3, 13 }, .{ 7, -2 }, .{ 1, -2 },
+        .{ 3, -half_height }, .{ -7, 2 }, .{ -1, 2 },
+        .{ -3, half_height }, .{ 7, -2 }, .{ 1, -2 },
     };
-    const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = size / 26 };
+    const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = size / (2 * half_height) };
     p.poly(shape.len, shape);
 }
 
-/// Badge for a book that isn't on the device: a black cloud in a white rim, which keeps
-/// it clear of the cover under it, `height` pixels tall with its rim, its middle at
-/// (`cx`, `cy`): the height of the badges beside it on a cover (ui/library.zig), whose
-/// foot it shares. Drawn whole, with no disc round it, so it reads as a cloud however
-/// small that is.
+/// The badge of a book that isn't on the device: a black cloud in a white rim, clear of the
+/// cover under it, `height` pixels tall with its rim, its middle at (`cx`, `cy`).
 pub fn cloud(page: Page, cx: f32, cy: f32, height: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     assert(height > 0);
     const scale = height / cloud_shape.height;
-    // The shape's own middle, a little over the pen's
     const p = Pen{ .page = page, .cx = cx, .cy = cy - cloud_shape.middle * scale, .scale = scale };
-    // Its rim: the cloud grown by it in white, then the cloud in black over that
     for ([_]f32{ badge_ring, 0 }, [_]u8{ style.white, style.black }) |grown, value| {
         p.disc(-cloud_shape.lobe_x, cloud_shape.lobe_y, cloud_shape.lobe + grown, value);
         p.disc(cloud_shape.lobe_x, cloud_shape.lobe_y, cloud_shape.lobe + grown, value);
@@ -584,8 +575,8 @@ const cloud_shape = struct {
     pub const width_per_height: f32 = 2 * (lobe_x + lobe + badge_ring) / height;
 
     comptime {
-        assert(top_y - top < lobe_y - lobe); // The top lobe the highest
-        assert(top_x + top < lobe_x + lobe); // Inside the side lobes' reach
+        assert(top_y - top < lobe_y - lobe);
+        assert(top_x + top < lobe_x + lobe);
     }
 };
 
@@ -600,19 +591,15 @@ pub fn highlighter(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    p.pill(-16, 16, 16, 6, style.rule); // The stroke
-    // The pen: a slanted body with a chisel tip touching the stroke
+    p.pill(-16, 16, 16, 6, style.rule);
     const body = [_][2]f32{ .{ -8, 6 }, .{ 10, -14 }, .{ 18, -7 }, .{ 0, 13 } };
     p.poly(body.len, body);
     const tip = [_][2]f32{ .{ -8, 6 }, .{ 0, 13 }, .{ -11, 14 } };
     p.poly(tip.len, tip);
 }
 
-/// Draws `glyph` in white, centred on (`cx`, `cy`), over a control that's filled
-/// black because it's on. It's drawn black on a white `w` by `h` tile, then stamped
-/// in white, so its smooth edges stay smooth. Flipping pixels in place can't do that
-/// once the flipped area cuts through another shape's soft edge, as a disc's does.
-/// `glyph` has `draw(self, tile: Page, cx: f32, cy: f32) !void`.
+/// Stamps `glyph` (`draw(self, tile: Page, cx: f32, cy: f32) !void`), drawn black on a `w` by
+/// `h` tile, in white round (`cx`, `cy`), its smooth edges kept over what's black there.
 pub fn draw_white(
     page: Page,
     comptime w: u32,
@@ -623,9 +610,8 @@ pub fn draw_white(
 ) !void {
     comptime assert(w > 0);
     comptime assert(h > 0);
-    comptime assert(w * h <= 64 * 1024); // The tile is on the stack: a glyph's size
+    comptime assert(w * h <= tile_bytes_max);
     var buffer: [w * h]u8 = @splat(0xff);
-    // Its shapes filled with the page's, lent on
     const tile = Page{
         .buf = &buffer,
         .width = w,
@@ -636,6 +622,9 @@ pub fn draw_white(
     try glyph.draw(tile, @as(f32, w) / 2, @as(f32, h) / 2);
     page.stamp_white(tile, cx, cy);
 }
+
+/// The most of the stack a glyph's tile takes.
+const tile_bytes_max = 64 * 1024;
 
 /// The magnifier at `scale`, drawn black, or white by draw_white.
 pub const Magnifier = struct {
@@ -658,7 +647,8 @@ test "a white glyph lands centred, and only where it was drawn" {
     try draw_white(page, 10, 10, 20, 20, Dot{});
     try std.testing.expectEqual(@as(u8, 0xff), under[19 * 40 + 19]);
     try std.testing.expectEqual(@as(u8, 0xff), under[20 * 40 + 20]);
-    try std.testing.expectEqual(@as(u8, 0x00), under[16 * 40 + 16]); // Rest of the tile
+    const on_tile_beside_dot = 16 * 40 + 16;
+    try std.testing.expectEqual(@as(u8, 0x00), under[on_tile_beside_dot]);
 }
 
 /// Stats: three rounded bars of different heights on a baseline.
@@ -681,7 +671,6 @@ pub fn lock(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    // The shackle: a half ring, its legs down into the body
     p.arc(0, -10, 16, -180, 0, stroke.bold);
     p.line(-16, -10, -16, 2, stroke.bold);
     p.line(16, -10, 16, 2, stroke.bold);
@@ -722,9 +711,8 @@ pub fn check(page: Page, cx: f32, cy: f32) void {
 /// The tick's height with its ring, in units.
 const check_height: f32 = 2 * (badge_radius + badge_ring);
 
-/// The tick badge, `height` pixels tall with its ring, its middle at (`cx`, `cy`): on a
-/// finished book's cover, the height of the pill beside it (ui/library.zig), whose head
-/// it shares.
+/// The tick badge, `height` pixels tall with its ring, its middle at (`cx`, `cy`): a white
+/// tick, its strokes traced with small discs, on black.
 pub fn check_tall(page: Page, cx: f32, cy: f32, height: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
@@ -732,7 +720,6 @@ pub fn check_tall(page: Page, cx: f32, cy: f32, height: f32) void {
     const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = height / check_height };
     p.disc(0, 0, badge_radius + badge_ring, style.white);
     p.disc(0, 0, badge_radius, style.black);
-    // The tick, white: two strokes that meet, each traced with small discs
     const strokes = [_][4]f32{ .{ -11, 1, -3, 9 }, .{ -3, 9, 12, -8 } };
     comptime assert(strokes[0][2] == strokes[1][0]);
     comptime assert(strokes[0][3] == strokes[1][1]);

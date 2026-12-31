@@ -10,26 +10,26 @@ pub const Slider = struct { left: u32, right: u32, y: u32 };
 const half_height = style.space.tiny;
 const outline = style.stroke;
 const knob_outer = style.space.medium;
-const knob_inner = knob_outer - 2 * style.border; // A ring as thick as two borders
+const ring_thick = 2 * style.border;
+const knob_inner = knob_outer - ring_thick;
 /// White kept clear around the knob, so the bar never touches its ring.
 const knob_gap = style.border;
 /// A step's dot, inside the bar.
 const tick_radius = style.border;
+/// The pixel past a shape's side that its smooth edge may round onto.
+const smooth_edge_px = style.fine_line;
 
 comptime {
-    // The outline leaves the bar a white middle, and the knob a white hole.
     assert(outline < half_height);
     assert(knob_inner < knob_outer);
-    // A dot fits inside the bar's white middle
     assert(tick_radius < half_height);
 }
 
 /// How far the knob's drawing reaches from its middle, its white gap round it included.
 pub const knob_reach = knob_outer + knob_gap;
 
-/// What drawing the knob at `to` changes of the slider drawn with it at `from`: the
-/// bar between them, both knobs, and, when either is near its start, the bar's rounded
-/// end, which shows only once the knob leaves room for it (`draw`).
+/// What drawing the knob at `to` changes of the slider drawn with it at `from`: both knobs,
+/// the bar between them, and its rounded end when that comes or goes (`draw`).
 pub fn changed(s: Slider, from: u32, to: u32) style.Rect {
     assert(from >= s.left);
     assert(from <= s.right);
@@ -38,18 +38,16 @@ pub fn changed(s: Slider, from: u32, to: u32) style.Rect {
     const low = @min(from, to);
     const high = @max(from, to);
     const bar_start = s.left - half_height;
-    // Past this, the bar's start is drawn the same whichever knob is at `low`
-    const end_settled = s.left + knob_reach + 2 * half_height;
-    assert(low >= knob_reach); // The knob is drawn whole on the screen
+    const start_shown_from = s.left + knob_reach + 2 * half_height;
+    assert(low >= knob_reach);
     const knob_left = low - knob_reach;
-    // Near its start, the bar's rounded end too, which the knob may not reach over
-    const x = if (low <= end_settled) @min(bar_start, knob_left) else knob_left;
-    const right = high + knob_reach + 1; // The pixel a smooth edge rounds onto
+    const x = if (low <= start_shown_from) @min(bar_start, knob_left) else knob_left;
+    const right = high + knob_reach + smooth_edge_px;
     const rect: style.Rect = .{
         .x = x,
         .y = s.y - knob_reach,
         .w = right - x,
-        .h = 2 * knob_reach + 1,
+        .h = 2 * knob_reach + smooth_edge_px,
     };
     assert(rect.within(style.screen_width, style.screen_height));
     return rect;
@@ -77,8 +75,8 @@ pub fn value_at(s: Slider, x: i32, max: u32) u32 {
     return value;
 }
 
-/// Marks each step with a dot inside the bar, for sliders with only a few positions:
-/// white on the filled part, before `knob`, and black after it. Call after `draw`.
+/// Marks each step clear of the knob with a dot inside the bar drawn by `draw`: white on the
+/// filled part, before `knob`, and black after it.
 pub fn draw_ticks(page: Page, s: Slider, max: u32, knob: u32) void {
     assert(knob >= s.left);
     assert(knob <= s.right);
@@ -87,15 +85,15 @@ pub fn draw_ticks(page: Page, s: Slider, max: u32, knob: u32) void {
     while (i < max) : (i += 1) {
         const x = knob_at(s, i, max);
         const from_knob = @abs(@as(i32, @intCast(x)) - @as(i32, @intCast(knob)));
-        // Under the knob or its gap: a dot there would stick out of it
-        if (from_knob < knob_outer + knob_gap + tick_radius) continue;
-        const shade: u8 = if (x < knob) 0xff else 0x00;
+        const clear_of_knob = from_knob >= knob_reach + tick_radius;
+        if (!clear_of_knob) continue;
+        const shade: u8 = if (x < knob) style.white else style.black;
         page.pill(@floatFromInt(x), @floatFromInt(x), y, tick_radius, shade);
     }
 }
 
-/// A rounded bar, filled up to the knob, with a ring for a knob. Smooth edges at rest;
-/// the drag frames threshold them back to black and white.
+/// A rounded bar with a ring for a knob, filled up to it where there's room for the bar's
+/// whole rounded end before the ring, the bar seeming to start at the knob where not.
 pub fn draw(page: Page, s: Slider, knob: u32) void {
     assert(knob >= s.left);
     assert(knob <= s.right);
@@ -106,22 +104,18 @@ pub fn draw(page: Page, s: Slider, knob: u32) void {
     const r: f32 = half_height;
     page.pill(left, right, y, r, style.black);
     page.pill(left, right, y, r - outline, style.white);
-    // Left of the knob's ring, the bar shows only once there's room for its whole
-    // rounded end: shorter, it would peek out as a sliver beside the ring, so it's
-    // cleared, and the bar seems to start at the knob
-    const ring: f32 = knob_outer + knob_gap;
-    const stub = (x - ring) - (left - r);
-    if (stub >= 2 * r) {
+    const stub = (x - knob_reach) - (left - r);
+    const rounded_end = 2 * r;
+    if (stub >= rounded_end) {
         page.pill(left, x, y, r, style.black);
     } else if (stub > 0) {
         const stub_left: u32 = @intFromFloat(@floor(left - r));
         const stub_top: u32 = @intFromFloat(@floor(y - r));
-        // And the pixel rounding leaves beside the ring
-        const stub_px: u32 = @as(u32, @intFromFloat(@ceil(stub))) + 1;
-        // Not a size: the row pixel rounding leaves under the bar's floor, as beside it
-        page.fill_rect(stub_left, stub_top, stub_px, 2 * half_height + 1, style.white);
+        const stub_width = @as(u32, @intFromFloat(@ceil(stub))) + smooth_edge_px;
+        const stub_height = 2 * half_height + smooth_edge_px;
+        page.fill_rect(stub_left, stub_top, stub_width, stub_height, style.white);
     }
-    page.pill(x, x, y, knob_outer + knob_gap, style.white);
+    page.pill(x, x, y, knob_reach, style.white);
     page.pill(x, x, y, knob_outer, style.black);
     page.pill(x, x, y, knob_inner, style.white);
 }
@@ -152,22 +146,21 @@ test "moving the knob changes nothing outside what `changed` says, at the bar's 
     var after_pixels: [width * height]u8 = undefined;
     var shapes: page_mod.Shapes = try .init(std.testing.allocator);
     defer shapes.deinit(std.testing.allocator);
-    const w = width; // Short, so each page fits a line
-    var before: Page = .{ .buf = &before_pixels, .width = w, .height = height, .stride = w };
-    before.shapes = &shapes;
-    var after: Page = .{ .buf = &after_pixels, .width = w, .height = height, .stride = w };
-    after.shapes = &shapes;
-    const middle = (left + right) / 2;
-    // At the start and leaving it, past its rounded end, mid-bar, back, and at the end
-    const moves = [_][2]u32{
-        .{ left, left + 1 },
-        .{ left + 2, left + knob_reach },
-        .{ left + knob_reach, left + 3 * knob_reach },
-        .{ middle, middle + 2 },
-        .{ right - knob_reach, middle },
-        .{ right - 1, right },
+    var before: Page = .{
+        .buf = &before_pixels,
+        .width = width,
+        .height = height,
+        .stride = width,
     };
-    for (moves) |m| {
+    before.shapes = &shapes;
+    var after = before;
+    after.buf = &after_pixels;
+    const middle = (left + right) / 2;
+    const leaving_start = [_][2]u32{ .{ left, left + 1 }, .{ left + 2, left + knob_reach } };
+    const past_rounded_end = [_][2]u32{.{ left + knob_reach, left + 3 * knob_reach }};
+    const mid_bar = [_][2]u32{ .{ middle, middle + 2 }, .{ right - knob_reach, middle } };
+    const at_end = [_][2]u32{.{ right - 1, right }};
+    for (leaving_start ++ past_rounded_end ++ mid_bar ++ at_end) |m| {
         @memset(&before_pixels, 0xff);
         @memset(&after_pixels, 0xff);
         draw(before, s, m[0]);

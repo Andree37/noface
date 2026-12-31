@@ -1,8 +1,7 @@
 //! A PDF's standard security handler (ISO 32000-2, 7.6.4): the password checked and the
-//! file key found, then each string and stream undone with it, RC4 or AES-CBC. Both
-//! passwords open a document: the owner's (the author's) and the user's, which is empty
-//! for a file that only limits printing or copying. Encryption here is the file's own
-//! lock with a key the reader is given, not DRM: no Amazon or Adobe DRM is touched.
+//! file key found, then each string and stream undone with it, RC4 or AES-CBC. The user's
+//! password is empty for a file that only limits printing or copying. This is the file's
+//! own lock with a key the reader is given, not DRM: no Amazon or Adobe DRM is touched.
 const std = @import("std");
 const assert = std.debug.assert;
 const encodings = @import("encodings.zig");
@@ -20,8 +19,7 @@ const Aes128 = std.crypto.core.aes.Aes128;
 const Aes256 = std.crypto.core.aes.Aes256;
 
 pub const Error = error{ Malformed, Unsupported, OutOfMemory };
-/// Opening a handler can fail as anything else can, or for a password that opens neither
-/// lock.
+/// Opening a handler can fail for a password that opens neither lock.
 pub const OpenError = Error || error{NeedsPassword};
 
 /// The bytes a password is padded or cut to for MD5 (7.6.4.3.2, step a), as long as
@@ -65,7 +63,7 @@ const md5_rounds = 50;
 /// Algorithms 5 and 7: RC4 this many times over, the key XORed with each round's number.
 const rc4_rounds_count = 20;
 /// Algorithm 2.B: at least this many rounds, then until a round's last byte is at most
-/// its number less `rounds_margin`, which a byte's most makes true by `rounds_max`.
+/// its number less `rounds_margin`.
 const rounds_min = 64;
 const rounds_margin = 32;
 const rounds_max = std.math.maxInt(u8) + rounds_margin;
@@ -75,15 +73,15 @@ const rc4_state_len = 256;
 comptime {
     assert(aes_128_key_len == md5_key_len_max);
     assert(aes_256_key_len == hash_len);
-    assert(md5_key_len_max <= padded_bytes); // `/U`'s first 16 bytes checked for 3 and 4
-    assert(aes_256_entry_len == 48); // As `/O` and `/U` hold for revisions 5 and 6
+    assert(md5_key_len_max <= padded_bytes);
+    assert(aes_256_entry_len == 48);
 }
 
 /// Revisions 2 to 4, which make the file key with MD5 (7.6.4.3.2): 2 with RC4 of 40
 /// bits, 3 longer and hashed again, 4 by crypt filters too.
 const Md5Revision = enum(u8) { two = 2, three = 3, four = 4 };
-/// Revisions 5 and 6, AES-256's alone (7.6.4.3.3): 5 hashes the password once, 6 by
-/// algorithm 2.B.
+/// Revisions 5 and 6, AES-256's alone, which version 5 alone names (7.6.4.2): 5 hashes
+/// the password once, 6 by algorithm 2.B.
 const Aes256Revision = enum(u8) { five = 5, six = 6 };
 
 /// A file key made by MD5: its first `len` bytes, 5 to 16, and the revision it's of.
@@ -106,7 +104,7 @@ const Aes256Key = struct {
 };
 
 /// The file key, by the revision that made it: MD5's, salted for each object, or
-/// AES-256's (revisions 5 and 6), used as it is. Each fits its own methods alone.
+/// AES-256's, used as it is.
 pub const Key = union(enum) {
     md5: Md5Key,
     aes_256: Aes256Key,
@@ -138,12 +136,12 @@ pub const Handler = struct {
     strings: Method,
     streams: Method,
     encrypt_metadata: bool,
-    /// The `/Encrypt` dictionary, the document's: its crypt filters (`/CF`) by name,
-    /// which a stream's own `/Crypt` filter names.
+    /// The document's `/Encrypt` dictionary, whose crypt filters (`/CF`) a stream's own
+    /// `/Crypt` filter names.
     dict: Dict,
 
     /// The handler for the `/Encrypt` dictionary `encrypt`, the document's first ID `id`,
-    /// opened with `password`, the owner's or the user's. `NeedsPassword` when it is neither.
+    /// opened with `password`: `NeedsPassword` when it's neither the owner's nor the user's.
     pub fn of(encrypt: Dict, id: []const u8, password: []const u8) OpenError!Handler {
         const filter = encrypt.get("Filter") orelse return error.Malformed;
         if (!std.mem.eql(u8, filter.as_name() orelse "", "Standard")) return error.Unsupported;
@@ -152,7 +150,6 @@ pub const Handler = struct {
         const given_revision = encrypt.get("R") orelse return error.Malformed;
         const revision = given_revision.int_in(u8, revision_bounds) orelse
             return error.Unsupported;
-        // Revisions 5 and 6 are AES-256's alone, which version 5 alone names (7.6.4.2)
         const key = try key_kind(encrypt, version, revision);
         const strings = try method(encrypt, version, "StrF");
         const streams = try method(encrypt, version, "StmF");
@@ -175,9 +172,8 @@ pub const Handler = struct {
         return handler;
     }
 
-    /// How a stream is undone: by the crypt filter its own `/Crypt` filter names
-    /// (`name`), `Identity` leaving it as it is, else as the document's streams are
-    /// (7.4.10, 7.6.5).
+    /// How a stream is undone (7.4.10, 7.6.5): by the crypt filter its own `/Crypt` filter
+    /// names, or, naming none, as the document's streams are.
     pub fn stream_method(handler: *const Handler, name: ?[]const u8) Error!Method {
         assert(handler.key.fits(handler.streams));
         const named = name orelse return handler.streams;
@@ -197,7 +193,7 @@ pub const Handler = struct {
         gen: u16,
         cipher: Method,
     ) Error![]const u8 {
-        assert(handler.key.fits(cipher)); // As `of` and `stream_method` checked
+        assert(handler.key.fits(cipher));
         return switch (cipher) {
             .none => data,
             .rc4 => {
@@ -213,9 +209,8 @@ pub const Handler = struct {
         };
     }
 
-    /// Revisions 2 to 4: the key made from `password` as the user's, else (as the
-    /// owner's) from the user password the owner's unlocks, the password tried in
-    /// PDFDocEncoding then as given. Whether any opened it.
+    /// Revisions 2 to 4: the key made from `password` as the user's, or from the user
+    /// password it unlocks as the owner's. Whether either opened it.
     fn open_md5(
         handler: *Handler,
         encrypt: Dict,
@@ -227,12 +222,11 @@ pub const Handler = struct {
         const owner_entry = bytes(encrypt, "O", padded_bytes) orelse return error.Malformed;
         const user_entry = bytes(encrypt, "U", padded_bytes) orelse return error.Malformed;
         const given_permissions = encrypt.get("P") orelse return error.Malformed;
-        // The permission bits, a 32-bit integer, signed or not as writers give them
-        const permission_bounds: lexer.Bounds = .{
+        const signed_or_not: lexer.Bounds = .{
             .min = std.math.minInt(i32),
             .max = std.math.maxInt(u32),
         };
-        const permissions = given_permissions.int_in(i64, permission_bounds) orelse
+        const permissions = given_permissions.int_in(i64, signed_or_not) orelse
             return error.Malformed;
         const values: Md5Values = .{
             .owner = owner_entry[0..padded_bytes],
@@ -240,12 +234,11 @@ pub const Handler = struct {
             .permissions = @truncate(@as(u64, @bitCast(permissions))),
             .id = id,
         };
-        // The password in PDFDocEncoding, as the spec has it, then its bytes as given, as
-        // some writers lock with UTF-8 (qpdf's `--password-mode=auto` tries both so)
         var encoded: [padded_bytes]u8 = undefined;
-        const candidates = [_][]const u8{ pdf_doc_password(password, &encoded), password };
+        const as_specified = pdf_doc_password(password, &encoded);
+        const as_utf_8 = password;
         var key = handler.key.md5;
-        const opened = for (candidates) |candidate| {
+        const opened = for ([_][]const u8{ as_specified, as_utf_8 }) |candidate| {
             if (handler.md5_user(&key, values, candidate)) break true;
             var user: [padded_bytes]u8 = undefined;
             owner_to_user(key, values.owner, candidate, &user);
@@ -274,7 +267,6 @@ pub const Handler = struct {
             .two, .three => false,
             .four => !handler.encrypt_metadata,
         };
-        // Step f: four bytes of 0xFF for metadata left unencrypted
         const metadata_mark: [@sizeOf(u32)]u8 = @splat(std.math.maxInt(u8));
         if (metadata_plain) md5.update(&metadata_mark);
         var digest: [Md5.digest_length]u8 = undefined;
@@ -291,13 +283,13 @@ pub const Handler = struct {
 };
 
 /// The key's kind for version `version` and revision `revision`, its length for MD5's:
-/// the revisions 5 and 6 AES-256's alone, which version 5 alone names (7.6.4.2).
+/// `Malformed` for a pair that doesn't go together (7.6.4.2).
 fn key_kind(encrypt: Dict, version: u8, revision: u8) Error!Key {
     assert(version <= version_bounds.max);
     assert(revision >= revision_bounds.min);
-    if ((version == version_aes_256) != (revision >= @backingInt(Aes256Revision.five))) {
-        return error.Malformed;
-    }
+    const aes_256_version = version == version_aes_256;
+    const aes_256_named = revision >= @backingInt(Aes256Revision.five);
+    if (aes_256_version != aes_256_named) return error.Malformed;
     if (std.enums.fromInt(Aes256Revision, revision)) |aes_256_revision| {
         return .{ .aes_256 = .{ .revision = aes_256_revision } };
     }
@@ -362,6 +354,7 @@ fn open_aes_256(handler: *Handler, encrypt: Dict, password: []const u8) Error!bo
     const user_wrapped = bytes(encrypt, "UE", aes_256_key_len) orelse return error.Malformed;
     const revision = handler.key.aes_256.revision;
     const cut = password[0..@min(password.len, password_max)];
+    assert(cut.len <= password_max);
     const user: Entry256 = .of(user_entry[0..aes_256_entry_len]);
     const owner: Entry256 = .of(owner_entry[0..aes_256_entry_len]);
     const user_whole = user_entry[0..aes_256_entry_len];
@@ -379,7 +372,6 @@ fn open_aes_256(handler: *Handler, encrypt: Dict, password: []const u8) Error!bo
             aes_256_unwrap(&intermediate, owner_wrapped[0..aes_256_key_len]);
         return true;
     }
-    assert(cut.len <= password_max);
     return false;
 }
 
@@ -423,16 +415,12 @@ const Md5Values = struct {
     id: []const u8,
 };
 
-/// `password` as revisions 2 to 4 take it, in PDFDocEncoding (7.6.4.3.1; 7.6.4.3.2
-/// algorithm 2 step a), cut to the bytes that are padded: each character, typed as
-/// UTF-8, as its PDFDocEncoding byte (annex D), and a byte that starts no character
-/// PDFDocEncoding has (a password given in its bytes, or a character it lacks) as itself.
+/// `password`, typed as UTF-8, as revisions 2 to 4 take it, in PDFDocEncoding (7.6.4.3.1),
+/// cut to the bytes that are padded: a byte that starts no character of it as itself.
 fn pdf_doc_password(password: []const u8, out: *[padded_bytes]u8) []const u8 {
     var len: u32 = 0;
     var at: u32 = 0;
-    // Each turn takes at least a byte of the password, or ends at the bytes padded
-    for (0..password.len) |_| {
-        if (at == password.len or len == padded_bytes) break;
+    while (at < password.len and len < padded_bytes) {
         const character = unicode.character_at(password, at);
         const byte: ?u8 = if (character) |c| pdf_doc_byte(c.cp) else null;
         out[len] = byte orelse password[at];
@@ -463,47 +451,44 @@ fn pad(password: []const u8) [padded_bytes]u8 {
     return out;
 }
 
-/// An MD5 file key's length in bytes: 5 for V1 and for revision 2 whatever its
-/// `/Length` (7.6.4.3.2 algorithm 2 step i); `/Length` bits for V2 and V3, 40 when it
-/// gives none; for V4 its crypt filter's (7.6.5), else the top one's, else 128 bits, as
-/// AESV2 needs. The streams' filter first, as theirs is the most read.
+/// An MD5 file key's length in bytes: the least for V1 and for revision 2 whatever its
+/// `/Length` (7.6.4.3.2 algorithm 2 step i), else what its version gives.
 fn md5_key_length(encrypt: Dict, version: u8, revision: Md5Revision) Error!u8 {
     assert(version < version_aes_256);
     if (version == 0 or version == 1 or revision == .two) return md5_key_len_min;
-    // Held to the most bits before it's scaled, so a byte count can't overflow
-    const length_bounds: lexer.Bounds = .{ .min = 0, .max = md5_key_bits_max };
-    const given: ?Object = if (version < version_crypt_filters)
-        encrypt.get("Length")
-    else given: {
-        const named = filter_named(encrypt, "StmF") orelse filter_named(encrypt, "StrF");
-        const own = if (named) |filter| filter.get("Length") else null;
-        break :given own orelse encrypt.get("Length");
-    };
-    const fallback: u32 = if (version < version_crypt_filters)
-        md5_key_bits_min
+    const bits = if (version < version_crypt_filters)
+        try length_or(encrypt.get("Length"), md5_key_bits_min)
     else
-        md5_key_bits_max;
-    const length = length: {
-        const entry = given orelse break :length fallback;
-        // One not given as an integer here (a reference, a real) is read as none, as other
-        // readers take it
-        if (entry != .integer) break :length fallback;
-        break :length entry.int_in(u32, length_bounds) orelse return error.Malformed;
-    };
-    // Some writers give it in bytes, as the spec's first edition read
-    const bits = if (version >= version_crypt_filters and length < md5_key_bits_min)
-        length * bits_per_byte
-    else
-        length;
+        try crypt_filter_key_bits(encrypt);
     if (bits < md5_key_bits_min or bits > md5_key_bits_max) return error.Malformed;
     if (bits % bits_per_byte != 0) return error.Malformed;
     return @intCast(@divExact(bits, bits_per_byte));
 }
 
-/// The crypt filter dictionary `/StmF` or `/StrF` names in `/CF`; null for none there.
+/// The bits of a V4 key: the streams' crypt filter's `/Length` (7.6.5) or the strings',
+/// else the document's, else 128; a number too small for bits is a count of bytes.
+fn crypt_filter_key_bits(encrypt: Dict) Error!u32 {
+    const named = filter_named(encrypt, "StmF") orelse filter_named(encrypt, "StrF");
+    const own = if (named) |filter| filter.get("Length") else null;
+    const length = try length_or(own orelse encrypt.get("Length"), md5_key_bits_max);
+    const in_bytes = length < md5_key_bits_min;
+    return if (in_bytes) length * bits_per_byte else length;
+}
+
+/// A key's `/Length` as `given`, or `otherwise` for one not given as an integer: held to
+/// the most bits there may be.
+fn length_or(given: ?Object, otherwise: u32) Error!u32 {
+    const entry = given orelse return otherwise;
+    if (entry != .integer) return otherwise;
+    const bounds: lexer.Bounds = .{ .min = 0, .max = md5_key_bits_max };
+    return entry.int_in(u32, bounds) orelse error.Malformed;
+}
+
+/// The crypt filter dictionary `which`, `/StmF` or `/StrF`, names in `/CF`; null for
+/// none there.
 fn filter_named(encrypt: Dict, which: []const u8) ?Dict {
-    assert(encrypt.entries.len > 0); // /Filter at least
-    assert(which.len == "StmF".len); // StrF or StmF
+    assert(encrypt.entries.len > 0);
+    assert(which.len == "StmF".len);
     const name = (encrypt.get(which) orelse return null).as_name() orelse return null;
     const filters = encrypt.get("CF") orelse return null;
     if (filters != .dict) return null;
@@ -511,10 +496,11 @@ fn filter_named(encrypt: Dict, which: []const u8) ?Dict {
     return if (filter == .dict) filter.dict else null;
 }
 
-/// How strings or streams are undone: RC4 below V4, else by their named crypt filter.
+/// How strings (`which` is `/StrF`) or streams (`/StmF`) are undone: RC4 below V4, else
+/// by the crypt filter it names.
 fn method(encrypt: Dict, version: u8, which: []const u8) Error!Method {
     assert(version <= version_bounds.max);
-    assert(which.len == "StmF".len); // StrF or StmF
+    assert(which.len == "StmF".len);
     if (version < version_crypt_filters) return .rc4;
     const name = (encrypt.get(which) orelse return .none).as_name() orelse
         return error.Malformed;
@@ -540,7 +526,7 @@ fn method_named(encrypt: Dict, version: u8, name: []const u8) Error!Method {
     return error.Unsupported;
 }
 
-/// Whether the metadata stream is encrypted too: yes unless the handler says not.
+/// Whether the metadata stream is encrypted too, as it is when the handler doesn't say.
 fn encrypts_metadata(encrypt: Dict) bool {
     const entry = encrypt.get("EncryptMetadata") orelse return true;
     return entry != .boolean or entry.boolean;
@@ -568,8 +554,6 @@ fn hash_2b(
     sha256.update(user_entry);
     var key: [Sha512.digest_length]u8 = undefined;
     sha256.final(key[0..hash_len]);
-    // What's derived from the password is kept no longer than it's needed: the hash's
-    // state held the password, and the key is copied out as it's returned
     std.crypto.secureZero(u8, std.mem.asBytes(&sha256));
     defer std.crypto.secureZero(u8, &key);
     switch (revision) {
@@ -577,9 +561,8 @@ fn hash_2b(
         .six => {},
     }
     var key_len: u32 = hash_len;
-    for (0..rounds_max) |round| {
+    for (1..rounds_max + 1) |number| {
         const encrypted_last: u32 = round_2b(password, &key, &key_len, user_entry);
-        const number: u32 = @intCast(round + 1); // Rounds are counted from 1
         if (number >= rounds_min and encrypted_last + rounds_margin <= number) break;
     }
     assert(key_len >= hash_len);
@@ -602,7 +585,6 @@ fn round_2b(
     const one_max = password_max + Sha512.digest_length + aes_256_entry_len;
     var repeated: [round_repeats * one_max]u8 = undefined;
     const one = password.len + key_len.* + user_entry.len;
-    // Copies of the password and of what's derived from it: kept no longer than the round
     defer std.crypto.secureZero(u8, repeated[0 .. round_repeats * one]);
     for (0..round_repeats) |i| {
         const at = i * one;
@@ -611,11 +593,9 @@ fn round_2b(
         @memcpy(repeated[at + password.len + key_len.* ..][0..user_entry.len], user_entry);
     }
     const encrypted = repeated[0 .. round_repeats * one];
-    // Not constant-time, as a password typed on the device allows (key_aes.zig)
     key_aes.cbc_encrypt(key[0..key_aes.key_len], key[key_aes.key_len..][0..aes_block], encrypted);
     var sum: u32 = 0;
     for (encrypted[0..aes_block]) |byte| sum += byte;
-    // The sum's remainder by three picks the next hash (step c)
     const Next = enum { sha256, sha384, sha512 };
     const next: Next = @fromBackingInt(@intCast(sum % 3));
     key_len.* = switch (next) {
@@ -640,7 +620,6 @@ fn aes_256_unwrap(
     wrapped: *const [aes_256_key_len]u8,
 ) [aes_256_key_len]u8 {
     var decryptor = Aes256.initDec(intermediate.*);
-    // Its schedule is the intermediate key's, derived from the password
     defer std.crypto.secureZero(u8, std.mem.asBytes(&decryptor));
     var out: [aes_256_key_len]u8 = undefined;
     var previous: [aes_block]u8 = @splat(0);
@@ -660,17 +639,16 @@ fn aes_256_unwrap(
     return out;
 }
 
-/// AES-CBC through `decryptor`, AES-128's or AES-256's, with the IV as the data's first 16
-/// bytes, and its PKCS#5 padding removed when it reads as padding. Only whole blocks are
-/// undone (7.6.3.2 algorithm 1: AES output is whole blocks): a damaged or unencrypted
-/// value's tail past its last whole block is dropped, so only that value suffers.
+/// AES-CBC through `decryptor`, AES-128's or AES-256's (7.6.3.2 algorithm 1): the whole
+/// blocks past the first, the IV, with their PKCS#5 padding removed when they end in it.
 fn aes_cbc(alloc: std.mem.Allocator, decryptor: anytype, data: []const u8) Error![]const u8 {
     const whole = data[0 .. data.len - data.len % aes_block];
-    if (whole.len <= aes_block) return &.{}; // No more than its IV: an empty string
+    const no_more_than_its_iv = whole.len <= aes_block;
+    if (no_more_than_its_iv) return &.{};
     assert(whole.len % aes_block == 0);
     const out = try alloc.alloc(u8, whole.len - aes_block);
     cbc_decrypt(decryptor, whole, out);
-    assert(out.len > 0); // More than the IV, as checked above
+    assert(out.len > 0);
     const last = out[out.len - 1];
     const padded = last >= 1 and last <= aes_block and for (out[out.len - last ..]) |byte| {
         if (byte != last) break false;
@@ -747,8 +725,6 @@ fn test_dict(alloc: std.mem.Allocator, text: []const u8) !Dict {
 }
 
 test "a version and revision that don't go together are refused, never a crash" {
-    // Version 5 is AES-256's 32-byte key, revision 4 an MD5 key of 16 bytes at most: once,
-    // the one was made with the other's length and read past its digest
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -779,10 +755,38 @@ test "AES-256 named under an MD5 key, or AES-128 with a short one, is refused" {
     }
 }
 
+test "an AES value cut inside a block, or no longer than its IV, gives what's whole" {
+    const alloc = std.testing.allocator;
+    const key: [aes_128_key_len]u8 = @splat(0);
+    const decryptor = Aes128.initDec(key);
+    const two_blocks_and_a_tail: [2 * aes_block + 5]u8 = @splat(7);
+    const undone = try aes_cbc(alloc, decryptor, &two_blocks_and_a_tail);
+    defer alloc.free(undone);
+    try std.testing.expectEqual(aes_block, undone.len);
+    const iv_alone = two_blocks_and_a_tail[0..aes_block];
+    try std.testing.expectEqual(0, (try aes_cbc(alloc, decryptor, iv_alone)).len);
+    try std.testing.expectEqual(0, (try aes_cbc(alloc, decryptor, "cut")).len);
+}
+
+test "a V4 key's length is its filter's or the document's, in bits or bytes, 128 for none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "/Length 64", 8 },
+        .{ "/Length 40 /StmF /A /CF << /A << /Length 16 >> >>", 16 },
+        .{ "/Length 40 /StrF /A /CF << /A << /Length 128 >> >>", 16 },
+        .{ "/Length 3 0 R", 16 },
+        .{ "", 16 },
+    };
+    inline for (cases) |case| {
+        const text = "<< /Filter /Standard " ++ case[0] ++ " >>";
+        const encrypt = try test_dict(arena.allocator(), text);
+        const length = try md5_key_length(encrypt, version_crypt_filters, .four);
+        try std.testing.expectEqual(case[1], length);
+    }
+}
+
 test "a key length or crypt filter name of any value is refused, never a crash" {
-    // A /Length of minus most of an i64 was once scaled from bytes to bits and overflowed,
-    // and the empty name as /StmF once tripped an assertion in looking it up: both read
-    // as a document's library entry, at every start
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -816,60 +820,63 @@ test "RC4 is its own inverse and matches a known vector" {
     try std.testing.expectEqualStrings("Plaintext", &data);
 }
 
-test "a revision 3 password typed with an accent opens what it locked" {
-    // 7.6.4.3.2 algorithm 2 step a, and 7.6.4.3.1: a revision 2 to 4 password is the
-    // typed text in PDFDocEncoding, `é` the byte E9. The keyboard types UTF-8 (C3 A9).
-    // /O and /U made for the user password "caf\xE9" and owner "owner" by algorithms 3
-    // and 5, outside noface; "user"'s alongside, proving the entries are made right.
+const test_id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
+/// A revision 3 `/Encrypt` dictionary, its `/O` and `/U`, of 32 bytes each, in hex.
+const test_revision_3 =
+    "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
+
+/// `/O` and `/U` made outside noface (algorithms 3 and 5) for an owner password `owner`
+/// and the user password each is named for.
+const test_locked = struct {
+    const user = .{
+        "0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "d798239dd347dc3afe3dd10515bb584300000000000000000000000000000000",
+    };
+    const cafe_in_pdf_doc_encoding = .{
+        "1db180c488f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
+        "fcb7d2dcae54647e7c36ad830239f72c00000000000000000000000000000000",
+    };
+    const cafe_in_utf_8 = .{
+        "1db180ee096ef298f775ab936441800c82e5252de0b0fdc1205823063e56c326",
+        "bbd93309381b7447521326c92c67e88c00000000000000000000000000000000",
+    };
+};
+
+// ISO 32000-1, 7.6.3.3
+test "a revision 3 password typed with an accent opens what it locked in PDFDocEncoding" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
-    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
-    const ascii = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
-        "0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
-        "d798239dd347dc3afe3dd10515bb584300000000000000000000000000000000",
-    }));
-    _ = try Handler.of(ascii, id, "user");
-    const accented = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
-        "1db180c488f90388e74e54584125ce142be0de24c6b0d37746e075b891756671",
-        "fcb7d2dcae54647e7c36ad830239f72c00000000000000000000000000000000",
-    }));
-    _ = try Handler.of(accented, id, "caf\xe9"); // PDFDocEncoding: opens
-    _ = try Handler.of(accented, id, "caf\u{e9}"); // As typed, UTF-8: must open too
+    const user = std.fmt.comptimePrint(test_revision_3, test_locked.user);
+    _ = try Handler.of(try test_dict(alloc, user), test_id, "user");
+    const text = std.fmt.comptimePrint(test_revision_3, test_locked.cafe_in_pdf_doc_encoding);
+    const accented = try test_dict(alloc, text);
+    const in_pdf_doc_encoding = "caf\xe9";
+    const as_typed = "caf\u{e9}";
+    _ = try Handler.of(accented, test_id, in_pdf_doc_encoding);
+    _ = try Handler.of(accented, test_id, as_typed);
 }
 
 test "a revision 3 file a writer locked with the password's UTF-8 bytes opens as typed" {
-    // Not as 7.6.4.3.1 asks, but as some writers do: /O and /U made for the user
-    // password's UTF-8 bytes "caf\xC3\xA9" and owner "owner", outside noface (algorithms
-    // 3 and 5). Its PDFDocEncoding form is tried first and fails; the bytes as typed open
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
-    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
-    const format = "<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{s}> /U <{s}> >>";
-    const utf8 = try test_dict(alloc, try std.fmt.allocPrint(alloc, format, .{
-        "1db180ee096ef298f775ab936441800c82e5252de0b0fdc1205823063e56c326",
-        "bbd93309381b7447521326c92c67e88c00000000000000000000000000000000",
-    }));
-    _ = try Handler.of(utf8, id, "caf\u{e9}");
-    _ = try Handler.of(utf8, id, "owner");
-    try std.testing.expectError(error.NeedsPassword, Handler.of(utf8, id, "cafe"));
+    const text = std.fmt.comptimePrint(test_revision_3, test_locked.cafe_in_utf_8);
+    const accented = try test_dict(arena.allocator(), text);
+    _ = try Handler.of(accented, test_id, "caf\u{e9}");
+    _ = try Handler.of(accented, test_id, "owner");
+    try std.testing.expectError(error.NeedsPassword, Handler.of(accented, test_id, "cafe"));
 }
 
+// ISO 32000-1, 7.6.3.3
 test "a revision 2 key is 5 bytes whatever /Length says" {
-    // 7.6.4.3.2 algorithm 2 step i: "n shall always be 5 for security handlers of
-    // revision 2". /O and /U made so for user "user" and owner "owner", outside noface:
-    // version 1 reads them; version 2 with a /Length of 128 makes a 16-byte key instead
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const id = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff";
     const entries = "/R 2 /P -4 " ++
         "/O <94e8094419662a774442fb072e3d9f19e9d130ec09a4d0061e78fe920f7ab62f> " ++
         "/U <b1f625689bca1356d125453c43cfa750c0296b5c271c03f1cc359fa658a4fa21> >>";
     const one = try test_dict(alloc, "<< /Filter /Standard /V 1 " ++ entries);
-    _ = try Handler.of(one, id, "user");
+    _ = try Handler.of(one, test_id, "user");
     const two = try test_dict(alloc, "<< /Filter /Standard /V 2 /Length 128 " ++ entries);
-    _ = try Handler.of(two, id, "user");
+    _ = try Handler.of(two, test_id, "user");
 }

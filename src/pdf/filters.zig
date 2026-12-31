@@ -1,9 +1,7 @@
 //! A PDF stream's filters (ISO 32000-1, 7.4): what its bytes are undone through to the
-//! data they carry. The general ones are here: Flate with its predictors, LZW, the two
-//! ASCII ones and run length. The picture codecs (DCT, JPX, CCITT, JBIG2) are left for
-//! the picture decoders, which take their bytes as they are. Every filter's output is
-//! bounded by the caller's `size_max`, so a small stream can't unpack past memory; a
-//! damaged Flate stream gives what came out before the damage, as other readers do.
+//! data they carry, no more of it than its caller's `size_max`. The general ones are here:
+//! Flate and LZW with their predictors, the two ASCII ones and run length. The picture
+//! codecs (`Codec`) are left for the picture decoders, which take their bytes as they are.
 const std = @import("std");
 const assert = std.debug.assert;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -29,9 +27,8 @@ pub const Filter = enum {
     ccitt,
     jbig2,
 
-    /// The filter a name gives, in full or as inline images abbreviate it (8.9.7). A
-    /// `/Crypt` filter is none of these: it names the document's own encryption, which
-    /// the document undoes before any filter (document.zig `filter_chain`).
+    /// The filter a name gives, in full or as inline images abbreviate it (8.9.7): null for
+    /// `/Crypt`, which the document undoes before any filter (document.zig `filter_chain`).
     pub fn of_name(name: []const u8) ?Filter {
         const names = [_]struct { []const u8, Filter }{
             .{ "FlateDecode", .flate },          .{ "Fl", .flate },
@@ -43,8 +40,9 @@ pub const Filter = enum {
             .{ "JPXDecode", .jpx },              .{ "CCITTFaxDecode", .ccitt },
             .{ "CCF", .ccitt },                  .{ "JBIG2Decode", .jbig2 },
         };
-        // Each filter by its name, all but JPX and JBIG2 by a short one too
-        comptime assert(names.len == 2 * @typeInfo(Filter).@"enum".field_names.len - 2);
+        const without_short_name = [_]Filter{ .jpx, .jbig2 };
+        const filter_count = @typeInfo(Filter).@"enum".field_names.len;
+        comptime assert(names.len == 2 * filter_count - without_short_name.len);
         for (names) |entry| {
             assert(entry[0].len > 0);
             if (std.mem.eql(u8, entry[0], name)) return entry[1];
@@ -66,7 +64,7 @@ pub const Filter = enum {
 };
 
 /// A picture codec (8.9.5): a filter whose bytes are left as they are, for a picture
-/// decoder, so a stream's data is undone up to one at most.
+/// decoder.
 pub const Codec = enum { dct, jpx, ccitt, jbig2 };
 
 /// A Flate or LZW stream's predictor and the rows it works on (7.4.4.4).
@@ -75,7 +73,8 @@ pub const Params = struct {
     colors: u32 = 1,
     bits: u32 = 8,
     columns: u32 = 1,
-    early_change: u32 = 1, // LZW only
+    /// LZW's alone (table 8).
+    early_change: u32 = 1,
 
     /// The parameters a `/DecodeParms` dictionary gives, defaults where it gives none.
     pub fn of(given: ?object.Object) Params {
@@ -100,26 +99,21 @@ pub const Params = struct {
     }
 };
 
-/// The most any of `Params` is taken as: past any real row, a number that can't overflow
-/// the row's sums.
+/// The most any of `Params` is taken as: past any real row's.
 const param_max = 1 << 20;
 
 /// What a Flate stream read as it's undone (`Streamed`) is inflated through, its history
-/// (RFC 1951, 3.2.5) and what it makes after. The caller's, kept for as long as it
-/// decodes: one made per stream in a page's bump region couldn't be given back, and a
-/// page of many small pictures would strand one for each.
+/// (RFC 1951, 3.2.5) and what it makes after: the caller's, for one stream after another.
 pub const Window = base_inflate.Window;
 
-/// The most a predictor's row may hold: wider rows than any page's picture are refused.
+/// The most a predictor's row may hold.
 const row_bytes_max = 1 << 20;
-/// The most colour components a predictor's pixel is read with (`/Colors`): past
-/// DeviceN's most, 32 (annex C).
+/// The most colour components a predictor's pixel is read with (`/Colors`): DeviceN's
+/// (annex C, table C.1).
 const colors_max = 32;
 
-/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes. The bytes
-/// it makes are added to `made_bytes` as they're made, whether it then decodes or fails,
-/// and Flate's input with them (`inflate`): the work it took, which a document counts
-/// (document.zig `bytes_decoded`).
+/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; the work it
+/// took, whether it decodes or fails, added to `made_bytes` (document.zig `bytes_decoded`).
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -129,7 +123,7 @@ pub fn decode(
     made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
-    assert(filter.codec() == null); // Taken as they are, never here
+    assert(filter.codec() == null);
     const made_before = made_bytes.*;
     defer assert(made_bytes.* >= made_before);
     const out = switch (filter) {
@@ -138,18 +132,14 @@ pub fn decode(
         .ascii_hex => try ascii_hex(alloc, data, size_max, made_bytes),
         .ascii85 => try ascii85(alloc, data, size_max, made_bytes),
         .run_length => try run_length(alloc, data, size_max, made_bytes),
-        .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
+        .dct, .jpx, .ccitt, .jbig2 => unreachable,
     };
     if (out.len > size_max) return error.TooLarge;
     return out;
 }
 
-/// The Flate stream's bytes, zlib-wrapped as PDFs keep them: what came out before any
-/// damage, as a damaged stream is common and its start still worth showing. Inflated
-/// straight into `out`, which holds what its copies look back over, grown where it is
-/// (`grown`) as it fills, as nothing else is made meanwhile, and kept at its length
-/// (`kept`). A header that isn't a zlib stream's makes nothing. Its input is counted in
-/// `made_bytes` with what it makes, as its blocks may make nothing however many it reads.
+/// The Flate stream's bytes, zlib-wrapped as PDFs keep them, up to any damage; none for
+/// one without a zlib header. `made_bytes` counts those it reads and those it makes.
 fn inflate(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -161,31 +151,24 @@ fn inflate(
     var inflater: base_inflate.Inflater = .init(base_inflate.zlib_body(data) orelse &.{}, null);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    made_bytes.* += data.len; // Read, up to all of it, whatever it makes
-    // Each turn fills the room grown, at its least by a window's worth, until the
-    // stream stops or its most is made
-    for (0..size_max / base_inflate.window_len + grown_doublings_max + 2) |_| {
+    made_bytes.* += data.len;
+    while (inflater.status() == .going) {
         if (out.items.len == out.capacity) {
-            if (out.items.len == size_max) return error.TooLarge; // More to make
+            if (out.items.len == size_max) return error.TooLarge;
             try grown(alloc, &out, size_max);
         }
         const before = out.items.len;
         const room = out.allocatedSlice()[0..@min(out.capacity, size_max)];
         out.items.len = inflater.inflate(room, @intCast(before));
-        made_bytes.* += out.items.len - before; // Inflated, whatever becomes of it
-        if (inflater.status() != .going) break;
-    } else unreachable; // Its most made, or it stopped
+        made_bytes.* += out.items.len - before;
+        if (inflater.status() == .going) assert(out.items.len > before);
+    }
     assert(out.items.len <= size_max);
     return kept(alloc, &out);
 }
 
-/// The times `grown` doubles `out`'s room at most, from a window's worth to 4 GB.
-const grown_doublings_max = @bitSizeOf(u32) - std.math.log2(base_inflate.window_len);
-
 /// Room in `out` past its own, `size_max` at most: twice what it holds, from a window's
-/// worth, so it's grown a few times, or a window's worth more when memory can't give
-/// that, so a stream that fits a page's memory is unpacked though its doubling wouldn't
-/// fit.
+/// worth, or a window's worth more when memory can't give that.
 fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), size_max: u32) Error!void {
     assert(out.items.len == out.capacity);
     assert(out.capacity < size_max);
@@ -198,8 +181,7 @@ fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), size_max: u32) Error
 }
 
 /// What `out` was grown to hold, at its length: the room it was grown past that given
-/// back, which a page's region takes back from its last block, so a stream unpacked
-/// in it costs its bytes, not the room its growth reached.
+/// back.
 fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
     const length = out.items.len;
     const bytes = try out.toOwnedSlice(alloc);
@@ -208,13 +190,8 @@ fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
     return bytes;
 }
 
-/// A stream's data undone as it's read (`read`) through its last filter, Flate, LZW or
-/// run length, a predictor's rows (7.4.4.4) undone one at a time: the bytes `decode`
-/// makes of it whole, a piece at a time, so a picture's samples are read a row at a time
-/// and never held whole. As `decode` gives them, a Flate stream's bytes before any
-/// damage, and a PNG predictor's whole rows alone. Flate is inflated through the
-/// caller's window, which it holds until it's done with it; made where it stays
-/// (`begin`), as its inflating reads from its own input.
+/// A stream's data undone through its last filter as it's read (`read`): the bytes
+/// `decode` makes of it whole, a piece at a time. Made where it stays (`begin`).
 pub const Streamed = struct {
     source: Source,
     /// Its predictor's rows, null for none.
@@ -223,17 +200,17 @@ pub const Streamed = struct {
     /// `bytes_decoded`).
     made_bytes: *u64,
 
-    /// What each filter it undoes holds between reads: Flate's inflating, its input in it;
-    /// LZW's codes and the string its last code stands for; run length's runs and the
-    /// run under way; and how much of that string or run is given.
+    /// What each filter it undoes holds between reads.
     const Source = union(enum) {
+        /// Its inflating, its input in it.
         flate: base_inflate.Stream,
+        /// Its codes, its last code's string, and how much of that is given.
         lzw: struct { codes: LzwCodes, string: [lzw_string_max]u8, length: u32, given: u32 },
+        /// Its runs, the run under way, and how much of that is given.
         run_length: struct { runs: Runs, run: ?Run, given: u32 },
     };
 
-    /// Whether `filter` is undone as it's read: the filters whose data grows as it's
-    /// undone. The ASCII ones give no more than they're given.
+    /// Whether `filter` is undone as it's read: the ones whose data grows as it's undone.
     pub fn streams(filter: Filter) bool {
         return switch (filter) {
             .flate, .lzw, .run_length => true,
@@ -241,9 +218,8 @@ pub const Streamed = struct {
         };
     }
 
-    /// `data` to be undone through `filter`, Flate's inflating through `window`, its
-    /// predictor's rows in `alloc`: refused as `decode` refuses a predictor it doesn't
-    /// take. Run length takes none (7.4.5).
+    /// `data` to be undone through `filter`, Flate's inflating through `window`, which it
+    /// holds until it's done, and its predictor's rows, if it takes any, in `alloc`.
     pub fn begin(
         streamed: *Streamed,
         alloc: std.mem.Allocator,
@@ -258,9 +234,9 @@ pub const Streamed = struct {
         streamed.* = .{ .source = undefined, .rows = null, .made_bytes = made_bytes };
         switch (filter) {
             .flate => {
-                const body = base_inflate.zlib_body(data) orelse &.{}; // As `inflate` reads it
+                const body = base_inflate.zlib_body(data) orelse &.{};
                 streamed.source = .{ .flate = .init(window, body, null) };
-                made_bytes.* += data.len; // Its input counted, as `inflate` counts it
+                made_bytes.* += data.len;
             },
             .lzw => streamed.source = .{ .lzw = .{
                 .codes = .of(data, params),
@@ -273,7 +249,7 @@ pub const Streamed = struct {
                 streamed.source = .{ .run_length = .{ .runs = runs, .run = null, .given = 0 } };
                 return;
             },
-            .ascii_hex, .ascii85, .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
+            .ascii_hex, .ascii85, .dct, .jpx, .ccitt, .jbig2 => unreachable,
         }
         const predictor = try predictor_of(params) orelse return;
         streamed.rows = try .init(alloc, predictor);
@@ -289,16 +265,14 @@ pub const Streamed = struct {
     pub fn read(streamed: *Streamed, out: []u8) Error!u32 {
         const made_before = streamed.made_bytes.*;
         var given: u32 = 0;
-        // Each turn gives a byte at least, or the data has ended
-        for (0..out.len + 1) |_| {
-            if (given == out.len) break;
+        while (given < out.len) {
             const more = if (streamed.rows) |*rows|
                 try streamed.predicted(rows, out[given..])
             else
                 try streamed.undone(out[given..]);
             if (more == 0) break;
             given += more;
-        } else unreachable; // Filled, or ended
+        }
         assert(given <= out.len);
         assert(streamed.made_bytes.* >= made_before);
         return given;
@@ -373,25 +347,22 @@ pub const Streamed = struct {
         return count;
     }
 
-    /// The next row undone by the filter and its predictor into `rows.line`, the last
-    /// one its row above: its bytes, none past the last. A row cut short is given as it
-    /// is with TIFF's predictor and dropped with PNG's, as `predicted` leaves them whole.
+    /// The next row undone by the filter and its predictor into `rows.line`: its bytes,
+    /// none past the last. A row cut short is left as it is by TIFF's, dropped by PNG's.
     fn next_row(streamed: *Streamed, rows: *PredictedRows) Error!u32 {
         const predictor = rows.predictor;
-        assert(rows.held == 0); // The last row all given
+        assert(rows.held == 0);
         std.mem.swap([]u8, &rows.line, &rows.above);
         const raw = switch (predictor.kind) {
             .tiff => rows.line,
             .png => rows.raw,
         };
         var filled: u32 = 0;
-        // Each turn fills a byte at least, or the data has ended
-        for (0..raw.len + 1) |_| {
-            if (filled == raw.len) break;
+        while (filled < raw.len) {
             const more = try streamed.undone(raw[filled..]);
             if (more == 0) break;
             filled += more;
-        } else unreachable; // Filled, or ended
+        }
         assert(filled <= raw.len);
         switch (predictor.kind) {
             .tiff => {
@@ -490,8 +461,7 @@ fn predictor_of(params: Params) Error!?Predictor {
     return .{ .kind = kind, .row = row, .pixel = pixel, .params = params };
 }
 
-/// Rows undone through their predictor: PNG's, each row's own, or TIFF's. None (1)
-/// leaves the data as it is.
+/// Rows undone through their predictor, PNG's or TIFF's, where they are.
 fn predicted(data: []u8, params: Params) Error![]u8 {
     const predictor = try predictor_of(params) orelse return data;
     return switch (predictor.kind) {
@@ -511,8 +481,7 @@ fn tiff(data: []u8, row: u32, params: Params) []u8 {
 }
 
 /// TIFF predictor 2 undone on one row, where it is: each sample but its first pixel's
-/// added to the same component's a pixel to its left, within its depth (modulo 2 to the
-/// `bits`), at each depth a predictor takes: 1, 2, 4, 8 or 16 bits.
+/// added to the same component's a pixel to its left, modulo 2 to the `bits`.
 fn tiff_row(line: []u8, params: Params) void {
     assert(params.bits >= 1);
     assert(params.bits <= sample_bits_max);
@@ -530,9 +499,8 @@ fn tiff_row(line: []u8, params: Params) void {
 /// The most bits a sample has, a picture's or a predictor's (8.9.5.1, table 8).
 pub const sample_bits_max = 16;
 
-/// The `bits`-wide sample starting at bit `at` of `row`, high bits first, as pictures'
-/// and predictors' rows pack them (8.9.3), and functions' samples and meshes' numbers,
-/// 32 bits wide at most (7.10.2, 8.7.4.5.5).
+/// The `bits`-wide sample starting at bit `at` of `row`, high bits first (8.9.3): a
+/// picture's, a predictor's, a function's (7.10.2) or a mesh's number (8.7.4.5.5).
 pub fn sample(row: []const u8, at: u64, bits: u32) u32 {
     assert(bits >= 1);
     assert(bits <= @bitSizeOf(u32));
@@ -566,10 +534,8 @@ fn put_sample(row: []u8, at: u64, bits: u32, value: u32) void {
     }
 }
 
-/// PNG predictors: each row starts with its filter byte, the row above starting zero.
-/// Undone where the rows are, each row's bytes written before where its own are read
-/// from (`row_index * row + i` before `row_index * (row + 1) + 1 + i`), so no copy is
-/// made of them.
+/// PNG predictors (7.4.4.4): each row starts with its filter byte, the row above the first
+/// zero. Undone where the rows are, each written before where its own bytes are read from.
 fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
     assert(row > 0);
     assert(pixel > 0);
@@ -589,8 +555,8 @@ fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
     return data[0 .. rows * row];
 }
 
-/// Hex digits up to `>`, as hex.zig decodes them: half the data at most, so refused
-/// before it's read when that's past `size_max`.
+/// Hex digits up to `>`, as hex.zig decodes them: refused before they're read when
+/// they'd make more than `size_max`.
 fn ascii_hex(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -601,14 +567,18 @@ fn ascii_hex(
     const digits = data[0 .. std.mem.indexOfScalar(u8, data, '>') orelse data.len];
     if (hex.decoded_max(digits) > size_max) return error.TooLarge;
     const out = try alloc.alloc(u8, hex.decoded_max(digits));
-    made_bytes.* += out.len; // Each read, whether or not they're all digits
+    made_bytes.* += out.len;
     const length = hex.decode(out, digits) orelse return error.Malformed;
     assert(length <= out.len);
     return out[0..length];
 }
 
-/// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`: as
-/// a `z` makes four bytes of one, its output is checked against `size_max` as it grows.
+/// The digits of a base-85 group, and the bytes they make (7.4.3).
+const group85_digits = 5;
+const group85_bytes = 4;
+const digit85_most = 'u' - '!';
+
+/// Base-85 groups (7.4.3), `z` one of zeros, up to `~>`, the last perhaps partial.
 fn ascii85(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -618,64 +588,63 @@ fn ascii85(
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    errdefer made_bytes.* += out.items.len; // Made before it failed
-    var group: [5]u8 = undefined;
+    errdefer made_bytes.* += out.items.len;
+    var group: [group85_digits]u8 = undefined;
     var filled: u32 = 0;
     for (data) |char| {
         if (out.items.len > size_max) return error.TooLarge;
         if (char == '~') break;
         if (postscript.is_space(char)) continue;
         if (char == 'z' and filled == 0) {
-            try out.appendNTimes(alloc, 0, 4);
+            try out.appendNTimes(alloc, 0, group85_bytes);
             continue;
         }
         if (char < '!' or char > 'u') return error.Malformed;
-        assert(filled < 5);
+        assert(filled < group85_digits);
         group[filled] = char - '!';
         filled += 1;
-        if (filled == 5) {
-            try out.appendSlice(alloc, &word85(group, 5));
+        if (filled == group85_digits) {
+            try out.appendSlice(alloc, &word85(group));
             filled = 0;
         }
     }
-    if (filled == 1) return error.Malformed; // One character can't make a byte
-    assert(filled < 5); // A full group was written as it filled
+    if (filled == 1) return error.Malformed;
+    assert(filled < group85_digits);
     if (filled > 1) {
-        @memset(group[filled..], 84); // Padded with the highest digit, as the spec says
-        try out.appendSlice(alloc, word85(group, filled)[0 .. filled - 1]);
+        @memset(group[filled..], digit85_most);
+        try out.appendSlice(alloc, word85(group)[0 .. filled - 1]);
     }
     if (out.items.len > size_max) return error.TooLarge;
     made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
 
-fn word85(group: [5]u8, filled: u32) [4]u8 {
-    assert(filled >= 2);
-    assert(filled <= 5);
+/// The bytes a base-85 `group` makes, its number past what they hold wrapped.
+fn word85(group: [group85_digits]u8) [group85_bytes]u8 {
     var value: u64 = 0;
-    for (group) |digit| value = value * 85 + digit;
-    const word: u32 = @truncate(value); // An overflowed last group wraps, as other readers do
-    return .{
-        @truncate(word >> 24),
-        @truncate(word >> 16),
-        @truncate(word >> 8),
-        @truncate(word),
-    };
+    for (group) |digit| {
+        assert(digit <= digit85_most);
+        value = value * (digit85_most + 1) + digit;
+    }
+    var word: [group85_bytes]u8 = undefined;
+    std.mem.writeInt(u32, &word, @truncate(value), .big);
+    return word;
 }
 
-/// Run length's length byte (7.4.5): below `run_end`, a run of that many bytes and one
-/// more, as they are; `run_end` itself the data's end; above it, one byte repeated, as
-/// many times as the length is below `run_repeated_from` (257: 2 to 128 times).
+/// Run length's length byte (7.4.5) that is the data's end: below it, that many bytes and
+/// one more, as they are.
 const run_end = 128;
-const run_repeated_from = 2 * run_end + 1;
+/// Above it, one byte repeated as many times as the length is below this.
+const run_repeated_from = 257;
 
 comptime {
-    assert(run_repeated_from - std.math.maxInt(u8) == 2); // The fewest a byte repeats
-    assert(run_repeated_from - (run_end + 1) == run_end); // The most: a literal run's
+    const repeats_fewest = run_repeated_from - std.math.maxInt(u8);
+    const repeats_most = run_repeated_from - (run_end + 1);
+    assert(repeats_fewest == 2);
+    assert(repeats_most == run_end);
 }
 
-/// A length byte then that many bytes and one more, as they are, or one byte repeated
-/// (see `run_end`), each run at most `run_end` bytes (`Runs`).
+/// Run length's data undone (7.4.5), a run at a time (`Runs`).
 fn run_length(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -685,17 +654,15 @@ fn run_length(
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    errdefer made_bytes.* += out.items.len; // Made before it failed
+    errdefer made_bytes.* += out.items.len;
     var runs: Runs = .{ .data = data };
-    // Each run takes a byte of the data at least
-    for (0..data.len + 1) |_| {
-        const run = try runs.next() orelse break;
+    while (try runs.next()) |run| {
         switch (run) {
             .bytes => |bytes| try out.appendSlice(alloc, bytes),
             .repeated => |repeated| try out.appendNTimes(alloc, repeated.byte, repeated.count),
         }
         if (out.items.len > size_max) return error.TooLarge;
-    } else unreachable; // The data's end, or its end marker
+    }
     assert(out.items.len <= size_max);
     made_bytes.* += out.items.len;
     return kept(alloc, &out);
@@ -730,7 +697,7 @@ const Runs = struct {
         const length = runs.data[runs.at];
         runs.at += 1;
         if (length == run_end) {
-            runs.at = @intCast(runs.data.len); // Nothing after the end is read
+            runs.at = @intCast(runs.data.len);
             return null;
         }
         assert(runs.at <= runs.data.len);
@@ -748,38 +715,28 @@ const Runs = struct {
     }
 };
 
-/// LZW's codes (7.4.4.2): the 256 bytes, then `lzw_clear`, which empties the table,
-/// `lzw_end`, which ends the data, and the strings the table adds from `lzw_first` on,
-/// up to `lzw_codes_max`; each code from `lzw_width_min` to `lzw_width_max` bits wide.
+/// LZW's codes (7.4.4.2) for the bytes themselves.
 const lzw_literals = 256;
+/// The code that empties the table.
 const lzw_clear = lzw_literals;
+/// The code that ends the data.
 const lzw_end = lzw_literals + 1;
+/// The first of the strings the table adds.
 const lzw_first = lzw_literals + 2;
 const lzw_width_min = 9;
 const lzw_width_max = 12;
 const lzw_codes_max = 1 << lzw_width_max;
-const bits_per_byte = 8;
 
 comptime {
-    assert(lzw_literals == 1 << (lzw_width_min - 1)); // A byte and one bit more at first
+    const bits_a_literal_takes = std.math.log2(lzw_literals);
+    assert(lzw_width_min == bits_a_literal_takes + 1);
 }
 
 /// The longest string an LZW code stands for: a byte for each code the table holds,
 /// and one more.
 const lzw_string_max = lzw_codes_max + 1;
 
-/// The most codes `data_bytes` of LZW data hold, each at least the narrowest code's
-/// bits, and one more for the turn that finds the end: worked out in 64 bits, as a
-/// stream's bits overflow 32 from 512 MiB on.
-fn lzw_codes_most(data_bytes: u64) u32 {
-    assert(data_bytes <= std.math.maxInt(u32));
-    const most = data_bytes * bits_per_byte / lzw_width_min + 1;
-    assert(most <= data_bytes + 1); // Fewer codes than bytes: no wider than they are
-    return @intCast(most);
-}
-
-/// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends
-/// (`LzwCodes`).
+/// LZW's data undone (7.4.4.2), a code at a time (`LzwCodes`).
 fn lzw(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -792,25 +749,22 @@ fn lzw(
     var string: [lzw_string_max]u8 = undefined;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    errdefer made_bytes.* += out.items.len; // Made before it failed
-    // Each code takes at least the narrowest code's bits
-    for (0..lzw_codes_most(data.len)) |_| {
-        const bytes = try codes.next(&string) orelse break;
+    errdefer made_bytes.* += out.items.len;
+    while (try codes.next(&string)) |bytes| {
         try out.appendSlice(alloc, bytes);
         if (out.items.len > size_max) return error.TooLarge;
-    } else unreachable; // The data's end, or its end code
+    }
     assert(out.items.len <= size_max);
     made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
 
-/// LZW's codes read one at a time, each the string it stands for, the table they're
-/// read through built as they come.
+/// LZW's codes read one at a time, each the string it stands for.
 const LzwCodes = struct {
     bits: Bits,
     table: Lzw = .{},
     previous: ?u16 = null,
-    /// Whether codes widen a code early, as most writers do (`/EarlyChange`).
+    /// How many codes early codes widen, one or none (`/EarlyChange`, table 8).
     early: u32,
 
     fn of(data: []const u8, params: Params) LzwCodes {
@@ -823,13 +777,11 @@ const LzwCodes = struct {
         return codes;
     }
 
-    /// The next code's string, written into `string`: null at the data's end or its end
-    /// code. The table cleared by a clear code on the way.
+    /// The next code's string, written into `string`, past any that clear the table: null
+    /// at the data's end or its end code.
     fn next(codes: *LzwCodes, string: *[lzw_string_max]u8) Error!?[]const u8 {
-        // Clears one after another, each its code's bits
-        for (0..lzw_codes_most(codes.bits.data.len)) |_| {
-            const width = codes.table.width(codes.early);
-            const code: u16 = @intCast(codes.bits.read_within(width) orelse return null);
+        while (codes.bits.read_within(codes.table.width(codes.early))) |read| {
+            const code: u16 = @intCast(read);
             if (code == lzw_end) return null;
             if (code == lzw_clear) {
                 codes.table.clear();
@@ -839,7 +791,8 @@ const LzwCodes = struct {
             const length = try codes.table.emit(string, code, codes.previous);
             codes.previous = code;
             return string[0..length];
-        } else return null; // Past every code the data holds
+        }
+        return null;
     }
 };
 
@@ -856,8 +809,8 @@ const Lzw = struct {
         table.count = lzw_first;
     }
 
-    /// The width the next code is read at: the fewest bits that hold the next string
-    /// the table adds, or (`early`, as most writers do) the one after it.
+    /// The width the next code is read at: the fewest bits that hold the string the table
+    /// adds next, or the one `early` after it.
     fn width(table: *const Lzw, early: u32) u4 {
         const next = table.count + early;
         for (lzw_width_min..lzw_width_max) |bits| {
@@ -878,17 +831,16 @@ const Lzw = struct {
         if (code > table.count or (code == table.count and previous == null)) {
             return error.Malformed;
         }
-        const known = code < table.count;
-        if (!known) assert(previous != null); // KwKwK follows a code, as checked above
-        // The code's own string, or (KwKwK) the previous one's and its first byte
-        var length = try table.write(string, if (known) code else previous.?);
-        if (!known) {
+        const being_added = code == table.count;
+        if (being_added) assert(previous != null);
+        var length = try table.write(string, if (being_added) previous.? else code);
+        if (being_added) {
             string[length] = string[0];
             length += 1;
         }
-        const before = previous orelse return length; // The first after a clear adds none
-        // Full: codes stay widest until a clear
-        if (table.count == lzw_codes_max) return length;
+        const before = previous orelse return length;
+        const full = table.count == lzw_codes_max;
+        if (full) return length;
         table.prefix[table.count] = before;
         table.last[table.count] = string[0];
         table.first[table.count] = table.first_of(before);
@@ -901,15 +853,15 @@ const Lzw = struct {
         return if (code < lzw_literals) @intCast(code) else table.first[code];
     }
 
-    /// `code`'s string written into `string` from its end back through its prefixes: its
-    /// length. Its length found first, along its prefixes to the byte the chain ends at.
+    /// `code`'s string written into `string` from its end back through its prefixes, to the
+    /// byte their chain ends at: its length.
     fn write(table: *const Lzw, string: *[lzw_string_max]u8, code: u16) Error!u32 {
         assert(table.count <= lzw_codes_max);
         var length: u32 = 1;
         var link = code;
         while (link >= lzw_literals) : (length += 1) {
             if (link == lzw_clear or link == lzw_end) return error.Malformed;
-            if (length >= lzw_codes_max) return error.Malformed; // A chain no table holds
+            if (length >= lzw_codes_max) return error.Malformed;
             link = table.prefix[link];
         }
         var at = length;
@@ -925,18 +877,29 @@ const Lzw = struct {
     }
 };
 
+/// `data` as `decode` undoes it, the work it took left uncounted.
+fn test_decode(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    filter: Filter,
+    params: Params,
+    size_max: u32,
+) Error![]u8 {
+    var made: u64 = 0;
+    return decode(alloc, data, filter, params, size_max, &made);
+}
+
 test "Flate with PNG predictors, as cross-reference streams keep their rows" {
-    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Two rows of three bytes, the second filtered Up: 1 2 3, then 1+1 2+1 3+1
-    const rows = [_]u8{ 0, 1, 2, 3, 2, 1, 1, 1 };
-    const compressed = try test_files.flate(alloc, &rows);
+    const unfiltered = [_]u8{ 0, 1, 2, 3 };
+    const ones_filtered_up = [_]u8{ 2, 1, 1, 1 };
+    const compressed = try test_files.flate(alloc, &(unfiltered ++ ones_filtered_up));
     const up: Params = .{ .predictor = 12, .columns = 3 };
-    const out = try decode(alloc, compressed, .flate, up, 1024, &made);
+    const out = try test_decode(alloc, compressed, .flate, up, 1024);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
-    const small = decode(alloc, compressed, .flate, .{}, 4, &made);
+    const small = test_decode(alloc, compressed, .flate, .{}, 4);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -949,20 +912,24 @@ test "a Flate stream read a piece at a time gives the bytes it gives whole, its 
     const window = try alloc.create(Window);
     const columns = 9;
     const rows = 7;
-    // Each predictor, with whole rows, a row cut short, and a row's filter byte damaged
-    const predictors = [_]u32{ 1, 2, 10, 15 };
-    for (predictors) |number| {
-        for (0..3) |ending| {
+    const none = 1;
+    const tiff_2 = 2;
+    const png_first = 10;
+    const png_last = 15;
+    const png_filters = 5;
+    const png_filter_unknown = 7;
+    for ([_]u32{ none, tiff_2, png_first, png_last }) |number| {
+        for (std.enums.values(enum { whole, last_row_cut_short, row_filter_damaged })) |damage| {
             const params: Params = .{ .predictor = number, .colors = 3, .columns = columns };
-            const stored: u32 = if (number >= 10) columns * 3 + 1 else columns * 3;
-            const cut: u32 = if (ending == 1) 5 else 0;
+            const is_png = number >= png_first;
+            const stored: u32 = if (is_png) columns * 3 + 1 else columns * 3;
+            const cut: u32 = if (damage == .last_row_cut_short) 5 else 0;
             const plain = try alloc.alloc(u8, stored * rows - cut);
             random.bytes(plain);
-            for (0..rows) |row| {
-                if (number < 10 or row * stored >= plain.len) continue;
-                plain[row * stored] = random.uintLessThan(u8, 5); // A filter a PNG row has
-            }
-            if (ending == 2 and number >= 10) plain[stored] = 7; // No filter's
+            if (is_png) for (0..rows) |row| {
+                plain[row * stored] = random.uintLessThan(u8, png_filters);
+            };
+            if (is_png and damage == .row_filter_damaged) plain[stored] = png_filter_unknown;
             const compressed = try test_files.flate(alloc, plain);
             try test_streamed_as_whole(alloc, random, compressed, .flate, params, window);
         }
@@ -976,17 +943,15 @@ test "LZW and run length read a piece at a time give the bytes they give whole" 
     defer arena.deinit();
     const alloc = arena.allocator();
     const window = try alloc.create(Window);
-    // The spec's own LZW example (7.4.4.2), with and without a predictor, then damage
-    const example = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
     const up: Params = .{ .predictor = 12, .columns = 4 };
-    try test_streamed_as_whole(alloc, random, &example, .lzw, .{}, window);
-    try test_streamed_as_whole(alloc, random, &example, .lzw, up, window);
-    var data: [300]u8 = undefined;
+    try test_streamed_as_whole(alloc, random, &test_lzw, .lzw, .{}, window);
+    try test_streamed_as_whole(alloc, random, &test_lzw, .lzw, up, window);
+    var noise: [300]u8 = undefined;
     for (0..200) |_| {
-        random.bytes(&data);
-        const length = 1 + random.uintLessThan(u32, data.len);
-        try test_streamed_as_whole(alloc, random, data[0..length], .lzw, .{}, window);
-        try test_streamed_as_whole(alloc, random, data[0..length], .run_length, .{}, window);
+        random.bytes(&noise);
+        const length = 1 + random.uintLessThan(u32, noise.len);
+        try test_streamed_as_whole(alloc, random, noise[0..length], .lzw, .{}, window);
+        try test_streamed_as_whole(alloc, random, noise[0..length], .run_length, .{}, window);
     }
 }
 
@@ -1000,13 +965,14 @@ fn test_streamed_as_whole(
     params: Params,
     window: *Window,
 ) !void {
-    var made: u64 = 0; // What it made, not looked at here
-    const whole = decode(alloc, data, filter, params, 1 << 20, &made);
+    const size_max = 1 << 20;
+    var made: u64 = 0;
+    const whole = decode(alloc, data, filter, params, size_max, &made);
     var streamed: Streamed = undefined;
     try streamed.begin(alloc, data, filter, params, window, &made);
     defer streamed.deinit(alloc);
     var pieces: std.ArrayList(u8) = .empty;
-    const got: Error![]const u8 = for (0..(1 << 20) + 1) |_| {
+    const got: Error![]const u8 = for (0..size_max + 1) |_| {
         var piece: [11]u8 = undefined;
         const asked = 1 + random.uintLessThan(u32, piece.len);
         const count = streamed.read(piece[0..asked]) catch |err| break err;
@@ -1021,28 +987,20 @@ fn test_streamed_as_whole(
 }
 
 test "a Flate stream near its memory's size is unpacked whole, its memory its length" {
-    // Six megabytes of zeros unpacked in seven: once its room was grown by half again
-    // each time, past the seven, and kept grown, so a stream that fit was refused, and
-    // one unpacked held the room it reached
-    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const zeros = try arena.allocator().alloc(u8, 6 << 20);
     @memset(zeros, 0);
     const compressed = try test_files.flate(arena.allocator(), zeros);
-    const buffer = try arena.allocator().alloc(u8, 7 << 20);
-    var fixed = std.heap.FixedBufferAllocator.init(buffer);
-    const size_max = 32 << 20; // A page's content's most, past the memory given
-    const inflating = fixed.allocator();
-    const out = try decode(inflating, compressed, .flate, .{}, size_max, &made);
+    const memory_less_than_twice_that = try arena.allocator().alloc(u8, 7 << 20);
+    var fixed = std.heap.FixedBufferAllocator.init(memory_less_than_twice_that);
+    const size_max = 32 << 20;
+    const out = try test_decode(fixed.allocator(), compressed, .flate, .{}, size_max);
     try std.testing.expectEqualSlices(u8, zeros, out);
     try std.testing.expectEqual(zeros.len, fixed.end_index);
 }
 
 test "Flate's stored blocks are read to the end, however many there are" {
-    // Two hundred stored blocks of a hundred bytes: once, the bytes were read a block a
-    // turn for a count of turns made for 64 KB each, and 900 of the 20000 came out
-    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1057,16 +1015,13 @@ test "Flate's stored blocks are read to the end, however many there are" {
     }
     var zlib: std.Io.Writer.Allocating = .init(alloc);
     try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
-    const out = try decode(alloc, zlib.written(), .flate, .{}, 1 << 20, &made);
+    const out = try test_decode(alloc, zlib.written(), .flate, .{}, 1 << 20);
     try std.testing.expectEqualSlices(u8, xs, out);
-    const small = decode(alloc, zlib.written(), .flate, .{}, 19999, &made);
+    const small = test_decode(alloc, zlib.written(), .flate, .{}, blocks * block_len - 1);
     try std.testing.expectError(error.TooLarge, small);
 }
 
 test "a Flate stream cut short or damaged keeps what it made before the damage" {
-    // Once, what the read that met the damage had made was dropped with it: a page's
-    // content cut short in its one block came out as nothing
-    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1077,19 +1032,17 @@ test "a Flate stream cut short or damaged keeps what it made before the damage" 
     var zlib: std.Io.Writer.Allocating = .init(alloc);
     try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
     const whole = zlib.written();
-    // Its checksum lost: every byte still there
-    const unchecked = whole[0 .. whole.len - 4];
-    const all = try decode(alloc, unchecked, .flate, .{}, 1 << 20, &made);
+    const checksum_bytes = 4;
+    const checksum_lost = whole[0 .. whole.len - checksum_bytes];
+    const all = try test_decode(alloc, checksum_lost, .flate, .{}, 1 << 20);
     try std.testing.expectEqualSlices(u8, xs, all);
-    // Half its block lost: what came before
-    const cut = whole[0 .. whole.len - xs.len / 2];
-    const part = try decode(alloc, cut, .flate, .{}, 1 << 20, &made);
+    const half_its_block_lost = whole[0 .. whole.len - xs.len / 2];
+    const part = try test_decode(alloc, half_its_block_lost, .flate, .{}, 1 << 20);
     try std.testing.expect(part.len > 0);
     try std.testing.expectEqualSlices(u8, xs[0..part.len], part);
 }
 
 test "TIFF's predictor is undone at every depth it takes, each component to its own left" {
-    // Once only 8-bit samples were: a 1-bit scan predicted so was passed over whole
     var prng = std.Random.DefaultPrng.init(0x74696666);
     const colors = 3;
     const columns = 7;
@@ -1126,63 +1079,69 @@ test "TIFF's predictor is undone at every depth it takes, each component to its 
 }
 
 test "a run of ASCII85's z past the most is refused as it grows" {
-    // Each `z` four bytes: once, all of them were written out before the most was
-    // checked, four times the stream's own size, more than the memory given here
-    var made: u64 = 0; // What it made, not looked at here
-    var buffer: [1024]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
     const zs: [4096]u8 = @splat('z');
+    var less_than_they_make: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&less_than_they_make);
     const alloc = fixed.allocator();
-    const too_large = decode(alloc, &zs, .ascii85, .{}, 64, &made);
+    const too_large = test_decode(alloc, &zs, .ascii85, .{}, 64);
     try std.testing.expectError(error.TooLarge, too_large);
     fixed.reset();
-    const four = try decode(alloc, zs[0..4], .ascii85, .{}, 16, &made);
-    try std.testing.expectEqual(16, four.len);
+    const four = try test_decode(alloc, zs[0..4], .ascii85, .{}, 4 * group85_bytes);
+    try std.testing.expectEqual(4 * group85_bytes, four.len);
 }
 
-test "the ASCII filters and run length undo their encodings" {
-    var made: u64 = 0; // What it made, not looked at here
+test "the ASCII filters undo their encodings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, &made);
+    const from_hex = try test_decode(alloc, "41 42 3>", .ascii_hex, .{}, 64);
     try std.testing.expectEqualStrings("AB0", from_hex);
-    // "Man " is 9jqo^ in base 85
-    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, &made);
-    try std.testing.expectEqualStrings("Man sure", man);
-    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, &made);
+    const from_85 = try test_decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64);
+    try std.testing.expectEqualStrings("Man sure", from_85);
+    const zeros = try test_decode(alloc, "z~>", .ascii85, .{}, 64);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, zeros);
-    const rl = [_]u8{ 2, 'a', 'b', 'c', 254, 'x', 128 };
-    const runs = try decode(alloc, &rl, .run_length, .{}, 64, &made);
-    try std.testing.expectEqualStrings("abcxxx", runs);
 }
 
-test "LZW reads its codes back, the spec's own example" {
-    var made: u64 = 0; // What it made, not looked at here
+test "a base-85 group past four bytes wraps, and one of a single digit is damaged" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // ISO 32000-1, 7.4.4.2: 45 45 45 45 45 65 45 45 45 66
-    const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
-    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, &made);
+    const past = try test_decode(arena.allocator(), "uuuuu~>", .ascii85, .{}, 64);
+    const highest: u32 = @truncate(std.math.pow(u64, digit85_most + 1, group85_digits) - 1);
+    try std.testing.expectEqual(highest, std.mem.readInt(u32, past[0..4], .big));
+    const single = test_decode(arena.allocator(), "9jqo^F~>", .ascii85, .{}, 64);
+    try std.testing.expectError(error.Malformed, single);
+}
+
+test "run length's bytes as they are, one repeated, and nothing past its end" {
+    const abc = [_]u8{ 2, 'a', 'b', 'c' };
+    const three_xs = [_]u8{ run_repeated_from - 3, 'x' };
+    const data = abc ++ three_xs ++ [_]u8{ run_end, 0, 'y' };
+    const undone = try test_decode(std.testing.allocator, &data, .run_length, .{}, 64);
+    defer std.testing.allocator.free(undone);
+    try std.testing.expectEqualStrings("abcxxx", undone);
+}
+
+// ISO 32000-1, 7.4.4.2
+const test_lzw = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
+
+test "LZW reads its codes back, the spec's own example" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const out = try test_decode(arena.allocator(), &test_lzw, .lzw, .{}, 64);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
 }
 
-test "the codes LZW data may hold are counted past 32 bits of it" {
-    // Once, a stream's bits were counted in the device's 32-bit length, and a stream of
-    // 512 MiB or more overflowed it
-    try std.testing.expectEqual(@as(u32, 1), lzw_codes_most(0));
-    try std.testing.expectEqual(@as(u32, 9), lzw_codes_most(9)); // 72 bits: 8 codes, an end
-    const half_gigabyte: u64 = 512 << 20;
-    const bits = half_gigabyte * bits_per_byte; // Past 32 bits
-    try std.testing.expect(bits > std.math.maxInt(u32));
-    try std.testing.expectEqual(bits / lzw_width_min + 1, lzw_codes_most(half_gigabyte));
-    const most: u64 = std.math.maxInt(u32);
-    const codes = most * bits_per_byte / lzw_width_min + 1;
-    try std.testing.expectEqual(codes, lzw_codes_most(most));
+test "LZW data of nothing but codes that clear the table ends with its bytes" {
+    const clears: [900]u8 = @splat(0);
+    var bits = clears;
+    for (0..clears.len * 8 / lzw_width_min) |index| {
+        put_sample(&bits, index * lzw_width_min, lzw_width_min, lzw_clear);
+    }
+    const out = try test_decode(std.testing.allocator, &bits, .lzw, .{}, 64);
+    try std.testing.expectEqual(0, out.len);
 }
 
 test "a Flate stream that makes nothing counts the bytes it read" {
-    // Once only what it made was counted, and blocks making nothing were no work at all
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1202,7 +1161,6 @@ test "a Flate stream that makes nothing counts the bytes it read" {
 }
 
 test "random data through every filter is refused or bounded, never a crash" {
-    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var prng = std.Random.DefaultPrng.init(0x666c74);
@@ -1212,7 +1170,7 @@ test "random data through every filter is refused or bounded, never a crash" {
         prng.random().bytes(&bytes);
         for (filters) |filter| {
             const params: Params = .{ .predictor = 12, .columns = 4 };
-            const out = decode(arena.allocator(), &bytes, filter, params, 4096, &made) catch
+            const out = test_decode(arena.allocator(), &bytes, filter, params, 4096) catch
                 continue;
             try std.testing.expect(out.len <= 4096);
         }

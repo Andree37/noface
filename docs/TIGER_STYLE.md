@@ -128,6 +128,27 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   outlines drawn from them are kept in the PDF fonts' own fixed memory
   (render/text_draw.zig `kept_bytes`).
 
+- **Each region's size has a reason** (`setup.zig` `region_bytes`), measured on the
+  Paperwhite where it's measured. The app's is worked out from the screens it keeps, never
+  less than the 64 MB measured there (16 to 24 MB used): beside them about 1 MB was used
+  before a dictionary was opened, and the rest is room for one's index, the fonts' tables and
+  the open book's lists. The decoders have the 128 MB the stb C libraries had, so every
+  picture they decoded still decodes: a large cover takes 15 MB, and an 8000x6000 JPEG 300 KB
+  drawn a row at a time, where stb took 120 MB; one past `workspace.bytes_max` is decoded
+  smaller. The library's peaked at 40 MB of its 44. An open book took 12 to 78 MB over eight
+  books of 1 to 70 MB, and its region is kept at 128 MB, so every book that opened still
+  does. The pages' holds a layout's two lists of where pages start, joined, and the copy
+  saved, for a book region full of text cut into the smallest pages. A Go To list took 27 KB
+  of the 8 MB of one action's scratch, and a search gives 500 results at most. In the
+  library's scratch, one EPUB's directory, package document and cover are read on top of
+  what the whole build keeps there, the keys of the hidden books and of the device's listed
+  paths, 8 bytes each, so tens of thousands of either leave a book most of the room; a cover
+  too large for what's left is drawn as type.
+  Not every region is full at once: the library's scratch and its covers' only between
+  books, a book's, its pages' and an action's only while it's open, each group emptied
+  before the other is used, asserted as the library loads and as a book opens. What can be
+  in use at once is asserted to fit what the device has free (`model/device.zig`).
+
 - **Functions of at most 70 lines [checked].** Keep control flow (every `if` and
   `switch`) in the parent, and push work into helpers that don't branch; keep state in
   the parent and let helpers compute, not change it.
@@ -143,6 +164,11 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   `else |_| {}`].** An error
   that can't happen is asserted. One whose only effect is something missing (a cover that
   won't decode means no picture, nothing worse) is answered with what's missing, or logged.
+
+- **What the app says goes through `std.log.scoped`, at `.info`** (`src/logging.zig`): the
+  unit tests' runner keeps those lines quiet, where it would take a warning or an error
+  for a failure. `std.debug.print` is for what isn't the app's log: a tool's or the
+  scenario runner's report, a test's message as it fails, and a crash's report.
 
 - **Always say why.** In names, assertions and tests, in commit messages, in this file:
   not in comments.

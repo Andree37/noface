@@ -1,14 +1,7 @@
-//! What noface asks of the device's own software, for the family the build is for
-//! (model/families.zig `Family`). Each family declares its parts once, in
-//! src/<family>/family.zig: the parts every family has, each a module, and its own
-//! features, each a module or a written `null`. This file picks the declaration
-//! (`declared_of`, the app's one switch on a family; the scenarios' is
-//! scenarios/family.zig, the build's build.zig), resolves each feature to the family's
-//! module or its stand-in in platform/absent/ (`feature_of`), and makes `offers`, what
-//! the screens may show. Every family's parts conform to their contracts
-//! (platform/contracts.zig), checked below for all of them, not only the one built, so a
-//! family missing one, or with one of another shape, fails every build. Only here is a
-//! feature's absence looked at: the app calls every verb, and a stand-in answers.
+//! What noface asks of the device's own software, for the family the build is for: its
+//! declaration picked (`declared_of`), each feature its module or a stand-in
+//! (`resolved`), `offers`, what the screens may show, and every family's parts checked
+//! against their contracts. How it fits together: docs/ARCHITECTURE.md, "Device families".
 const std = @import("std");
 const assert = std.debug.assert;
 const families = @import("model/families.zig");
@@ -36,8 +29,8 @@ const epd = @import("epd/screen.zig");
 const input = @import("input/input.zig");
 const epub_format = @import("epub/format.zig");
 const pdf_format = @import("pdf/format.zig");
-/// How noface is built, docs/ARCHITECTURE.md, whose table of what each family provides
-/// is checked below: the unit tests are given it (build.zig).
+/// How noface is built, docs/ARCHITECTURE.md, whose table of what each family provides is
+/// checked below: the unit tests are given it (build.zig).
 const architecture = @embedFile("architecture_md");
 /// The folder the family's package holds the app in (build.zig `family_builds`).
 const package_root = @import("layout").package_root;
@@ -57,15 +50,17 @@ fn declared_of(comptime f: Family) type {
 const declared = declared_of(families.family(device.target));
 const parts = declared.parts;
 
-/// What a family-only feature is: its contract and its invariants in
-/// platform/contracts.zig, its stand-in for a family that writes `null`, the line
-/// docs/ARCHITECTURE.md's table says of it, and whether it's offered only on a model with
-/// warmth (model/device.zig `light_levels`), as a model without has nothing for it to set.
+/// What a family-only feature is.
 const FeaturePart = struct {
+    /// In platform/contracts.zig, as its invariants are.
     contract: fn (comptime type) type,
     invariants: fn (comptime type) void,
+    /// Its stand-in for a family that writes `null`.
     absent: type,
+    /// The line docs/ARCHITECTURE.md's table says of it.
     what: []const u8,
+    /// Whether it's offered only on a model with warmth for it to set (model/device.zig
+    /// `light_levels`).
     warmth_only: bool,
 };
 
@@ -181,16 +176,21 @@ fn feature_of(comptime f: Feature) FeaturePart {
         .home => home_part,
         .start_at_boot => start_at_boot_part,
     };
-    comptime assert(part.what.len > 0); // A line in the table
-    comptime assert(std.mem.indexOfScalar(u8, part.what, '|') == null); // One cell of it
+    comptime assert(part.what.len > 0);
+    const is_one_cell = std.mem.indexOfScalar(u8, part.what, '|') == null;
+    comptime assert(is_one_cell);
     return part;
+}
+
+fn is_module(comptime M: type) bool {
+    return @typeInfo(M) == .@"struct";
 }
 
 /// The family's own module for feature `f` where it's offered, else its stand-in.
 fn resolved(comptime f: Feature) type {
     if (!offers.has.contains(f)) return feature_of(f).absent;
-    const M = @field(parts.features, @tagName(f)).?; // Offered only where declared
-    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    const M = @field(parts.features, @tagName(f)).?;
+    comptime assert(is_module(M));
     comptime assert(M != feature_of(f).absent);
     return M;
 }
@@ -324,7 +324,7 @@ fn offers_of(comptime D: type) offers_model.Offers {
 /// Feature `f`'s module (or stand-in) `M` keeps its contract and invariants.
 fn feature_conforms(comptime f: Feature, comptime M: type) void {
     comptime {
-        assert(@typeInfo(M) == .@"struct"); // A module
+        assert(is_module(M));
         const part = feature_of(f);
         assert(@typeInfo(part.contract(M)) == .@"struct");
         conforms(M, part.contract(M));
@@ -338,24 +338,19 @@ fn contract_label(comptime f: Feature) []const u8 {
     comptime {
         const part = feature_of(f);
         const full = @typeName(part.contract(part.absent));
-        const open = std.mem.indexOfScalar(u8, full, '(').?; // A function's type
-        const dot = std.mem.lastIndexOfScalar(u8, full[0..open], '.').?; // In contracts
+        const open = std.mem.indexOfScalar(u8, full, '(').?;
+        const dot = std.mem.lastIndexOfScalar(u8, full[0..open], '.').?;
         const name = full[dot + 1 .. open];
         assert(name.len > 0);
-        assert(@field(contracts, name) == part.contract); // The very one
+        assert(@field(contracts, name) == part.contract);
         return name;
     }
 }
 
-comptime {
-    @setEvalBranchQuota(20_000);
-    conforms(epub_format, contracts.Format(epub_format));
-    conforms(pdf_format, contracts.Format(pdf_format));
-    // Every family's parts, not only the one built, have what their contracts ask
-    for (std.enums.values(Family)) |f| {
-        const D = declared_of(f);
-        assert(D.device_word.len > 0);
-        const p: contracts.Parts = D.parts;
+/// The parts every family has are, in family `f`, what their contracts ask.
+fn parts_conform(comptime f: Family) void {
+    comptime {
+        const p: contracts.Parts = declared_of(f).parts;
         conforms(p.panel, contracts.Panel(p.panel));
         conforms(p.events, contracts.Events(p.events));
         contracts.events_invariants(p.events);
@@ -380,48 +375,54 @@ comptime {
             if (families.family(m) != f) continue;
             contracts.system_fonts_invariants(p.system_fonts, device.typeface_names(m));
         }
+    }
+}
+
+/// Each feature a family with parts `p` declares has the others it needs: which, and why, is
+/// in docs/ARCHITECTURE.md, "What each family provides".
+fn features_agree(comptime p: contracts.Parts) void {
+    comptime {
+        const features = p.features;
+        if (features.home) |H| assert(H.name.len > 0);
+        if (features.start_at_boot) |S| assert(p.launch.start_wait_ms < S.boot_wait_ms);
+        if (features.store != null) assert(features.catalog != null);
+        if (features.store != null) assert(features.home != null);
+        if (features.catalog) |C| {
+            if (C.lists_cloud) assert(features.store != null);
+        }
+        if (features.reading_place != null) assert(features.cloud_sync != null);
+        if (features.notes != null) assert(features.cloud_sync != null);
+        if (features.sync_health != null) assert(features.store != null);
+        if (features.sync_health != null) assert(features.cloud_sync != null);
+        if (features.sync_services != null) assert(features.sync_health != null);
+        if (features.radio) |R| {
+            if (R.cuts_bluetooth) assert(features.bluetooth != null);
+        }
+    }
+}
+
+comptime {
+    @setEvalBranchQuota(20_000);
+    conforms(epub_format, contracts.Format(epub_format));
+    conforms(pdf_format, contracts.Format(pdf_format));
+    for (std.enums.values(Family)) |f| {
+        const D = declared_of(f);
+        assert(D.device_word.len > 0);
+        parts_conform(f);
         for (std.enums.values(Feature)) |feature| {
-            const M = @field(p.features, @tagName(feature)) orelse continue;
+            const M = @field(D.parts.features, @tagName(feature)) orelse continue;
             feature_conforms(feature, M);
         }
-        // A way back the quick panel names under its tile
-        if (p.features.home) |H| assert(H.name.len > 0);
-        // A start at boot waits longer than a launched one: the device has more to draw
-        if (p.features.start_at_boot) |S| assert(p.launch.start_wait_ms < S.boot_wait_ms);
-        // A store's books come only from the catalog, which lists those in the cloud
-        if (p.features.store != null) assert(p.features.catalog != null);
-        // A book is deleted from a store on the device's own screens: the hide note
-        // (ui/book_actions.zig) sends the reader there
-        if (p.features.store != null) assert(p.features.home != null);
-        // Books in the cloud only where a store can download them
-        if (p.features.catalog) |C| {
-            if (C.lists_cloud) assert(p.features.store != null);
-        }
-        // A place kept by the device is sent by its own sync (screens/reader.zig `Leaving`)
-        if (p.features.reading_place != null) assert(p.features.cloud_sync != null);
-        // So are its notes (screens/reader/note_store.zig `sync`)
-        if (p.features.notes != null) assert(p.features.cloud_sync != null);
-        // The downloads it tells of are the store's, and the syncs the device's own
-        if (p.features.sync_health != null) {
-            assert(p.features.store != null);
-            assert(p.features.cloud_sync != null);
-        }
-        // What calls for a restart is what the device says of its syncs
-        if (p.features.sync_services != null) assert(p.features.sync_health != null);
-        // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
-        if (p.features.radio) |R| {
-            if (R.cuts_bluetooth) assert(p.features.bluetooth != null);
-        }
-        const W = wifi_saver_of(p);
+        features_agree(D.parts);
+        const W = wifi_saver_of(D.parts);
         conforms(W, contracts.WifiSaver(W));
         contracts.wifi_saver_invariants(W);
     }
-    // Every stand-in, used by a family or not
     for (std.enums.values(Feature)) |feature| {
         feature_conforms(feature, feature_of(feature).absent);
     }
-    // The package's folder is the app's on the device, by its last part
-    assert(std.mem.endsWith(u8, parts.storage.app_dir, "/" ++ package_root));
+    const app_folder = std.fs.path.basenamePosix(parts.storage.app_dir);
+    assert(std.mem.eql(u8, app_folder, package_root));
     const no_radio = absent_wifi_saver.Saver(parts.status.answer_us);
     conforms(no_radio, contracts.WifiSaver(no_radio));
     contracts.wifi_saver_invariants(no_radio);

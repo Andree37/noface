@@ -1,11 +1,7 @@
-//! `noface doctor`: what noface finds on this device, and whether it can run here.
-//! The launcher runs it on the first launch of each version, writing the report to
-//! the data folder's doctor.txt for a device report to attach, and starts noface only
-//! if it passes (launcher/first_run.zig); noface also writes it to its log when it
-//! refuses to start. Nothing in it names a book or a file of the reader's. What
-//! every device has is looked at here; the device family adds its own lines
-//! (`platform.diagnosis`): which model it is after the version, and whether its own
-//! services answer after the battery.
+//! `noface doctor`: what noface finds on this device, and whether it can run here, naming
+//! no book or file of the reader's. What every device has is looked at here; the device
+//! family adds its own lines (`platform.diagnosis`): which model it is, and whether its
+//! own services answer.
 const std = @import("std");
 const assert = std.debug.assert;
 const report = @import("sys/report.zig");
@@ -24,29 +20,34 @@ const not_yet = std.fmt.comptimePrint(
     .{platform.device_word},
 );
 
+/// Where what each line says starts, past the longest label.
+const said_from = "power button: ".len;
+
 /// The line for one input device: its event number and the name it gives, or that
 /// none was found.
 fn report_input(r: *Report, comptime label: []const u8, number: ?u8) void {
-    // Padded to line up with the longest label, "power button:", and a space
-    comptime assert(label.len <= "power button:".len);
-    const padding: [("power button: ".len - label.len)]u8 = @splat(' ');
+    comptime assert(label.len < said_from);
+    const padding: [said_from - label.len]u8 = @splat(' ');
     const found = number orelse {
         r.line(label ++ padding ++ "not found", .{});
         return;
     };
-    var path_buffer: [64]u8 = undefined;
     var name_buffer: [96]u8 = undefined;
-    const format = "/sys/class/input/event{d}/device/name";
-    // Room for any u8's three digits, so the path is never empty
-    comptime assert(path_buffer.len > format.len + 3);
-    const made = std.fmt.bufPrintSentinel(&path_buffer, format, .{found}, 0);
-    const path = made catch unreachable; // Ignored: the buffer holds any number, as above
-    const name = report.read_trim(path, &name_buffer);
+    const name = input_name(found, &name_buffer);
     r.line(label ++ padding ++ "/dev/input/event{d} ({s})", .{ found, name });
 }
 
-/// The line for the screen's visible size, and whether noface's interface is laid out
-/// for it.
+/// The name the input device `number` gives itself, or nothing when it can't be read.
+fn input_name(number: u8, buffer: []u8) []const u8 {
+    assert(buffer.len > 0);
+    const format = "/sys/class/input/event{d}/device/name";
+    var path_buffer: [std.fmt.count(format, .{std.math.maxInt(u8)}) + 1]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buffer, format, .{number}, 0) catch return "";
+    return report.read_trim(path, buffer);
+}
+
+/// The line for the screen's visible size, with the size noface needs under one it isn't
+/// laid out for; whether it is.
 fn report_size(r: *Report) bool {
     assert(r.fd >= 0);
     const size = fb.read_size() orelse {
@@ -54,7 +55,6 @@ fn report_size(r: *Report) bool {
         return false;
     };
     const known = device.with_screen(size.width, size.height) orelse {
-        // What it would need, for the report pasted into an issue
         r.line("screen size:  {d} x {d} (not supported)", .{ size.width, size.height });
         const s = device.screen(device.target);
         r.line("  noface runs on {d} x {d}: {s}", .{
@@ -64,7 +64,7 @@ fn report_size(r: *Report) bool {
         });
         return false;
     };
-    assert(device.screen(known).width_px == size.width); // Told by its size
+    assert(device.screen(known).width_px == size.width);
     r.line("screen size:  {d} x {d} (supported: {s})", .{
         size.width,
         size.height,
@@ -102,10 +102,9 @@ pub fn write(fd: i32) bool {
     var r: Report = .at(fd);
     assert(r.fd == fd);
     r.line("noface doctor", .{});
-    // Which noface wrote this, as its package says (missing in a build run by hand)
     var version_buffer: [64]u8 = undefined;
-    const version_path = platform.storage.app_dir ++ "/" ++ own_paths.app.version;
-    const version = report.read_trim(version_path, &version_buffer);
+    const packaged_version_path = platform.storage.app_dir ++ "/" ++ own_paths.app.version;
+    const version = report.read_trim(packaged_version_path, &version_buffer);
     const said = if (version.len > 0) version else "unknown";
     r.line("version:      {s}", .{said});
     platform.diagnosis.identify(&r);
@@ -128,7 +127,7 @@ pub fn write(fd: i32) bool {
     platform.diagnosis.answers(&r);
 
     const ok = driver_ok and size_ok and found.touch != null;
-    assert(!ok or size_ok); // Run only on a screen it's laid out for
+    assert(!ok or size_ok);
     r.line("", .{});
     if (ok) {
         r.line(runs, .{});
@@ -139,8 +138,7 @@ pub fn write(fd: i32) bool {
     return ok;
 }
 
-test "only the screen size the interface is laid out for is supported" {
-    // This build's model's screen, upright; every other model's, and its own on its side
+test "only this model's screen, upright, is supported: not another's, nor its own on its side" {
     const own = device.screen(device.target);
     try std.testing.expect(fb.supported_size(own.width_px, own.height_px));
     try std.testing.expect(!fb.supported_size(own.height_px, own.width_px));

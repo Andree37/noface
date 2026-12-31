@@ -4,7 +4,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in_allocated = @import("base/path.zig").path_in_allocated;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.font_files);
 const platform = @import("platform.zig");
 const settings = @import("model/settings.zig");
@@ -21,7 +20,6 @@ const system = platform.system_fonts;
 const Which = u2;
 
 comptime {
-    // A file for each of the device's typefaces, by the names the settings offer
     assert(system.faces.len == settings.builtin_families.len);
     assert(std.math.maxInt(Which) + 1 == system.faces[0].len);
 }
@@ -45,7 +43,7 @@ pub const Offered = struct {
     /// The file for a typeface's weight and slant.
     pub fn path(o: *const Offered, family: u32, bold: bool, italic: bool) [:0]const u8 {
         assert(o.families.names.len == system.faces.len + o.own.len);
-        assert(family < o.families.names.len); // Only a typeface on offer is drawn
+        assert(family < o.families.names.len);
         const which: Which =
             @as(Which, @intFromBool(bold)) | @as(Which, @intFromBool(italic)) << 1;
         if (family < system.faces.len) return system.faces[family][which];
@@ -53,9 +51,8 @@ pub const Offered = struct {
     }
 };
 
-/// What a font file's name says: its family, and which of the four it is (null for
-/// weights noface doesn't use, like Light or Medium). "Literata-BoldItalic.ttf" is
-/// Literata's bold italic; a name without a style, like "OpenDyslexic.otf", is regular.
+/// What a font file's name says: its family, and which of the four it is, null for a weight
+/// noface doesn't use, like Light or Medium.
 pub const Named = struct { family: []const u8, which: ?Which };
 
 /// The most words of a name looked at, and the longest style kept of them.
@@ -64,15 +61,15 @@ const style_bytes_max = 48;
 /// A style is at most three words: "Bold Italic" as "Bold-Italic", or "Extra Light Italic".
 const style_words_max = 3;
 
+/// What `file_name` says, its style the longest run of its last words that spells one, and
+/// regular with none; null for a file that's no font's, or hidden as a Mac's "._" files are.
 pub fn named(file_name: []const u8) ?Named {
     const dot = std.mem.lastIndexOfScalar(u8, file_name, '.') orelse return null;
     const extension = file_name[dot + 1 ..];
     const ttf = std.ascii.eqlIgnoreCase(extension, "ttf");
     if (!ttf and !std.ascii.eqlIgnoreCase(extension, "otf")) return null;
     const stem = file_name[0..dot];
-    if (stem.len == 0 or stem[0] == '.') return null; // Hidden, like the Mac's "._" files
-    // The style is the last word or words ("Bold", "Bold Italic", "Bold-Italic"):
-    // try the longest run of trailing words that spells one
+    if (stem.len == 0 or stem[0] == '.') return null;
     var starts: [name_words_max]u32 = undefined;
     const count = named_words(stem, &starts);
     assert(count <= starts.len);
@@ -80,20 +77,16 @@ pub fn named(file_name: []const u8) ?Named {
     while (take > 0) : (take -= 1) {
         const from = starts[count - take];
         assert(from < stem.len);
+        assert(is_separator(stem[from - 1]));
         var joined: [style_bytes_max]u8 = undefined;
         const style = named_join(stem[from..], &joined);
-        // "Roman" is the regular after a dash ("Crimson-Roman"), but part of the name
-        // after a space ("Times New Roman")
-        const roman_word = take == 1 and std.ascii.eqlIgnoreCase(style, "Roman");
-        const roman = roman_word and from > 0 and stem[from - 1] != ' ';
-        if (if (roman) @as(??Which, 0) else style_of(style)) |which| {
+        if (style_of(style, stem[from - 1])) |which| {
             const family = std.mem.trimEnd(u8, stem[0..from], "-_ ");
-            // The family is the start of the name, before its style
             assert(family.ptr == file_name.ptr);
             return if (family.len > 0) .{ .family = family, .which = which } else null;
         }
     }
-    return .{ .family = stem, .which = 0 }; // No style in the name: the regular
+    return .{ .family = stem, .which = 0 };
 }
 
 /// Where each word of `stem` starts, as many as `starts` holds; returns how many.
@@ -115,7 +108,6 @@ fn named_words(stem: []const u8, starts: []u32) u32 {
 
 /// The words of `words` run together without their separators, as much as `joined` holds.
 fn named_join(words: []const u8, joined: []u8) []const u8 {
-    // Joined from the start of a word, so there's at least its first letter
     assert(words.len > 0);
     assert(!is_separator(words[0]));
     var length: u32 = 0;
@@ -133,10 +125,11 @@ fn is_separator(c: u8) bool {
     return c == '-' or c == '_' or c == ' ';
 }
 
-/// Which of the four a style word is; null inside for weights noface doesn't use,
-/// null outside for a word that isn't a style at all.
-fn style_of(word: []const u8) ??Which {
+/// Which of the four a style's word is, after `separator`; null inside for a weight noface
+/// doesn't use, null outside for a word that's no style there but part of the family's name.
+fn style_of(word: []const u8, separator: u8) ??Which {
     assert(word.len > 0);
+    assert(is_separator(separator));
     const styles = [_]struct { []const u8, ?Which }{
         .{ "Regular", 0 },           .{ "Rg", 0 },                  .{ "Book", 0 },
         .{ "Bold", 1 },              .{ "Bd", 1 },                  .{ "Italic", 2 },
@@ -148,11 +141,12 @@ fn style_of(word: []const u8) ??Which {
         .{ "SemiBoldItalic", null }, .{ "ExtraBoldItalic", null },  .{ "BlackItalic", null },
         .{ "ThinItalic", null },     .{ "ExtraLightItalic", null },
     };
-    // Every style fits what `named` joins its words into
     comptime for (styles) |style| assert(style[0].len <= style_bytes_max);
     for (styles) |style| {
         if (std.ascii.eqlIgnoreCase(word, style[0])) return style[1];
     }
+    const style_only_once_dashed = "Roman";
+    if (separator != ' ' and std.ascii.eqlIgnoreCase(word, style_only_once_dashed)) return 0;
     return null;
 }
 
@@ -188,7 +182,6 @@ pub fn group(alloc: std.mem.Allocator, names: []const []const u8) ![]Found {
 /// A family's four files, any missing filled from the others: bold italic from bold,
 /// italic or regular; the rest from regular, or whichever there is.
 pub fn complete(files: [4]?[]const u8) [4][]const u8 {
-    // `group` makes a family for a file it has, so there's always one
     assert(files[0] != null or files[1] != null or files[2] != null or files[3] != null);
     const any = files[0] orelse files[1] orelse files[2] orelse files[3].?;
     const regular = files[0] orelse any;
@@ -201,12 +194,8 @@ pub fn complete(files: [4]?[]const u8) [4][]const u8 {
     };
 }
 
-/// Finds the reader's own typefaces in the device's folder for them, every one there
-/// is, and gives them on offer after the device's. Files that `usable` turns down (not
-/// fonts noface can set text in) are left out, and a name already offered is offered
-/// once. The lists are kept in `alloc`'s memory for good; with no room for another, the
-/// rest are left out, and with none for the list at all, or a device with no such
-/// folder, the device's alone are on offer.
+/// The device's typefaces, then the reader's own in the device's folder for them that
+/// `usable_font` can set text in, each name once, as many as `alloc` holds, kept for good.
 pub fn find_own(alloc: std.mem.Allocator, usable_font: *const fn ([]const u8) bool) Offered {
     const own_dir = system.own_dir orelse return .{};
     const names = list_dir(alloc, own_dir);
@@ -214,14 +203,12 @@ pub fn find_own(alloc: std.mem.Allocator, usable_font: *const fn ([]const u8) bo
     var own_list: std.ArrayList([4][:0]const u8) = .empty;
     var offered: std.ArrayList([]const u8) = .empty;
     offered.appendSlice(alloc, &settings.builtin_families) catch return .{};
-    // Each family's trials take up to seconds, before the loop that beats first turns: a
-    // folder of many keeps the watchdog told noface is alive, as a library build does
     var beat_us = os.now_us();
     for (found) |family| {
         heartbeat.beat_when_due(heartbeat.path, &beat_us);
         if (find_own_offered(offered.items, family.name)) continue;
-        // Its name is what the settings keep: one longer than they hold can't be chosen
-        if (family.name.len > settings.family_bytes_max) {
+        const settings_can_keep_it = family.name.len <= settings.family_bytes_max;
+        if (!settings_can_keep_it) {
             log.info("fonts: {s} left out, its name is too long", .{family.name});
             continue;
         }
@@ -249,8 +236,8 @@ fn find_own_offered(offered: []const []const u8, name: []const u8) bool {
     return false;
 }
 
-/// Whether every one of a family's four files opens, and sets text without crashing
-/// the font library; their full paths go into `full`.
+/// Whether every one of a family's four files opens and sets text, each tried in a child
+/// process, which a damaged one may crash; their full paths go into `full`.
 fn find_own_usable(
     alloc: std.mem.Allocator,
     own_dir: [:0]const u8,
@@ -264,20 +251,23 @@ fn find_own_usable(
     for (full, files, 0..) |*full_path, name, i| {
         assert(name.len > 0);
         full_path.* = path_in_allocated(alloc, own_dir, name) catch return false;
-        // A style filled in with another's file (`complete`) was tried as that one: a
-        // trial takes seconds, so a family of one file is tried once, not four times
-        const tried = for (files[0..i]) |earlier| {
-            if (std.mem.eql(u8, earlier, name)) break true;
-        } else false;
-        if (tried) continue;
+        if (tried_before(files, @intCast(i))) continue;
         const data = file.map(full_path.*) catch return false;
-        // Mapped again when chosen: a folder of many fonts keeps none of them mapped
         defer file.unmap(data);
-        // Tried in a child process: a damaged font can crash the font library
         const trial = FontTrial{ .data = data, .check = usable_font };
         if (!process.survives(trial, FontTrial.run)) return false;
     }
     return true;
+}
+
+/// Whether file `i` of a family's was tried as an earlier style's, filled in by `complete`: a
+/// trial takes seconds, so a family of one file is tried once, not four times.
+fn tried_before(files: [4][]const u8, i: u32) bool {
+    assert(i < files.len);
+    for (files[0..i]) |earlier| {
+        if (std.mem.eql(u8, earlier, files[i])) return true;
+    }
+    return false;
 }
 
 const FontTrial = struct {
@@ -288,14 +278,13 @@ const FontTrial = struct {
     }
 };
 
-/// The names of the files in `dir`, as many as there are room for in `alloc`.
+/// The names of the files in `dir`, as many as are listed and `alloc` has room for.
 fn list_dir(alloc: std.mem.Allocator, dir: [*:0]const u8) []const []const u8 {
     assert(dir[0] != 0);
     const Into = struct {
         alloc: std.mem.Allocator,
         out: std.ArrayList([]const u8) = .empty,
         fn add(into: *@This(), name: []const u8, is_dir: bool) void {
-            // `each_entry` passes no empty names
             assert(name.len > 0);
             if (is_dir) return;
             into.out.ensureUnusedCapacity(into.alloc, 1) catch return;
@@ -305,8 +294,10 @@ fn list_dir(alloc: std.mem.Allocator, dir: [*:0]const u8) []const []const u8 {
         }
     };
     var into = Into{ .alloc = alloc };
-    // Ignored: a font not listed isn't offered, until the next look
-    _ = linux.each_entry(dir, &into, Into.add);
+    switch (linux.each_entry(dir, &into, Into.add)) {
+        .whole, .unreadable => {},
+        .cut_short => log.info("fonts: only {d} files listed", .{into.out.items.len}),
+    }
     return into.out.items;
 }
 
@@ -358,6 +349,15 @@ test "files group into families, and missing styles borrow from the others" {
     try std.testing.expectEqualStrings("Literata-Bold.ttf", literata[1]);
     try std.testing.expectEqualStrings("Literata-Regular.ttf", literata[2]);
     try std.testing.expectEqualStrings("Literata-Bold.ttf", literata[3]);
+}
+
+test "a style filled in with another's file is tried once, as that one" {
+    const one_file = complete(.{ null, "Atkinson-Bold.ttf", null, null });
+    try std.testing.expect(!tried_before(one_file, 0));
+    for (1..one_file.len) |i| try std.testing.expect(tried_before(one_file, @intCast(i)));
+    const two_files = complete(.{ "Atkinson.ttf", "Atkinson-Bold.ttf", null, null });
+    try std.testing.expect(!tried_before(two_files, 1));
+    try std.testing.expect(tried_before(two_files, 2));
 }
 
 test "every family in the folder is grouped, however many" {

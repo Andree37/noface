@@ -1,7 +1,6 @@
 //! The app laid out for another model's screen, built by `zig build layouts` and never
-//! run: building it is the check. Every layout asserts as it's built that it fits its
-//! screen, and every place a test taps is a tap on its control (screens/places.zig),
-//! so this compiles only if the whole interface fits the model it's built for.
+//! run: it compiles only if every layout fits its screen, and every place a test taps
+//! (screens/places.zig) is a tap on its control.
 const app = @import("main.zig");
 const places = @import("screens/places.zig");
 
@@ -10,6 +9,5 @@ pub const panic = app.panic;
 pub const main = app.main;
 
 comptime {
-    // Every named place, worked out for this screen, and each checked as it is
     _ = places.all;
 }

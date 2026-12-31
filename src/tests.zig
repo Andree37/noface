@@ -161,6 +161,7 @@ test {
     _ = @import("gfx/font.zig");
     _ = @import("gfx/glyph_cache.zig");
     _ = @import("typefaces.zig");
+    _ = @import("battery_log.zig");
     _ = @import("font_files.zig");
     _ = @import("gfx/truetype.zig");
     _ = @import("gfx/cff.zig");

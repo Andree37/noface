@@ -92,7 +92,34 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   `family_builds` row (the Kindle's `xtap`, which taps its stock screens through their
   X server).
 
-The exact rules are at the top of `tools/check/boundaries.zig`.
+Who may import whom, by top-level folder of `src/`, is `fixed_rules` in
+`tools/check/boundaries.zig`. What the lists there don't say:
+
+- A folder without a rule fails the check, so a new one is given its place before anything
+  in it is let through.
+- Every folder may import `base` and `text`, building blocks with no folder's knowledge in
+  them. `text/unicode.zig` alone imports uucode, noface's one dependency, so the whole of
+  Unicode is reached through it.
+- A few files are lent to a folder that may not use the rest of theirs (`lent`), so what
+  they do is written once. The readers of a picture's header give an EPUB's pictures their
+  sizes, so a picture is laid out exactly when it can be drawn, and check a saved cover's.
+  The MQ arithmetic decoder is shared by JPEG 2000's pictures and a PDF's JBIG2 ones. The
+  work a page may still do is charged by a PDF page's walk, drawn or its text read. A lent
+  file, and everything it reaches, stays in its own folder and the building blocks: lent, it
+  lends nothing of the system.
+- The folder of a device family, and the panel drivers, are reached file by file, by the
+  selectors alone: the files `tools/check/family_reach.zig` lists, exactly, so one that no
+  longer reaches a family fails too. Every family's folder has one rule, made from the list of
+  them. Only `platform.zig` and `scenarios/family.zig` name a family, as the build does, and
+  only `platform.zig` asks what a family's module has (`@hasDecl`, `@hasField`): what differs
+  between families is decided there alone.
+- A family's fake device is reached by its own scenarios and `scenarios/family.zig`, never by
+  the scenarios every family shares.
+- The touch panel's state is written by `src/input/` alone; others call its verbs.
+
+The same check fails a file with tests that no list names, as they'd never run: `src/tests.zig`
+lists every file's, a family's own folder has a `tests.zig` of its own, and a panel driver's
+run with the family whose declaration picks it.
 
 ## Device families
 
@@ -269,6 +296,20 @@ launcher, named "Kindle" on the quick panel's way out; a family without one has 
 way out on its panel. `start_at_boot` is `src/kindle/start_at_boot.zig`, the upstart
 job the Aa switch installs after asking, with how long into a boot noface waits for the
 stock home to draw (`boot_wait_ms`), longer than a launched start's.
+
+What one feature needs of another is checked for every family (`platform.zig`
+`features_agree`). Beside a store's, a health's and a restart's above: a reading place
+kept by the device, and its notes, are sent by its own sync, so either needs
+`cloud_sync`; airplane mode that cuts Bluetooth needs `bluetooth`, to ask whether it's
+on; and a start at boot waits longer than a launched one, as the device has more to draw.
+
+The radio is the biggest drain a reader has besides the screen, and an open book needs no
+network. So a couple of minutes into a book the device goes into airplane mode, and comes
+out of it on leaving the book, so the library can sync and download, and on every wake, so
+the device's sync brings down what was sent to it. Where airplane mode cuts Bluetooth too,
+it's left alone while Bluetooth is on. The note goes down before the radio does, and an ask
+for airplane mode that hasn't shown yet leaves it there: the ask may land late, and is
+still noface's to undo.
 
 Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
 the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a radio

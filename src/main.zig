@@ -1,14 +1,8 @@
 //! The noface app: a fast reader with its own home screen.
 //! Usage: noface <library.tsv> <data-dir> (sys/paths.zig `ReaderArg`)
-//!
-//! In a book, touch-down turns the page: left third goes back, the rest forward.
-//! Tapping the top of a page opens the toolbar. Dragging down from the top opens
-//! the quick panel, in a book or in the library.
-//! The power button locks, showing the current book's cover. Waking returns to the
-//! same place. The panel's way out, where the device has one, hands over to its own
-//! screens.
+//! `noface doctor` says what this device has, and whether noface can run on it, and
+//! `noface selftest` runs noface's own checks, changing nothing.
 const std = @import("std");
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.main);
 const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
@@ -33,34 +27,28 @@ const doctor = @import("doctor.zig");
 const dict_download = @import("dict_download.zig");
 const logging = @import("logging.zig");
 
-/// What noface logs goes to noface.log as plain lines (logging.zig).
+/// Lines go to noface.log plain (logging.zig). It walks its own stack (sys/crash.zig): Zig's
+/// tracing would add 200 KB, and tell the build with symbols from its stripped copy.
 pub const std_options: std.Options = .{
     .logFn = logging.plain,
     .log_level = logging.level,
-    // Off, though the app is built with its symbols (build.zig `noface_for`): it walks
-    // its own stack (sys/crash.zig), and with this on the build would carry Zig's
-    // reader of symbols, two hundred kilobytes, and differ from its stripped copy
     .allow_stack_tracing = false,
 };
 
-/// A crash during `noface selftest` must say why, though the scenarios hide the app's
-/// own messages while they run. And it says where, in which build (sys/crash.zig): the
-/// app on the device carries no symbols, so it logs the addresses of the calls that
-/// led to the crash, which the same build with its symbols kept turns into lines.
+/// A crash says why, during `noface selftest` too, though the scenarios hide the app's own
+/// messages, and where: the calls' addresses, turned into lines by the build with symbols.
 pub const panic = std.debug.FullPanic(struct {
-    fn on_panic(msg: []const u8, first: ?usize) noreturn { // usize: Zig's panic handler signature
+    fn on_panic(msg: []const u8, first: ?usize) noreturn {
         scenarios.show_crashes();
         crash.on_panic(msg, first);
     }
 }.on_panic);
 
-/// A bad read, a bus error (a mapped file changed under it), an illegal instruction:
-/// reported as a panic is, from the registers the signal came with, where Zig's own
-/// handler would say only the address read.
+/// A bad read, a bus error (a mapped file changed under it), an illegal instruction: said as
+/// a panic is, from the registers it came with, where Zig's handler gives the address alone.
 pub const debug = struct {
-    // Assertions: a crash's own handler, where one failing would only hide the crash
     pub fn handleSegfault(
-        addr: ?usize, // usize: Zig's signal handler signature
+        addr: ?usize,
         name: []const u8,
         registers: ?std.debug.CpuContextPtr,
     ) noreturn {
@@ -69,18 +57,15 @@ pub const debug = struct {
     }
 };
 
-/// Whether a font of the reader's own can set text: it opens, has letters, and draws
-/// some. Run in a child process by find_own, so a damaged one only ends that.
+/// Whether a font of the reader's own can set text: it opens, measures and draws some, read
+/// here in find_own's child process, where a damaged one crashes only that.
 fn sets_text(data: []const u8) bool {
     if (!Font.usable(data)) return false;
-    assert(Font.tables_inside(data)); // Checked by usable, before opening it
+    assert(Font.tables_inside(data));
     var font = Font.init(data, 30, 1.2) catch return false;
-    assert(font.line_height > 0); // Set from the size asked for
+    assert(font.line_height > 0);
     const sample = "Aa Bb Gg Qq yj 0123 .,;!?";
     _ = font.measure(sample) catch return false;
-    // Drawn too, so its outlines are read and rasterized here, where a crash ends only
-    // this trial, not the reader's first page set in it. Each glyph is made whole
-    // before it's clipped to the page, so a small page is enough
     var pixels: [64 * 48]u8 = @splat(0xff);
     const page: Page = .{ .buf = &pixels, .width = 64, .height = 48, .stride = 64 };
     font.draw(page, 0, 40, sample) catch return false;
@@ -88,14 +73,13 @@ fn sets_text(data: []const u8) bool {
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    crash.mark_stack_top(@frameAddress()); // No frame of noface's own is further up
+    crash.mark_stack_top(@frameAddress());
     const argv = init.args.vector;
-    assert(argv.len >= 1); // The program's own name comes first
-    // `noface doctor`: what this device has, and whether noface can run on it
+    assert(argv.len >= 1);
+    assert(!memory.sealed);
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "doctor")) {
         std.process.exit(if (doctor.write(1)) 0 else 1);
     }
-    // `noface selftest`: noface's own checks, run here, changing nothing
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "selftest")) {
         std.process.exit(if (scenarios.selftest()) 0 else 1);
     }
@@ -103,14 +87,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     try main_reader(init);
 }
 
-/// Reads: the library, then books, until noface quits.
+/// Reads: the library, then books, until noface quits. The watchdog's time counts from here,
+/// not from a beat an earlier run left; what runs long before the loop turns beats itself.
 fn main_reader(init: std.process.Init.Minimal) !void {
     const argv = init.args.vector;
     assert(argv.len == own_paths.reader_args_count);
-    // The watchdog's two minutes start now, not from a beat left by an earlier run: what
-    // runs long before the loop first turns (a library built) beats on its own
     heartbeat.beat_to(heartbeat.path);
-    // Reserved now; a book's, the library's and one action's by setup.assemble
     var app_region = try memory.Region.reserve("app", .heap, setup.region_bytes.app);
     var app_budget = memory.Budget{
         .name = "app",
@@ -121,14 +103,11 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     const decoders_budget = try setup.decoders();
     decoder_memory.use(decoders_budget);
     try setup.use_glyph_cache();
-    // Characters the reading fonts haven't got, a Chinese name or note in an English
-    // book, come from the device's own typeface for them rather than as empty boxes
     main_reader_fallback();
 
     const state_dir = std.mem.sliceTo(argv[@backingInt(own_paths.ReaderArg.data)], 0);
 
     const startup_fonts = try main_reader_fonts();
-    // A display noface can't drive: say why in the log, and hand back to the device
     var screen = platform.Screen.open() catch |err| {
         log.info("noface can't start: {s}", .{@errorName(err)});
         _ = doctor.write(2);
@@ -143,12 +122,10 @@ fn main_reader(init: std.process.Init.Minimal) !void {
 
     var files: setup.DataFiles = .{};
     try files.init(state_dir);
-    assert(files.settings.len > state_dir.len); // The data folder, then the file's name
+    assert(files.settings.len > state_dir.len);
     const offered = main_reader_offered(init, alloc);
-    // Started before memory is sealed, its thread's stack asked of the system; stopped
-    // after the library, which finishes any cover it was making, has ended
     var work: worker.Worker = .{ .runs = main_reader_runs() };
-    try work.start();
+    try start_worker(&work);
     defer work.stop();
     log.info("work: {s}", .{@tagName(work.runs)});
     var shared = try setup.assemble(.{
@@ -164,30 +141,37 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .offered = offered,
         .stand_in = setup.stand_in_faces(setup.stand_in_paths),
     });
-    platform.wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
+    platform.wifi_saver.restore(&shared.wifi_note);
     try main_reader_configure(&shared, init, &files);
-    memory.seal(); // From here on, every allocation comes out of a region reserved above
+    memory.seal();
     try library_screen.run_library(&shared);
     log.info("quit", .{});
 }
 
-/// Where work is done beside the event loop: on another core where the model has one
-/// and the device has it online (sys/worker.zig `runs_on`).
+/// Starts the worker, before memory is sealed: its thread's stack is asked of the system.
+fn start_worker(work: *worker.Worker) worker.StartError!void {
+    assert(!memory.sealed);
+    try work.start();
+    assert(!work.busy());
+}
+
+/// Where work is done beside the event loop: on another core where the model has one and the
+/// device has it online (sys/worker.zig `runs_on`), one alone where that isn't known.
 fn main_reader_runs() worker.Runs {
-    // A count the system can't give is taken as one: work done in turn, as always works
     const online: u32 = @intCast(std.Thread.getCpuCount() catch 1);
     return worker.runs_on(device.cores(device.target), @max(online, 1));
 }
 
-/// Gives the fonts the device's typeface for characters they haven't got. A device
-/// without one draws those as the fonts' empty boxes, as before.
-// Assertions: none; what it reads is the device's file, checked by `Font.use_fallback`.
+/// Gives the fonts the device's typeface for characters they haven't got, a Chinese name in
+/// an English book: a device without one draws those as the fonts' empty boxes.
 fn main_reader_fallback() void {
     const fallback = platform.system_fonts.fallback orelse return;
+    assert(fallback[0] == '/');
     const data = file.map(fallback) catch |err| {
         log.info("no fallback font: {s}", .{@errorName(err)});
         return;
     };
+    assert(data.len > 0);
     const opened = Font.use_fallback(data) catch |err| {
         log.info("no fallback font: {s}", .{@errorName(err)});
         return;
@@ -203,7 +187,6 @@ fn main_reader_fonts() !setup.FontFiles {
         .ui = try file.map(font_files.startup.ui),
         .ui_bold = try file.map(font_files.startup.ui_bold),
     };
-    // An empty file is an error from file.map
     assert(files.book.len > 0);
     assert(files.book_bold.len > 0);
     assert(files.ui.len > 0);
@@ -211,9 +194,8 @@ fn main_reader_fonts() !setup.FontFiles {
     return files;
 }
 
-/// The typefaces offered: the device's, then the reader's own. A test run offers the
-/// device's alone: its tests tap them where they are with none of the reader's own
-/// (screens/places.zig), whatever this device has.
+/// The typefaces offered: the device's, then the reader's own, but none of those in a test
+/// run, whose taps are placed for the device's alone (screens/places.zig).
 fn main_reader_offered(
     init: std.process.Init.Minimal,
     alloc: std.mem.Allocator,
@@ -235,23 +217,20 @@ fn main_reader_configure(
     init: std.process.Init.Minimal,
     files: *const setup.DataFiles,
 ) !void {
-    assert(shared.user.files.settings.path == files.settings.ptr); // Assembled from these files
-    // A different folder for EPUBs, for a demo or test run beside the real library
-    if (init.environ.getPosix(own_paths.test_documents_env)) |documents| {
-        shared.documents = documents;
+    assert(shared.user.files.settings.path == files.settings.ptr);
+    if (init.environ.getPosix(own_paths.test_documents_env)) |beside_the_real_library| {
+        shared.documents = beside_the_real_library;
     }
     shared.logs_placed = test_run(init);
     shared.input.panel.says_idle_in_log(test_run(init));
     shared.dictionary_base = init.environ.getPosix("NOFACE_DICT_URL") orelse
         dict_download.default_base;
-    // The clock's zone, as the C library takes it: the one named here, else the system's
     zone.named_by_environment = init.environ.getPosix("TZ");
     shared.apply_settings() catch {
         shared.user.settings = .{};
         try shared.apply_settings();
     };
-    assert(shared.layout.faces != null); // Set by apply_settings
+    assert(shared.layout.faces != null);
     assert(shared.body.line_height > 0);
-    // On: the device's startup file kept the one this version ships
     if (shared.user.settings.autostart) platform.start_at_boot.keep_current();
 }

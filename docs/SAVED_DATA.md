@@ -5,6 +5,11 @@ and its key (`src/base/saved_file.zig`). A file of another version is never read
 it held is worked out again, once. The reader's places, notes and stats aren't among
 them, and outlive every raise.
 
+The lists and catalogs the reader follows, and what's kept of them, are lines of text with
+no such head, and most can't be worked out again. The last four sections say what each
+does with a file of another version: a raise must never lose what the reader follows, nor
+the folders their books are in.
+
 When a change alters what a store holds or how it's written, raise its version, note
 here what changed, and record its print again. A store is raised once a release: a
 second change before the release joins the same version.

@@ -172,6 +172,20 @@ fn after_device_launcher(envp: [*:null]const ?[*:0]const u8) void {
     std.process.exit(1);
 }
 
+/// The folders of a test run in `dir`, their paths in `buffers`.
+fn test_folders(
+    buffers: *[3][file.own_path_bytes_max]u8,
+    dir: []const u8,
+) error{NoSpaceLeft}!own_paths.Folders {
+    assert(dir.len > 0);
+    assert(dir[0] == '/');
+    return .{
+        .data = try path_in(&buffers[0], dir, "data"),
+        .library = try path_in(&buffers[1], dir, "library.tsv"),
+        .documents = try path_in(&buffers[2], dir, "documents"),
+    };
+}
+
 /// Runs noface on a test's folder, from SSH: its books the EPUBs in <dir>/documents, none of
 /// the device's, and all it writes, its log too, in <dir>/data. Returns at once.
 fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
@@ -180,12 +194,9 @@ fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
         std.process.exit(2);
     }
     var buffers: [3][file.own_path_bytes_max]u8 = undefined;
-    const folders: own_paths.Folders = .{
-        .data = path_in(&buffers[0], dir, "data") catch std.process.exit(2),
-        .library = path_in(&buffers[1], dir, "library.tsv") catch
-            std.process.exit(2),
-        .documents = path_in(&buffers[2], dir, "documents") catch
-            std.process.exit(2),
+    const folders = test_folders(&buffers, dir) catch |err| {
+        log.info("e2e: the test folder can't be used: {t}", .{err});
+        std.process.exit(2);
     };
     assert(std.mem.startsWith(u8, folders.data, dir));
     assert(std.mem.startsWith(u8, folders.documents.?, dir));

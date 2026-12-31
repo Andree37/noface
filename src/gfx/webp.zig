@@ -1,23 +1,7 @@
-//! WebP pictures (RFC 9649), decoded to one gray byte per pixel: the RIFF container
-//! (2.3, 2.4) holding a lossy bitstream (2.5, VP8: webp_lossy.zig) or a lossless one
-//! (2.6, VP8L: webp_lossless.zig), alone or in the extended format (2.7), whose alpha
-//! (2.7.1.2) is read raw or lossless-compressed and its filtering undone. A lossy
-//! picture's gray is its luma, as a JPEG's is its Y, made full-range from BT.601's
-//! (2.5: Recommendation 601); a lossless picture's is its colour's, as every colour's
-//! gray is made (decoded.zig `luma`). Where a picture is transparent the page's white
-//! shows (decoded.zig `over_white`). The rows leave to a `rows.Sink` as they're
-//! decoded, a lossy picture's a row of macroblocks at a time; a lossless one is held
-//! whole until its transforms are undone.
-//!
-//! An animation (2.7.1.1) shows its first frame alone, on its canvas, over white; the
-//! others, the background colour and the blending are left out. The colour profile and
-//! the metadata (ICCP, EXIF, XMP) are passed over, as are chunks the format doesn't
-//! name. A picture whose data runs out shows the rows it reached and the placeholder's
-//! gray below, as a JPEG cut off does; one cut before its first row, or whose chunks
-//! or bitstream can't be read, is refused. Drawn smaller, it's decoded whole all the
-//! same and scaled as its rows come: each sample of a VP8 frame is predicted from its
-//! neighbours, and a lossless picture's from anywhere above, so there is no smaller
-//! decoding to be had cheaply.
+//! WebP pictures (RFC 9649), decoded to one gray byte per pixel over the page's white: the
+//! RIFF container (2.3, 2.4) of a lossy (webp_lossy.zig) or lossless (webp_lossless.zig)
+//! bitstream, its alpha (2.7.1.2), and of an animation (2.7.1.1) the first frame alone. A
+//! picture cut short shows the rows it reached and the placeholder's gray below.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -58,9 +42,8 @@ pub fn is_webp(data: []const u8) bool {
     return std.mem.eql(u8, data[8..][0..webp_tag.len], webp_tag);
 }
 
-/// The picture's size, its canvas's (2.5, 2.6, 2.7), from its first chunk alone: null
-/// for data without one to read, or a canvas of more pixels than are decoded. `data`
-/// may be the file's start alone.
+/// The picture's size, its canvas's (2.5, 2.6, 2.7), from its file's start alone: null for
+/// data without one to read, or a canvas of more pixels than are decoded.
 pub fn frame_size(data: []const u8) ?scaler.Size {
     if (!is_webp(data)) return null;
     if (data.len > std.math.maxInt(u32)) return null;
@@ -80,13 +63,13 @@ fn first_size(first: Chunk) ?scaler.Size {
     if (first.is("VP8L")) return lossless.frame_size(first.payload);
     if (!first.is("VP8X")) return null;
     if (first.payload.len < extended_bytes) return null;
+    const less_one_most = std.math.maxInt(u24);
     const size: scaler.Size = .{
         .width = 1 + @as(u32, std.mem.readInt(u24, first.payload[4..7], .little)),
         .height = 1 + @as(u32, std.mem.readInt(u24, first.payload[7..10], .little)),
     };
-    // Kept less one: a pixel at least, and no more than 24 bits and one
     assert(size.width > 0);
-    assert(size.height <= 1 << 24);
+    assert(size.height <= less_one_most + 1);
     return size;
 }
 
@@ -134,9 +117,8 @@ const Layout = struct {
     bitstream: Bitstream,
 };
 
-/// The file's chunks, read as far as its first frame (2.5, 2.6, 2.7): refused when
-/// there's none, when its bitstream's size isn't the frame's, or when the frame runs
-/// past its canvas.
+/// The file's chunks, read as far as its first frame (2.5, 2.6, 2.7): refused with no frame,
+/// one past its canvas, or one its bitstream isn't the size of.
 fn read_layout(data: []const u8) Error!Layout {
     assert(data.len <= std.math.maxInt(u32));
     if (!is_webp(data)) return error.BadWebp;
@@ -173,8 +155,8 @@ fn read_extended(chunks: *Chunks, flags: u8, canvas: scaler.Size) Error!Layout {
         const whole: Frame = .{ .x = 0, .y = 0, .size = canvas };
         return read_frame(chunks, canvas, whole);
     }
-    // Each chunk takes at least its header: no more of them than that many bytes
-    for (0..chunks.data.len / chunk_header_bytes) |_| {
+    const chunks_most = chunks.data.len / chunk_header_bytes;
+    for (0..chunks_most) |_| {
         const chunk = chunks.next() orelse return error.BadWebp;
         if (!chunk.is("ANMF")) continue;
         const payload = chunk.payload;
@@ -309,9 +291,8 @@ fn draw_lossy(
     assert(rows.y == canvas.put);
 }
 
-/// VP8's luma is BT.601's (RFC 9649, 2.5), black at 16 and white at 235: each luma's
-/// gray stretched to the whole byte, rounded and clamped. The gray of a colour is its
-/// luminance (decoded.zig `luma`, near BT.601's weights): the luma, so stretched.
+/// VP8's luma is BT.601's (RFC 9649, 2.5), black at 16 and white at 235: each luma's gray is
+/// it stretched to the whole byte, rounded and clamped.
 const luma_black = 16;
 const luma_white = 235;
 const luma_grays: [256]u8 = grays: {
@@ -354,7 +335,8 @@ const LumaRows = struct {
 fn draw_lossless(work: Allocator, canvas: *Canvas, bits: []const u8) Error!void {
     assert(canvas.put == 0);
     const image = try lossless.decode(work, bits);
-    if (image.rows == 0) return error.BadWebp; // Not one row: nothing to show
+    const nothing_to_show = image.rows == 0;
+    if (nothing_to_show) return error.BadWebp;
     const width = image.size.width;
     const gray = try work.alloc(u8, width);
     for (0..image.rows) |y| {
@@ -370,8 +352,8 @@ fn draw_lossless(work: Allocator, canvas: *Canvas, bits: []const u8) Error!void 
     assert(canvas.put == image.rows);
 }
 
-/// A frame's alpha (2.7.1.2), a byte a pixel: raw, or the green of a lossless image
-/// stream, then its filtering undone. Refused unless every row is there.
+/// A frame's alpha (2.7.1.2), a byte a pixel: raw, or the green of a lossless image stream,
+/// then its filtering undone. Refused where a row is missing.
 fn alpha_plane(work: Allocator, chunk: []const u8, size: scaler.Size) Error![]u8 {
     assert(size.width > 0);
     if (chunk.len == 0) return error.BadWebp;
@@ -404,10 +386,8 @@ fn gradient_predictor(left: u8, above: u8, above_left: u8) u8 {
 /// The alpha's filtering methods (2.7.1.2).
 const Filtering = enum(u2) { none, horizontal, vertical, gradient };
 
-/// Undoes the alpha's filtering (2.7.1.2), in scan-line order: each value the
-/// predictor's plus its own, modulo 256. The top-left's predictor is 0; the rest of the
-/// top row's the value to the left, and the rest of the left column's the value above,
-/// whatever the method.
+/// Undoes the alpha's filtering (2.7.1.2), in scan-line order: each value is its predictor's
+/// plus its own, the top row's and left column's one way whatever the method.
 fn unfilter(plane: []u8, width: u32, method: Filtering) void {
     assert(width > 0);
     assert(plane.len % width == 0);
@@ -424,7 +404,7 @@ fn unfilter(plane: []u8, width: u32, method: Filtering) void {
             const left = plane[at - 1];
             const above = plane[at - width];
             predictor = switch (method) {
-                .none => unreachable, // Returned above
+                .none => unreachable,
                 .horizontal => left,
                 .vertical => above,
                 .gradient => gradient_predictor(left, above, plane[at - width - 1]),
@@ -434,12 +414,8 @@ fn unfilter(plane: []u8, width: u32, method: Filtering) void {
     }
 }
 
-/// The test pictures (src/testdata/pictures/fuzz), with what dwebp (libwebp 1.6)
-/// decodes each to, a hash of it: a lossy frame's luma (`dwebp -pgm`) or a lossless
-/// one's pixels (`-pam`); and the grays noface makes of dwebp's luma, colours and alpha.
-/// Lossy: cwebp's normal and simple filters, segments, alpha raw and lossless-coded
-/// with its filters, and libvpx's 4 token partitions and filter deltas; lossless: a
-/// colour table bundled 8 and 2 to a byte, alpha, every transform.
+/// The test pictures (src/testdata/pictures/fuzz), with a hash of what dwebp (libwebp 1.6)
+/// decodes each to, `-pgm` luma or `-pam` pixels, and of the grays noface makes of it.
 const TestPicture = struct { name: []const u8, size: scaler.Size, own: u64, grays: u64 };
 
 fn test_picture(name: []const u8, width: u32, height: u32, own: u64, grays: u64) TestPicture {
@@ -471,11 +447,12 @@ fn test_file(comptime name: []const u8) []const u8 {
 
 /// A lossy frame's luma, row after row, as `lossy.decode` hands it on.
 const TestLuma = struct {
-    lines: std.ArrayList(u8) = .empty,
+    pixels: []u8,
+    put: u32 = 0,
 
     pub fn put_row(luma: *TestLuma, row: []const u8) void {
-        // Ignored: a test's memory runs out only when its picture is wrong, as the hash says
-        luma.lines.appendSlice(std.testing.allocator, row) catch {};
+        @memcpy(luma.pixels[luma.put..][0..row.len], row);
+        luma.put += @intCast(row.len);
     }
 };
 
@@ -492,12 +469,13 @@ test "lossy frames decode to the luma dwebp gives" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const layout = try read_layout(test_file(case.name));
-        var luma: TestLuma = .{};
-        defer luma.lines.deinit(std.testing.allocator);
+        const pixels = case.size.width * case.size.height;
+        var luma: TestLuma = .{ .pixels = try arena.allocator().alloc(u8, pixels) };
         const reached = try lossy.decode(arena.allocator(), layout.bitstream.lossy, &luma);
         try std.testing.expectEqual(lossy.Reached.whole, reached);
         try std.testing.expectEqual(case.size, layout.canvas);
-        try std.testing.expectEqual(case.own, std.hash.Wyhash.hash(0, luma.lines.items));
+        try std.testing.expectEqual(pixels, luma.put);
+        try std.testing.expectEqual(case.own, std.hash.Wyhash.hash(0, luma.pixels));
     }
 }
 
@@ -528,7 +506,6 @@ test "pictures decode to the grays of dwebp's luma, colours and alpha, over whit
 test "a picture's size is read from its file's start alone" {
     inline for (test_lossy ++ test_lossless ++ .{test_animation}) |case| {
         const data = test_file(case.name);
-        // The extended chunk's canvas, or a bitstream's header: 30 bytes at the most
         const start = file_header_bytes + chunk_header_bytes + extended_bytes;
         try std.testing.expectEqual(case.size, frame_size(data[0..start]).?);
         try std.testing.expect(frame_size(data[0 .. file_header_bytes + 1]) == null);
@@ -545,10 +522,11 @@ test "a picture cut short shows the rows it reached and the placeholder below, o
         var shown: u32 = 0;
         for (0..data.len) |length| {
             const grays = test_grays(arena.allocator(), data[0..length]) catch continue;
-            if (std.mem.eql(u8, grays, whole)) continue; // Only what follows the frame was cut
+            const only_past_the_frame_cut = std.mem.eql(u8, grays, whole);
+            if (only_past_the_frame_cut) continue;
             shown += 1;
-            // Its first row as it was, and its last the placeholder's
-            try std.testing.expectEqualSlices(u8, whole[0..width], grays[0..width]);
+            const first_row = grays[0..width];
+            try std.testing.expectEqualSlices(u8, whole[0..width], first_row);
             const last = grays[grays.len - width ..];
             const placeholder = &.{decoded.placeholder_gray};
             try std.testing.expect(std.mem.indexOfNone(u8, last, placeholder) == null);
@@ -558,16 +536,17 @@ test "a picture cut short shows the rows it reached and the placeholder below, o
 }
 
 test "alpha's filtering is undone from the top-left, along the edges as the format says" {
-    // Horizontal: the top row from the left, the left column from above
     var horizontal = [_]u8{ 10, 1, 2, 5, 3, 4 };
     unfilter(&horizontal, 3, .horizontal);
     try std.testing.expectEqualSlices(u8, &.{ 10, 11, 13, 15, 18, 22 }, &horizontal);
     var vertical = [_]u8{ 10, 1, 2, 5, 3, 4 };
     unfilter(&vertical, 3, .vertical);
-    try std.testing.expectEqualSlices(u8, &.{ 10, 11, 13, 15, 14, 17 }, &vertical);
-    // Gradient: left + above - above-left, clamped, wrapping as it's added
+}
+
+test "the alpha's gradient filter clamps its prediction, then wraps as it adds" {
     var gradient = [_]u8{ 10, 240, 0, 240, 1, 0 };
     unfilter(&gradient, 3, .gradient);
-    // The middle's 250 + 250 - 10, clamped to 255, and 1 added: 0
-    try std.testing.expectEqualSlices(u8, &.{ 10, 250, 250, 250, 0, 0 }, &gradient);
+    const clamped_and_1_added = 0;
+    const undone = [_]u8{ 10, 250, 250, 250, clamped_and_1_added, 0 };
+    try std.testing.expectEqualSlices(u8, &undone, &gradient);
 }

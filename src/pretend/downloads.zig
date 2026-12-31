@@ -14,8 +14,8 @@ pub const tools: []const u8 =
     \\
 ;
 
-/// What a fetch that ended with exit code `code` came to: the pipe into head hides wget's
-/// failure, which leaves nothing, so a script's `test -s` gives 1.
-pub fn failure_of(code: u32) Failure {
-    return if (code == 1) .empty else .other;
+/// What a fetch that ended with an exit code came to: busybox's wget says no more than that it
+/// failed, and the pipe into head hides even that, leaving nothing fetched.
+pub fn failure_of(_: u32) Failure {
+    return .other;
 }

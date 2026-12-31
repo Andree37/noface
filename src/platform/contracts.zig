@@ -290,8 +290,7 @@ pub fn Downloads(comptime M: type) type {
         pub const tools = []const u8;
         /// The longest one fetch may take.
         pub const fetch_s_max = u32;
-        /// What a script that failed with an exit code came to, by its tool's own codes: 1, its
-        /// last `test -s`, is nothing fetched.
+        /// What a fetch came to that ended with its tool's own exit code, never 0.
         pub const failure_of = fn (u32) fetched.Failure;
     };
 }

@@ -52,8 +52,8 @@ const Job = struct {
     pid: i32,
     code: ?u32 = null,
 
-    /// Null while it runs, then its exit code: 0 when it ended well, else what the
-    /// family's `failure_of` reads.
+    /// Null while it runs, then its exit code: 0 when it ended well, else what `failure_of`
+    /// reads.
     pub fn done(j: *Job) ?u32 {
         assert(j.pid > 0);
         if (j.code == null) j.code = process.exited(j.pid);
@@ -98,7 +98,7 @@ pub const Fetch = struct {
         assert(f.job.pid > 0);
         assert(f.deadline_us > 0);
         if (f.job.done()) |code| {
-            if (code != 0) return .{ .failure = platform.downloads.failure_of(code) };
+            if (code != 0) return .{ .failure = failure_of(code) };
             return .done;
         }
         if (now_us < f.deadline_us) return null;
@@ -120,8 +120,19 @@ const fetch_script = "set -e\n" ++ platform.downloads.tools ++
     \\rm -rf "$1"
     \\mkdir -p "$1/pictures"
     \\fetch_most "$1/fetched" "$2" "$3"
-    \\test -s "$1/fetched"
-;
+    \\
+++ std.fmt.comptimePrint("test -s \"$1/fetched\" || exit {d}", .{nothing_fetched_code});
+
+/// What `fetch_script` ends with when its fetch ended well and brought nothing: no fetching
+/// tool's own code, nor one a shell gives.
+const nothing_fetched_code: u32 = 120;
+
+/// What a fetch that ended with `code`, its script's or its family's tool's, came to.
+fn failure_of(code: u32) fetched_model.Failure {
+    assert(code != 0);
+    if (code == nothing_fetched_code) return .empty;
+    return platform.downloads.failure_of(code);
+}
 
 /// What a fetch is written as in its folder.
 const fetched_name = fetched_model.fetched_name;
@@ -759,6 +770,33 @@ test "a fetch ticked says it's done, or failed and why its family says so" {
     var failed_fetch = try TestFetch.of("exit 1");
     const failure: Fetch.Result = .{ .failure = platform.downloads.failure_of(1) };
     try std.testing.expectEqual(failure, try TestFetch.ended(&failed_fetch));
+}
+
+test "a fetch that brings nothing says so, and one with no folder to write in doesn't" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "fetch-script");
+    defer test_paths.remove_folder(dir);
+    const nothing = "/dev/null";
+    var file_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const no_folder = try path_in(&file_buffer, dir, "file");
+    try std.testing.expect(file.write_small(no_folder, "a file"));
+    const steps_after_tools = fetch_script["set -e\n".len + platform.downloads.tools.len ..];
+    const copies = "set -e\nfetch_most() { cp \"$2\" \"$1\"; }\n";
+    var script_buffer: [512]u8 = undefined;
+    const script = try std.fmt.bufPrintSentinel(&script_buffer, "{s}{s}", .{
+        copies, steps_after_tools,
+    }, 0);
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try path_in(&folder_buffer, dir, "working");
+    var under_file_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const under_a_file = try path_in(&under_file_buffer, no_folder, "working");
+    for ([_][:0]const u8{ folder, under_a_file }, [_]bool{ true, false }) |into, brings| {
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "fetch", into, nothing, "1" };
+        const job = started(&argv) orelse return error.NotStarted;
+        var f: Fetch = .{ .job = job, .deadline_us = os.now_us() + std.time.us_per_min };
+        const result = try TestFetch.ended(&f);
+        try std.testing.expectEqual(brings, result.failure == .empty);
+    }
 }
 
 test "a fetch ended before its time but ticked only after it is done" {

@@ -1,17 +1,7 @@
-//! An SVG `<text>` element laid out (SVG 1.1 Second Edition, 10), for what draws it
-//! (`draw`) and what finds its words (`characters_of`, for svg_words.zig): its characters and its
-//! `<tspan>`s', each in its own style, set along a line from the text's `x` and `y`, a
-//! `tspan` given its own `x` or `y` starting a new chunk there (10.4, 10.5), each chunk
-//! moved as its `text-anchor` says (10.9.1). White space is taken as `xml:space`'s
-//! default has it (10.15: newlines removed, tabs made spaces, those at the ends left
-//! off and the rest run together). Each character is drawn in the stand-in face of its
-//! family, weight and slant (stand_in.zig, the faces a PDF's fonts stand in with) at its
-//! font size, filled as text is through the painter, with text's contrast; where a
-//! pattern it's filled with has its cell to be drawn first, none of it is until then.
-//! What's left out: a list of positions past the first (each character's own `x`, `y`, `dx`, `dy`,
-//! `rotate`), `textPath`, vertical text, kerning and letter or word spacing, a text's
-//! stroke, decorations, and the document's own fonts (20): each character is set in the
-//! stand-in face.
+//! An SVG `<text>` element laid out (SVG 1.1 Second Edition, 10), for what draws it (`draw`)
+//! and what finds its words (`characters_of`, for svg_words.zig): its characters and its
+//! `<tspan>`s', each in its own style and the stand-in face of its family (stand_in.zig), set
+//! in chunks along lines (10.4, 10.5), each moved as its `text-anchor` says (10.9.1).
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
@@ -52,16 +42,16 @@ pub const Painting = struct {
     ctm: Matrix,
 };
 
-/// A run of a text's characters in one style, white space taken as 10.15 asks, and
-/// where it starts when an element it begins gives a position (`Place`); then, laid out
-/// (`place_chunk`), where it's set and how wide it is, and what it's filled with, null
-/// for nothing.
+/// A run of a text's characters in one style, white space taken as 10.15 asks.
 const Piece = struct {
     style: *const Style,
     text: []const u8,
+    /// Where it starts, when an element it begins gives a position.
     place: Place,
+    /// Where it's set and how wide it is, once laid out (`place_chunk`).
     at: [2]f32 = .{ 0, 0 },
     width: f32 = 0,
+    /// What it's filled with: null for nothing.
     fill: ?svg_paint.Inked = null,
 
     /// Whether an element it begins places it, starting a chunk (10.4).
@@ -127,19 +117,19 @@ const Open = struct {
     }
 };
 
-/// The work laying out a byte of a text takes: read and its white space taken, its
-/// character's glyph and advance looked up in the face, each a read or two past the
-/// cache.
+/// The work laying out a byte of a text takes: read, and its character's glyph and advance
+/// looked up in the face.
 const laid_byte_work = 400;
 /// The work drawing a character takes before its shape is painted: its glyph found, and
 /// each point of its outline read and traced.
 const glyph_work = 4_000;
 const glyph_point_work = 300;
 
-/// Draws text `node`, styled `style`, its own pieces' memory in the setting's scratch:
-/// or, when a pattern it's filled with has its cell to be drawn first, nothing, and the
-/// cell, to be drawn before the text is asked for again. Each asking is charged for the
-/// text laid out; unpaid, nothing more of the picture is drawn, the text neither.
+/// The glyph of a character the face hasn't, `.notdef`, drawn as nothing as a PDF's is.
+const glyph_missing = 0;
+
+/// Draws text `node`, styled `style`, laid out on the budget at each call: or nothing, when
+/// a pattern it's filled with has its cell to be drawn first, which is handed back.
 pub fn draw(
     painting: *const Painting,
     node: u32,
@@ -154,11 +144,8 @@ pub fn draw(
     return null;
 }
 
-/// Text `node`'s characters, styled `style`, that can be seen, in the order they're set,
-/// added to `chars`, in the setting's scratch, as a PDF page's are (pdf/text.zig): each
-/// its advance wide and its face's ascent and descent high, `ctm` taking it there, y up.
-/// One filled with nothing is there too, as a picture of a page has its words set over
-/// it so.
+/// Text `node`'s characters that can be seen, or are filled with nothing, added to `chars`
+/// in the order they're set, as a PDF page's are (pdf/text.zig): `ctm` takes them there, y up.
 pub fn characters_of(
     setting: *const Setting,
     node: u32,
@@ -173,13 +160,12 @@ pub fn characters_of(
         if (!piece.style.visible or !(face.scale > 0)) continue;
         var across: matrix.Box = piece.box(face);
         var characters: unicode.Characters = .{ .text = piece.text };
-        // Bounded: each pass takes a character of the piece
         while (characters.next()) |c| {
             across.x1 = across.x0 + face.advance(c.cp);
             const box = ctm.bounds(across);
             const size = box.y1 - box.y0;
             across.x0 = across.x1;
-            if (!(size > 0) or !std.math.isFinite(size)) continue; // No height to be found at
+            if (!(size > 0) or !std.math.isFinite(size)) continue;
             try chars.append(setting.scratch, .{
                 .code_point = c.cp,
                 .x0 = box.x0,
@@ -206,21 +192,19 @@ fn laid(
     var pen: [2]f32 = .{ 0, 0 };
     var first: u32 = 0;
     const count: u32 = @intCast(pieces.items.len);
-    // Each chunk from a piece placed by its element to the next
     for (0..count) |_| {
         if (first == count) break;
-        var end = first + 1;
-        while (end < count and !pieces.items[end].placed()) end += 1;
-        place_chunk(pieces.items[first..end], &pen);
-        first = end;
+        var chunk_end = first + 1;
+        while (chunk_end < count and !pieces.items[chunk_end].placed()) chunk_end += 1;
+        place_chunk(pieces.items[first..chunk_end], &pen);
+        first = chunk_end;
     }
     assert(first == count);
     return pieces.items;
 }
 
-/// The text's pieces, in order: each run of characters in the style of the element it's
-/// in, the first of an element placed where it, or one it's in, says. A link's (`<a>`)
-/// are the text's as a `tspan`'s are, but it gives no place (10.5, 17.1).
+/// The text's pieces, in order, each in the style of the element it's in, a link's (`<a>`)
+/// among them, which gives no place (10.5, 17.1).
 fn gather(
     setting: *const Setting,
     node: u32,
@@ -239,9 +223,9 @@ fn gather(
         .before = 0,
     };
     var depth: u32 = 1;
-    var spaced = true; // A space just set, or the text's start: the next is left off
-    // Each pass takes a node of the text, or ends one
-    for (0..2 * doc.nodes.len) |_| {
+    var at_start_or_spaced = true;
+    const nodes_begun_and_ended = 2 * doc.nodes.len;
+    for (0..nodes_begun_and_ended) |_| {
         if (depth == 0) break;
         const top = &stack[depth - 1];
         if (top.next == svg_tree.none) {
@@ -253,9 +237,9 @@ fn gather(
         top.next = doc.nodes[child].next_sibling;
         const kind = doc.nodes[child].kind;
         if (kind == .chars) {
-            const written: u64 = doc.nodes[child].attributes.len;
-            if (!setting.budget.spend(written * laid_byte_work)) return;
-            const text = try collapsed(setting.scratch, doc.nodes[child].attributes, &spaced);
+            const raw = doc.nodes[child].attributes;
+            if (!setting.budget.spend(@as(u64, raw.len) * laid_byte_work)) return;
+            const text = try collapsed(setting.scratch, raw, &at_start_or_spaced);
             if (text.len == 0) continue;
             const place = top.place_after(count);
             const piece: Piece = .{ .style = top.style, .text = text, .place = place };
@@ -275,12 +259,11 @@ fn gather(
             depth += 1;
         }
     }
-    assert(depth == 0); // All of it gathered
+    assert(depth == 0);
 }
 
 /// The first length of an element's list of positions (10.4), in user units: its `em` of
 /// its style's font size, its percentage of `whole`, the viewport's side.
-// Assertions: it reads the file's own attribute, which may hold anything.
 fn first_of(
     element: *const svg_tree.Node,
     name: []const u8,
@@ -308,7 +291,7 @@ fn styled(
 }
 
 /// `raw`, its entities decoded, as 10.15 takes white space: newlines left out, tabs
-/// made spaces, spaces run together, none after `spaced` says one was set.
+/// made spaces, spaces run together, none where `spaced` says one was set.
 fn collapsed(
     scratch: std.mem.Allocator,
     raw: []const u8,
@@ -316,7 +299,7 @@ fn collapsed(
 ) error{OutOfMemory}![]const u8 {
     var decoded: std.ArrayList(u8) = .empty;
     try xml.decode(&decoded, scratch, raw);
-    assert(decoded.items.len <= raw.len); // An entity is longer than its character
+    assert(decoded.items.len <= raw.len);
     var kept: u32 = 0;
     for (decoded.items) |byte| {
         if (byte == '\n' or byte == '\r') continue;
@@ -348,7 +331,7 @@ fn trim_end(pieces: []Piece) void {
 /// moved back by its anchor: `pen` left where it ends.
 fn place_chunk(pieces: []Piece, pen: *[2]f32) void {
     assert(pieces.len > 0);
-    for (pieces[1..]) |*piece| assert(!piece.placed()); // A chunk ends at the next placed
+    for (pieces[1..]) |*piece| assert(!piece.placed());
     if (pieces[0].place.x) |x| pen[0] = x;
     if (pieces[0].place.y) |y| pen[1] = y;
     var width: f32 = 0;
@@ -397,19 +380,17 @@ fn advance_of(piece: *const Piece) f32 {
     const face: Face = .of(piece.style);
     var width: f32 = 0;
     var characters: unicode.Characters = .{ .text = piece.text };
-    // Bounded: each pass takes a character of the piece
     while (characters.next()) |c| width += face.advance(c.cp);
     assert(characters.at == piece.text.len);
     assert(!(width < 0));
     return width;
 }
 
-/// What a piece placed is filled with, as its style says, kept in it (`Piece.fill`): a
-/// pattern's cell instead, when that's to be drawn first. Nothing for one that isn't
-/// seen.
+/// A piece laid out given what it's filled with (`Piece.fill`), nothing for one not seen: or
+/// a pattern's cell handed back, when that's to be drawn first.
 fn inked(painting: *const Painting, piece: *Piece) error{OutOfMemory}!?svg_pattern.Cell {
     assert(piece.fill == null);
-    assert(!(piece.width < 0)); // It's laid out
+    assert(!(piece.width < 0));
     const style = piece.style;
     const face: Face = .of(style);
     if (!style.visible or !(face.scale > 0)) return null;
@@ -433,7 +414,7 @@ fn draw_piece(painting: *const Painting, piece: *const Piece) error{OutOfMemory}
     assert(painting.painter.glyph_path.points.items.len == 0);
     const fill = piece.fill orelse return;
     const face: Face = .of(piece.style);
-    assert(face.scale > 0); // As `inked` checks
+    assert(face.scale > 0);
     const paint: painter_mod.Paint = .{
         .fill = fill.ink,
         .fill_alpha = fill.alpha,
@@ -443,7 +424,6 @@ fn draw_piece(painting: *const Painting, piece: *const Piece) error{OutOfMemory}
     defer outlines.deinit();
     var x = piece.at[0];
     var characters: unicode.Characters = .{ .text = piece.text };
-    // Bounded: each pass takes a character of the piece
     while (characters.next()) |c| {
         _ = outlines.reset(.retain_capacity);
         const glyph = truetype.glyph_index(face.info, c.cp);
@@ -455,8 +435,7 @@ fn draw_piece(painting: *const Painting, piece: *const Piece) error{OutOfMemory}
         );
         const work = glyph_work + @as(u64, outline.len) * glyph_point_work;
         if (!painting.painter.budget.spend(work)) return;
-        // `.notdef`, a character the face hasn't, is drawn as nothing, as a PDF's is
-        if (glyph != 0 and outline.len > 0) {
+        if (glyph != glyph_missing and outline.len > 0) {
             const at: Matrix = .{ .a = face.scale, .d = -face.scale, .e = x, .f = piece.at[1] };
             const glyph_path = painting.painter.glyph_path;
             text_draw.trace(glyph_path, painting.painter.budget, outline, at.then(painting.ctm));
@@ -484,7 +463,7 @@ fn test_places(alloc: std.mem.Allocator, markup: []const u8) ![]const [2]f32 {
     } else return error.TestUnexpectedResult;
     const style = doc.style_of(node, &.{}, viewport, &budget);
     const pieces = try laid(&setting, node, &style);
-    assert(budget.left > 0); // All of it read
+    assert(budget.left > 0);
     assert(pieces.len > 0);
     const places = try alloc.alloc([2]f32, pieces.len);
     for (places, pieces) |*place, *piece| place.* = piece.at;
@@ -516,7 +495,7 @@ test "words are placed by their element, else by the text they're in" {
     }
 }
 
-test "every word of a text is set, however many elements it's in, a link's among them" {
+test "every word of a text is set after the last, whichever element or link it's in" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const places = try test_places(arena.allocator(), "<svg><text x='10' y='20'>" ++
@@ -524,7 +503,7 @@ test "every word of a text is set, however many elements it's in, a link's among
         "<a x='90'><tspan>f</tspan>g</a>h</text></svg>");
     try std.testing.expectEqual(@as(usize, 8), places.len);
     for (places[0..7], places[1..]) |before, after| {
-        try std.testing.expect(after[0] > before[0]); // Each after the last, along the line
+        try std.testing.expect(after[0] > before[0]);
         try std.testing.expect(after[0] < 200);
         try std.testing.expectEqual(@as(f32, 20), after[1]);
     }

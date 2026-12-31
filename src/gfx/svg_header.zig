@@ -1,13 +1,7 @@
-//! An SVG picture known by its root and its size read from it, without drawing it: the
-//! first element an `svg` (SVG 1.1 Second Edition, 5.1.2, its namespace prefix aside),
-//! its `width` and `height` (5.1.2, 7.10), its `viewBox` (7.7) and its
-//! `preserveAspectRatio` (7.8). Its size is what it's laid out at, as a picture's is,
-//! in CSS pixels (a user unit, 7.10): its own width and height where both are lengths
-//! of their own, one of them with the shape its view box gives where only one is, else
-//! the view box's, else the size CSS gives a replaced element with none (CSS 2.1,
-//! 10.3.2: 300 by 150). Like a JPEG's or PNG's header (picture_header.zig) it reaches
-//! nothing of the system, so the EPUB reader lays an SVG out exactly as it's drawn
-//! (render/svg.zig, which reads its viewport here too).
+//! An SVG picture known by its root (SVG 1.1 Second Edition, 5.1.2) and its size read from
+//! it, without drawing it: its `width` and `height` (7.10), `viewBox` (7.7) and
+//! `preserveAspectRatio` (7.8). The one reading of them, for laying a picture out and for
+//! drawing it (render/svg.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
@@ -18,9 +12,8 @@ const side_max = @import("decoded.zig").side_max;
 pub const Size = rows.Size;
 pub const Length = numbers.Length;
 
-/// The size CSS gives a replaced element that says none of its own (CSS 2.1, 10.3.2
-/// and 10.6.2: 300 pixels wide, or as large as fits a 2:1 box when only its shape is
-/// known).
+/// The size CSS gives a replaced element that says none of its own, or fits a box of when
+/// only its shape is known (CSS 2.1, 10.3.2 and 10.6.2).
 const default_width = 300;
 const default_height = 150;
 
@@ -99,9 +92,8 @@ pub fn root_of(attributes: []const u8) Root {
     return found;
 }
 
-/// The picture's size, its root's, in whole CSS pixels, at least one each way and no
-/// more than a picture's side: null when `data` isn't an SVG, or may be one whose root
-/// goes on past it.
+/// The picture's size, its root's, in whole CSS pixels, at least one each way: null when
+/// `data` isn't an SVG, or one whose root goes on past it.
 pub fn size(data: []const u8) ?Size {
     const found = root(data) orelse return null;
     const own = size_of(&found);
@@ -110,12 +102,11 @@ pub fn size(data: []const u8) ?Size {
     return own;
 }
 
-/// The size `found` says, as `size` gives it.
+/// The size `found` says: its own width and height, one of them alone with its view box's
+/// shape, the view box's for neither, or CSS's.
 pub fn size_of(found: *const Root) Size {
-    const font = numbers.font_size_default;
-    // A percentage is of a viewport around it, which a picture laid out alone hasn't
-    const width = if (found.width) |w| if (w.absolute()) w.px(font, 0) else null else null;
-    const height = if (found.height) |h| if (h.absolute()) h.px(font, 0) else null else null;
+    const width = own_side(found.width);
+    const height = own_side(found.height);
     var shape: f32 = @as(f32, default_width) / default_height;
     if (found.view_box) |box| shape = box.width / box.height;
     assert(shape > 0);
@@ -127,6 +118,14 @@ pub fn size_of(found: *const Root) Size {
     const own: Size = .{ .width = whole_side(sides[0]), .height = whole_side(sides[1]) };
     assert(own.width > 0);
     return own;
+}
+
+/// A side's own length, `written` on its root: none for a percentage, a share of a viewport
+/// that a picture laid out alone hasn't.
+fn own_side(written: ?Length) ?f32 {
+    const length = written orelse return null;
+    if (!length.absolute()) return null;
+    return length.px(numbers.font_size_default, 0);
 }
 
 /// A side in whole pixels: from one to a picture's most, a side of none or less, or no
@@ -141,9 +140,8 @@ fn whole_side(side: f32) u32 {
     return whole;
 }
 
-/// A view box as written (7.7: four numbers, its width and height more than none);
-/// null for anything else, which leaves the element without one.
-// Assertions: it reads the file's own attribute, which may hold anything.
+/// A view box as written (7.7: four numbers, its width and height more than none, and its
+/// shape a number too); null for anything else, which leaves the element without one.
 pub fn view_box_of(text: []const u8) ?ViewBox {
     var s: numbers.Scanner = .{ .text = text };
     var values: [4]f32 = undefined;
@@ -152,11 +150,7 @@ pub fn view_box_of(text: []const u8) ?ViewBox {
         value.* = s.number() orelse return null;
     }
     if (!s.done()) return null;
-    for (values) |value| {
-        if (!std.math.isFinite(value)) return null; // A number past what a float holds
-    }
     if (!(values[2] > 0) or !(values[3] > 0)) return null;
-    // A shape its sides give: one so long and thin its ratio is no number is none
     const shape = values[2] / values[3];
     if (!(shape > 0) or !std.math.isFinite(shape)) return null;
     return .{ .x = values[0], .y = values[1], .width = values[2], .height = values[3] };
@@ -164,7 +158,6 @@ pub fn view_box_of(text: []const u8) ?ViewBox {
 
 /// `preserveAspectRatio` as written (7.8: `defer` passed over, an alignment, then
 /// `meet` or `slice`); the default, `xMidYMid meet`, for what isn't one.
-// Assertions: it reads the file's own attribute, which may hold anything.
 pub fn fit_of(text: []const u8) Fit {
     var words = std.mem.tokenizeAny(u8, text, xml.whitespace);
     var first = words.next() orelse return .{};
@@ -186,7 +179,6 @@ pub fn fit_of(text: []const u8) Fit {
 }
 
 /// "xMinYMax" and the like: the two alignments; null for any other word.
-// Assertions: it reads the file's own attribute, which may hold anything.
 fn alignments_of(word: []const u8) ?[2]Align {
     const names = [_][]const u8{ "Min", "Mid", "Max" };
     if (word.len != "xMinYMin".len) return null;
@@ -219,8 +211,6 @@ pub fn placement(box: ViewBox, fit: Fit, width: f32, height: f32) Placement {
         .move_x = aligned_move(fit.x, width, box.width * scale_x) - box.x * scale_x,
         .move_y = aligned_move(fit.y, height, box.height * scale_y) - box.y * scale_y,
     };
-    // Scaled alike both ways, unless stretched; NaN for no viewport's size is no number
-    if (!fit.stretch) assert(placed.scale_x == placed.scale_y or std.math.isNan(scale_x));
     return placed;
 }
 
@@ -241,9 +231,7 @@ fn length_attribute(attributes: []const u8, name: []const u8) ?Length {
 
 /// The first element's tag when it's an `svg`: null when another comes first, text
 /// other than white space does, or no tag ends.
-// Assertions: it reads the file's own markup, which may hold anything.
 fn first_svg(t: *xml.Tokenizer) ?xml.Tag {
-    // Bounded: each token moves on through the data
     while (t.next()) |token| switch (token) {
         .text => |text| {
             for (text) |byte| if (!xml.is_space(byte)) return null;
@@ -261,7 +249,7 @@ test "an SVG is known by its first element, after what XML puts before it" {
     try std.testing.expect(!is_svg("<html><svg/></html>"));
     try std.testing.expect(!is_svg("text <svg/>"));
     try std.testing.expect(!is_svg("\x89PNG\r\n"));
-    try std.testing.expect(!is_svg("<svg width='1'")); // Its tag never ends: not known yet
+    try std.testing.expect(!is_svg("<svg width='1'"));
 }
 
 test "a picture's size comes from its width and height, its view box's shape, or CSS's" {
@@ -278,7 +266,8 @@ test "a picture's size comes from its width and height, its view box's shape, or
         },
         .{ .svg = "<svg>", .width = 300, .height = 150 },
         .{ .svg = "<svg width='0' height='-3'>", .width = 1, .height = 1 },
-        .{ .svg = "<svg viewBox='0 0 0 10'>", .width = 300, .height = 150 }, // No view box
+        .{ .svg = "<svg viewBox='0 0 0 10'>", .width = 300, .height = 150 },
+        .{ .svg = "<svg viewBox='0 0 1e30 1e-30'>", .width = 300, .height = 150 },
         .{ .svg = "<svg width='1e30' height='5'>", .width = side_max, .height = 5 },
     };
     for (cases) |case| {
@@ -290,8 +279,8 @@ test "a picture's size comes from its width and height, its view box's shape, or
 
 test "a view box is placed in its viewport as preserveAspectRatio says" {
     const box: ViewBox = .{ .x = 10, .y = 0, .width = 100, .height = 50 };
-    // Meet, centred: scaled by the smaller, the rest shared out
-    const meet = placement(box, fit_of("xMidYMid meet"), 200, 200);
+    const centred = "xMidYMid meet";
+    const meet = placement(box, fit_of(centred), 200, 200);
     try std.testing.expectEqual(@as(f32, 2), meet.scale_x);
     try std.testing.expectEqual(@as(f32, 2), meet.scale_y);
     try std.testing.expectEqual(@as(f32, -20), meet.move_x);

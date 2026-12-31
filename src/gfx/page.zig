@@ -1,13 +1,6 @@
-//! A grayscale pixel buffer and the shapes drawn onto it.
-//!
-//! The interface's shapes (discs, pills, rounded rectangles, strokes, arcs, polygons and
-//! the icons made of them) are closed outlines, traced in the page's pixels (`Trace`) and
-//! filled by the one rasterizer (raster.zig), each pixel by the share of it they cover,
-//! exactly, by the nonzero rule (`Page.fill`). Their round parts are arcs of circles cut
-//! into lines as every curve drawn is (flatten.zig). The raster and the room for a
-//! shape's edges (`Shapes`) are made once by whoever makes the pages drawn on
-//! (display.zig, in the app's region) and lent with each page: one shape is filled at a
-//! time, and between shapes the raster's every cell is nothing.
+//! A grayscale pixel buffer and the shapes drawn onto it: the interface's discs, pills,
+//! rounded rectangles, strokes, arcs, polygons and the icons made of them, each a closed
+//! outline traced in the page's pixels (`Trace`) and filled by the one rasterizer.
 const std = @import("std");
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
@@ -22,38 +15,35 @@ const threshold_gray = 0x80;
 /// The gray strokes, arcs and polygons are drawn in: black, as an icon's lines are.
 const ink = 0x00;
 
-/// The widest a shape's box on a page may be: wider than any model's screen
-/// (ui/draw.zig checks it against the screen laid out for).
+/// The widest a shape's box on a page may be, which ui/draw.zig checks against the screen
+/// laid out for.
 pub const shape_width_max = 2048;
-/// The rows of a shape's box the raster fills at once when the box is as wide as it
-/// may be: a narrower shape has more, so an icon's or a button's is filled in one
-/// band, and a taller one band by band, each pixel as in one band.
+/// The rows of a shape's box as wide as it may be that the raster fills at once: more of
+/// a narrower one.
 const shape_band_rows = 32;
-/// The most edges a shape is cut into: a ring's two circles, a pill's two ends, a
-/// rounded rectangle's four corners, each a few dozen lines at the interface's sizes,
-/// many times over. A shape of more is a mistake in the code drawing it.
+/// The most edges a shape is cut into, many times over what the interface's take: its
+/// round parts are a few dozen lines each.
 const shape_edges_max = 4096;
-/// How far past its circle a round part's line may lie, in pixels: a cubic Bézier
-/// stands for a quarter circle within a few ten-thousandths of its radius, and the cut
-/// within flatten.zig's tolerance of the curve, far less than this at any size a
-/// screen holds. A shape's box is this much larger every way, so it holds every line.
+/// How much larger than a shape its box is every way, in pixels, so that it holds every
+/// line of its round parts too.
 const box_spare = 1;
-/// The most a whole turn is cut into: arcs of a quarter turn, each one cubic Bézier.
 const quarter_turn = std.math.pi / 2.0;
+/// The cubic Béziers standing for a circle: each strays from it by a few ten-thousandths of
+/// its radius.
 const arcs_per_turn = 4;
-/// The cubic Bézier standing for an arc of sweep `s` has its control points along the
-/// circle's tangents at its ends, 4/3 tan(s/4) of the radius out: so it meets the circle
-/// at its ends and its middle, with the circle's own tangents there.
+const curve_strays = 3e-4;
+/// The control points of the cubic Bézier standing for an arc of sweep `s` lie along the
+/// circle's tangents at its ends, 4/3 tan(s/4) of the radius out.
 const control_reach_per_tan = 4.0 / 3.0;
 const control_sweep_parts = 4;
 
 comptime {
     assert(arcs_per_turn * quarter_turn == 2 * std.math.pi);
+    assert(shape_width_max * curve_strays + flatten.tolerance_px < box_spare);
 }
 
-/// What a page's shapes are filled with: the raster, made for shapes as wide as
-/// `shape_width_max`, and the room for one shape's edges. Made once by whoever makes the
-/// pages drawn on and lent with each (`Page.shapes`), never grown.
+/// What a page's shapes are filled with: the raster, and the room for one shape's edges.
+/// Made once by whoever makes the pages drawn on and lent with each, never grown.
 pub const Shapes = struct {
     raster: raster.Raster,
     edges: []raster.Edge,
@@ -178,20 +168,18 @@ pub const Trace = struct {
 
     /// A closed contour through `points`.
     pub fn polygon(t: *Trace, points: []const [2]f32) void {
-        assert(points.len >= 3); // A polygon has at least three corners
+        assert(points.len >= 3);
         t.start(.{ .x = points[0][0], .y = points[0][1] });
         for (points[1..]) |point| t.line(.{ .x = point[0], .y = point[1] });
         t.close();
     }
 
-    /// The arc of the circle `radius` round `centre` from angle `from` to `to`, in
-    /// radians, y down (a growing angle turns clockwise on the screen), either way round:
-    /// the contour carries on to its start with a line, or starts there. Cut into arcs of
-    /// a quarter turn at most, each the cubic Bézier that stands for it, cut into lines
-    /// as every curve is (flatten.zig).
+    /// The arc of the circle `radius` round `centre` from angle `from` to `to`, in radians
+    /// clockwise on the screen, either way round: joined to the contour by a line, or its start.
     pub fn arc(t: *Trace, centre: Point, radius: f32, from: f32, to: f32) void {
         assert(radius >= 0);
-        assert(@abs(to - from) <= 2 * arcs_per_turn * quarter_turn); // Two turns at most
+        const two_turns = 2 * arcs_per_turn * quarter_turn;
+        assert(@abs(to - from) <= two_turns);
         const begin = on_circle(centre, radius, from);
         if (t.open) t.line(begin) else t.start(begin);
         const count: u32 = @intFromFloat(@max(@ceil(@abs(to - from) / quarter_turn), 1));
@@ -215,8 +203,7 @@ fn on_circle(centre: Point, radius: f32, angle: f32) Point {
 }
 
 /// The cubic Bézier standing for the arc of the circle `radius` round `centre` from
-/// angle `from` to `to`, a quarter turn at most: its control points along the circle's
-/// tangents at its ends, 4/3 tan(sweep/4) of the radius out.
+/// angle `from` to `to`, a quarter turn at most.
 fn arc_curve(centre: Point, radius: f32, from: f32, to: f32) [4]Point {
     assert(@abs(to - from) <= quarter_turn * (1 + std.math.floatEps(f32) * 8));
     const reach = radius * control_reach_per_tan * @tan((to - from) / control_sweep_parts);
@@ -230,8 +217,8 @@ fn arc_curve(centre: Point, radius: f32, from: f32, to: f32) [4]Point {
     };
 }
 
-/// Where a shape's coverage goes: each run blended toward `value` by its coverage, a
-/// run covered whole set at once, from the shape's top left at (`left`, `top`).
+/// Where a shape's coverage goes: each run blended toward `value` by its coverage, from
+/// the shape's top left at (`left`, `top`).
 const Blend = struct {
     page: Page,
     left: u32,
@@ -243,7 +230,8 @@ const Blend = struct {
         assert(coverage <= 1);
         const at = (blend.top + y) * blend.page.stride + blend.left;
         const pixels = blend.page.buf[at + x0 .. at + x1];
-        if (coverage >= 1) {
+        const covered_whole = coverage >= 1;
+        if (covered_whole) {
             @memset(pixels, blend.value);
             return;
         }
@@ -288,9 +276,8 @@ const Capsule = struct {
     }
 };
 
-/// A stroke along the arc of the circle `radius` round `centre` from angle `from` to
-/// `to`, `half` either side of it, with round ends that stay apart: a whole ring is
-/// `Trace.ring`, as the raster adds up where a shape's contours overlap.
+/// A stroke along the arc of the circle `radius` round `centre` from angle `from` to `to`,
+/// `half` either side of it, with round ends that stay apart.
 const Band = struct {
     centre: Point,
     radius: f32,
@@ -306,11 +293,12 @@ const Band = struct {
     /// Along its outer side, round its end, back along its inner side and round its
     /// start.
     pub fn trace(b: Band, t: *Trace) void {
-        assert(b.from < b.to); // Clockwise, so its ends bulge outward
-        assert(b.half < b.radius); // Its inner side a circle of its own
-        // Its ends apart round the circle, each round end clear of the other
+        const clockwise = b.from < b.to;
+        assert(clockwise);
+        assert(b.half < b.radius);
         const turn = arcs_per_turn * quarter_turn;
-        assert((turn - (b.to - b.from)) * b.radius >= 2 * b.half);
+        const between_ends = (turn - (b.to - b.from)) * b.radius;
+        assert(between_ends >= 2 * b.half);
         const start = on_circle(b.centre, b.radius, b.from);
         const end = on_circle(b.centre, b.radius, b.to);
         const half_turn = 2 * quarter_turn;
@@ -397,13 +385,12 @@ pub const Page = struct {
     width: u32,
     height: u32,
     stride: u32,
-    /// What its shapes are filled with (`fill`), lent by whoever made the page: none for
-    /// a page only copied to, or drawn on by its own painter (a PDF's).
+    /// What its shapes are filled with (`fill`), lent by whoever made the page: none for a
+    /// page no shape is filled on.
     shapes: ?*Shapes = null,
 
     /// Whether the buffer holds every row, each `stride` apart and the last at least
-    /// `width` long, with every pixel's index in 32 bits: what drawing relies on to stay
-    /// inside it, checked once per drawing rather than per pixel.
+    /// `width` long, with every pixel's index in 32 bits.
     pub fn holds_rows(p: Page) bool {
         if (p.stride < p.width) return false;
         if (p.height == 0) return true;
@@ -425,22 +412,18 @@ pub const Page = struct {
         }
     }
 
-    /// Fills the closed outline `outline` traces (`outline.trace(*Trace)`), every point
-    /// of it within `box`, in gray `value`: each pixel blended toward it by the share of
-    /// it the outline covers, by the nonzero rule, clipped to the page. Drawn by the
-    /// raster (raster.zig) in the box's own pixels, on no page's time. Its contours
-    /// never overlap: the raster adds up their shares of a pixel, so where two meet over
-    /// an edge it would be drawn darker (a hole is a contour traced back inside one).
+    /// Fills the closed outline `outline` traces, every point of it within `box`, in gray
+    /// `value` by the nonzero rule, clipped to the page. Its contours never overlap.
     pub fn fill(p: Page, box: Bounds, value: u8, outline: anytype) void {
         assert(p.holds_rows());
         const spared = box.grown(box_spare);
-        const clipped = p.clip(spared) orelse return; // None of it on the page
+        const clipped = p.clip(spared) orelse return;
         const width = clipped.x1 - clipped.x0;
         const height = clipped.y1 - clipped.y0;
         check.that(p.shapes != null, "a page drawn on with shapes has their raster lent");
         const lent = p.shapes.?;
         const shapes = &lent.raster;
-        assert(shapes.between_shapes()); // One shape at a time: none is being filled
+        assert(shapes.between_shapes());
         assert(shapes.holds(width));
         shapes.resize(width, height);
         var budget: Budget = .unlimited;
@@ -454,8 +437,8 @@ pub const Page = struct {
             .open = false,
         };
         outline.trace(&t);
-        assert(!t.open); // Every contour closed
-        assert(shape.over == null); // Its room held every edge
+        assert(!t.open);
+        assert(shape.over == null);
         var blend: Blend = .{ .page = p, .left = clipped.x0, .top = clipped.y0, .value = value };
         shapes.draw(&shape, .nonzero, .stored, &blend);
         assert(shapes.between_shapes());
@@ -483,8 +466,8 @@ pub const Page = struct {
         };
     }
 
-    /// Fills a rounded bar from `x0` to `x1` at height `cy`, `radius` tall each side,
-    /// in any gray, with smooth edges. With `x0 == x1` it is a smooth disc.
+    /// Fills a rounded bar from `x0` to `x1` at height `cy`, `radius` tall each side, in any
+    /// gray, with smooth edges: a disc when `x0 == x1`.
     pub fn pill(p: Page, x0: f32, x1: f32, cy: f32, radius: f32, value: u8) void {
         assert(x0 <= x1);
         assert(radius > 0);
@@ -540,7 +523,7 @@ pub const Page = struct {
     /// A smooth black ring round (`cx`, `cy`), `width` wide about `radius`.
     pub fn stroke_ring(p: Page, cx: f32, cy: f32, radius: f32, width: f32) void {
         assert(width > 0);
-        assert(radius > width / 2); // A hole in its middle
+        assert(radius > width / 2);
         const round: Ring = .{
             .centre = .{ .x = cx, .y = cy },
             .outer = radius + width / 2,
@@ -551,7 +534,7 @@ pub const Page = struct {
 
     /// Fills a black polygon through `points`, with smooth edges.
     pub fn fill_poly(p: Page, points: []const [2]f32) void {
-        assert(points.len >= 3); // A polygon has at least three corners
+        assert(points.len >= 3);
         const polygon: Polygon = .{ .points = points };
         p.fill(polygon.box(), ink, polygon);
     }
@@ -589,7 +572,6 @@ pub const Page = struct {
     /// Forces a band to pure black and white, for waveforms that can't show gray.
     pub fn threshold(p: Page, top: u32, height: u32) void {
         assert(p.holds_rows());
-        // The band's whole rows lie in the buffer
         assert((@as(u64, top) + height) * p.stride <= p.buf.len);
         const start = top * p.stride;
         for (p.buf[start .. start + height * p.stride]) |*px| {
@@ -597,9 +579,8 @@ pub const Page = struct {
         }
     }
 
-    /// Lays an icon drawn in black on the white `tile` onto this page in white,
-    /// centred on (`cx`, `cy`). Each pixel lightens as far as the icon covers it, so
-    /// smooth edges stay smooth over black or over gray. Clipped to the page.
+    /// Lays an icon drawn in black on the white `tile` onto this page in white, centred on
+    /// (`cx`, `cy`), each pixel lightened as far as the icon covers it. Clipped to the page.
     pub fn stamp_white(p: Page, tile: Page, cx: i32, cy: i32) void {
         assert(p.holds_rows());
         assert(tile.holds_rows());
@@ -619,9 +600,8 @@ pub const Page = struct {
         }
     }
 
-    /// Copies a `w` x `h` picture, one byte per pixel, onto the page at (`x`, `y`).
-    /// Copies a `w` by `h` gray picture, exactly that many pixels, to (`x`, `y`): none
-    /// of it when the box leaves the page, never into another row or past the end.
+    /// Copies a `w` by `h` gray picture, exactly that many pixels, to (`x`, `y`): none of it
+    /// when the box leaves the page.
     pub fn copy_image(p: Page, x: u32, y: u32, src: []const u8, w: u32, h: u32) void {
         assert(p.holds_rows());
         assert(src.len == @as(u64, w) * h);
@@ -646,51 +626,64 @@ test "rounded rectangles at the page's left edge with corners of half their widt
     var shapes: Shapes = try .init(std.testing.allocator);
     defer shapes.deinit(std.testing.allocator);
     const p = Page{ .buf = &buf, .width = 12, .height = 12, .stride = 12, .shapes = &shapes };
-    // Their straight middle is a column or none: before, a -1 there stopped the app
     for (1..12) |w| for (1..12) |h| {
         @memset(&buf, 0xff);
         const width: u32 = @intCast(w);
         const height: u32 = @intCast(h);
         const radius = @as(f32, @floatFromInt(@min(width, height))) / 2;
         p.round_rect(0, 0, width, height, radius, 0x00);
-        // The middle pixel of the shape is covered, at least in part
-        try std.testing.expect(buf[(height / 2) * 12 + width / 2] < 0xff);
+        const middle = buf[(height / 2) * 12 + width / 2];
+        try std.testing.expect(middle < 0xff);
     };
 }
 
-test "rounded rectangles fill square in the middle and leave the corners" {
+test "rounded rectangles fill square in the middle and along their sides, not the corners" {
     var buf: [20 * 20]u8 = @splat(0xff);
     var shapes: Shapes = try .init(std.testing.allocator);
     defer shapes.deinit(std.testing.allocator);
     const p = Page{ .buf = &buf, .width = 20, .height = 20, .stride = 20, .shapes = &shapes };
     p.round_rect(0, 0, 20, 20, 6, 0x00);
     try std.testing.expectEqual(@as(u8, 0x00), buf[10 * 20 + 10]);
-    try std.testing.expectEqual(@as(u8, 0x00), buf[0 * 20 + 10]); // Straight edge
-    try std.testing.expectEqual(@as(u8, 0xff), buf[0]); // Corner stays out
+    try std.testing.expectEqual(@as(u8, 0x00), buf[0 * 20 + 10]);
+    try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
 }
 
 test "stamped icons lighten by how much they cover, over any gray" {
-    // An 8x8 page inside a 10-wide buffer, half black and half mid gray
-    var under: [10 * 8]u8 = @splat(0x00);
-    for (0..8) |row| @memset(under[row * 10 + 4 .. row * 10 + 8], 0x40);
-    const page = Page{ .buf = &under, .width = 8, .height = 8, .stride = 10 };
-    // A 4x2 icon inside a 6-wide buffer: full cover, half cover, none
-    var tile_buf: [6 * 2]u8 = @splat(0xff);
-    tile_buf[0] = 0x00;
-    tile_buf[1] = 0x80;
-    tile_buf[2] = 0x00;
-    tile_buf[3] = 0x80;
+    const columns = 8;
+    const stride = 10;
+    const black = 0x00;
+    const mid_gray = 0x40;
+    var under: [stride * 8]u8 = @splat(black);
+    for (0..8) |row| @memset(under[row * stride + 4 .. row * stride + columns], mid_gray);
+    const page = Page{ .buf = &under, .width = columns, .height = 8, .stride = stride };
+    const full = 0x00;
+    const half = 0x80;
+    const none = 0xff;
+    var tile_buf = [6 * 2]u8{
+        full, half, full, half, none, none,
+        none, none, none, none, none, none,
+    };
     const tile = Page{ .buf = &tile_buf, .width = 4, .height = 2, .stride = 6 };
-    page.stamp_white(tile, 4, 4); // Covers columns 2..5, rows 3..4
-    try std.testing.expectEqual(@as(u8, 0xff), under[3 * 10 + 2]); // Full, over black
-    try std.testing.expectEqual(@as(u8, 0x7f), under[3 * 10 + 3]); // Half, over black
-    try std.testing.expectEqual(@as(u8, 0xff), under[3 * 10 + 4]); // Full, over gray
-    try std.testing.expectEqual(@as(u8, 0x9f), under[3 * 10 + 5]); // Half, over gray
-    try std.testing.expectEqual(@as(u8, 0x00), under[4 * 10 + 2]); // Uncovered stays
-    try std.testing.expectEqual(@as(u8, 0x40), under[3 * 10 + 6]); // Beside it stays
-    try std.testing.expectEqual(@as(u8, 0x00), under[3 * 10 + 8]); // Past the page width
-    page.stamp_white(tile, -1, 7); // Mostly off the page: no crash, nothing outside
+    page.stamp_white(tile, 4, 4);
+    const first_row = under[3 * stride ..][0..stride].*;
+    const stamped = [_]u8{ 0xff, 0x7f, 0xff, 0x9f };
+    try std.testing.expectEqualSlices(u8, &stamped, first_row[2..6]);
+    const beside = [_]u8{ mid_gray, mid_gray };
+    try std.testing.expectEqualSlices(u8, &beside, first_row[6..columns]);
+    const past_the_width = [_]u8{ black, black };
+    try std.testing.expectEqualSlices(u8, &past_the_width, first_row[columns..]);
+    try std.testing.expectEqual(@as(u8, black), under[4 * stride + 2]);
+}
+
+test "an icon stamped past the page's edges changes nothing outside it" {
+    var under: [10 * 8]u8 = @splat(0x00);
+    const page = Page{ .buf = &under, .width = 8, .height = 8, .stride = 10 };
+    var tile_buf: [6 * 2]u8 = @splat(0x00);
+    const tile = Page{ .buf = &tile_buf, .width = 4, .height = 2, .stride = 6 };
+    page.stamp_white(tile, -1, 7);
     page.stamp_white(tile, 100, 100);
+    try std.testing.expectEqual(@as(u8, 0xff), under[6 * 10]);
+    for (0..8) |row| try std.testing.expectEqual(@as(u8, 0), under[row * 10 + 8]);
 }
 
 test "discs have smooth edges" {
@@ -701,19 +694,29 @@ test "discs have smooth edges" {
     page.disc(10, 10, 6, 0x00);
     try std.testing.expectEqual(@as(u8, 0x00), buf[10 * 21 + 10]);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
-    var grays: usize = 0;
+    var grays: u32 = 0;
     for (buf) |v| {
         if (v != 0x00 and v != 0xff) grays += 1;
     }
     try std.testing.expect(grays > 8);
-    page.disc(-30, 0, 4, 0x00); // Off the page: nothing happens
+}
+
+test "a disc or a pill off the page draws nothing" {
+    var buf: [21 * 21]u8 = @splat(0xff);
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page = Page{ .buf = &buf, .width = 21, .height = 21, .stride = 21, .shapes = &shapes };
+    page.disc(-30, 0, 4, 0x00);
+    page.pill(-50, 50, -50, 2, 0x00);
+    try std.testing.expect(std.mem.allEqual(u8, &buf, 0xff));
 }
 
 test "tints clip to the page, lift black to their floor and leave white white" {
     var buf: [4 * 4]u8 = @splat(0x00);
     buf[15] = 0xff;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
-    page.tint(5, 0, 2, 2, 0xc8); // Past the right edge: nothing
+    const past_the_right_edge = 5;
+    page.tint(past_the_right_edge, 0, 2, 2, 0xc8);
     try std.testing.expectEqual(@as(u8, 0x00), buf[0]);
     page.tint(0, 1, 2, std.math.maxInt(u32), 0x50);
     try std.testing.expectEqual(@as(u8, 0x50), buf[4]);
@@ -728,33 +731,31 @@ test "every shape covers its own area, to within the cut of its round parts" {
     defer shapes.deinit(std.testing.allocator);
     const page = Page{ .buf = &buf, .width = 90, .height = 80, .stride = 96, .shapes = &shapes };
     const pi = std.math.pi;
-    // Each shape's area and the length of its round parts, worked out, and the shape
-    const Case = struct { area: f32, round: f32, shape: u8 };
+    const Drawn = enum { pill, box, stroke, triangle, disc, half_ring, ring };
+    const Case = struct { area: f32, round_length: f32, shape: Drawn };
     const cases = [_]Case{
-        .{ .area = 2 * 9.5 * 41 + pi * 9.5 * 9.5, .round = 2 * pi * 9.5, .shape = 0 }, // Pill
-        .{ .area = 60 * 50 - (4 - pi) * 12 * 12, .round = 2 * pi * 12, .shape = 1 }, // Box
-        .{ .area = 4 * 50 + pi * 2 * 2, .round = 2 * pi * 2, .shape = 2 }, // Stroke, 50 long
-        .{ .area = 0.5 * 40 * 30, .round = 0, .shape = 3 }, // Triangle
-        .{ .area = pi * 6 * 6, .round = 2 * pi * 6, .shape = 4 }, // Disc
-        .{ .area = pi * 20 * 6 + pi * 3 * 3, .round = 2 * pi * 23, .shape = 5 }, // Half ring
-        .{ .area = pi * (23 * 23 - 17 * 17), .round = 2 * pi * 40, .shape = 6 }, // Ring
+        .{ .shape = .pill, .area = 2 * 9.5 * 41 + pi * 9.5 * 9.5, .round_length = 2 * pi * 9.5 },
+        .{ .shape = .box, .area = 60 * 50 - (4 - pi) * 12 * 12, .round_length = 2 * pi * 12 },
+        .{ .shape = .stroke, .area = 4 * 50 + pi * 2 * 2, .round_length = 2 * pi * 2 },
+        .{ .shape = .triangle, .area = 0.5 * 40 * 30, .round_length = 0 },
+        .{ .shape = .disc, .area = pi * 6 * 6, .round_length = 2 * pi * 6 },
+        .{ .shape = .half_ring, .area = pi * 20 * 6 + pi * 3 * 3, .round_length = 2 * pi * 23 },
+        .{ .shape = .ring, .area = pi * (23 * 23 - 17 * 17), .round_length = 2 * pi * 40 },
     };
     for (cases) |case| {
         @memset(&buf, 0xff);
         switch (case.shape) {
-            0 => page.pill(20.3, 61.3, 30.6, 9.5, 0x00),
-            1 => page.round_rect(10, 12, 60, 50, 12, 0x00),
-            2 => page.stroke(10, 10, 40, 50, 4),
-            3 => page.fill_poly(&.{ .{ 10, 10 }, .{ 50, 10 }, .{ 10, 40 } }),
-            4 => page.disc(40, 40, 6, 0x00),
-            5 => page.arc(45, 40, 20, 0, pi, 6),
-            6 => page.stroke_ring(45, 40, 20, 6),
-            else => unreachable,
+            .pill => page.pill(20.3, 61.3, 30.6, 9.5, 0x00),
+            .box => page.round_rect(10, 12, 60, 50, 12, 0x00),
+            .stroke => page.stroke(10, 10, 40, 50, 4),
+            .triangle => page.fill_poly(&.{ .{ 10, 10 }, .{ 50, 10 }, .{ 10, 40 } }),
+            .disc => page.disc(40, 40, 6, 0x00),
+            .half_ring => page.arc(45, 40, 20, 0, pi, 6),
+            .ring => page.stroke_ring(45, 40, 20, 6),
         }
-        // Each line of a round part within the cut's tolerance of it, and each pixel's
-        // gray rounded to a 255th
-        const allowed = case.round * flatten.tolerance_px + case.area / 255;
-        try std.testing.expectApproxEqAbs(case.area, covered(page), allowed);
+        const cut_off = case.round_length * flatten.tolerance_px;
+        const rounded_to_grays = case.area / 255;
+        try std.testing.expectApproxEqAbs(case.area, covered(page), cut_off + rounded_to_grays);
     }
 }
 
@@ -764,11 +765,13 @@ test "pills fill their middle and blend their edge" {
     defer shapes.deinit(std.testing.allocator);
     const p = Page{ .buf = &buf, .width = 20, .height = 10, .stride = 20, .shapes = &shapes };
     p.pill(5, 14, 5, 4, 0x00);
-    try std.testing.expectEqual(@as(u8, 0x00), buf[5 * 20 + 10]); // Middle
-    try std.testing.expectEqual(@as(u8, 0xff), buf[0 * 20 + 0]); // Outside
-    const edge = buf[5 * 20 + 1]; // Half covered at the rounded end
-    try std.testing.expect(edge > 0x00 and edge < 0xff);
-    p.pill(-50, 50, -50, 2, 0x00); // Off the page: nothing happens
+    const middle = buf[5 * 20 + 10];
+    const outside = buf[0];
+    const round_end = buf[5 * 20 + 1];
+    try std.testing.expectEqual(@as(u8, 0x00), middle);
+    try std.testing.expectEqual(@as(u8, 0xff), outside);
+    try std.testing.expect(round_end > 0x00);
+    try std.testing.expect(round_end < 0xff);
 }
 
 test "shapes blend toward their gray over what's drawn, and leave the rest" {
@@ -777,13 +780,17 @@ test "shapes blend toward their gray over what's drawn, and leave the rest" {
     defer shapes.deinit(std.testing.allocator);
     const page = Page{ .buf = &buf, .width = 40, .height = 40, .stride = 40, .shapes = &shapes };
     page.pill(10, 30, 20, 6, 0xc0);
-    try std.testing.expectEqual(@as(u8, 0xc0), buf[20 * 40 + 20]); // Covered whole
-    try std.testing.expectEqual(@as(u8, 0x40), buf[2 * 40 + 2]); // Outside
+    const covered_whole = buf[20 * 40 + 20];
+    const outside = buf[2 * 40 + 2];
+    try std.testing.expectEqual(@as(u8, 0xc0), covered_whole);
+    try std.testing.expectEqual(@as(u8, 0x40), outside);
     for (buf) |pixel| {
         try std.testing.expect(pixel >= 0x40);
         try std.testing.expect(pixel <= 0xc0);
     }
-    page.pill(-10, 60, 39.5, 3, 0x00); // Over the page's edges: clipped
+    const over_the_bottom_edge = 39.5;
+    page.pill(-10, 60, over_the_bottom_edge, 3, 0x00);
+    try std.testing.expectEqual(@as(u8, 0x00), buf[39 * 40]);
 }
 
 test "fills clip to the page, even when they start off it" {
@@ -792,7 +799,7 @@ test "fills clip to the page, even when they start off it" {
     p.fill_rect(3, 3, 10, 10, 0);
     try std.testing.expectEqual(@as(u8, 0), buf[15]);
     try std.testing.expectEqual(@as(u8, 0xff), buf[14]);
-    p.fill_rect(9, 0, 2, 2, 0); // Starts past the right edge: draws nothing
+    p.fill_rect(9, 0, 2, 2, 0);
     p.fill_rect(0, 9, 2, 2, 0);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
 }

@@ -1,10 +1,7 @@
-//! The numbers SVG writes, read as SVG 1.1 Second Edition reads them: a number
-//! (4.2, and the path data grammar's, 8.3.9: a sign, digits, a point, an exponent, as
-//! "-1.5e-3", ".5" or "5."), the separators between a list's numbers (comma and white
-//! space, 4.2), a length and its unit (4.2, CSS 2.1 4.3.2), and an arc's one-digit
-//! flags. Every read moves forward through the text or reads nothing, so a damaged
-//! file's numbers are read as far as they go and no further. The picture's size (its
-//! root, svg_header.zig) and its drawing (render/svg.zig) read numbers only here.
+//! The numbers SVG 1.1 writes: a number (4.2, and the path data grammar's, 8.3.9), the
+//! separators between a list's, a length and its unit (4.2, CSS 2.1 4.3.2), and an arc's
+//! one-digit flags. A read moves forward through the text or reads nothing. The picture's
+//! size (svg_header.zig) and its drawing (render/svg.zig) read numbers only here.
 const std = @import("std");
 const xml = @import("../base/xml.zig");
 const assert = std.debug.assert;
@@ -21,8 +18,7 @@ const cm_per_inch = 2.54;
 /// taken from where nothing sets it.
 pub const font_size_default: f32 = 16;
 /// An `ex` as a share of an `em` where the font's own x-height isn't read (CSS 2.1,
-/// 4.3.2: "in the cases where it is impossible or impractical to determine the
-/// x-height, a value of 0.5em should be used").
+/// 4.3.2).
 const ex_per_em: f32 = 0.5;
 /// The longest number read: past it a number is damage, read as none. Far longer than
 /// any number a drawing program writes.
@@ -42,12 +38,10 @@ pub const Length = struct {
     value: f32,
     unit: Unit,
 
-    /// The length in user units (CSS pixels): an absolute unit by its size in inches,
-    /// `em` and `ex` by `font_size`, a percentage of `whole`. Null past what a float
-    /// holds, as a number written past it is (`number`): a length as good as not given,
-    /// never one of no number, whose boxes and sums are none either.
+    /// The length in user units (CSS pixels), `em` and `ex` by `font_size`, a percentage of
+    /// `whole`. Null past what a float holds.
     pub fn px(length: Length, font_size: f32, whole: f32) ?f32 {
-        assert(std.math.isFinite(length.value)); // Only finite numbers are read
+        assert(std.math.isFinite(length.value));
         assert(!(font_size < 0));
         const value = length.value;
         const user = switch (length.unit) {
@@ -67,7 +61,7 @@ pub const Length = struct {
     /// The length as a share of a box's side (7.11, `objectBoundingBox`; a gradient's
     /// offset, 13.2.4): a percentage's hundredth, or the number itself.
     pub fn share(length: Length) f32 {
-        assert(std.math.isFinite(length.value)); // Only finite numbers are read
+        assert(std.math.isFinite(length.value));
         return if (length.unit == .percent) length.value / 100 else length.value;
     }
 
@@ -134,7 +128,7 @@ pub const Scanner = struct {
     /// taken; null, nothing taken, where none starts.
     pub fn length(s: *Scanner) ?Length {
         const value = s.number() orelse return null;
-        assert(std.math.isFinite(value)); // As `number` reads one
+        assert(std.math.isFinite(value));
         assert(s.at <= s.text.len);
         const rest = s.text[s.at..];
         if (rest.len > 0 and rest[0] == '%') {
@@ -176,9 +170,8 @@ pub fn number_of(text: []const u8) ?f32 {
     return found;
 }
 
-/// Where the number starting at `start` ends: past a sign, digits with a point among or
-/// after them, or a point and digits, then an exponent when one is whole ("1e" leaves
-/// the "e"); null where no digit comes.
+/// Where the number starting at `start` ends: a sign, digits and a point among or beside
+/// them, then an exponent when one is whole. Null where no digit comes.
 fn number_end(text: []const u8, start: u32) ?u32 {
     assert(start <= text.len);
     var at = start;
@@ -190,8 +183,8 @@ fn number_end(text: []const u8, start: u32) ?u32 {
         const fraction_start = at + 1;
         const fraction_end = digits_end(text, fraction_start);
         digits += fraction_end - fraction_start;
-        // "5." is a number, as is ".5"; "." alone isn't
-        if (digits > 0) at = fraction_end;
+        const point_beside_digits = digits > 0;
+        if (point_beside_digits) at = fraction_end;
     }
     if (digits == 0) return null;
     if (at < text.len and (text[at] == 'e' or text[at] == 'E')) {
@@ -200,8 +193,8 @@ fn number_end(text: []const u8, start: u32) ?u32 {
             exponent += 1;
         }
         const exponent_end = digits_end(text, exponent);
-        // "1em" is one em, not an exponent
-        if (exponent_end > exponent) at = exponent_end;
+        const has_exponent = exponent_end > exponent;
+        if (has_exponent) at = exponent_end;
     }
     assert(at > start);
     return at;
@@ -214,7 +207,7 @@ fn digits_end(text: []const u8, from: u32) u32 {
     return at;
 }
 
-test "numbers are read as the path grammar writes them, running together" {
+test "numbers are read as the path grammar writes them, running together, to an em's e" {
     var s: Scanner = .{ .text = " -1.5e-3.5,6 7-8 +.25 1e 1em" };
     try std.testing.expectApproxEqAbs(@as(f32, -1.5e-3), s.number().?, 1e-9);
     try std.testing.expectEqual(@as(f32, 0.5), s.number().?);
@@ -224,18 +217,22 @@ test "numbers are read as the path grammar writes them, running together" {
     try std.testing.expectEqual(@as(f32, 7), s.number().?);
     try std.testing.expectEqual(@as(f32, -8), s.number().?);
     try std.testing.expectEqual(@as(f32, 0.25), s.number().?);
-    try std.testing.expectEqual(@as(f32, 1), s.number().?); // Its "e" left
+    try std.testing.expectEqual(@as(f32, 1), s.number().?);
     try std.testing.expectEqual(@as(?u8, 'e'), s.peek());
     s.at += 1;
     const em = s.length().?;
     try std.testing.expectEqual(Unit.em, em.unit);
     try std.testing.expect(s.done());
-    // Nothing a number starts with: nothing taken
+}
+
+test "a number is digits with a point or none, and nothing is taken where none starts" {
     var bad: Scanner = .{ .text = ". -x" };
     try std.testing.expect(bad.number() == null);
     try std.testing.expectEqual(@as(u32, 0), bad.at);
-    try std.testing.expect(number_of("1e999") == null); // Past a float: damage
     try std.testing.expect(number_of("5.") != null);
+    try std.testing.expect(number_of(".5") != null);
+    const past_a_float = "1e999";
+    try std.testing.expect(number_of(past_a_float) == null);
 }
 
 test "lengths are user units by their unit, a percentage of the whole" {
@@ -243,14 +240,19 @@ test "lengths are user units by their unit, a percentage of the whole" {
     try std.testing.expectEqual(@as(f32, 16), length_of("12pt").?.px(16, 0));
     try std.testing.expectEqual(@as(f32, 32), length_of(" 2em ").?.px(16, 0));
     try std.testing.expectEqual(@as(f32, 50), length_of("25%").?.px(16, 200));
-    // A number a float holds, its length past one: none, not one of no number
-    try std.testing.expect(length_of("1e38in").?.px(16, 0) == null);
-    try std.testing.expect(length_of("1e30em").?.px(1e30, 0) == null);
     try std.testing.expect(!length_of("25%").?.absolute());
     try std.testing.expect(length_of("10 px") == null);
     try std.testing.expect(length_of("") == null);
+}
+
+test "a length past what a float holds is none, though its number is one" {
+    try std.testing.expect(length_of("1e38in").?.px(16, 0) == null);
+    try std.testing.expect(length_of("1e30em").?.px(1e30, 0) == null);
+}
+
+test "an arc's flags are one digit each, running into what follows" {
     var flags: Scanner = .{ .text = "10 1 0" };
-    try std.testing.expect(flags.flag().? == true); // One digit, needing nothing after
+    try std.testing.expect(flags.flag().? == true);
     try std.testing.expect(flags.flag().? == false);
     try std.testing.expect(flags.flag().? == true);
     try std.testing.expect(flags.flag().? == false);

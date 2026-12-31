@@ -1,8 +1,7 @@
-//! A JPEG block's inverse DCT (ISO/IEC 10918-1, A.3.3): the IJG's integer one
-//! (jidctint), as the decoder ported from wrote it, its order of operations and its
-//! wrapping kept, so its samples are the same; and a block transformed straight to fewer
-//! samples, of its coefficients, the coarsest (`idct_reduced`), for a picture decoded
-//! smaller (jpeg.zig).
+//! A JPEG block's inverse DCT (ISO/IEC 10918-1, A.3.3): the IJG's integer one (jidctint), as
+//! the decoder ported from wrote it, its order of operations and its wrapping kept, and a
+//! block transformed straight to fewer samples (`idct_reduced`), for a picture decoded
+//! smaller.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -14,22 +13,24 @@ pub const block_length = block_side * block_side;
 /// and the values between its two passes keep this many more than a sample's.
 const idct_fraction_bits = 12;
 const idct_kept_bits = 2;
-/// What the columns' pass shifts its sums down by, keeping `idct_kept_bits`, and what
-/// the rows' pass shifts by: those kept, the fraction, and the two passes' scale, the
-/// DC coefficient's 8 (`dc_shift`).
+/// What the columns' pass shifts its sums down by, keeping `idct_kept_bits`, and the rows'
+/// pass by: those kept, the fraction, and the two passes' scale, the DC coefficient's 8.
 const idct_column_shift = idct_fraction_bits - idct_kept_bits;
 const idct_row_shift = idct_fraction_bits + idct_kept_bits + dc_shift;
 
+/// The IJG's own (jidctint's `CONST_BITS` and `PASS1_BITS`), and the bit of its factors'
+/// fraction the decoder ported from left out.
+const ijg_const_bits = 13;
+const ijg_pass_bits = 2;
+const fraction_bits_dropped = 1;
+
 comptime {
-    // The jidctint's own: CONST_BITS 13 less the one the decoder ported from took out
-    // of its factors, and PASS1_BITS 2
-    assert(idct_column_shift == 10);
-    assert(idct_row_shift == 17);
+    assert(idct_fraction_bits == ijg_const_bits - fraction_bits_dropped);
+    assert(idct_kept_bits == ijg_pass_bits);
 }
 
-/// A factor in fixed point (`idct_fraction_bits`), rounded toward zero after adding a
-/// half, so negative ones come out a step smaller than the IJG's, as the samples it
-/// was checked against were made.
+/// A factor in fixed point (`idct_fraction_bits`), rounded toward zero after adding a half:
+/// a negative one a step smaller than the IJG's, as the decoder ported from made it.
 fn fixed(comptime x: f32) i32 {
     comptime assert(x > -4);
     comptime assert(x < 4);
@@ -96,8 +97,6 @@ pub fn idct_block(target: []u8, stride: u32, block: *const [block_length]i16) vo
     assert(stride >= block_side);
     assert(target.len >= (block_side - 1) * stride + block_side);
     if (only_dc(block)) {
-        // Every sample the same, as the passes make them: a flat block, common in a
-        // picture's even parts, for a fraction of the work
         const sample = clamp_sample(rounded_shift(block[0], dc_shift) + level_shift);
         for (0..block_side) |row| @memset(target[row * stride ..][0..block_side], sample);
         return;
@@ -111,8 +110,8 @@ pub fn idct_block_passes(target: []u8, stride: u32, block: *const [block_length]
     assert(target.len >= (block_side - 1) * stride + block_side);
     var values: [block_length]i32 = undefined;
     for (0..block_side) |column| idct_column(block, &values, @intCast(column));
-    // Rounds to the nearest as it shifts, and moves -128..127 to 0..255
-    const bias: i32 = (1 << (idct_row_shift - 1)) + (level_shift << idct_row_shift);
+    const half: i32 = 1 << (idct_row_shift - 1);
+    const bias = half + (level_shift << idct_row_shift);
     for (0..block_side) |row| {
         const sums = idct_1d(values[row * block_side ..][0..block_side].*);
         const out = target[row * stride ..][0..block_side];
@@ -136,19 +135,17 @@ fn idct_column(block: *const [block_length]i16, values: *[block_length]i32, colu
     const from = block[column..];
     var samples: [block_side]i32 = undefined;
     for (&samples, 0..) |*value, row| value.* = from[row * block_side];
-    var all_zero = true;
+    var only_dc_term = true;
     for (samples[1..]) |value| {
-        if (value != 0) all_zero = false;
+        if (value != 0) only_dc_term = false;
     }
-    if (all_zero) {
-        // Only the DC term: the whole column is that, with the bits kept for the rows
+    if (only_dc_term) {
         for (0..block_side) |row| {
             values[row * block_side + column] = samples[0] *% (1 << idct_kept_bits);
         }
         return;
     }
     const sums = idct_1d(samples);
-    // Back down from the fraction, rounded to the nearest, keeping `idct_kept_bits`
     const half = 1 << (idct_column_shift - 1);
     inline for (0..4) |i| {
         const even = sums.even[i] +% half;
@@ -157,9 +154,6 @@ fn idct_column(block: *const [block_length]i16, values: *[block_length]i32, colu
         values[last * block_side + column] = (even -% sums.odd[i]) >> idct_column_shift;
     }
 }
-
-// The reduced inverse DCTs, for a picture decoded smaller: written from the transform's
-// definition (ISO/IEC 10918-1, A.3.3), not ported.
 
 /// The reduced transforms' factors are in fixed point with this many bits of fraction,
 /// and the values between their two passes keep this many.
@@ -176,21 +170,22 @@ const coefficient_bits = 11;
 /// A reduced transform sums at most four terms (2 bits), each a factor of at most a half.
 const reduced_sum_bits = 2;
 
-comptime {
-    // The sums stay inside 32 bits for every coefficient an 8-bit picture has: a
-    // damaged one's wrap, as the whole transform's do, into wrong samples, nothing worse
+/// The most bits a sum before the last shift takes, of coefficients an 8-bit picture has: a
+/// damaged picture's sums wrap, as the whole transform's do.
+const reduced_sum_most_bits = sum: {
     const factor_bits = reduced_fraction_bits - 1;
     const column_bits = coefficient_bits + factor_bits + reduced_sum_bits;
     const kept_bits = column_bits - (reduced_fraction_bits - reduced_kept_bits);
-    assert(kept_bits + factor_bits + reduced_sum_bits < 31);
+    break :sum kept_bits + factor_bits + reduced_sum_bits;
+};
+
+comptime {
+    assert(reduced_sum_most_bits < @bitSizeOf(i32) - 1);
     assert(reduced_total_bits > dc_shift);
 }
 
-/// The factors of a transform straight to `side` x `side` samples, from the block's
-/// top-left `side` x `side` coefficients: row `i` and column `u` of the one-dimensional
-/// transform both passes use, so each sample is the mean of the `8 / side` square of
-/// samples it stands for in the whole transform, of those coefficients' part of it. The
-/// DC coefficient's share, the same in every sample, `idct_reduced` adds exactly.
+/// The factors of a one-dimensional transform straight to `side` samples, row `i` and column
+/// `u`, each sample the mean of the `8 / side` it stands for in the whole transform.
 fn reduced_factors(comptime side: u8) [side][side]i32 {
     comptime assert(side * (8 / side) == 8);
     comptime assert(side < 8);
@@ -199,24 +194,22 @@ fn reduced_factors(comptime side: u8) [side][side]i32 {
     var factors: [side][side]i32 = undefined;
     for (0..side) |i| {
         for (0..side) |u| {
-            // C(u) / 2 times the transform's cosine (A.3.3) at each sample of the span,
-            // averaged
             const c: f64 = if (u == 0) @sqrt(0.5) else 1;
             var sum: f64 = 0;
             for (i * span..(i + 1) * span) |x| {
                 const angle = @as(f64, @floatFromInt((2 * x + 1) * u)) * std.math.pi / 16;
                 sum += @cos(angle);
             }
-            const factor = c / 2 * sum / span * (1 << reduced_fraction_bits);
+            const mean = sum / span;
+            const factor = c / 2 * mean * (1 << reduced_fraction_bits);
             factors[i][u] = @intFromFloat(@round(factor));
         }
     }
     return factors;
 }
 
-/// Transforms a block's coefficients straight to `side` x `side` samples, rows `stride`
-/// apart, from its top-left `side` x `side` coefficients alone: what transforming the
-/// whole block and averaging squares of it gives, but for the finer coefficients' part.
+/// Transforms a block's top-left `side` x `side` coefficients straight to `side` x `side`
+/// samples, rows `stride` apart: the whole block's in squares averaged, the finer left out.
 pub fn idct_reduced(
     comptime side: u8,
     target: []u8,
@@ -226,21 +219,20 @@ pub fn idct_reduced(
     comptime assert(side < 8);
     assert(target.len >= (side - 1) * stride + side);
     const factors = comptime reduced_factors(side);
-    // The columns' pass, the DC coefficient left out
     var columns: [side][side]i32 = undefined;
     inline for (0..side) |u| {
         inline for (0..side) |i| {
             var sum: i32 = 0;
             inline for (0..side) |v| {
-                const coefficient: i32 = if (u == 0 and v == 0) 0 else block[v * block_side + u];
+                const is_dc = u == 0 and v == 0;
+                const coefficient: i32 = if (is_dc) 0 else block[v * block_side + u];
                 sum +%= coefficient *% factors[i][v];
             }
             columns[i][u] = rounded_shift(sum, reduced_fraction_bits - reduced_kept_bits);
         }
     }
-    // The rows' pass, from the DC coefficient's share, exact, and the level shift
-    const dc = @as(i32, block[0]) << (reduced_total_bits - dc_shift);
-    const base = dc +% (level_shift << reduced_total_bits);
+    const dc_exact = @as(i32, block[0]) << (reduced_total_bits - dc_shift);
+    const base = dc_exact +% (level_shift << reduced_total_bits);
     for (0..side) |i| {
         const out = target[i * stride ..][0..side];
         inline for (0..side) |j| {
@@ -257,9 +249,8 @@ fn rounded_shift(value: i32, comptime bits: u5) i32 {
     return (value +% (1 << (bits - 1))) >> bits;
 }
 
-/// The mean of the `8 / side` square of samples sample (`x`, `y`) of a block made
-/// `side` a side stands for, of the block's top-left `side` x `side` coefficients'
-/// transform (A.3.3) in floating point, level shifted, rounded and clamped.
+/// Sample (`x`, `y`) of a block made `side` a side, worked out plainly in floating point: the
+/// mean of the square of samples it stands for, of the coarsest coefficients (A.3.3).
 fn test_reduced_sample(block: *const [block_length]i16, side: u8, x: u8, y: u8) u8 {
     assert(x < side);
     assert(y < side);
@@ -290,11 +281,10 @@ test "blocks transformed straight to fewer samples are their coarse part average
     const random = prng.random();
     inline for ([_]u8{ 4, 2, 1 }) |side| {
         for (0..2000) |_| {
-            // Coefficients an 8-bit picture can have, the coarser the larger, and finer
-            // ones the transform leaves out
             var block: [block_length]i16 = undefined;
             for (&block, 0..) |*coefficient, index| {
-                const most: i16 = @intCast(@as(i32, 1024) >> @intCast(index / 8 + index % 8));
+                const fineness = index / 8 + index % 8;
+                const most: i16 = @intCast(@as(i32, 1024) >> @intCast(fineness));
                 coefficient.* = random.intRangeAtMost(i16, -most, most);
             }
             var samples: [side * side]u8 = undefined;
@@ -303,9 +293,8 @@ test "blocks transformed straight to fewer samples are their coarse part average
                 for (0..side) |x| {
                     const want = test_reduced_sample(&block, side, @intCast(x), @intCast(y));
                     const got = samples[y * side + x];
-                    // Within a level: the factors are rounded to 13 bits and the values
-                    // between the passes to a quarter, a quarter of a level at most
-                    try std.testing.expect(@abs(@as(i32, got) - want) <= 1);
+                    const levels_off = @abs(@as(i32, got) - want);
+                    try std.testing.expect(levels_off <= 1);
                 }
             }
         }

@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 
 /// The files and folders held to these rules, a folder ending in `/`.
 pub const clean = [_][]const u8{
+    "build.zig",
     "src/app.zig",
     "src/article_download.zig",
     "src/base/",

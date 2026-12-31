@@ -48,6 +48,29 @@ Needs [Zig](https://ziglang.org) 0.17.
 
 Before pushing, run the gates; CI does the same (`.github/workflows/ci.yml`).
 
+What's built for what, in `build.zig`:
+
+- The app is built for its model's processor (`src/model/processor.zig`), static, with
+  Zig's bounds and overflow checks on: they cost page turns nothing measurable.
+  `-Dfast=true` builds without them.
+- The launcher is built for the oldest processor of the model's family, so a zip copied onto
+  another of the family's devices still starts it, runs the doctor and says that the app
+  can't run.
+- The Kindle's picture helper is linked against the Kindle's own glibc, as it loads the
+  Kindle's JPEG XR decoder as it runs, which a static program can't.
+- The scenarios run natively on a Mac, whose system calls go through the C library. On a
+  64-bit Linux they run as 32-bit x86, which it runs as it is and whose system calls match
+  the 32-bit ARM ones noface is written for; they're built for its own 64 bits too, not run,
+  as code that compiles only where a `usize` is 32 bits would break on a Mac.
+- `zig build check` compiles the unit tests for CI's Linux and for the device, so code only
+  Linux builds is checked before a push.
+- The gates build the tools whole, those that run on this computer among them: a test
+  compiles only what it reaches, so a broken `main` would first show at a release.
+- The conformance tool and the fuzzer have the app's own safety checks, so a file that breaks
+  noface shows as a crash with its place, not as wrong output.
+  `-Dconformance-optimize=debug` keeps every frame of a crash's trace, which the inlining
+  otherwise folds.
+
 ## Trying a build on your Kindle
 
 With SSH to the Kindle (a jailbroken one, over Wi-Fi or USB networking), replace the
@@ -305,7 +328,7 @@ A zip's paths are those on the device's drive, the folder a computer sees over U
 build.zig's `family_builds` row places each file by its path on the device
 (`on_drive`), so it lands where the family's `storage` says. Nothing in a zip shares a
 name with a folder already on the drive, as Finder replaces such a folder rather than
-adding to it. On the Kindle the zip holds `noface/`, the app, and `noface.sh` loose,
+adding to it, which for `documents` would delete the books. On the Kindle the zip holds `noface/`, the app, and `noface.sh` loose,
 which the reader copies into `documents`. That file, `device/kindle/noface.sh`, a
 one-line shim that runs `noface-launch`, ships in the app's folder too: each start, the
 Kindle's `launch.before_start` copies it to `documents/noface.sh`, which the library
@@ -334,6 +357,24 @@ paused or started. `noface-launch now` and `autostart` don't check. What runs an
 watches noface, the first launch's check and the boot crash guard are in
 `src/launcher/`, given the family's parts; what differs
 between devices is the family's `launch`, `home`, `power`, `catalog` and `storage`.
+
+What it does goes by its first argument:
+
+- `launched`, any other argument, or none: from the device's own launcher (the family's, as
+  its starter in `device/<family>/` calls it). It returns at once, and opens noface once
+  that launcher has drawn its screen (`start_wait_ms`).
+- `now`: the same without the wait or the doctor, over SSH or after an update.
+- `autostart`: from the device's startup file, at boot (`src/launcher/boot_guard.zig`).
+  First it puts back a radio a hard restart mid-book left off. It goes straight to noface,
+  as the waits for the device's launcher are for what that draws, which isn't there at boot.
+- `export`: writes the device's book list (its family's catalog).
+- `e2e <dir>`: noface on the test books in `<dir>/documents`, keeping what it writes in
+  `<dir>/data`, for end-to-end tests on the device (`tools/e2e.zig` plays them). The
+  reader's books, places and settings are never touched: it starts as any start does, so it
+  still writes the device's book list, but nothing goes into the device's own records, and
+  no sync is asked (`src/sys/dry_run.zig`).
+
+What it prints goes to `noface-data/launch.log`; noface's own output to `noface.log`.
 
 Opening noface as the Kindle starts installs `/etc/upstart/noface-autostart.conf`,
 after asking; at boot it runs `noface-launch autostart`. Three failed starts in a row

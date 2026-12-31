@@ -1,16 +1,10 @@
 const std = @import("std");
 const models = @import("src/model/models.zig");
 const families = @import("src/model/families.zig");
-/// Each model's processor, which its app and helper are compiled for, and each
-/// family's oldest, which its launcher is.
 const processor = @import("src/model/processor.zig");
 const family_reach = @import("tools/check/family_reach.zig");
-/// The names of what the app carries beside its program, the CJK and symbols faces among
-/// them.
 const own_paths = @import("src/sys/paths.zig");
-/// Where the Kindle keeps what its package brings, which its zip is laid out as.
 const kindle_paths = @import("src/kindle/paths.zig");
-/// The version of noface, said in one place: build.zig.zon.
 const version_said = @import("build.zig.zon").version;
 const assert = std.debug.assert;
 
@@ -38,10 +32,9 @@ const host_tool_names = [_][]const u8{
 };
 
 comptime {
-    // Each tool is installed under its name, so no two may share one
-    const all = tool_names ++ host_tool_names;
-    for (all, 0..) |name, index| {
-        for (all[index + 1 ..]) |other| assert(!std.mem.eql(u8, name, other));
+    const installed_names = tool_names ++ host_tool_names;
+    for (installed_names, 0..) |name, index| {
+        for (installed_names[index + 1 ..]) |other| assert(!std.mem.eql(u8, name, other));
     }
 }
 
@@ -53,34 +46,35 @@ const App = struct {
     helper: ?*std.Build.Step.Compile,
 };
 
-/// What a device family's build needs: what its programs are built for, the helper it
-/// runs beside the app, the folder of its zip the app is in, the files its package
-/// carries besides the programs, and whether a release carries its models at all.
+/// What a device family's build needs.
 const Build = struct {
-    /// The device's system: the app and its launcher are static programs for it.
+    /// The device's system: the app and its launcher are static programs for it. Its processor
+    /// is each model's (src/model/processor.zig).
     app: std.Target.Query,
+    /// The helper it runs beside the app.
     helper: ?Helper,
     /// Its own development tools in tools/, for the device, besides every device's
     /// (`tool_names`), each built from tools/<name>.zig.
     tools: []const []const u8,
-    /// The zip's folder holding the app: its storage's `app_dir` on the device's drive,
-    /// whose last part src/platform.zig checks (given it as the `layout` option
-    /// `package_root`).
+    /// The zip's folder holding the app: its storage's `app_dir` on the device's drive, whose
+    /// last part src/platform.zig checks.
     package_root: []const u8,
+    /// The files its package carries besides the programs (docs/DEVELOPING.md, "Packaging").
     package: []const Packed,
+    /// Whether a release carries its models at all.
     ships: bool,
 };
 
-/// A helper program in C, built against the device's own C library, which it loads.
+/// A helper program in C, linked against the device's own C library and not static, so it can
+/// load the device's libraries as it runs.
 const Helper = struct { name: []const u8, source: []const u8, target: std.Target.Query };
 
 /// A file a package carries: its mode, its path in the zip, laid out as the device's
 /// drive (`on_drive`), and its source in the repo.
 const Packed = struct { mode: []const u8, zip_path: []const u8, source: []const u8 };
 
-/// Where `path`, a place on a device whose drive, the folder a computer sees over USB,
-/// is `drive`, sits in a zip laid out as that drive: so a file copied over lands where
-/// the family's paths say it is.
+/// Where `path`, a place on a device whose drive, the folder a computer sees over USB, is
+/// `drive`, sits in a zip laid out as that drive.
 fn on_drive(comptime drive: []const u8, comptime path: []const u8) []const u8 {
     comptime assert(std.fs.path.isAbsolutePosix(drive));
     comptime assert(std.mem.startsWith(u8, path, drive ++ "/"));
@@ -89,27 +83,22 @@ fn on_drive(comptime drive: []const u8, comptime path: []const u8) []const u8 {
 
 const executable_mode = "755";
 const plain_mode = "644";
-/// The CJK face PDF text is drawn in where its fonts are left out (render/stand_in.zig),
-/// packed beside the app and handed to the conformance tool.
+/// The CJK face PDF text is drawn in where its fonts are left out (render/stand_in.zig).
 const cjk_face_source = "src/render/stand_in/cjk/" ++ own_paths.app.cjk_face;
-/// The face a PDF's fonts of dingbats are drawn in where they're left out, the same way.
+/// The face a PDF's fonts of dingbats are drawn in where they're left out.
 const symbols_face_source = "src/render/stand_in/symbols/" ++ own_paths.app.symbols_face;
 
-/// The shell file that opens noface on a Kindle, from its library and from KPM alike:
-/// the one script noface keeps (docs/TIGER_STYLE.md).
+/// The shell file that opens noface on a Kindle, from its library and from KPM alike.
 const kindle_starter = "device/kindle/noface.sh";
 
 /// Every family's build, one row each: a new family fails here until it has one.
 const family_builds = std.EnumArray(families.Family, Build).init(.{
     .kindle = .{
-        // Every Kindle noface knows: 32-bit ARM, its processor each model's own
         .app = .{
             .cpu_arch = .arm,
             .os_tag = .linux,
             .abi = .musleabihf,
         },
-        // The picture helper. Built against the Kindle's own glibc, because it loads the
-        // Kindle's JPEG XR decoder at run time, which a static musl program can't.
         .helper = .{
             .name = "jxr2pgm",
             .source = "device/kindle/jxr/jxr2pgm.c",
@@ -120,14 +109,7 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
                 .glibc_version = .{ .major = 2, .minor = 35, .patch = 0 },
             },
         },
-        // Taps the stock screens through their X server, beside noface's own taps
         .tools = &.{"xtap"},
-        // Nothing in the zip shares a name with a folder already on the drive, so
-        // copying never asks to replace one (Finder replacing "documents" would delete
-        // the books): the app's folder, with the starter it keeps its copies from, and
-        // the starter loose, which the reader copies into documents, and KPM's package
-        // in the app's folder, which the reader copies into KPM's packages where the
-        // library lists no shell files, as noface makes that copy only once it has run
         .package_root = on_drive(kindle_paths.drive, kindle_paths.app_dir),
         .package = &.{
             .{
@@ -153,7 +135,6 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
         },
         .ships = true,
     },
-    // The tests' second family, never shipped: built as a Kindle's system is
     .pretend = .{
         .app = .{
             .cpu_arch = .arm,
@@ -169,19 +150,17 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
 });
 
 comptime {
-    // Each family's folder in src/ is named as its tag, and has a boundary rule
-    const folders = family_reach.device_family_folders;
+    const folders_with_a_boundary_rule = family_reach.device_family_folders;
     const tags = std.meta.fieldNames(families.Family);
-    assert(folders.len == tags.len);
-    for (folders, tags) |folder, tag| assert(std.mem.eql(u8, folder, tag));
+    assert(folders_with_a_boundary_rule.len == tags.len);
+    for (folders_with_a_boundary_rule, tags) |folder, tag| assert(std.mem.eql(u8, folder, tag));
 }
 
 /// The build of `model`'s family, its programs compiled for the model's processor.
 fn family_build(model: Layout) Build {
     var row = family_builds.get(families.family(model));
     assert(row.app.os_tag == .linux);
-    assert(row.ships or row.package.len == 0); // A package only for a shipped family
-    // A family's row leaves the processor to each model (src/model/processor.zig)
+    assert(row.ships or row.package.len == 0);
     assert(row.app.cpu_model == .determined_by_arch_os);
     const cpu_model: std.Target.Query.CpuModel = .{ .explicit = processor.cpu(model) };
     row.app.cpu_model = cpu_model;
@@ -192,13 +171,11 @@ fn family_build(model: Layout) Build {
     return row;
 }
 
-/// The app, built once with its symbols and lines, and stripped of them for the device:
-/// the same code at the same addresses, so the addresses a crash logs (main.zig
-/// `panic`) are read in `symbols` (docs/DEVELOPING.md).
+/// The app, built once with its symbols and lines, and stripped of them for the device: the
+/// same code at the same addresses, so a crash's are read in `symbols`.
 const Noface = struct { app: std.Build.LazyPath, symbols: std.Build.LazyPath };
 
 pub fn build(b: *std.Build) void {
-    // A name of no model is refused here, the names it could be listed
     const chosen = b.option(
         Layout,
         "layout",
@@ -206,17 +183,12 @@ pub fn build(b: *std.Build) void {
     ) orelse default_layout;
     layout_model = @tagName(chosen);
     const target = b.resolveTargetQuery(family_build(chosen).app);
-    // Its system calls are written for 32-bit ARM
-    assert(target.result.cpu.arch == .arm);
-    assert(target.result.ptrBitWidth() == 32);
-    // The app, with Zig's own bounds and overflow checks on: they cost page turns
-    // nothing measurable. `-Dfast=true` builds without them.
+    assert(takes_our_system_calls(target));
     const fast = b.option(
         bool,
         "fast",
         "Build the app without Zig's runtime safety checks",
     ) orelse false;
-    // The computer's tools, each built once whatever asks for it
     const host = HostTools.init(b);
     build_app(b, &host, target, fast);
     const check = build_checks(b);
@@ -224,19 +196,14 @@ pub fn build(b: *std.Build) void {
     tools.dependOn(build_bench(b, target, pdf_bench));
     tools.dependOn(build_bench(b, target, picture_bench));
     tools.dependOn(build_bench(b, target, walk_bench));
-    // Its run is opt-in (it downloads the suites and runs for minutes); its build and its
-    // own tests are a gate, so a change to the code it reads can't break it unseen
     const conformance = build_conformance(b);
     const host_tools = build_host_tools(b, &host);
     build_package(b, &host);
     const scenarios = build_scenarios(b, target);
     const tests = build_tests(b, &host);
-    // Its long run is opt-in; its short run of each format is a unit test
     tests.dependOn(build_fuzz(b));
     build_clean(b);
     const layouts = build_layouts(b);
-    // The computer's tools built whole too: their tests alone compile only what they reach,
-    // so a broken `main` would first show at a release's `zig build package`
     const gates = .{
         b.getInstallStep(), check, tools,   host_tools,
         scenarios,          tests, layouts, conformance,
@@ -244,26 +211,31 @@ pub fn build(b: *std.Build) void {
     build_gates(b, &gates);
 }
 
-/// The model the interface is laid out for (src/model/device.zig `target`), set once
-/// from `-Dlayout` as the build starts: the Paperwhite noface runs on, unless asked.
+/// Whether the app's own system calls are written for `target`.
+fn takes_our_system_calls(target: std.Build.ResolvedTarget) bool {
+    const built_for = target.result;
+    return built_for.os.tag == .linux and built_for.cpu.arch == .arm and
+        built_for.ptrBitWidth() == 32;
+}
+
 const default_layout: Layout = .paperwhite_12;
+/// The model the interface is laid out for (src/model/device.zig `target`), set once from
+/// `-Dlayout` as the build starts.
 var layout_model: []const u8 = @tagName(default_layout);
 
-/// Every model noface knows, the app's own declaration of them (src/model/models.zig):
-/// `zig build layouts` lays the interface out for each but the one built.
+/// Every model noface knows.
 const Layout = models.Model;
 const all_layouts = std.meta.fieldNames(Layout);
 
 comptime {
-    // The models a release carries a zip for (src/model/models.zig `shipped`)
     for (models.shipped, 0..) |model, index| {
-        for (models.shipped[index + 1 ..]) |other| assert(model != other); // One zip each
-        assert(family_build(model).ships); // Of a family a release carries
+        for (models.shipped[index + 1 ..]) |other| assert(model != other);
+        assert(family_build(model).ships);
     }
 }
 
-/// The fields of Unicode's tables noface asks of uucode, its one dependency (pinned in
-/// build.zig.zon), which src/text/unicode.zig alone imports: only these are built in.
+/// The fields of Unicode's tables noface asks of uucode, which src/text/unicode.zig alone
+/// imports: only these are built in.
 const unicode_fields = [_][]const u8{
     "general_category",
     "bidi_class",
@@ -278,9 +250,8 @@ const unicode_fields = [_][]const u8{
     "is_extended_pictographic",
 };
 
-/// Gives `module`, rooted in src/, what src/ imports by name: the layout option
-/// src/model/device.zig reads (which model's screen the interface is laid out for),
-/// and uucode, Unicode's tables, built for the module's target.
+/// Gives `module`, rooted in src/, what src/ imports by name: `layout`, which `model` it's laid
+/// out for and the folder its zip holds it in, and uucode, built for the module's target.
 fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void {
     assert(model.len > 0);
     const uucode = b.dependency("uucode", .{
@@ -298,26 +269,19 @@ fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void
     assert(module.import_table.get("uucode") != null);
 }
 
-/// `zig build layouts`: the whole interface laid out for every other model's screen,
-/// built with its launcher, with the unit tests and the scenarios run on each (where
-/// this computer runs scenarios), so none holds only on the model built for.
-/// Every layout checks itself as it's built (nothing overlaps,
-/// nothing runs off the screen, every control takes a fingertip, every named place is
-/// a tap on its control: screens/places.zig), so a build that passes is a layout
-/// that fits that model.
+/// `zig build layouts`: the whole interface and its launcher built for every other model, with
+/// the unit tests and the scenarios run on each; and `zig build layout-<model>`, for one.
 fn build_layouts(b: *std.Build) *std.Build.Step {
     assert(all_layouts.len > 1);
     const layouts_step = b.step("layouts", "Lay out and test for every other model's screen");
-    var others: u32 = 0; // The layouts built here
     for (all_layouts) |model| {
-        if (std.mem.eql(u8, model, layout_model)) continue; // Built and tested already
+        const built_by_the_install_step = std.mem.eql(u8, model, layout_model);
+        if (built_by_the_install_step) continue;
         const layout = std.meta.stringToEnum(Layout, model).?;
-        others += 1;
-        // Each model's own step too, so it can be built alone (CI runs them side by side)
         const one_name = b.fmt("layout-{s}", .{model});
         const one = b.step(one_name, b.fmt("Lay out and test for {s}", .{model}));
         const target = b.resolveTargetQuery(family_build(layout).app);
-        assert(target.result.ptrBitWidth() == 32); // As the app's system calls are written
+        assert(takes_our_system_calls(target));
         const module = b.createModule(.{
             .root_source_file = b.path("src/layouts.zig"),
             .target = target,
@@ -331,7 +295,6 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
             .root_module = module,
         });
         one.dependOn(&laid_out.step);
-        // The launcher too, which reaches the family's parts through platform.zig
         one.dependOn(&launcher_for(b, layout).step);
         one.dependOn(&b.addRunArtifact(unit_tests(b, b.graph.host, model)).step);
         const name = b.fmt("noface-scenarios-{s}", .{model});
@@ -340,15 +303,12 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
         assert(one.dependencies.items.len <= 4);
         layouts_step.dependOn(one);
     }
-    // Built and tested for every model but the one built
-    assert(others == all_layouts.len - 1);
-    assert(layouts_step.dependencies.items.len == others);
+    assert(layouts_step.dependencies.items.len == all_layouts.len - 1);
     return layouts_step;
 }
 
-/// `zig build gates`: every check a change passes before it's committed, the app and
-/// the tools built, the checks, the unit tests and the scenarios, as one step whose exit
-/// status alone says whether all passed: nothing is read off what they print.
+/// `zig build gates`: every check a change passes before it's committed, as one step whose
+/// exit status alone says whether all passed.
 fn build_gates(b: *std.Build, gates: []const *std.Build.Step) void {
     assert(gates.len > 0);
     const gates_step = b.step("gates", "Build everything and run every check and test");
@@ -356,18 +316,15 @@ fn build_gates(b: *std.Build, gates: []const *std.Build.Step) void {
     assert(gates_step.dependencies.items.len == gates.len);
 }
 
-/// `zig build clean`: empties the build cache. Zig keeps every version of everything
-/// it has built there and never gives one up, so it grows by gigabytes as the code
-/// changes; all of it is built again as it's next needed.
+/// `zig build clean`: empties the build cache, wherever Zig itself says that is.
 fn build_clean(b: *std.Build) void {
     const remove = b.addSystemCommand(&.{ "rm", "-rf" });
-    // Zig's own idea of where its cache is, so nothing else can be named here
     remove.addDirectoryArg(.cache_root);
-    remove.has_side_effects = true; // Runs every time it's asked for
+    remove.has_side_effects = true;
     const clean_step = b.step("clean", "Empty the build cache, which grows with every change");
     clean_step.dependOn(&remove.step);
     assert(clean_step.dependencies.items.len == 1);
-    assert(remove.argv.items.len == 3); // rm, its flags and the cache
+    assert(remove.argv.items.len == 3);
 }
 
 /// The app, its launcher, and the picture helper it runs.
@@ -377,8 +334,8 @@ fn build_app(
     target: std.Build.ResolvedTarget,
     fast: bool,
 ) void {
-    assert(target.result.os.tag == .linux);
-    assert(target.result.abi == .musleabihf); // Static: it runs on any of its devices
+    assert(takes_our_system_calls(target));
+    assert(target.result.isMuslLibC());
     const model = std.meta.stringToEnum(Layout, layout_model).?;
     const app = App{
         .noface = noface_for(b, host, target, layout_model, fast),
@@ -386,15 +343,14 @@ fn build_app(
         .helper = helper_for(b, family_build(model)),
     };
     b.getInstallStep().dependOn(&b.addInstallBinFile(app.noface.app, "noface").step);
-    // Beside it, the same build with its symbols, to read a crash of this one in
     const symbols = b.addInstallBinFile(app.noface.symbols, "noface-symbols");
     b.getInstallStep().dependOn(&symbols.step);
     b.installArtifact(app.launcher);
     if (app.helper) |helper| b.installArtifact(helper);
 }
 
-/// The app laid out for `model`'s screen, with Zig's runtime safety checks unless
-/// asked to be `fast`.
+/// The app laid out for `model`'s screen, `fast` leaving out Zig's runtime safety checks, with
+/// the build ID and frame pointers a crash is read by (sys/crash.zig).
 fn noface_for(
     b: *std.Build,
     host: *const HostTools,
@@ -409,28 +365,22 @@ fn noface_for(
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = if (fast) .ReleaseFast else .ReleaseSafe,
-            .strip = false, // A copy is stripped below, so the symbols match its code
+            .strip = false,
             .link_libc = true,
-            // So a crash can walk back through the calls that led to it
             .omit_frame_pointer = false,
         }),
     });
     src_imports(b, noface.root_module, model);
-    // An ID of this very build, which a crash logs and its symbols carry too, so a
-    // crash is never read against another build's symbols (sys/crash.zig)
     noface.build_id = .fast;
-    assert(noface.root_module.link_libc.?); // Asked for, as set above
     const strip = b.addRunArtifact(host.tool("strip"));
     strip.addFileArg(noface.getEmittedBin());
     const stripped = strip.addOutputFileArg("noface");
-    assert(strip.argv.items.len == 3); // The tool, the program, the copy
+    assert(strip.argv.items.len == 3);
     return .{ .app = stripped, .symbols = noface.getEmittedBin() };
 }
 
-/// The launcher, for `model`: starts the app and always puts the device's own screens
-/// back. Small, and apart from the app, so nothing the app does can take it down. Built
-/// for the family's oldest processor, not the model's, so it runs on any device of the
-/// family a zip is copied onto, and there runs the doctor and says the app can't run.
+/// The launcher, for `model`, built for its family's oldest processor: on whichever of the
+/// family's devices a zip is copied onto, it runs, and says the app can't.
 fn launcher_for(b: *std.Build, model: Layout) *std.Build.Step.Compile {
     const family = families.family(model);
     var members: [all_layouts.len]Layout = undefined;
@@ -440,9 +390,8 @@ fn launcher_for(b: *std.Build, model: Layout) *std.Build.Step.Compile {
         members[count] = member;
         count += 1;
     }
-    assert(count > 0); // The model itself at least
+    assert(count > 0);
     var query = family_builds.get(family).app;
-    // A family's row leaves the processor to the build (src/model/processor.zig)
     assert(query.cpu_model == .determined_by_arch_os);
     query.cpu_model = .{ .explicit = processor.oldest(members[0..count]) };
     const target = b.resolveTargetQuery(query);
@@ -457,8 +406,8 @@ fn launcher_for(b: *std.Build, model: Layout) *std.Build.Step.Compile {
         }),
     });
     src_imports(b, launcher.root_module, @tagName(model));
-    // Static, and needing nothing but Linux: libc not asked for (unset is not linked)
-    assert(!(launcher.root_module.link_libc orelse false));
+    const needs_only_linux = !(launcher.root_module.link_libc orelse false);
+    assert(needs_only_linux);
     return launcher;
 }
 
@@ -479,14 +428,11 @@ fn helper_for(b: *std.Build, family: Build) ?*std.Build.Step.Compile {
         .file = b.path(helper.source),
         .flags = &.{"-O2"},
     });
-    assert(compiled.root_module.link_libc.?); // The device's own C library, as set above
     assert(compiled.root_module.resolved_target.?.result.os.tag == .linux);
     return compiled;
 }
 
-/// Tools that run on this computer: the dictionary builder, the snapshot converter, the
-/// packer, the release's table and the stripper. Built into zig-out/bin with
-/// `zig build host-tools`.
+/// `zig build host-tools`: the tools that run on this computer, in zig-out/bin.
 fn build_host_tools(b: *std.Build, host: *const HostTools) *std.Build.Step {
     assert(host_tool_names.len > 0);
     const host_tools_step = b.step("host-tools", "Build the tools that run on this computer");
@@ -495,9 +441,8 @@ fn build_host_tools(b: *std.Build, host: *const HostTools) *std.Build.Step {
     return host_tools_step;
 }
 
-/// The tools that run on this computer, each compiled once with src/ to hand as `core`,
-/// itself made once: the dictionary builder folds words as the app's search does, and
-/// the release's table names the models (the same on any layout, so the one built).
+/// The tools that run on this computer, each compiled once, whatever asks for it, with src/ to
+/// hand as `core`.
 const HostTools = struct {
     tools: [host_tool_names.len]*std.Build.Step.Compile,
 
@@ -521,11 +466,9 @@ const HostTools = struct {
                 }),
             });
         }
-        // So tools/zip_table.zig can check docs/DEVICES.md's table of the models shipped
         host.tool("zip_table").root_module.addAnonymousImport("devices_md", .{
             .root_source_file = b.path("docs/DEVICES.md"),
         });
-        // The tour's captions, in the sans face noface carries for PDFs (tools/tour/caption.zig)
         host.tool("tour").root_module.addAnonymousImport("caption_face", .{
             .root_source_file = b.path("src/render/stand_in/StandInSans-Bold.ttf"),
         });
@@ -541,16 +484,9 @@ const HostTools = struct {
     }
 };
 
-/// `zig build package -Dversion=1.2.3`: everything built, then packed for each shipped
-/// model as zig-out/noface-1.2.3-<model>.zip (see tools/package.zig), the zips a
-/// release carries, with zig-out/ZIPS.md, the table of them its notes open with
-/// (tools/zip_table.zig), and zig-out/noface-1.2.3-<model>-symbols: the same app with its
-/// symbols and lines kept, to read a crash's addresses in (docs/DEVELOPING.md). The app
-/// and launcher are laid out for each model, always with runtime safety checks (Zig's
-/// cache reuses what `zig build` made alike).
+/// `zig build package`: a zip and the app's symbols for each shipped model, and the table of
+/// the zips, in zig-out. A release's tag, as `-Dversion`, must say build.zig.zon's version.
 fn build_package(b: *std.Build, host: *const HostTools) void {
-    // The version is build.zig.zon's: a release's tag, passed here, must say the same,
-    // so no package ships with a version its source doesn't have
     const version_help = "The version a package is for: build.zig.zon's, checked";
     const version = b.option([]const u8, "version", version_help) orelse version_said;
     assert(version.len > 0);
@@ -615,7 +551,6 @@ fn pack_for(
     pack_file(pack, plain_mode, in_app(b, root, "LICENSE.md"), b.path("LICENSE.md"));
     const notices = "THIRD_PARTY_NOTICES.md";
     pack_file(pack, plain_mode, in_app(b, root, notices), b.path(notices));
-    // The family's own, each where it goes on the drive
     for (family.package) |file| {
         pack_file(pack, file.mode, file.zip_path, b.path(file.source));
     }
@@ -638,70 +573,62 @@ fn pack_file(
 ) void {
     assert(mode.len == 3);
     assert(path.len > 0);
-    assert(path[0] != '/'); // Below the drive's root
+    const below_the_drives_root = path[0] != '/';
+    assert(below_the_drives_root);
     pack.addArg(mode);
     pack.addArg(path);
     pack.addFileArg(source);
 }
 
-/// `zig build check`: ownership boundaries, Tiger Style and zig fmt.
+/// `zig build check`: ownership boundaries, Tiger Style, zig fmt, and the tests compiled for
+/// the Linuxes they aren't run on here.
 fn build_checks(b: *std.Build) *std.Build.Step {
-    // Ownership boundaries: `zig build check` fails when a file imports across one.
-    const host = b.graph.host;
-    assert(host.result.ptrBitWidth() >= 32);
-    const boundaries_module = b.createModule(.{
-        .root_source_file = b.path("tools/check/boundaries.zig"),
-        .target = host,
-    });
-    const boundaries = b.addExecutable(.{ .name = "boundaries", .root_module = boundaries_module });
-    const run_boundaries = b.addRunArtifact(boundaries);
-    run_boundaries.addArg("src");
     const check_step = b.step("check", "Check that files only import what their folder may use");
-    check_step.dependOn(&run_boundaries.step);
-    const boundary_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/check/boundaries.zig"),
-        .target = host,
-    }) });
-    check_step.dependOn(&b.addRunArtifact(boundary_tests).step);
-
-    // Tiger Style (docs/TIGER_STYLE.md): `zig build check` fails on any break of a rule
-    // anywhere, short of an exception marked in the code with its reason.
-    const style_module = b.createModule(.{
-        .root_source_file = b.path("tools/check/style.zig"),
-        .target = host,
-    });
-    const style = b.addExecutable(.{ .name = "style", .root_module = style_module });
-    const run_style = b.addRunArtifact(style);
-    run_style.addArg(".");
-    run_style.has_side_effects = true; // Reads the sources itself, so always runs
-    check_step.dependOn(&run_style.step);
-    const style_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/check/style.zig"),
-        .target = host,
-    }) });
-    check_step.dependOn(&b.addRunArtifact(style_tests).step);
-    // Formatting, as Tiger Style asks: the code is formatted as zig fmt has it
+    add_check(b, check_step, "boundaries", "src");
+    add_check(b, check_step, "style", ".");
     const fmt = b.addFmt(.{
         .paths = &.{ b.path("src"), b.path("tools"), b.path("build.zig") },
         .check = true,
     });
     check_step.dependOn(&fmt.step);
-    // The tests compile for CI's Linux and the device's too, not only this computer:
-    // code only Linux builds (system calls by architecture) is checked before a push
-    const linux_targets = [_]std.Target.Query{
-        .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
-        .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .musleabihf },
-    };
-    for (linux_targets) |query| {
+    const of_ci: std.Target.Query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu };
+    const of_a_device: std.Target.Query =
+        .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .musleabihf };
+    const compiled_only = [_]std.Target.Query{ of_ci, of_a_device };
+    for (compiled_only) |query| {
         check_step.dependOn(&unit_tests(b, b.resolveTargetQuery(query), layout_model).step);
     }
-    assert(run_style.has_side_effects); // Never skipped as cached
+    const each_check_and_its_tests = 2 * 2;
+    const formatting = 1;
+    const steps = each_check_and_its_tests + formatting + compiled_only.len;
+    assert(check_step.dependencies.items.len == steps);
     return check_step;
 }
 
-/// Development tools, kept out of the app. Built with `zig build tools`.
+/// The check tools/check/<name>.zig run on `folder` by `check_step`, every time, as it reads
+/// the sources itself, and its own tests.
+fn add_check(
+    b: *std.Build,
+    check_step: *std.Build.Step,
+    name: []const u8,
+    folder: []const u8,
+) void {
+    assert(name.len > 0);
+    const module = b.createModule(.{
+        .root_source_file = b.path(b.fmt("tools/check/{s}.zig", .{name})),
+        .target = b.graph.host,
+    });
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = name, .root_module = module }));
+    run.addArg(folder);
+    run.has_side_effects = true;
+    check_step.dependOn(&run.step);
+    check_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    assert(run.has_side_effects);
+}
+
+/// `zig build tools`: development tools for the device, kept out of the app.
 fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // For the device, like the app
+    assert(takes_our_system_calls(target));
     assert(tool_names.len > 0);
     const core = b.createModule(.{
         .root_source_file = b.path("src/core.zig"),
@@ -715,8 +642,8 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
     const layout = std.meta.stringToEnum(Layout, layout_model).?;
     const own = family_build(layout).tools;
     for (own) |name| {
-        // Installed under its name too
-        for (tool_names ++ host_tool_names) |other| assert(!std.mem.eql(u8, name, other));
+        const installed_names = tool_names ++ host_tool_names;
+        for (installed_names) |other| assert(!std.mem.eql(u8, name, other));
     }
     const lists = [_][]const []const u8{ &tool_names, own };
     for (lists) |list| {
@@ -742,35 +669,28 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
 /// file tools/<name>.zig and each build named after it.
 const Bench = struct { step: []const u8, description: []const u8, name: []const u8 };
 
-/// `zig build pdf-bench`: tools/pdf_bench.zig, which times each stage of opening and
-/// reading a PDF.
 const pdf_bench: Bench = .{
     .step = "pdf-bench",
     .description = "Build the PDF benchmark for this computer and the device",
     .name = "pdf_bench",
 };
 
-/// `zig build walk-bench`: tools/walk_bench.zig, which times a PDF page's content walk
-/// a turn at a time, for the work it charges a page.
 const walk_bench: Bench = .{
     .step = "walk-bench",
     .description = "Build the PDF content walk benchmark for this computer and the device",
     .name = "walk_bench",
 };
 
-/// `zig build picture-bench`: tools/picture_bench.zig, which times decoding pictures
-/// into library covers and whole.
 const picture_bench: Bench = .{
     .step = "picture-bench",
     .description = "Build the picture benchmark for this computer and the device",
     .name = "picture_bench",
 };
 
-/// Benchmark `bench`, built fast for this computer (zig-out/bin/<name>_host) and for
-/// the device (zig-out/bin/<name>), and for the device with the app's own safety checks
-/// (zig-out/bin/<name>_safe), each laid out as the app is.
+/// Benchmark `bench`, built fast for this computer (<name>_host in zig-out/bin) and for the
+/// device (<name>), and for the device with the app's own safety checks (<name>_safe).
 fn build_bench(b: *std.Build, target: std.Build.ResolvedTarget, bench: Bench) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // For the device, like the app
+    assert(takes_our_system_calls(target));
     const step = b.step(bench.step, bench.description);
     const builds = [_]struct {
         name: []const u8,
@@ -783,7 +703,6 @@ fn build_bench(b: *std.Build, target: std.Build.ResolvedTarget, bench: Bench) *s
             .optimize = .ReleaseFast,
         },
         .{ .name = bench.name, .target = target, .optimize = .ReleaseFast },
-        // As the app is built unless asked to be fast: its safety checks' cost seen
         .{ .name = b.fmt("{s}_safe", .{bench.name}), .target = target, .optimize = .ReleaseSafe },
     };
     for (builds) |made| {
@@ -810,18 +729,10 @@ fn build_bench(b: *std.Build, target: std.Build.ResolvedTarget, bench: Bench) *s
     return step;
 }
 
-/// `zig build conformance -- <command>`: tools/conformance.zig, which runs public test
-/// suites (the W3C's EPUB tests, pdf.js's PDFs, PngSuite) against noface's own code on
-/// this computer, given the face text is drawn in, and reports what passes
-/// (docs/DEVELOPING.md). Built with the app's own safety checks, so a broken file shows
-/// as a crash with its place, not as wrong output. Running it is never a gate: it
-/// downloads the suites (`fetch`) and runs for minutes (`run`). What it returns is: the
-/// tool compiled whole and its own unit tests run (`zig build conformance-test`), as
-/// the suites' code is noface's own and a change to it must not break the tool unseen.
+/// `zig build conformance -- <command>`: public test suites run against noface's own code
+/// (tools/conformance.zig), opt-in. Returned is its gate: the tool built and its tests run.
 fn build_conformance(b: *std.Build) *std.Build.Step {
     const step = b.step("conformance", "Run the EPUB, PDF and PNG conformance suites (opt-in)");
-    // Debug keeps every frame of a crash's trace, where ReleaseSafe's inlining folds
-    // them: slower, for reading where one crash happened
     const optimize = b.option(
         std.builtin.OptimizeMode,
         "conformance-optimize",
@@ -851,14 +762,11 @@ fn build_conformance(b: *std.Build) *std.Build.Step {
     run.addFileArg(b.path(cjk_face_source));
     run.addArg("--symbols-face");
     run.addFileArg(b.path(symbols_face_source));
-    // What follows `--` on the command line: the command, and options before it
     run.addPassthruArgs();
     step.dependOn(&run.step);
-    // Its own unit tests (reading results and traces, matching text), opt-in with it
     const tests = b.step("conformance-test", "Run the conformance tool's own unit tests");
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module })).step);
     assert(step.dependencies.items.len == 1);
-    // The gate: built, not run, and its tests
     const gate = b.step("conformance-build", "Build the conformance tool and run its tests");
     gate.dependOn(&exe.step);
     gate.dependOn(tests);
@@ -866,12 +774,8 @@ fn build_conformance(b: *std.Build) *std.Build.Step {
     return gate;
 }
 
-/// `zig build fuzz -- <format> [iterations] [seed] [corpus folder]`: tools/fuzz.zig,
-/// which runs noface's readers of outside files on inputs made to break them, and stops
-/// at the first that crashes or hangs (docs/DEVELOPING.md, "Fuzzing"). Built with the
-/// app's own safety checks, as the device runs it, so an overflow or an assertion an
-/// input reaches is a crash here too. What it returns: its unit tests, a short run of
-/// each format in the same build, which `zig build test` runs.
+/// `zig build fuzz -- <format> [iterations] [seed] [corpus folder]`: inputs made to break
+/// noface's readers (tools/fuzz.zig). Returned are its tests: a short run of each format.
 fn build_fuzz(b: *std.Build) *std.Build.Step {
     const step = b.step("fuzz", "Fuzz a format's readers (opt-in): fuzz -- <format> [n] [seed]");
     const optimize: std.builtin.OptimizeMode = .ReleaseSafe;
@@ -891,7 +795,6 @@ fn build_fuzz(b: *std.Build) *std.Build.Step {
     });
     const exe = b.addExecutable(.{ .name = "fuzz", .root_module = root });
     const run = b.addRunArtifact(exe);
-    // What follows `--` on the command line: the format, and how long to run it
     run.addPassthruArgs();
     step.dependOn(&run.step);
     assert(step.dependencies.items.len == 1);
@@ -899,48 +802,38 @@ fn build_fuzz(b: *std.Build) *std.Build.Step {
     return &tests.step;
 }
 
-/// Scenario tests: the real app played by script on a screen in memory.
-/// `zig build scenarios` builds the device's copy (zig-out/bin/noface-scenarios) and,
-/// on a Linux or Mac computer, builds and runs one there too.
+/// `zig build scenarios`: the real app played by script on a screen in memory, built for the
+/// device, and built and run on this computer where it can run them (`host_scenarios`).
 fn build_scenarios(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // The device's copy
+    assert(takes_our_system_calls(target));
     const scenarios_step = b.step(
         "scenarios",
         "Build the scenario tests, and run them on a Linux host",
     );
     const device_scenarios = scenario_exe(b, target, "noface-scenarios", layout_model);
     scenarios_step.dependOn(&b.addInstallArtifact(device_scenarios, .{}).step);
-    // On Linux as 32-bit x86, which a 64-bit Linux runs as is: noface makes Linux's own
-    // system calls there, written for the devices' 32-bit ARM, and this matches it. On a
-    // Mac natively: its system calls go through the C library
-    assert(target.result.ptrBitWidth() == 32);
     if (host_scenarios(b, "noface-scenarios-host", layout_model)) |run| {
         scenarios_step.dependOn(&run.step);
-        // Installed too, to write reference screens on this computer (DEVELOPING.md)
         scenarios_step.dependOn(&b.addInstallArtifact(run.producer.?, .{}).step);
     }
     const host_os = b.graph.host.result;
     if (host_os.os.tag == .linux and host_os.cpu.arch == .x86_64) {
-        // Built too, not run, for this computer's own 64 bits, as a Mac builds it: code
-        // that compiles only where a usize is 32 bits fails here as well
-        const wide = scenario_exe(b, b.graph.host, "noface-scenarios-64", layout_model);
-        scenarios_step.dependOn(&wide.step);
+        const built_not_run = scenario_exe(b, b.graph.host, "noface-scenarios-64", layout_model);
+        scenarios_step.dependOn(&built_not_run.step);
     }
     return scenarios_step;
 }
 
-/// `zig build test`: every unit test, listed in src/tests.zig, on this computer.
+/// `zig build test`: every unit test, listed in src/tests.zig, and every tool's own, on this
+/// computer, a device's tools too: only what a test reaches is compiled.
 fn build_tests(b: *std.Build, host: *const HostTools) *std.Build.Step {
     const test_step = b.step("test", "Run unit tests on the host");
     const tests = unit_tests(b, b.graph.host, layout_model);
     test_step.dependOn(&b.addRunArtifact(tests).step);
-    // The tools that run on this computer, each with its own tests
     for (host.tools) |tool| {
         const tool_tests = b.addTest(.{ .root_module = tool.root_module });
         test_step.dependOn(&b.addRunArtifact(tool_tests).step);
     }
-    // The device tools, built for this computer to run their own tests: only what a
-    // test reaches is compiled, so their device code needn't build here
     const core = b.createModule(.{
         .root_source_file = b.path("src/core.zig"),
         .target = b.graph.host,
@@ -956,13 +849,12 @@ fn build_tests(b: *std.Build, host: *const HostTools) *std.Build.Step {
         }) });
         test_step.dependOn(&b.addRunArtifact(tool_tests).step);
     }
-    // Tests run on this computer, through its C library
-    assert(tests.root_module.link_libc.?); // Asked for, as set above
-    assert(tests.root_module.resolved_target != null);
+    assert(test_step.dependencies.items.len == 1 + host_tool_names.len + tool_names.len);
     return test_step;
 }
 
-/// Every unit test, listed in src/tests.zig, built for `target` and laid out for `model`.
+/// Every unit test, listed in src/tests.zig, built for `target` and laid out for `model`,
+/// given by name the files outside src/ that tests check the code against.
 fn unit_tests(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -970,7 +862,6 @@ fn unit_tests(
 ) *std.Build.Step.Compile {
     assert(model.len > 0);
     const tests = b.addTest(.{
-        // Named for the model it's laid out for, so a failure says which
         .name = b.fmt("test-{s}", .{model}),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tests.zig"),
@@ -979,18 +870,15 @@ fn unit_tests(
         }),
     });
     src_imports(b, tests.root_module, model);
-    // So src/kindle/paths.zig can check that what starts the launcher names it
     tests.root_module.addAnonymousImport("noface_sh", .{
         .root_source_file = b.path(kindle_starter),
     });
     tests.root_module.addAnonymousImport("autostart_conf", .{
         .root_source_file = b.path("device/kindle/noface-autostart.conf"),
     });
-    // So src/platform.zig can check the docs' table of what each family provides
     tests.root_module.addAnonymousImport("architecture_md", .{
         .root_source_file = b.path("docs/ARCHITECTURE.md"),
     });
-    assert(tests.root_module.link_libc.?); // Asked for, as set above
     return tests;
 }
 
@@ -1016,9 +904,8 @@ fn scenario_exe(
     return exe;
 }
 
-/// The scenarios laid out for `model`, run on this computer, where it can run them:
-/// natively on a Mac, as 32-bit x86 on a 64-bit Linux, as a device's system calls
-/// need. Null on any other computer.
+/// The scenarios laid out for `model`, run on this computer: natively on a Mac, whose C library
+/// makes the calls; on a 64-bit Linux as 32-bit x86, as a device's need; null on any other.
 fn host_scenarios(b: *std.Build, name: []const u8, model: []const u8) ?*std.Build.Step.Run {
     assert(name.len > 0);
     assert(model.len > 0);

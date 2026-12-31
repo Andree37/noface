@@ -263,7 +263,7 @@ pub const Sheet = struct {
         assert(sheet.count_most > 0); // A source is begun
         assert(sheet.count <= sheet.count_most);
         if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
-        var groups: css.Groups = .{ .text = text };
+        var groups: css.Groups = .of(text);
         // Bounded: each is further through the text
         while (groups.next()) |group| sheet.add_group(&group, names);
         assert(sheet.count <= sheet.count_most);

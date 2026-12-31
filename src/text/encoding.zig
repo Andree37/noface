@@ -1,8 +1,6 @@
-//! The encodings text from the web is read in, as the WHATWG Encoding Standard has
-//! them: UTF-8, in which noface reads all text, and windows-1252, which the labels
-//! "iso-8859-1", "latin1" and "us-ascii" name too (Encoding 4.2), read into UTF-8. A
-//! page or a list that names any other is read as UTF-8, its bytes that aren't left
-//! for whoever writes them to replace.
+//! The encodings text from the web is read in (the WHATWG Encoding Standard): UTF-8, and
+//! windows-1252, which "iso-8859-1", "latin1" and "us-ascii" name too (4.2), read into
+//! UTF-8. A label naming any other is read as UTF-8.
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("unicode.zig");
@@ -19,14 +17,12 @@ const windows_1252_labels = [_][]const u8{
     "iso_8859-1",     "iso_8859-1:1987", "l1",         "latin1",    "us-ascii",
     "windows-1252",   "x-cp1252",
 };
-/// What a label is trimmed of first: ASCII whitespace (Encoding 4.2, "get an encoding",
-/// and Infra's ASCII whitespace: tab, line feed, form feed, carriage return, space).
+/// What a label is trimmed of: Infra's ASCII whitespace (Encoding 4.2).
 const label_whitespace = "\t\n\x0c\r ";
 const byte_order_mark = "\xef\xbb\xbf";
 
-/// The bytes windows-1252 reads as characters other than their own code points, 0x80
-/// to 0x9F (Encoding 9, index-windows-1252.txt, WHATWG's, CC BY 4.0: listed in
-/// THIRD_PARTY_NOTICES.md); 0x81, 0x8D, 0x8F, 0x90 and 0x9D are their own there too.
+/// The characters windows-1252 reads 0x80 to 0x9F as (Encoding 9,
+/// index-windows-1252.txt, WHATWG's, CC BY 4.0: THIRD_PARTY_NOTICES.md).
 const windows_1252_high = [32]u21{
     0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
     0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
@@ -35,9 +31,9 @@ const windows_1252_high = [32]u21{
 };
 const windows_1252_high_start = 0x80;
 
-/// The most bytes one windows-1252 byte takes in UTF-8: the characters of 0x80 to
-/// 0x9F take three (U+20AC, €), as every one below U+10000 does at most (RFC 3629, 3).
+/// The most bytes one windows-1252 byte takes in UTF-8.
 const utf8_bytes_per_byte_max = 3;
+/// Past the code points UTF-8 writes in three bytes or fewer (RFC 3629, 3).
 const utf8_three_bytes_end = 0x10000;
 
 comptime {
@@ -59,10 +55,8 @@ pub fn labelled(label: []const u8) ?Encoding {
     return null;
 }
 
-/// The encoding `bytes` are read in: UTF-8 when they start with its byte order mark,
-/// which wins over what they say (Encoding 6, "decode", its BOM sniff); else the one
-/// `declared`, the label they give themselves, names, when it's one read here; else
-/// UTF-8.
+/// The encoding `bytes` are read in: UTF-8 with its byte order mark (Encoding 6, "decode"),
+/// else the one the label they give themselves, `declared`, names, else UTF-8.
 pub fn of(bytes: []const u8, declared: ?[]const u8) Encoding {
     if (std.mem.startsWith(u8, bytes, byte_order_mark)) return .utf_8;
     const label = declared orelse return .utf_8;
@@ -80,10 +74,8 @@ pub fn windows_1252_character(byte: u8) u21 {
     return code_point;
 }
 
-/// `bytes`, in `encoding`, as UTF-8 of `bytes_max` bytes at most: the bytes themselves
-/// when they're UTF-8 already, else decoded into `alloc`; either way, read for no longer
-/// than both `bytes` and `alloc`'s memory live. Text longer than that is refused before
-/// any memory is taken for it.
+/// `bytes`, in `encoding`, as UTF-8 of `bytes_max` bytes at most: borrowed when they're
+/// UTF-8 already, else decoded into `alloc`.
 pub fn utf8(
     alloc: std.mem.Allocator,
     bytes: []const u8,
@@ -100,8 +92,7 @@ pub fn utf8(
     return text;
 }
 
-/// `bytes`, in windows-1252, into `alloc` as UTF-8 of `bytes_max` bytes at most:
-/// measured first, so the memory taken is what the text takes, and none past the most.
+/// `bytes`, in windows-1252, into `alloc` as UTF-8 of `bytes_max` bytes at most.
 fn utf8_of_windows_1252(
     alloc: std.mem.Allocator,
     bytes: []const u8,
@@ -126,7 +117,6 @@ fn utf8_of_windows_1252(
 
 /// The character windows-1252 reads `byte` as, in UTF-8, in `buffer`.
 fn utf8_of_byte(byte: u8, buffer: *[unicode.character_bytes_max]u8) []const u8 {
-    // Every code point of the index is a character, which always encodes
     const character = unicode.encode(windows_1252_character(byte), buffer).?;
     assert(character.len > 0);
     assert(character.len <= utf8_bytes_per_byte_max);
@@ -155,11 +145,20 @@ test "windows-1252 reads into UTF-8, its 0x80 to 0x9F by the index" {
     const alloc = arena.allocator();
     const read = try utf8(alloc, "caf\xe9 \x80 \x93q\x94 \x81 \xff", .windows_1252, 64);
     try std.testing.expectEqualStrings("caf\u{e9} \u{20ac} \u{201c}q\u{201d} \u{81} \u{ff}", read);
-    // UTF-8 is its own bytes, read where they are
+}
+
+test "UTF-8 is its own bytes, read where they are" {
+    const alloc = std.testing.failing_allocator;
     const own = "caf\u{e9}";
     try std.testing.expectEqual(own.ptr, (try utf8(alloc, own, .utf_8, own.len)).ptr);
-    // Past the most, as fetched or as read into UTF-8, is refused
     try std.testing.expectError(error.TooLarge, utf8(alloc, own, .utf_8, own.len - 1));
-    try std.testing.expectError(error.TooLarge, utf8(alloc, "\x80\x80", .windows_1252, 5));
+}
+
+test "text too long once read into UTF-8 is refused before memory is taken for it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const none = std.testing.failing_allocator;
+    try std.testing.expectError(error.TooLarge, utf8(none, "\x80\x80", .windows_1252, 5));
     try std.testing.expectEqual(6, (try utf8(alloc, "\x80\x80", .windows_1252, 6)).len);
 }

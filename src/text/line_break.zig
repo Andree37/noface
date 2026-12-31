@@ -1,24 +1,13 @@
-//! Where a line may break, by Unicode's line breaking algorithm (UAX #14, revision 57,
-//! for Unicode 18.0.0), its default rules untailored: the places between characters a
-//! line may end at, and those it must (a line or paragraph separator). Each
-//! character's class is read from `line_break_classes.bin`, made from Unicode's
-//! LineBreak.txt by tools/line_break_table.zig; the other properties the rules read
-//! (East Asian width, a quote's direction, a mark's category, emoji) from the tables
-//! every other question about characters is answered by (unicode.zig).
-//!
-//! Text is read as a run of items, each a character with the marks that follow it
-//! (LB9), and each place between two items decided by the rules in order (6.1, 6.2),
-//! the first that applies. Some rules look past the place (LB15b, LB15c, LB19a, LB25,
-//! LB28a), at most three items on, which the reader keeps decoded ahead; others look
-//! back past spaces (LB8, LB14 to LB17) or along a number (LB25), which it keeps as
-//! it goes. Text that isn't UTF-8 is read a replacement character a bad byte.
+//! Where a line may break, by Unicode's line breaking algorithm, untailored (UAX #14,
+//! revision 57, for Unicode 18.0.0). Text is read as items, each a character with the
+//! marks after it (LB9), and a place between two is decided by the first rule that applies
+//! (6.1, 6.2). Its classes are LineBreak.txt's, packed by tools/line_break_table.zig.
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("unicode.zig");
 
-/// The line breaking classes (UAX #14, 5.1, table 1), as LineBreak.txt names them in
-/// lowercase. The class table stores each by its place here, which never changes
-/// without the table made again.
+/// The line breaking classes (UAX #14, 5.1, table 1), stored in the class table by their
+/// places here.
 pub const Class = enum(u8) {
     ai,
     ak,
@@ -114,11 +103,10 @@ pub fn class_of(cp: u21) Class {
 /// `cp`'s class by halving the ranges: the last whose first code point is `cp` or
 /// before it.
 fn searched(cp: u21) Class {
-    assert(range_at(0) >> class_bits == 0); // The first range starts at 0
-    var low: u32 = 0; // A range starting at or before `cp`
-    var high: u32 = ranges_count; // Past the last range that may
-    // Halved each turn: as many turns as the count has bits
-    for (0..32) |_| {
+    assert(range_at(0) >> class_bits == 0);
+    var low: u32 = 0;
+    var high: u32 = ranges_count;
+    for (0..@bitSizeOf(u32)) |_| {
         if (high - low <= 1) break;
         const middle = low + (high - low) / 2;
         if (range_at(middle) >> class_bits <= cp) low = middle else high = middle;
@@ -129,9 +117,7 @@ fn searched(cp: u21) Class {
     return @fromBackingInt(@intCast(class));
 }
 
-/// `cp`'s class as the rules read it, `class` resolved by LB1's defaults: ambiguous,
-/// surrogate and unknown characters as letters (AL), a South East Asian script's marks
-/// as marks and its letters as letters, Japanese small kana as non-starters (NS).
+/// `cp`'s class as the rules read it: `class` resolved by LB1's defaults.
 fn resolved(cp: u21, class: Class) Class {
     assert(cp <= unicode.code_point_max);
     const result: Class = switch (class) {
@@ -140,7 +126,6 @@ fn resolved(cp: u21, class: Class) Class {
         .cj => .ns,
         else => class,
     };
-    // None left to resolve
     for ([_]Class{ .ai, .sg, .xx, .sa, .cj }) |unresolved| assert(result != unresolved);
     return result;
 }
@@ -193,14 +178,15 @@ pub const Breaks = struct {
     text: []const u8,
     /// Where the next item ahead is read from.
     read_at: u32 = 0,
-    /// The item before `before`, the one before the place, the place's item after
-    /// (`ahead[0]`) and the two after it. Null before the text's start and past its end.
+    /// The item before `before`.
     earlier: ?Item = null,
+    /// The item before the place.
     before: ?Item = null,
+    /// The item after the place, and the two past it.
     ahead: [3]?Item = .{ null, null, null },
-    /// The last item that isn't a space, up to `before`, and whether it's an initial
-    /// quote opening a quotation (LB15a's start).
+    /// The last item that isn't a space, up to `before`.
     last_non_space: ?Item = null,
+    /// Whether that item is an initial quote opening a quotation (LB15a).
     quote_opens: bool = false,
     number: Number = .none,
     /// Regional indicators in a row up to `before` (LB30a).
@@ -213,10 +199,8 @@ pub const Breaks = struct {
         return breaks;
     }
 
-    /// The next place a line may break, in order; the text's end is the last (LB3), and
-    /// none past it. Never at the text's start (LB2).
+    /// The next place a line may break, the text's end the last (LB2, LB3).
     pub fn next(breaks: *Breaks) ?Break {
-        // Each turn moves on an item, of a byte at least
         for (0..breaks.text.len + 1) |_| {
             const item = breaks.ahead[0] orelse return null;
             assert(item.end <= breaks.text.len);
@@ -233,7 +217,7 @@ pub const Breaks = struct {
     /// `item`, the one ahead, now before the place: what's kept behind it moved on.
     fn moved_past(breaks: *Breaks, item: Item) void {
         assert(breaks.ahead[0] != null);
-        if (breaks.before) |previous| assert(previous.end == item.start); // In order
+        if (breaks.before) |previous| assert(previous.end == item.start);
         breaks.earlier = breaks.before;
         breaks.before = item;
         breaks.ahead = .{ breaks.ahead[1], breaks.ahead[2], breaks.decoded() };
@@ -278,7 +262,6 @@ pub const Breaks = struct {
             .ends_zwj = class == .zwj,
         };
         if (!item.in(&takes_no_marks)) {
-            // Marks follow it: one a byte at least, bounded by the text
             for (0..text.len) |_| {
                 if (item.end >= text.len) break;
                 const mark = unicode.character_or_replacement(text, item.end);
@@ -289,7 +272,7 @@ pub const Breaks = struct {
             } else unreachable;
         }
         if (item.class == .cm or item.class == .zwj) {
-            // Nothing to stand on: a letter A, with its properties (LB10)
+            // UAX #14, LB10
             const ends_zwj = item.ends_zwj;
             item = .{ .class = .al, .start = item.start, .end = item.end, .ends_zwj = ends_zwj };
         }
@@ -317,7 +300,7 @@ pub const Breaks = struct {
         const start: Item = .{ .class = .sp, .start = 0, .end = 1 };
         const last = breaks.last_non_space orelse return start;
         assert(last.class != .sp);
-        assert(last.end <= breaks.before.?.end); // `before`, or before it
+        assert(last.end <= breaks.before.?.end);
         return last;
     }
 
@@ -326,7 +309,7 @@ pub const Breaks = struct {
     fn decided_by_hard_and_glue(breaks: *const Breaks) ?Decision {
         const a = breaks.before.?;
         const b = breaks.ahead[0].?;
-        assert(a.end == b.start); // Next to each other
+        assert(a.end == b.start);
         assert(b.end <= breaks.text.len);
         if (a.class == .bk) return .mandatory;
         if (a.class == .cr) return if (b.class == .lf) .none else .mandatory;
@@ -348,7 +331,7 @@ pub const Breaks = struct {
         const b = breaks.ahead[0].?;
         const c = breaks.ahead[1];
         const last = breaks.last_or_start();
-        assert(!b.in(&hard)); // Decided before
+        assert(!b.in(&hard));
         assert(!a.in(&hard));
         if (b.in(&.{ .cl, .cp, .ex, .sy })) return .none;
         if (last.class == .op) return .none;
@@ -379,8 +362,8 @@ pub const Breaks = struct {
         const a = breaks.before.?;
         const b = breaks.ahead[0].?;
         const earlier = breaks.earlier;
-        assert(a.class != .sp); // Broken after by LB18
-        assert(b.class != .sp); // Kept to by LB7
+        assert(a.class != .sp); // UAX #14, LB18
+        assert(b.class != .sp); // UAX #14, LB7
         if (a.class == .cb or b.class == .cb) return .allowed;
         if (a.in(&.{ .hy, .hh }) and b.in(&.{ .al, .hl }) and word_initial(earlier)) return .none;
         if (b.in(&.{ .ba, .hh, .hy, .ns })) return .none;
@@ -404,11 +387,10 @@ pub const Breaks = struct {
         if (a.class == .cp and !a.east_asian and b.in(&.{ .al, .hl, .nu })) return .none;
         if (a.class == .ri and b.class == .ri and breaks.indicators % 2 == 1) return .none;
         if (b.class == .em and (a.class == .eb or a.pictographic_unassigned)) return .none;
-        return .allowed; // LB31
+        return .allowed; // UAX #14, LB31
     }
 
     /// Whether a Korean syllable block keeps `a` and `b` together (LB26, LB27).
-    // Assertions: a table of the rules' pairs of classes, every pair of which is valid.
     fn korean_kept(a: Item, b: Item) bool {
         const jamo_or_syllable = [_]Class{ .jl, .jv, .jt, .h2, .h3 };
         if (a.class == .jl and b.in(&.{ .jl, .jv, .h2, .h3 })) return true;
@@ -433,7 +415,6 @@ pub const Breaks = struct {
     }
 
     /// Whether a number keeps `a` and `b` together (LB25).
-    // Assertions: a table of the rule's sequences of classes, every one of which is valid.
     fn number_kept(number: Number, a: Item, b: Item, c: ?Item, d: ?Item) bool {
         if (number != .none and b.in(&.{ .po, .pr })) return true;
         if (a.in(&.{ .po, .pr })) {
@@ -450,7 +431,6 @@ pub const Breaks = struct {
     }
 
     /// Whether a Brahmic orthographic syllable keeps `a` and `b` together (LB28a).
-    // Assertions: a table of the rule's sequences of classes, every one of which is valid.
     fn syllable_kept(earlier: ?Item, a: Item, b: Item, c: ?Item) bool {
         if (a.class == .ap and b.syllable()) return true;
         if (a.syllable() and b.in(&.{ .vf, .vi })) return true;
@@ -465,20 +445,21 @@ pub const Breaks = struct {
 };
 
 test "a class is read from the table: ASCII without a search, the rest by one" {
+    const no_break_space = 0x00a0;
     try std.testing.expectEqual(Class.al, class_of('a'));
     try std.testing.expectEqual(Class.sp, class_of(' '));
     try std.testing.expectEqual(Class.hy, class_of('-'));
     try std.testing.expectEqual(Class.lf, class_of('\n'));
-    try std.testing.expectEqual(Class.id, class_of(0x6f22)); // 漢
-    try std.testing.expectEqual(Class.gl, class_of(0x00a0)); // No-break space
-    try std.testing.expectEqual(Class.qu, class_of(0x201c)); // “
+    try std.testing.expectEqual(Class.id, class_of('漢'));
+    try std.testing.expectEqual(Class.gl, class_of(no_break_space));
+    try std.testing.expectEqual(Class.qu, class_of('“'));
     try std.testing.expectEqual(Class.xx, class_of(unicode.code_point_max));
     for (0..unicode.ascii_end) |cp| {
         try std.testing.expectEqual(searched(@intCast(cp)), class_of(@intCast(cp)));
     }
 }
 
-/// The breaks of `text` as the byte offsets they fall at, a `!` after a mandatory one.
+/// The byte offsets `text` breaks at.
 fn test_breaks(text: []const u8, out: []u32) []u32 {
     var breaks: Breaks = .init(text);
     var count: u32 = 0;
@@ -488,13 +469,16 @@ fn test_breaks(text: []const u8, out: []u32) []u32 {
 
 test "words break after spaces and hyphens, never before punctuation or inside numbers" {
     var out: [16]u32 = undefined;
-    // "one |well-|known |3.14 |(a)!|": the text's end the last, mandatory
     const text = "one well-known 3.14 (a)!";
     try std.testing.expectEqualSlices(u32, &.{ 4, 9, 15, 20, 24 }, test_breaks(text, &out));
-    // Ideographs break between each other, but not before a closing mark
-    const han = "\u{6f22}\u{5b57}\u{3002}"; // 漢字。
-    try std.testing.expectEqualSlices(u32, &.{ 3, 9 }, test_breaks(han, &out));
-    // A line separator must break, and nothing breaks at the start
+}
+
+test "ideographs break between each other, never before a closing mark" {
+    var out: [4]u32 = undefined;
+    try std.testing.expectEqualSlices(u32, &.{ 3, 9 }, test_breaks("漢字。", &out));
+}
+
+test "a line separator must break, and the text's end, never its start" {
     var breaks: Breaks = .init("a\nb");
     try std.testing.expectEqual(Break{ .at = 2, .mandatory = true }, breaks.next().?);
     try std.testing.expectEqual(Break{ .at = 3, .mandatory = true }, breaks.next().?);

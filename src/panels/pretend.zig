@@ -42,8 +42,9 @@ pub fn wait(fd: i32, marker: u32) epd.Waited {
 }
 
 /// Nothing refreshing to wait for: every refresh is taken at once.
-pub fn wait_idle(fd: i32) void {
+pub fn wait_idle(fd: i32) epd.Collected {
     assert(fd >= 0);
+    return .{};
 }
 
 /// The most a collect takes: there's never any to take, but a collect takes one at least.

@@ -66,3 +66,8 @@ test "curl's exit codes are read as what they say" {
     try std.testing.expectEqual(Failure.too_large, failure_of(63));
     try std.testing.expectEqual(Failure.insecure, failure_of(82));
 }
+
+test "a fetch cut short partway is said as the site not reached" {
+    const cut_short = failure_of(18);
+    try std.testing.expect(std.mem.startsWith(u8, cut_short.said(), "Couldn't reach the site."));
+}

@@ -656,7 +656,8 @@ pub fn Panel(comptime M: type) type {
         pub const prepare = fn (i32) bool;
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
         pub const wait = fn (i32, u32) epd.Waited;
-        pub const wait_idle = fn (i32) void;
+        /// Waits for what it's refreshing, whoever sent it, and says what it collected.
+        pub const wait_idle = fn (i32) epd.Collected;
         /// The most markers of updates done the driver keeps for whoever reads them collected.
         pub const done_kept_max = u32;
         pub const CollectError = type;

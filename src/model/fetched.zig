@@ -6,6 +6,10 @@ const std = @import("std");
 /// What a fetch is written as in its folder: a link's, a list's, or a test's.
 pub const fetched_name = "fetched";
 
+/// What a fetch's script ends with when its fetch ended well and brought nothing: no fetching
+/// tool's own code, nor one a shell gives.
+pub const nothing_fetched_code: u32 = 120;
+
 /// Why a fetch failed.
 pub const Failure = enum {
     /// The site's name was found nowhere: misspelt, or no such site.

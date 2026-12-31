@@ -123,9 +123,7 @@ const fetch_script = "set -e\n" ++ platform.downloads.tools ++
     \\
 ++ std.fmt.comptimePrint("test -s \"$1/fetched\" || exit {d}", .{nothing_fetched_code});
 
-/// What `fetch_script` ends with when its fetch ended well and brought nothing: no fetching
-/// tool's own code, nor one a shell gives.
-const nothing_fetched_code: u32 = 120;
+const nothing_fetched_code = fetched_model.nothing_fetched_code;
 
 /// What a fetch that ended with `code`, its script's or its family's tool's, came to.
 fn failure_of(code: u32) fetched_model.Failure {
@@ -782,7 +780,7 @@ test "a fetch that brings nothing says so, and one with no folder to write in do
     const no_folder = try path_in(&file_buffer, dir, "file");
     try std.testing.expect(file.write_small(no_folder, "a file"));
     const steps_after_tools = fetch_script["set -e\n".len + platform.downloads.tools.len ..];
-    const copies = "set -e\nfetch_most() { cp \"$2\" \"$1\"; }\n";
+    const copies = "set -e\nexec 2>/dev/null\nfetch_most() { cp \"$2\" \"$1\"; }\n";
     var script_buffer: [512]u8 = undefined;
     const script = try std.fmt.bufPrintSentinel(&script_buffer, "{s}{s}", .{
         copies, steps_after_tools,

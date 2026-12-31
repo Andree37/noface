@@ -109,10 +109,12 @@ a size or a typeface finds them, and the words counted once for all of them.
   otherwise.
 - **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
   from its `!`, and a rule for elements with several attributes (text/css.zig); an
-  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig); and
-  the text after a `<` that starts no tag (base/xml.zig); and a word that ends with a
-  hyphen or dashes, as a compound's first part does, hyphenated (layout/hyphen.zig), so
-  lines and the pages they make fall otherwise.
+  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig); a
+  reversed list without a `start` numbered down from how many items it holds
+  (epub/lists.zig), where it had no numbers; the text after a `<` that starts no tag
+  (base/xml.zig); and a word that ends with a hyphen or dashes, as a compound's first
+  part does, hyphenated (layout/hyphen.zig), so lines and the pages they make fall
+  otherwise.
 
 ## A PDF's text and measures
 

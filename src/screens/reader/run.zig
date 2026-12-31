@@ -282,7 +282,6 @@ pub const Run = struct {
     pub fn release_awake(run: *Run) void {
         if (run.awake) platform.power.hold_awake(false);
         run.awake = false;
-        assert(!run.awake);
     }
 
     /// A tap while running, by where it lands: the card, the phrase before, stopping or

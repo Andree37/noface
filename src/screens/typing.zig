@@ -182,6 +182,7 @@ test "a tap off a held letter's accents puts them away and types nothing" {
     const space = keyboard.place(.space);
     const edit = t.tap(&text, space.x, space.y, anything);
     try std.testing.expect(!edit.text);
+    try std.testing.expectEqualStrings("", text.slice());
     try std.testing.expect(t.keys.accents == null);
 }
 

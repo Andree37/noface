@@ -532,17 +532,18 @@ test "a saved shape with a number out of the page reads as none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const data = test_pdfs[1];
-    const fresh = try read_as_reader(alloc, data);
-    try std.testing.expect(fresh.book.page_ink[0] != null);
-    const book_key = key(formats.print(data, .pdf), print_measure);
-    const spoilt = try test_file(alloc, book_key, test_face, fresh);
-    const want = test_want(book_key, test_face, fresh);
-    try std.testing.expect(decode(alloc, spoilt, want) != null);
-    const middle_x1 = header_len + ink_at + floats_at + 2 * @sizeOf(f32);
-    const out_of_page: f32 = 2;
-    std.mem.writeInt(u32, spoilt[middle_x1..][0..4], @bitCast(out_of_page), .little);
-    try std.testing.expect(decode(alloc, spoilt, want) == null);
+    for (test_pdfs) |data| {
+        const fresh = try read_as_reader(alloc, data);
+        try std.testing.expect(fresh.book.page_ink[0] != null);
+        const book_key = key(formats.print(data, .pdf), print_measure);
+        const spoilt = try test_file(alloc, book_key, test_face, fresh);
+        const want = test_want(book_key, test_face, fresh);
+        try std.testing.expect(decode(alloc, spoilt, want) != null);
+        const middle_x1 = header_len + ink_at + floats_at + 2 * @sizeOf(f32);
+        const out_of_page: f32 = 2;
+        std.mem.writeInt(u32, spoilt[middle_x1..][0..4], @bitCast(out_of_page), .little);
+        try std.testing.expect(decode(alloc, spoilt, want) == null);
+    }
 }
 
 test "a changed file or another screen is another key" {

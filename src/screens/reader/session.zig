@@ -930,17 +930,17 @@ pub fn relayout(a: *app.App, s: *Session) !void {
 }
 
 /// Lays out a book of noface's again, in the pages region emptied first, so changing
-/// settings takes no more memory: from saved breaks, or a first few pages from the place.
+/// settings takes no more memory: breaks not saved yet, which may lie in it, are saved first.
 fn relayout_flowing(a: *app.App, s: *Session) !void {
     const flowing = s.paging.flowing();
     const t0 = now_us();
     const pages_key = page_store.key(a, flowing.book_print, s.book_text());
     s.save_derived(a.regions.pages_budget.allocator());
-    assert(flowing.unsaved == null);
     flowing.progress = null;
     s.paging.pages = &pages_fallback;
     s.current = 0;
     s.not_fresh();
+    assert(flowing.unsaved == null);
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
     const book = page_store.book_key(flowing.book_print);

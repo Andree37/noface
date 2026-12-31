@@ -76,18 +76,16 @@ const line_least_us = 10 * std.time.us_per_s;
 /// of them for a tap on it to open (ui/menu.zig `held_needs`).
 const says_problems = platform.offers.has.contains(.sync_services);
 
-/// What the times above keep to: a watch reads more than once before it runs out, and more often
-/// than an idle library does.
-const watches_read_twice_at_least = download_poll_us < wifi_pause.download_watch_us and
-    status_poll_us < status_watch_us;
-const watches_quicker_than_idle = download_poll_us < idle_tick_us and
-    status_poll_us < idle_tick_us and line_least_us < idle_tick_us;
-const matches_above_the_keyboard = search_sheet.top < keyboard.top;
+/// How often a watch reads, at least, before it runs out.
+const watch_reads_least = 2;
 
 comptime {
-    assert(watches_read_twice_at_least);
-    assert(watches_quicker_than_idle);
-    assert(matches_above_the_keyboard);
+    assert(watch_reads_least * download_poll_us <= wifi_pause.download_watch_us);
+    assert(watch_reads_least * status_poll_us <= status_watch_us);
+    assert(download_poll_us < idle_tick_us);
+    assert(status_poll_us < idle_tick_us);
+    assert(line_least_us < idle_tick_us);
+    assert(search_sheet.top < keyboard.top);
 }
 
 /// Every touch, along the bottom edge too, where the pager and the keyboard are; taps act
@@ -875,8 +873,8 @@ const Browser = struct {
         try b.step_status();
     }
 
-    /// Whether the page shown isn't what it would be drawn from now. False for a page not
-    /// drawn whole yet, or not read yet since a turn: it's drawn as it's shown.
+    /// Whether the page shown is to be drawn again, as it isn't what it would be drawn from now.
+    /// Not while a cover on it is unmade, so they come in at once, nor before it's drawn whole.
     fn shown_stale(b: *const Browser, now: Now) bool {
         const held = b.pages.held[b.pages.shown] orelse return false;
         if (held.page != b.pages.page) return false;
@@ -1977,8 +1975,8 @@ const Browser = struct {
         b.invariants();
     }
 
-    /// The book's region free for what opens next: the cover being made, whose scratch shares its
-    /// memory (setup.zig), finished, and the reading lists, which read in it, stopped.
+    /// The book's region free for what opens next, the reading lists that read in it stopped. The
+    /// cover being made is finished: its scratch and a book don't fit at once (setup.zig).
     fn free_book_region(b: *Browser) void {
         b.lib.settle_cover();
         b.pause_reading();

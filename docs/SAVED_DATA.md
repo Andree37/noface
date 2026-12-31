@@ -10,7 +10,8 @@ here what changed, and record its print again. A store is raised once a release:
 second change before the release joins the same version.
 
 A file is read whole, or mapped only while it's read back: one renamed over on the user
-drive while it's mapped faults the program on its next read of it. Nothing in it is
+drive while it's mapped faults the program on its next read of it. The library's index
+alone stays mapped, and is closed before a new one is put in its place. Nothing in a file is
 trusted. Anything off, a length, a count or a number no file is written with, reads as
 nothing saved. A book opened with a password has none of its text or pages saved, as they
 would lie on the drive unlocked.

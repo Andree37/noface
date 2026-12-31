@@ -670,16 +670,18 @@ and for `on_tick`, which does it.
   want of memory or room, is put off till the library is read again.
 - **The page drawn again.** Each page kept drawn holds what it was drawn from
   (`library.Drawn`). Once that's no longer what it would be drawn from, it's drawn again and
-  only the part that differs refreshed, but not under a finger. A download heard to land has
-  the catalog looked at first, so the badge and the book's cover change together.
+  only the part that differs refreshed, but not under a finger, and not until every cover on
+  it is made: they come in with one refresh, not one each. A download heard to land has the
+  catalog looked at first, so the badge and the book's cover change together.
 - **The pages either side**, a step a tick, the way the reader last turned first: their
   covers, the page shown's before them, then each page. A turn to one is then a copy.
 - **What's looked at by the clock:** the status as a minute begins, the device's syncs and
   downloads while something is wrong with them, the catalog, and the reading lists. The wall
   clock can be set back, so a decision reads it once (`Now`) and passes it on.
 
-The covers' scratch, the reading lists' fetches and an open book share memory (`setup.zig`),
-so `Browser.free_book_region` finishes the cover being made and stops the lists before a book
+The covers' scratch, the reading lists' fetches and an open book have regions of their own,
+whose budgets come to more than the device has free (`setup.zig`): they mustn't be full at
+once. So `Browser.free_book_region` finishes the cover being made and stops the lists before a book
 or a card that reads into it opens. A check of the lists stopped so starts again; a getting
 the reader asked for doesn't, and what it had saved is listed once the library is in front.
 

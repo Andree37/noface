@@ -1191,7 +1191,7 @@ test "work ahead out of steps is dropped before it's done" {
     try std.testing.expectEqual(@as(u32, 1), counted.done);
 }
 
-test "the updates done are collected once a collect's worth finished, never from an empty queue" {
+test "the updates done are collected once a collect's worth finished" {
     var screen = try panel_screen();
     defer end_test_screen(&screen);
     const collects_after_each = [_]u32{ 0, 0, 1, 1 };

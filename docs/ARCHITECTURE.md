@@ -988,8 +988,13 @@ are, not whether it would wait.) Two things follow:
 - The window manager that reads the queue is paused while noface runs. Unread, the queue
   fills, and past half the driver warns in the kernel's log at every update. So the screen
   collects once as many updates have finished as a collect takes (`collect_done`): one made
-  sooner could find none queued and wait out the two seconds.
+  sooner could find none queued and wait out the two seconds. An update is counted once it's
+  been waited for, never as it's sent, as the driver queues its marker before it wakes who
+  waits. The count can still be more than what's queued, by updates that changed nothing or
+  were made in the night and fast modes; a collect that so finds none waits the two seconds.
 - To wait for another program's update, `wait_idle` empties the queue, timing each collect.
+  In the night and fast modes, which queue none, it only waits as long as the longest full
+  refresh.
   One that took time waited for the update running, which has then finished. One that came
   back at once with less than it can take emptied the queue, and says nothing of what's
   running: it's given the time of the longest full refresh, never another collect, which

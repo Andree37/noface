@@ -529,41 +529,6 @@ the last are checked, by the compiler, the tests or `zig build check`:
 9. Say what it is on each family's device that has it, in that family's section of
    `docs/DEVICES.md`.
 
-## How an SVG is drawn
-
-A picture's markup is read into a tree once (`svg_tree.zig`), with the style sheets' rules
-that may be for its elements (`svg_style.zig`): an SVG written into a chapter is one
-document with it, so the chapter's rules come before its own. One walk (`svg_walk.zig`)
-goes through the tree, for what draws it (`svg.zig`) and what finds its words
-(`svg_words.zig`) alike, and the painter and rasterizer that draw a PDF's page draw it.
-
-- **Drawn:** nested `svg`s, `g`, `a`, `switch`, `use`, `symbol`, `defs`, the shapes and
-  paths, `text`, and `image` of a picture noface decodes; each with its transform, its
-  fill and stroke (a colour, a gradient as a PDF's shading, a pattern as a PDF's tiles),
-  its `clip-path` and its `opacity`.
-- **Left out, with all inside it:** scripting, animation, filters, masks, markers,
-  `foreignObject`, the document's fonts, and an `image` of another SVG. Of a text: positions
-  past an element's first, `textPath`, vertical text, spacing, kerning, its stroke and its
-  decorations.
-- **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
-  is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
-  its tile whatever its `overflow`, and its content lies from the tile's corner whatever
-  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
-  is an opacity past the groups `transparency.zig` holds inside each other.
-- **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
-  patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
-  gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's
-  attributes and rules are charged to. Past the memory or the budget, what's drawn so far
-  is the picture.
-- **A paint that waits:** a shape or a text painted in a pattern whose tile isn't made yet
-  is put off. The walk enters the pattern to draw its cell, then gives the element again,
-  from its start. A tile is planned for the whole picture, so one serves every element
-  the pattern is placed alike on.
-- **Its words:** a book's pictures are read for them on one budget, past which the rest have
-  none, and a picture has no more text than its markup has bytes, whatever its `use`s
-  repeat. Words past the picture or a nested viewport are left out; those a `clip-path`
-  cuts away are found all the same.
-
 ## How a screen works
 
 noface has one event loop, `screen.run_root` (`screens/screen.zig`), and every screen
@@ -866,6 +831,76 @@ A scan's one JBIG2 picture is most of the work of its page, so it's kept from th
 measured to the page shown (`render/picture_kept.zig`). A drawing that finds it kept is
 still charged what decoding it took: what a page draws never hangs on what was drawn
 before it.
+
+## How a page is painted
+
+A PDF page, or an SVG, is walked in order (`page.zig`, `svg.zig`), and each shape, glyph
+and picture puts how much it covers of each pixel through a `Sink` (`painter.zig`) onto a
+`Surface`: the page's own grays, or a layer's.
+
+- **Rooms.** The raster and the room for edges and paths are made once and lent to each
+  page. A path past its room is drawn as nothing; a shape of more edges than its room
+  holds is drawn a window of rows at a time.
+- **Text's contrast.** Every gray that comes or goes blinks black as an e-ink page turns,
+  and small text is mostly gray edges, so text's ink is stretched: faint edges go to the
+  paper and near-solid ones to black. Pictures and shapes keep their grays.
+- **Letters.** An upright letter is drawn once at its size and quarter pixel, and its
+  coverage kept from page to page (`letters.zig`). It's kept before the contrast is put
+  on, so that no byte is rounded twice.
+- **Clips.** A clip that isn't a rectangle is a mask. Masks are kept by how deeply the
+  graphics state is saved, and one's memory is used again once a `Q` or a narrower clip
+  lets go of it, so a page takes no more than its deepest nesting needs.
+- **Patterns.** Cells apart have only the part that shows drawn into their tile
+  (`tile.zig`); overlapping ones are folded into one step's tile. Tiling types 2 and 3 are
+  drawn as 1.
+- **Stand-in faces.** Text whose font isn't embedded is drawn in one of twelve faces in the
+  program, as wide as Helvetica, Times and Courier (`stand_in.zig`). The CJK and symbols
+  faces are files beside the program: without one, its characters are left out, as are the
+  few dingbats that no face has.
+- **Transparency** (`transparency.zig`). A group is drawn into a layer only when that can
+  show: when it's isolated, or painted with an alpha, a soft mask or a blend mode. An
+  isolated one begins clear, any other as its backdrop. A layer that doesn't fit the
+  page's memory is done without: a group is drawn straight onto its backdrop, a soft mask
+  is left out. The hue, saturation and colour blend modes draw as normal, as a page
+  drawn in grays has none of these left to mix.
+- **Bare paper.** The page is itself an isolated group put on white (ISO 32000-1, 11.4.7).
+  It's drawn clear, with alphas, only when it may blend by a mode that tells paper from
+  white, and straight on white in every other case, which gives the same pixels.
+
+## How an SVG is drawn
+
+A picture's markup is read into a tree once (`svg_tree.zig`), with the style sheets' rules
+that may be for its elements (`svg_style.zig`): an SVG written into a chapter is one
+document with it, so the chapter's rules come before its own. One walk (`svg_walk.zig`)
+goes through the tree, for what draws it (`svg.zig`) and what finds its words
+(`svg_words.zig`) alike, and the painter and rasterizer that draw a PDF's page draw it.
+
+- **Drawn:** nested `svg`s, `g`, `a`, `switch`, `use`, `symbol`, `defs`, the shapes and
+  paths, `text`, and `image` of a picture noface decodes; each with its transform, its
+  fill and stroke (a colour, a gradient as a PDF's shading, a pattern as a PDF's tiles),
+  its `clip-path` and its `opacity`.
+- **Left out, with all inside it:** scripting, animation, filters, masks, markers,
+  `foreignObject`, the document's fonts, and an `image` of another SVG. Of a text: positions
+  past an element's first, `textPath`, vertical text, spacing, kerning, its stroke and its
+  decorations.
+- **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
+  is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
+  its tile whatever its `overflow`, and its content lies from the tile's corner whatever
+  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
+  is an opacity past the groups `transparency.zig` holds inside each other.
+- **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
+  patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
+  gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's
+  attributes and rules are charged to. Past the memory or the budget, what's drawn so far
+  is the picture.
+- **A paint that waits:** a shape or a text painted in a pattern whose tile isn't made yet
+  is put off. The walk enters the pattern to draw its cell, then gives the element again,
+  from its start. A tile is planned for the whole picture, so one serves every element
+  the pattern is placed alike on.
+- **Its words:** a book's pictures are read for them on one budget, past which the rest have
+  none, and a picture has no more text than its markup has bytes, whatever its `use`s
+  repeat. Words past the picture or a nested viewport are left out; those a `clip-path`
+  cuts away are found all the same.
 
 ## Files on the drive
 

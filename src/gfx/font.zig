@@ -29,9 +29,8 @@ pub const Font = struct {
     cap_height: i32,
     id: u32,
 
-    /// Whether `ttf` is a font that can set text: it opens, and has letters. Any file
-    /// can be named .ttf, so its table directory is checked first: every table inside
-    /// the file.
+    /// Whether `ttf` is a font that can set text: every table inside the file, and letters
+    /// among its characters.
     pub fn usable(ttf: []const u8) bool {
         if (!tables_inside(ttf)) return false;
         assert(ttf.len >= sfnt.table_directory_size);
@@ -44,11 +43,8 @@ pub const Font = struct {
     pub const tables_inside = sfnt.tables_inside;
 
     pub fn init(ttf: []const u8, px: f32, line_spacing: f32) !Font {
-        // Sizes and spacings are noface's own, from its tables, never a book's
         assert(px > 0);
         assert(line_spacing >= 1);
-        // A font without a height to scale by (its descent at or above its ascent) is
-        // turned down there too
         const info = truetype.init(ttf) orelse return error.BadFont;
         const scale = truetype.scale_for_pixel_height(&info, px);
         assert(scale > 0);
@@ -57,7 +53,6 @@ pub const Font = struct {
             .info = info,
             .scale = scale,
             .ascent = @intFromFloat(@as(f32, @floatFromInt(vertical.ascent)) * scale),
-            // Negative in the font, under the baseline; rounded up, so it covers them
             .descent = @intFromFloat(@ceil(@as(f32, @floatFromInt(-vertical.descent)) * scale)),
             .line_height = @intFromFloat(px * line_spacing),
             .cap_height = cap_height_of(&info, scale),
@@ -75,7 +70,6 @@ pub const Font = struct {
         if (glyph == 0) glyph = truetype.glyph_index(info, 'A');
         if (glyph == 0) return 0;
         const box = truetype.glyph_bitmap_box(info, scale, glyph);
-        // A capital stands on the baseline, so its box's top is over it
         return @max(-box.y_offset, 0);
     }
 
@@ -89,8 +83,7 @@ pub const Font = struct {
     }
 
     /// The band a line on `baseline` takes, from its tallest letters' tops to its lowest
-    /// letters' feet: what a tint behind faded text covers, so it reaches every glyph
-    /// of the line and none of the lines around it.
+    /// letters' feet: what a tint behind faded text covers.
     fn line_band(f: *const Font, baseline: i32) struct { top: u32, height: u32 } {
         assert(baseline >= f.ascent);
         assert(f.descent >= 0);
@@ -118,7 +111,6 @@ pub const Font = struct {
     pub fn use_fallback(ttf: []const u8) !bool {
         const cache = try glyph_cache.get();
         if (!tables_inside(ttf)) return false;
-        // Given once: glyphs measured against one fallback must not be drawn from another
         assert(cache.fallback == null);
         cache.fallback = truetype.init(ttf) orelse return false;
         return true;
@@ -140,7 +132,6 @@ pub const Font = struct {
 
     /// A character's glyph and advance, for measuring.
     fn metrics(f: *const Font, cache: *glyph_cache.Cache, code_point: u32) Metrics {
-        // Code points come from decoding UTF-8, which yields only these
         assert(code_point <= code_point_max);
         const m = cache.metrics(f.reference(), code_point);
         assert(std.math.isFinite(m.advance));
@@ -162,10 +153,9 @@ pub const Font = struct {
         }
         const units = cache.kern(f.reference(), a.index, b.index);
         const kerned = @as(f32, @floatFromInt(units)) * f.scale;
-        // A font file is outside data: a pair kerned closer than the first glyph is wide
-        // would put the second before it, and a word's width below nothing
-        assert(a.advance >= 0);
-        return @max(kerned, -a.advance);
+        const no_closer = -a.advance;
+        assert(no_closer <= 0);
+        return @max(kerned, no_closer);
     }
 
     pub fn measure(f: *const Font, word: []const u8) !f32 {
@@ -181,14 +171,12 @@ pub const Font = struct {
             width += g.advance;
             previous = g;
         }
-        // Only a word with letters has width
         if (previous == null) assert(width == 0);
         return width;
     }
 
     /// Bytes of `word` that fit in `avail`, always at least one character.
     pub fn fit(f: *const Font, word: []const u8, avail: f32) !u32 {
-        // Words are pieces of a paragraph or of noface's own text, far under 4 GB
         assert(word.len <= std.math.maxInt(u32));
         const cache = try glyph_cache.get();
         var width: f32 = 0;
@@ -213,11 +201,9 @@ pub const Font = struct {
         return last;
     }
 
-    /// Draws `word` with its first letter's pen at `x_start`. Each glyph is drawn as
-    /// soon as the cache hands it over, before the cache is used again: what it hands
-    /// over is good until then.
+    /// Draws `word` with its first letter's pen at `x_start`, each glyph as soon as the
+    /// cache hands it over, before the cache is used again.
     pub fn draw(f: *const Font, page: Page, x_start: f32, baseline: i32, word: []const u8) !void {
-        // Positions come from layout, which never makes one that isn't a number
         assert(std.math.isFinite(x_start));
         assert(page.holds_rows());
         const cache = try glyph_cache.get();
@@ -228,15 +214,15 @@ pub const Font = struct {
         while (it.next()) |c| {
             const code_point = c.cp;
             assert(code_point <= code_point_max);
-            if (unicode.is_invisible(code_point)) continue; // Nothing to see, no room
+            if (unicode.is_invisible(code_point)) continue;
             const g = cache.drawn(f.reference(), code_point);
             if (is_combining(code_point)) {
-                // A mark no font has is left out, not a missing glyph's box over its letter
-                if (g.index == 0) continue;
-                // Centred over the letter it belongs to.
+                const in_no_font = g.index == 0;
+                if (in_no_font) continue;
                 const letter = if (previous) |p| p.advance else 0;
                 const mark = @as(f32, @floatFromInt(g.width));
-                const mark_x: i32 = @intFromFloat(base_x + (letter - mark) / 2);
+                const centred = (letter - mark) / 2;
+                const mark_x: i32 = @intFromFloat(base_x + centred);
                 blit(page, &g, mark_x, baseline + g.y_offset);
                 continue;
             }
@@ -254,11 +240,8 @@ pub const Font = struct {
 /// the page once, here, so the rows drawn need no test per pixel.
 fn blit(p: Page, g: *const Glyph, x: i32, y: i32) void {
     const source = g.pixels orelse return;
-    // Checked once here, not per pixel: the rows clipped to the page lie in its buffer
     assert(p.holds_rows());
-    // Paired with the glyph cache, which hands over `width` times `height` pixels
     assert(source.len == @as(u64, @intCast(g.width)) * @as(u64, @intCast(g.height)));
-    // In 64 bits, so a glyph placed far off the page can't overflow its edges
     const left: i64 = x;
     const top: i64 = y;
     const column_start = std.math.clamp(-left, 0, g.width);
@@ -267,7 +250,6 @@ fn blit(p: Page, g: *const Glyph, x: i32, y: i32) void {
     const row_end = std.math.clamp(@as(i64, p.height) - top, 0, g.height);
     if (column_start >= column_end) return;
     if (row_start >= row_end) return;
-    // What's left lies on the page
     assert(left + column_start >= 0);
     assert(left + column_end <= p.width);
     assert(top + row_start >= 0);
@@ -285,9 +267,8 @@ fn blit(p: Page, g: *const Glyph, x: i32, y: i32) void {
     });
 }
 
-/// A block of a glyph's coverage and where on a page it goes: `rows` rows of
-/// `columns` pixels, each row `source_stride` after the last in `source` and
-/// `target_stride` after the last in `target`.
+/// A block of a glyph's coverage and where on a page it goes, `rows` rows of `columns`
+/// pixels.
 const BlitRows = struct {
     target: []u8,
     target_stride: u32,
@@ -297,12 +278,8 @@ const BlitRows = struct {
     columns: u32,
 };
 
-/// How many rows ahead of the one drawn a glyph's page rows are asked of memory. Each
-/// row lies a page's width from the last, in a cache line of its own, and a page just
-/// filled white is mostly out of the cache: read when drawn, every row waits for
-/// memory in turn, most of a page's glyph drawing. Measured on a Paperwhite 12: asked
-/// 4 rows ahead, a novel's page had its glyphs drawn in about 3.1 ms instead of 4.0;
-/// 2 ahead hid less of the wait, and 8 ahead was slower than 4.
+/// How many rows ahead of the one drawn a glyph's page rows are asked of memory, each in a
+/// cache line of its own: the fastest of 2, 4 and 8, measured on a Paperwhite 12.
 const rows_ahead = 4;
 
 /// The hot loop of `blit`: each row darkened whole, its bounds checked once a row,
@@ -314,7 +291,6 @@ fn blit_rows(b: *const BlitRows) void {
     assert(b.columns <= b.source_stride);
     assert(@as(u64, b.rows - 1) * b.target_stride + b.columns <= b.target.len);
     assert(@as(u64, b.rows - 1) * b.source_stride + b.columns <= b.source.len);
-    // The first rows asked for together, then each `rows_ahead` before it's drawn
     const ahead_at = rows_ahead * b.target_stride;
     for (0..@min(rows_ahead, b.rows)) |row| {
         prefetch_row(b.target, @intCast(row * b.target_stride));
@@ -334,7 +310,7 @@ fn blit_rows(b: *const BlitRows) void {
 /// Asks for the page's row at `at` to be brought into the cache, to be drawn into soon.
 /// Only a hint: the drawing reads and writes it the same either way.
 fn prefetch_row(target: []u8, at: u32) void {
-    assert(at < target.len); // A row of the glyph's, on the page
+    assert(at < target.len);
     @prefetch(target[at..].ptr, .{ .rw = .write, .locality = 3, .cache = .data });
 }
 
@@ -353,8 +329,14 @@ test "a glyph drawn across any edge of the page is clipped there, pixel for pixe
     };
     var drawn: [12 * 9]u8 = undefined;
     var expected: [12 * 9]u8 = undefined;
-    // Ten columns of twelve in memory, so a row's padding must stay untouched
-    const page = Page{ .buf = &drawn, .width = 10, .height = 9, .stride = 12 };
+    const columns = 10;
+    const columns_in_memory = 12;
+    const page = Page{
+        .buf = &drawn,
+        .width = columns,
+        .height = 9,
+        .stride = columns_in_memory,
+    };
     const places = [_][2]i32{
         .{ 2, 2 },   .{ -3, 1 },  .{ 6, 1 },  .{ 2, -2 },                   .{ 2, 7 },
         .{ -6, -4 }, .{ 9, 8 },   .{ -7, 0 }, .{ 10, 0 },                   .{ 0, 9 },
@@ -366,7 +348,6 @@ test "a glyph drawn across any edge of the page is clipped there, pixel for pixe
             b.* = a.*;
         }
         blit(page, &g, place[0], place[1]);
-        // One pixel at a time, each tested against the page's edges
         for (0..5) |row| for (0..7) |column| {
             const x = @as(i64, place[0]) + @as(i64, @intCast(column));
             const y = @as(i64, place[1]) + @as(i64, @intCast(row));
@@ -384,7 +365,6 @@ test "files that aren't fonts are turned down before they're read" {
     try std.testing.expect(!Font.tables_inside(html));
     var zeros: [4096]u8 = @splat(0);
     try std.testing.expect(!Font.tables_inside(&zeros));
-    // A real font's directory, then the same with one table said to run past the end
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
     try std.testing.expect(Font.tables_inside(go));
     try std.testing.expect(!Font.tables_inside(go[0 .. go.len / 2]));
@@ -392,13 +372,13 @@ test "files that aren't fonts are turned down before they're read" {
 
 test "a font with no height is turned down, not scaled by infinity or flipped" {
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    // Its descent made equal to its ascent, then one unit above it
     for ([_]i16{ 0, 1 }) |above| {
         var flat: [go.len]u8 = go.*;
-        // Moves the font's descent, in its hhea table after its version and ascent
-        const offset = sfnt.table_at(&flat, 0, "hhea").?.offset;
-        const ascent = std.mem.readInt(i16, flat[offset + 4 ..][0..2], .big);
-        std.mem.writeInt(i16, flat[offset + 6 ..][0..2], ascent + above, .big);
+        const hhea = sfnt.table_at(&flat, 0, "hhea").?.offset;
+        const ascent_at = hhea + 4;
+        const descent_at = ascent_at + 2;
+        const ascent = std.mem.readInt(i16, flat[ascent_at..][0..2], .big);
+        std.mem.writeInt(i16, flat[descent_at..][0..2], ascent + above, .big);
         try std.testing.expectError(error.BadFont, Font.init(&flat, 30, 1.2));
         try std.testing.expect(!Font.usable(&flat));
     }
@@ -407,11 +387,10 @@ test "a font with no height is turned down, not scaled by infinity or flipped" {
 test "a glyph whose box lies past any page draws nothing, at the pen, never overflowing" {
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
     const info = truetype.init(go).?;
-    // At this scale every glyph's box reaches billions of pixels from the pen, which
-    // before were held to the ends of 32 bits and then overflowed when placed
+    const scale_of_billions_of_pixels = 1e7;
     var font: Font = .{
         .info = info,
-        .scale = 1e7,
+        .scale = scale_of_billions_of_pixels,
         .ascent = 0,
         .descent = 0,
         .line_height = 1,
@@ -433,8 +412,8 @@ test "a glyph whose box lies past any page draws nothing, at the pen, never over
 
 test "a character a font hasn't got comes from the fallback, as tall as the font's own" {
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    // A font of a few letters: 'z' isn't one of them
-    const few = @embedFile("../testdata/fonts/GoKernGpos.ttf");
+    const font_of_a_few_letters = @embedFile("../testdata/fonts/GoKernGpos.ttf");
+    const few = font_of_a_few_letters;
     var font = try Font.init(few, 40, 1.2);
     var whole = try Font.init(go, 40, 1.2);
     try std.testing.expectEqual(@as(u32, 0), truetype.glyph_index(&font.info, 'z'));
@@ -442,13 +421,18 @@ test "a character a font hasn't got comes from the fallback, as tall as the font
     const cache = try glyph_cache.get();
     try std.testing.expect(try Font.use_fallback(go));
     defer cache.fallback = null;
-    // A new font, so no glyph measured before the fallback was given is reused
     var with_fallback = try Font.init(few, 40, 1.2);
     const fallen_back = try with_fallback.measure("z");
     try std.testing.expect(fallen_back != missing);
-    // Both fonts are Go, so the same pixel height gives the same advance
-    try std.testing.expectApproxEqAbs(try whole.measure("z"), fallen_back, 0.01);
-    // Text that isn't a font is turned down, and the fallback kept
+    const both_are_go_at_one_height = try whole.measure("z");
+    try std.testing.expectApproxEqAbs(both_are_go_at_one_height, fallen_back, 0.01);
+}
+
+test "a fallback that isn't a font is turned down, and the one given kept" {
+    const cache = try glyph_cache.get();
+    const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    try std.testing.expect(try Font.use_fallback(go));
+    defer cache.fallback = null;
     try std.testing.expect(!try Font.use_fallback("not a font"));
     try std.testing.expect(cache.fallback != null);
 }
@@ -470,9 +454,8 @@ fn test_font_digest(info: *const truetype.Info, sizes: []const f32) !u64 {
     var hasher = std.hash.Wyhash.init(0);
     for (0..info.glyph_count) |glyph| {
         const metrics = truetype.horizontal_metrics(info, @intCast(glyph));
-        // At the width stb_truetype's digests were made with
-        const advance: i32 = metrics.advance;
-        hasher.update(std.mem.asBytes(&advance));
+        const advance_as_stb_has_it: i32 = metrics.advance;
+        hasher.update(std.mem.asBytes(&advance_as_stb_has_it));
         hasher.update(std.mem.asBytes(&metrics.left_side_bearing));
     }
     for (sizes) |px| {
@@ -490,9 +473,6 @@ fn test_font_digest(info: *const truetype.Info, sizes: []const f32) !u64 {
 }
 
 test "fonts draw the glyphs they drew: their metrics and bitmaps, as digests" {
-    // Digests of the metrics and of the bitmaps the raster draws (raster.zig), built
-    // without fused multiply-adds (with them, a pixel in a few million comes out one
-    // gray apart). A change to them is a change to every page of text
     const cases = .{
         .{ "Go-Regular.ttf", 712, 0xe96004bf017ce9ab },
         .{ "Go-Bold.ttf", 712, 0x3387c7c6357f6ec1 },
@@ -519,7 +499,6 @@ test "kerning comes from GPOS pairs and classes, or from the kern table" {
         try std.testing.expectEqual(@as(i32, -120), truetype.kern_advance(info, a, v));
         try std.testing.expectEqual(@as(i32, 0), truetype.kern_advance(info, v, a));
     }
-    // A pair by classes: V or W, then o or e
     for ([_]*const truetype.Info{ &gpos, &cubic }) |info| {
         const w = truetype.glyph_index(info, 'W');
         const e = truetype.glyph_index(info, 'e');
@@ -542,9 +521,9 @@ test "damaged fonts draw blank or wrong glyphs, never crash" {
         for (0..300) |round| {
             const damaged = buffer[0..font.len];
             @memcpy(damaged, font);
-            // Cut short, or bytes changed anywhere
             const cut = random.uintLessThan(u32, @intCast(font.len));
-            const length = if (round % 3 == 0) cut else font.len;
+            const cut_short = round % 3 == 0;
+            const length = if (cut_short) cut else font.len;
             for (0..1 + random.uintLessThan(u32, 8)) |_| {
                 damaged[random.uintLessThan(u32, @intCast(font.len))] = random.int(u8);
             }
@@ -572,23 +551,21 @@ fn test_draw_everything(info: *const truetype.Info) !void {
 test "a label's capitals are centred in their band, an H standing as tall as the font says" {
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
     const font = try Font.init(go, 40, 1);
-    // An H stands over half a font's height, its descenders' room and more under it
     try std.testing.expect(font.cap_height * 2 > 40);
     try std.testing.expect(font.cap_height < font.ascent);
     const baseline = font.centred_baseline(100, 112);
-    // As much room over the capitals as under them, to a pixel
     const over = baseline - font.cap_height - 100;
     const under = 100 + 112 - baseline;
-    try std.testing.expect(@abs(over - under) <= 1);
+    const rounded_to_a_pixel = @abs(over - under) <= 1;
+    try std.testing.expect(rounded_to_a_pixel);
 }
 
 test "a word with a byte that isn't text keeps its width, and only fits where it fits" {
     const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
     var font = try Font.init(go, 40, 1.2);
-    // Latin-1's é, as an old file has it: the rest of the word is still there
-    const latin1 = "caf\xe9 au lait";
+    const e_acute_in_latin1 = "\xe9";
+    const latin1 = "caf" ++ e_acute_in_latin1 ++ " au lait";
     try std.testing.expect(try font.measure(latin1) > try font.measure("caf au lait"));
-    // Too narrow for all of it: only some of it fits
-    const narrow = try font.measure("caf");
-    try std.testing.expect(try font.fit(latin1, narrow) < latin1.len);
+    const too_narrow = try font.measure("caf");
+    try std.testing.expect(try font.fit(latin1, too_narrow) < latin1.len);
 }

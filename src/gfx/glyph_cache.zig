@@ -1,23 +1,7 @@
-//! The glyphs fonts have drawn, kept in memory fixed at startup, the least used given
-//! up for new ones. Every font shares one cache of two parts.
-//!
-//! A table of glyphs: which glyph a character is in a font, how far it moves the pen,
-//! and where its bitmap is. It's set-associative, as TigerBeetle's cache is: a key
-//! picks a set of `ways` places, and a CLOCK hand in each set gives up the glyph used
-//! least lately when a new one needs its place.
-//!
-//! A log of bitmaps, in segments of 64 KB: each bitmap is written after the last, in
-//! the segment being filled, whatever its size, so no memory waits for glyphs of one
-//! size while glyphs of another go wanting. When that segment is full, the oldest is
-//! emptied for it: the glyphs drawn since it was last emptied move on to a spare
-//! segment, the rest are given up, and the spare becomes the one being filled. That
-//! is CLOCK again, a glyph drawn lately getting a second chance.
-//!
-//! What's drawn never depends on what fits: a glyph given up is drawn again when next
-//! shown, and one too large for a segment is drawn each time it shows. The rasterizer
-//! works in a scratch region emptied before each glyph, so nothing it needs is freed in
-//! any other order; a glyph that needs more than the scratch has (only a damaged or
-//! hostile font's: a real one needs a few hundred KB at most) draws nothing.
+//! The glyphs fonts have drawn, kept in memory fixed at startup, the least used given up for
+//! new ones: a table of glyphs in sets of `ways`, and a log of their bitmaps in segments.
+//! What's drawn never depends on what fits: a glyph given up is drawn again when next shown.
+//! How room is made is in docs/ARCHITECTURE.md, "Glyphs kept".
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
@@ -35,15 +19,14 @@ const record_header_bytes: u32 = 8;
 const bitmap_bytes_max = segment_bytes - record_header_bytes;
 const code_point_max = @import("../text/unicode.zig").code_point_max;
 
+/// The fewest segments a log works with: one being filled, a spare, and one to empty.
+const segments_min = 3;
+
 comptime {
     assert(std.math.isPowerOfTwo(ways));
-    // Two bits of a byte count a glyph's uses
-    assert(uses_max < 4);
-    // A key puts the font above the character, which takes 21 bits
-    assert(code_point_max < 1 << 21);
-    // Records start 4-aligned, so their headers' numbers can be read in place
-    assert(record_header_bytes % 4 == 0);
-    assert(segment_bytes % 4 == 0);
+    assert(uses_max <= std.math.maxInt(@FieldType(Entry, "uses")));
+    assert(record_header_bytes % @alignOf(u32) == 0);
+    assert(segment_bytes % @alignOf(u32) == 0);
 }
 
 /// How large a cache is: how many glyphs its table holds, and how many segments its
@@ -66,16 +49,15 @@ pub const Config = struct {
     /// takes them: what `bytes` counts, and `init` checks it took.
     fn arrays(config: Config) [array_count]Array {
         assert(config.entries % ways == 0);
-        // One being filled, a spare, and one to empty
-        assert(config.segments >= 3);
+        assert(config.segments >= segments_min);
         return .{
-            .of(u64, config.entries), // keys
-            .of(Entry, config.entries), // entries
-            .of(u8, config.entries / ways), // hands, one per set
-            .of(u8, config.segments * segment_bytes), // log
-            .of(u32, config.segments), // used
-            .of(u64, config.kern_pairs), // kern_keys
-            .of(i32, config.kern_pairs), // kern_units
+            .of(u64, config.entries),
+            .of(Entry, config.entries),
+            .of(u8, config.entries / ways),
+            .of(u8, config.segments * segment_bytes),
+            .of(u32, config.segments),
+            .of(u64, config.kern_pairs),
+            .of(i32, config.kern_pairs),
         };
     }
 
@@ -115,16 +97,13 @@ const Array = struct {
 /// use, and its kerning's keys and units.
 const array_count = 7;
 
-/// Letter pairs whose kerning is kept: a page sets 2000-3000 of them, and looking one
-/// up in its font (GPOS lookups, coverage, classes) cost most of laying a page out. A
-/// book's text uses far fewer distinct pairs than this: twice a page's most, the next
-/// power of two up, for few pairs sharing a place.
+/// The most letter pairs a page sets, whose kerning would be most of laying it out looked up
+/// in the font each time, and the pairs kept: far more than a book's text uses.
 const kern_pairs_page_most = 3000;
 const kern_pairs_kept = std.math.ceilPowerOfTwoAssert(u32, 2 * kern_pairs_page_most);
 
 comptime {
     assert(Config.default.bytes() < 20 << 20);
-    // A set's places are within its table
     assert(Config.default.entries / ways > 0);
     assert(std.math.isPowerOfTwo(Config.default.entries / ways));
     assert(std.math.isPowerOfTwo(Config.default.kern_pairs));
@@ -188,24 +167,30 @@ pub const Drawn = struct {
 };
 
 pub const Cache = struct {
-    keys: []u64, // 0 for an empty place
+    /// 0 for an empty place, in both tables' keys.
+    keys: []u64,
     entries: []Entry,
-    hands: []u8, // Per set, the place its hand is at
-    log: []u8, // The segments, one after another: memory only as glyphs are written
-    used: []u32, // Per segment, the bytes written in it
-    filling: u32 = 0, // The segment bitmaps are written to
-    spare: u32 = 1, // Empty, for the glyphs kept when a segment is emptied
-    oldest: u32 = 2, // The next segment to empty
-    scratch: *memory.Budget, // On a bump region, emptied before each glyph is drawn
+    /// The place each set's hand is at.
+    hands: []u8,
+    /// The segments, one after another: memory only as glyphs are written.
+    log: []u8,
+    /// The bytes written in each segment.
+    used: []u32,
+    /// The segment bitmaps are written to, the empty one kept for the glyphs moved when a
+    /// segment is emptied, and the next to empty.
+    filling: u32 = 0,
+    spare: u32 = 1,
+    oldest: u32 = 2,
+    /// On a bump region, emptied before each glyph is drawn.
+    scratch: *memory.Budget,
     /// Letter pairs' kerning in their font's units, one place per pair's hash: a pair
     /// found there by its key, else looked up and put there over what was.
-    kern_keys: []u64, // 0 for an empty place
+    kern_keys: []u64,
     kern_units: []i32,
-    /// A typeface with the characters fonts commonly lack (the device's fallback),
-    /// drawn at the same pixel height for a character a font hasn't got; none: such a
-    /// character draws as the font's own missing-glyph box.
+    /// The typeface for a character a font hasn't got (the device's fallback), drawn at the
+    /// same pixel height. Without one, it draws as the font's own missing-glyph box.
     fallback: ?truetype.Info = null,
-    // Counted for the log and the tests
+    /// Counted for the log and the tests.
     misses: u64 = 0,
     rasterized: u64 = 0,
     bitmaps_given_up: u64 = 0,
@@ -232,7 +217,6 @@ pub const Cache = struct {
             .kern_units = try store.alloc(i32, config.kern_pairs),
         };
         assert(std.math.isPowerOfTwo(config.kern_pairs));
-        // Took exactly the arrays `bytes` counts
         assert(store_budget.live - live_before == config.bytes_unaligned());
         @memset(cache.kern_keys, 0);
         @memset(cache.keys, 0);
@@ -254,12 +238,11 @@ pub const Cache = struct {
         return @intCast(cache.used.len);
     }
 
-    /// The kerning between two of a font's own glyphs, in its units: kept from the
-    /// first time the pair is set. Kerning depends on the font's file alone, so the key
-    /// is the font's id with the two glyphs, each of which a font numbers in 16 bits.
+    /// The kerning between two of a font's own glyphs, in its units, which depends on the
+    /// font's file alone: kept from the first time the pair is set.
     pub fn kern(cache: *Cache, font: FontRef, first: truetype.Glyph, second: truetype.Glyph) i32 {
-        assert(font.id > 0); // So no key is 0, an empty place's
-        comptime assert(@bitSizeOf(truetype.Glyph) * 2 <= 32); // Both below the font's id
+        assert(font.id > 0);
+        comptime assert(@bitSizeOf(truetype.Glyph) * 2 <= @bitSizeOf(@FieldType(FontRef, "id")));
         const key = @as(u64, font.id) << 32 | @as(u64, first) << 16 | second;
         assert(key != 0);
         const mask: u64 = cache.kern_keys.len - 1;
@@ -312,7 +295,6 @@ pub const Cache = struct {
     /// The place of a character's glyph in the table: found, or made there now,
     /// giving up the glyph its set's hand points at.
     fn find_or_add(cache: *Cache, font: FontRef, code_point: u32) u32 {
-        // Code points come from decoding UTF-8, which yields only these
         assert(code_point <= code_point_max);
         assert(font.id > 0);
         const key = key_of(font, code_point);
@@ -332,8 +314,6 @@ pub const Cache = struct {
         const index = truetype.glyph_index(face_drawn.info, code_point);
         const advance = truetype.horizontal_metrics(face_drawn.info, index).advance;
         cache.keys[at] = key;
-        // Its bitmap, if the place's last glyph had one kept, is left in the log for
-        // nothing: no glyph owns it now, so emptying its segment skips it
         cache.entries[at] = .{
             .index = index,
             .face = face,
@@ -343,8 +323,8 @@ pub const Cache = struct {
         return at;
     }
 
-    /// The fallback for a character `font` hasn't got (glyph 0, its missing-glyph box)
-    /// and the fallback has; the font's own face otherwise.
+    /// The face a character is drawn from: the fallback when `font` hasn't got it (glyph 0,
+    /// its missing-glyph box) and the fallback has, else the font's own.
     fn face_of(cache: *const Cache, font: FontRef, code_point: u32) Face {
         if (truetype.glyph_index(font.info, code_point) != 0) return .own;
         const fallback = &(cache.fallback orelse return .own);
@@ -358,7 +338,7 @@ pub const Cache = struct {
         switch (face) {
             .own => return .{ .info = font.info, .scale = font.scale },
             .fallback => {
-                const fallback = &cache.fallback.?; // Only chosen when there is one
+                const fallback = &cache.fallback.?;
                 const vertical = truetype.vertical_metrics(font.info);
                 const units: f32 = @floatFromInt(vertical.ascent - vertical.descent);
                 const scale = truetype.scale_for_pixel_height(fallback, font.scale * units);
@@ -374,9 +354,8 @@ pub const Cache = struct {
         assert(set < cache.sets());
         const first = set * ways;
         const hand = &cache.hands[set];
-        // Each turn passes a place, lowering its count of uses: by the time the hand
-        // has gone round as many times as a glyph can count, one is at none
-        for (0..ways * (uses_max + 1) + 1) |_| {
+        const turns_until_none_used = ways * (uses_max + 1) + 1;
+        for (0..turns_until_none_used) |_| {
             const at = first + hand.*;
             hand.* = @intCast((hand.* + 1) % ways);
             if (cache.keys[at] == 0) return at;
@@ -388,7 +367,7 @@ pub const Cache = struct {
             cache.keys[at] = 0;
             return at;
         }
-        unreachable; // Every use counted was taken back above
+        unreachable;
     }
 
     /// Draws a glyph not drawn before (or given up since), and keeps its bitmap in the
@@ -420,7 +399,6 @@ pub const Cache = struct {
     fn draw_again(cache: *Cache, font: FontRef, entry: *Entry) ?[]const u8 {
         assert(entry.state == .too_large);
         const bitmap = cache.rasterize(font, entry);
-        // The same glyph in the same scratch draws the same, in the same box
         assert(bitmap.width == entry.width);
         assert(bitmap.height == entry.height);
         if (bitmap.pixels == null) entry.state = .blank;
@@ -449,12 +427,11 @@ pub const Cache = struct {
         assert(len > 0);
         assert(len <= bitmap_bytes_max);
         const size = record_size(len);
-        // Each segment emptied clears the marks of the glyphs it moves, so by the time
-        // every segment has been emptied twice, the one being filled has room
-        for (0..2 * cache.segments() + 1) |_| {
+        const emptied_until_room = 2 * cache.segments() + 1;
+        for (0..emptied_until_room) |_| {
             if (cache.used[cache.filling] + size <= segment_bytes) break;
             cache.empty_oldest();
-        } else unreachable; // Two rounds of emptying make room, as above
+        } else unreachable;
         const cell = cache.write(cache.filling, at, len);
         cache.entries[at].state = .{ .kept = cell };
         return cache.log[cell..][0..len];
@@ -472,9 +449,8 @@ pub const Cache = struct {
         return start + record_header_bytes;
     }
 
-    /// Empties the oldest segment: the glyphs in it drawn since it was last emptied
-    /// move to the spare one, the rest are given up. The spare becomes the one being
-    /// filled, and the emptied one the spare.
+    /// Empties the oldest segment: the glyphs in it drawn since it was last emptied move to
+    /// the spare, then the one filled, and the rest are given up. The emptied is the spare.
     fn empty_oldest(cache: *Cache) void {
         const source = cache.oldest;
         const target = cache.spare;
@@ -482,7 +458,6 @@ pub const Cache = struct {
         assert(source != cache.filling);
         const source_start = source * segment_bytes;
         var offset: u32 = 0;
-        // Each turn passes one record, of at least a header's bytes
         for (0..segment_bytes / record_header_bytes) |_| {
             if (offset >= cache.used[source]) break;
             const record = cache.log[source_start + offset ..];
@@ -492,12 +467,12 @@ pub const Cache = struct {
             offset += record_size(len);
             assert(owner > 0);
             const entry = &cache.entries[owner - 1];
-            // A record its glyph no longer points at is one given up already
             const kept_at = switch (entry.state) {
                 .kept => |at| at,
                 .measured, .blank, .too_large => continue,
             };
-            if (kept_at != cell) continue;
+            const given_up_before = kept_at != cell;
+            if (given_up_before) continue;
             if (entry.drawn_lately) {
                 entry.drawn_lately = false;
                 const moved = cache.write(target, owner - 1, len);
@@ -570,18 +545,19 @@ var fonts_made: u32 = 0;
 pub fn new_font_id() u32 {
     assert(fonts_made < std.math.maxInt(u32));
     fonts_made += 1;
-    assert(fonts_made > 0); // 0 is no font
+    assert(fonts_made > 0);
     return fonts_made;
 }
 
-/// Scratch for drawing a glyph: the most a real font's glyph was measured to take at
-/// the largest size, outline and bitmap, is 39 KB (of 80000 CJK and Latin ones): a
-/// megabyte is room for any real glyph many times over.
+/// The most a real font's glyph was measured to take, outline and bitmap, at the largest
+/// size, of 80000 CJK and Latin ones.
+const scratch_measured_bytes = 39 << 10;
+/// Scratch for drawing a glyph: room for any real one many times over.
 pub const scratch_bytes: u32 = 1 << 20;
 
 comptime {
-    // The largest bitmap kept, and the outline it's drawn from, fit with room to spare
     assert(scratch_bytes >= 16 * segment_bytes);
+    assert(scratch_bytes >= 16 * scratch_measured_bytes);
     assert(scratch_bytes % memory.unit_bytes == 0);
 }
 
@@ -628,8 +604,6 @@ pub fn use(cache: *Cache) void {
 /// The cache in use.
 pub fn get() !*Cache {
     if (current) |cache| return cache;
-    // Startup gives the app's cache before anything is drawn, so the built-in one is
-    // never asked of the system after it
     assert(!memory.sealed);
     const store_bytes = std.mem.alignForward(u32, Config.default.bytes(), memory.unit_bytes);
     try built_in.reserve(.default, store_bytes, scratch_bytes);
@@ -702,8 +676,6 @@ test "a cache far smaller than the glyphs drawn gives up the least used, drawing
         const scale = truetype.scale_for_pixel_height(&info, px);
         font.* = .{ .id = new_font_id(), .info = &info, .scale = scale };
     }
-    // A few characters drawn over and over, among all the others in turn: the few
-    // stay kept, while the others come and go
     var prng = std.Random.DefaultPrng.init(0x61f4);
     const random = prng.random();
     for (0..3 * count) |turn| {
@@ -714,7 +686,6 @@ test "a cache far smaller than the glyphs drawn gives up the least used, drawing
     }
     try std.testing.expect(cache.bitmaps_given_up > 100);
     try std.testing.expect(cache.misses > count);
-    // Nothing more was taken for any of it
     try std.testing.expectEqual(store_used, reserved.regions[0].end);
     try std.testing.expect(reserved.regions[1].end_peak <= scratch_bytes);
 }
@@ -734,16 +705,15 @@ test "thousands of characters at the largest size stay within the cache's fixed 
     for (&infos, files) |*info, data| info.* = truetype.init(data).?;
     var code_points: [1024]u32 = undefined;
     var drawn_count: u32 = 0;
-    // The largest reader size at the largest book size and the sizes under it, as a
-    // CJK book's thousands of characters would be drawn, then the largest again
-    for ([_]f32{ 66 * 1.75, 110, 105, 100, 95, 90, 66 * 1.75 }) |px| {
+    const largest_px = 66 * 1.75;
+    for ([_]f32{ largest_px, 110, 105, 100, 95, 90, largest_px }) |px| {
         for (&infos) |*info| {
             const count = test_code_points(info, &code_points);
             const scale = truetype.scale_for_pixel_height(info, px);
             const font: FontRef = .{ .id = new_font_id(), .info = info, .scale = scale };
             for (code_points[0..count], 0..) |code_point, i| {
-                // Every glyph drawn; one in seven held to the rasterizer's own
-                if (i % 7 == 0) {
+                const held_to_the_rasterizer = i % 7 == 0;
+                if (held_to_the_rasterizer) {
                     try test_expect_drawn(cache, font, code_point);
                 } else {
                     _ = cache.drawn(font, code_point);
@@ -753,7 +723,6 @@ test "thousands of characters at the largest size stay within the cache's fixed 
         }
     }
     try std.testing.expect(drawn_count > 9000);
-    // More than fits: some were given up, and the memory stayed what it was
     try std.testing.expect(cache.bitmaps_given_up > 0);
     try std.testing.expectEqual(store_used, reserved.regions[0].end);
     try std.testing.expect(store_used <= Config.default.bytes());
@@ -766,29 +735,28 @@ test "a glyph too large to keep is drawn each time; one too large to draw draws 
     defer test_release(&reserved);
     const cache = &reserved.cache;
     const info = truetype.init(@embedFile("../testdata/fonts/Go-Regular.ttf")).?;
-    // 'W' at 400 px is over 64 KB, past a segment, within the scratch
+    const past_a_segment_px = 400;
     const large: FontRef = .{
         .id = new_font_id(),
         .info = &info,
-        .scale = truetype.scale_for_pixel_height(&info, 400),
+        .scale = truetype.scale_for_pixel_height(&info, past_a_segment_px),
     };
     const before = cache.rasterized;
     for (0..3) |_| try test_expect_drawn(cache, large, 'W');
     try std.testing.expectEqual(before + 3, cache.rasterized);
-    // At 4000 px its bitmap alone is past the scratch: a hostile font's glyph, as
-    // far as the cache can tell, drawn as nothing, and not tried again
+    const past_the_scratch_px = 4000;
     const huge: FontRef = .{
         .id = new_font_id(),
         .info = &info,
-        .scale = truetype.scale_for_pixel_height(&info, 4000),
+        .scale = truetype.scale_for_pixel_height(&info, past_the_scratch_px),
     };
     for (0..3) |_| {
         const drawn_huge = cache.drawn(huge, 'W');
         try std.testing.expect(drawn_huge.pixels == null);
         try std.testing.expect(drawn_huge.width > 1000);
     }
-    try std.testing.expectEqual(before + 4, cache.rasterized);
-    // And the glyphs drawn after it are right
+    const huge_tried_once = before + 4;
+    try std.testing.expectEqual(huge_tried_once, cache.rasterized);
     try test_expect_drawn(cache, large, 'W');
 }
 
@@ -812,5 +780,5 @@ test "kerning kept in a table far smaller than the pairs set is the font's own, 
             kerned += @intFromBool(want != 0);
         };
     }
-    try std.testing.expect(kerned > 0); // The pairs tried are ones the font kerns
+    try std.testing.expect(kerned > 0);
 }

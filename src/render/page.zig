@@ -1,10 +1,7 @@
-//! A PDF page drawn in grays (ISO 32000-1, 8): its content walked with the graphics
-//! state (pdf/walk.zig, as its text is read), each command the walk reads painted
-//! through the painter (painter.zig): paths filled and stroked through the raster,
-//! clipped by rectangles or masks, colours of any space taken as the gray an e-ink
-//! panel shows, and pictures sampled through their transform (picture.zig). Text is
-//! drawn by text_draw.zig. What can't be read, or is past what a page may take, is
-//! passed over, never a crash.
+//! A PDF page drawn in grays (ISO 32000-1, 8): what its content asks (pdf/walk.zig) painted
+//! through the painter (painter.zig), its paths, clips, colours, patterns, groups and
+//! pictures (picture.zig), and its text (text_draw.zig). What can't be read, or is past
+//! what a page may take (page_work.zig), is passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const Size = @import("../gfx/rows.zig").Size;
@@ -55,16 +52,8 @@ pub const Error = pdf_document.Error;
 /// their glyphs' outlines as they're first drawn, and how it paints.
 pub const State = walk.Graphics(text_draw.Font, Paint);
 
-/// Page `page_index` of `doc` drawn on white within `width` by `height`, at its own
-/// shape (fit.zig), its pixels and all it reads in `work`: as a library's cover and a
-/// page measured for its margins see it. Text is drawn in `fonts`, those not yet kept
-/// read into `work`; its JBIG2 pictures found in `pictures` and kept there
-/// (picture_kept.zig). Shapes are made in `shape_raster`'s rooms and filled in its
-/// raster, which must hold a row of the width, and is left empty again for the next
-/// draw. A part of it that can't be read leaves it drawn as far as it got, still the
-/// page; memory running out goes up, its pictures too (picture.zig `draw`), as what's
-/// left out may be ink it has: never a page without a picture it has. Its pictures
-/// are decoded in `decoders`.
+/// Page `page_index` of `doc` drawn on white in `work`, at its own shape within `size_most`
+/// (fit.zig), as far as it can be read: out of memory where a picture of its doesn't fit.
 pub fn draw_fitted(
     doc: *Document,
     work: std.mem.Allocator,
@@ -80,7 +69,7 @@ pub fn draw_fitted(
     assert(size_most.height > 0);
     const pdf_page = doc.pages[page_index];
     const size = fit.size(pdf_page, size_most.width, size_most.height);
-    const pixels = try work.alloc(u8, size.width * size.height); // Small: its size in 32 bits
+    const pixels = try work.alloc(u8, size.width * size.height);
     const target: Page = .{
         .buf = pixels,
         .width = size.width,
@@ -88,7 +77,6 @@ pub fn draw_fitted(
         .stride = size.width,
     };
     const device = fit.into(pdf_page, size.width, size.height);
-    // What the page's drawing may do in its time (page_work.zig): past it, passed over
     var budget: Budget = .{ .left = page_work_max };
     const lent: Lent = .{
         .fonts = fonts,
@@ -105,17 +93,8 @@ pub fn draw_fitted(
     return target;
 }
 
-/// Draws page `page_index` of `doc` into `target`, the page's units turned into the
-/// target's pixels by `device` (the reader's fit, zoom and rotation), on white, for a
-/// page shown to read. Text is drawn in `fonts`, those not yet kept read into the
-/// page's memory, `work`; its JBIG2 pictures found in `pictures` and kept there
-/// (picture_kept.zig). Shapes are made in `shape_raster`'s rooms and filled in its
-/// raster, which must hold a row of the target's width, and is left empty again for the
-/// next draw. The page's characters are put in `collector`, when given, by the walk
-/// `pdf_text.chars` reads them by: all of them once it returns, some of them when it
-/// fails. Every picture appears, as itself or, where the page's memory can't hold it,
-/// as a box of the placeholder's gray, and the page goes on past it (picture.zig
-/// `draw_or_box`). Its pictures are decoded in `decoders`.
+/// Page `page_index` of `doc` drawn on white into `target`, its units turned into pixels by
+/// `device`, a picture past the memory of `work` a gray box, its characters in `collector`.
 pub fn draw_shown(
     doc: *Document,
     work: std.mem.Allocator,
@@ -142,13 +121,17 @@ pub fn draw_shown(
     assert(budget.left <= page_work_max);
 }
 
-/// What drawing a page borrows from whoever draws it: the fonts, the pictures kept, the
-/// raster and its rooms, where its pictures are decoded, the page's budget of work.
+/// What drawing a page borrows from whoever draws it.
 const Lent = struct {
+    /// The fonts kept from page to page: one not kept yet is read into the page's memory.
     fonts: *text_draw.Fonts,
+    /// The JBIG2 pictures kept from drawing to drawing.
     pictures: *Kept,
+    /// The raster, holding a row of the page, and its shapes' rooms, left empty after.
     shape_raster: *Raster,
+    /// Where the page's pictures are decoded.
     decoders: workspace.Memory,
+    /// The work the page may still do.
     budget: *Budget,
 };
 
@@ -168,14 +151,11 @@ fn draw_lent(
     assert(target.holds_rows());
     const fonts = lent.fonts;
     const shape_raster = lent.shape_raster;
-    // What fonts this page reads but can't keep live in its memory, alone
     fonts.start_page();
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
     shape_raster.raster.resize(target.width, target.height);
-    // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
     defer assert(shape_raster.raster.between_shapes());
     const rooms = &shape_raster.rooms;
-    // The page's clips' masks, its cells' too, as long as the page is drawn
     var masks: painter_mod.Masks = .{};
     var drawing: Drawing = .{
         .doc = doc,
@@ -202,11 +182,11 @@ fn draw_lent(
     const stream = try walk.page_contents(doc, work, page);
     const graphics: State = .{ .ctm = device, .paint = .{ .clip = whole } };
     try walk.walk(doc, work, lent.budget, &drawing, collector, stream, page.resources, graphics);
-    assert(drawing.cells_drawn == 0); // Each cell begun ended with its frame
-    assert(drawing.layers.count == 0); // Each group and mask begun ended with its frame
+    assert(drawing.cells_drawn == 0);
+    assert(drawing.layers.count == 0);
     assert(drawing.layers.room.used == 0);
-    // Each cell's content let go of as its tile was made, but one the walk refused last
-    if (drawing.pending == null) assert(drawing.cell_room.used == 0);
+    drawing.let_go_of_refused();
+    assert(drawing.cell_room.used == 0);
 }
 
 /// How a page's pictures are drawn: whole or failing (picture.zig `draw`, for
@@ -244,8 +224,8 @@ const Drawing = struct {
     device: Matrix,
     /// The tiling patterns' tiles the page has made, each once however often it's set.
     tiles: tile.Tiles = .{},
-    /// The cell handed to the walk last, its run, until the walk begins it: never, when
-    /// the walk refuses it (inside itself, or too deep), or another colour is set.
+    /// The cell handed to the walk last, its run, until the walk begins it: never one the
+    /// walk refuses, inside itself or too deep (`let_go_of_refused`).
     pending: ?CellPending = null,
     /// The cells being drawn, innermost last, each with what it was drawn from: no more
     /// than the walk's frames.
@@ -256,9 +236,8 @@ const Drawing = struct {
     /// The layers the page's transparency groups and soft masks are drawn into.
     layers: transparency.Layers = .{},
 
-    /// A run of a pattern's cell (tile.zig `runs_max`): the tile it's drawn for, and the
-    /// cell as the walk runs it.
-    /// Its content lies in the cells' room from `mark` on.
+    /// A run of a pattern's cell to draw (tile.zig `runs_max`): the tile it's for, the cell
+    /// as the walk runs it, and where its content starts in the cells' room.
     const CellPending = struct { tile: *tile.Tile, cell: walk.Cell, run: u32, mark: u32 };
     /// A cell's run being drawn, as it was handed to the walk, and the device it was begun
     /// in, put back as it ends.
@@ -273,7 +252,7 @@ const Drawing = struct {
         source: picture.Source,
     ) Error!void {
         const painter = &drawing.painter;
-        assert(painter.raster.between_shapes()); // A picture is no shape
+        assert(painter.raster.between_shapes());
         const ctm = graphics.ctm;
         const made = &drawing.pictures;
         const spaces = &drawing.spaces;
@@ -283,9 +262,8 @@ const Drawing = struct {
         assert(painter.raster.between_shapes());
     }
 
-    /// A transparency group's form begun by the walk in `graphics`, its `/Group`
-    /// dictionary `attributes`, drawn into a layer of its own as its painting asks
-    /// (transparency.zig `Layers.group_begun`).
+    /// A transparency group's form begun by the walk in `graphics`, its `/Group` dictionary
+    /// `attributes`: drawn into a layer of its own as its painting asks (transparency.zig).
     pub fn group_begun(drawing: *Drawing, graphics: *State, attributes: Dict) Error!void {
         const painter = &drawing.painter;
         const state = &graphics.paint;
@@ -316,7 +294,8 @@ const Drawing = struct {
         placed: text_state.Placed,
     ) Error!?walk.GlyphDescription {
         const set_in = graphics.font orelse return null;
-        assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
+        assert(drawing.painter.raster.between_shapes());
+        assert(graphics.text.mode <= text_state.mode_invisible_clip);
         const set: text_draw.Setting = .{
             .font = set_in,
             .mode = graphics.text.mode,
@@ -363,7 +342,7 @@ const Drawing = struct {
         const painter = &drawing.painter;
         const state = &graphics.paint;
         const ctm = graphics.ctm;
-        assert(painter.raster.between_shapes()); // The raster is left empty after each shape
+        assert(painter.raster.between_shapes());
         switch (walk_command) {
             .move_to => |at| painter.path.move_to(in_device(ctm, at)),
             .line_to => |at| painter.path.line_to(in_device(ctm, at)),
@@ -391,10 +370,8 @@ const Drawing = struct {
         return null;
     }
 
-    /// A colour set (8.6.8): its space a device space the operator names, or the
-    /// target's own; the gray its components make in it, or, in a pattern space, the
-    /// pattern the last of them names, a tiling pattern's made ready as each operator
-    /// paints in it (`ink_ready`).
+    /// A colour set (8.6.8), in the space named or the target's own: the gray its components
+    /// make there, or the pattern the last of them names.
     pub fn color(
         drawing: *Drawing,
         graphics: *State,
@@ -421,24 +398,16 @@ const Drawing = struct {
                 .gray = color_mod.of(space.*, set.components),
             },
         };
-        if (set.space != null) assert(space.* != .indexed); // A device space, named
+        if (set.space != null) assert(space.* != .indexed);
         assert(space.components() <= color_mod.components_max);
     }
 
-    /// The inks about to be painted in made ready: a tiling pattern set (`Ink.pattern`)
-    /// made ready for what this operator's painting reaches, through a tile the page has
-    /// made that holds it, or a new one, whose cell is handed back for the walk to draw
-    /// before it paints; the fill's first, the stroke's when the walk asks again. The
-    /// state keeps the pattern as asked, so each operator is made ready for its own
-    /// reach. Null once every ink is ready.
+    /// The cell an ink about to be painted in needs drawn first, the fill's before the
+    /// stroke's: null once each is ready for what this operator's painting reaches.
     pub fn ink_ready(drawing: *Drawing, graphics: *State) Error!?walk.Cell {
-        // A cell handed back before and not begun was refused: never drawn, its
-        // content let go of
-        if (drawing.pending) |refused| drawing.cell_room.rewind(refused.mark);
-        drawing.pending = null;
-        // One of the page's own operators, not of a cell drawn for one: the tiles made
-        // for those before it are done with, found again or their memory given up
-        if (drawing.cells_drawn == 0) drawing.tiles.operator += 1;
+        drawing.let_go_of_refused();
+        const operator_of_page = drawing.cells_drawn == 0;
+        if (operator_of_page) drawing.tiles.operator += 1;
         const state = &graphics.paint;
         const inks = [_]struct { *Ink, Painted }{
             .{ &state.fill, .filled },
@@ -451,19 +420,24 @@ const Drawing = struct {
             const seen = painted_reach(&drawing.painter, graphics, how);
             set.ready = try drawing.tiled_ink(set.asked, seen);
             const pending = drawing.pending orelse continue;
-            assert(pending.run == 0); // A new tile's first run
+            assert(pending.run == 0);
             return pending.cell;
         }
         assert(drawing.pending == null);
         return null;
     }
 
-    /// What the pattern the last of `set`'s components names paints in (8.7.3), placed
-    /// by its matrix in the content stream's default space: a shading pattern's grays,
-    /// or nothing for one whose shading can't be read; a tiling pattern's tile, an
-    /// uncoloured one's painted in the colour the components before its name give in
-    /// `under`; a name no pattern has, or a type none is, the pattern gray.
-    // Assertions: it reads the file's own pattern, which may hold anything.
+    /// Lets go of the content of a cell handed to the walk and never begun, if one is: the
+    /// walk refused it.
+    fn let_go_of_refused(drawing: *Drawing) void {
+        const refused = drawing.pending orelse return;
+        assert(refused.mark <= drawing.cell_room.used);
+        drawing.cell_room.rewind(refused.mark);
+        drawing.pending = null;
+    }
+
+    /// The ink of the pattern the last of `set`'s components names (8.7.3), those before it
+    /// a colour in `under`: the pattern gray for a name no pattern has, or a type none is.
     fn pattern_ink(
         drawing: *Drawing,
         graphics: *const State,
@@ -487,20 +461,35 @@ const Drawing = struct {
         }
         const to_device = matrix.then(graphics.stream_space).then(drawing.device);
         if (kind == tiling_pattern) {
-            // A tiling pattern is a stream, so given by reference: one in place is none
-            if (named != .ref) return .nothing;
-            // An uncoloured pattern's colour, in a space that names none taken as gray
-            const in_space: color_mod.Space = if (under) |base| base.space() else .gray;
-            const gray = color_mod.of(in_space, components[0 .. components.len - 1]);
-            const asked: tiling.Asked = .{
-                .ref = named.ref,
-                .dict = pattern,
-                .to_device = to_device,
-                .gray = gray,
-            };
-            return .{ .pattern = .{ .asked = asked } };
+            const color_given = components[0 .. components.len - 1];
+            return tiling_ink(named, pattern, to_device, color_given, under);
         }
-        if (kind != shading_pattern) return flat;
+        if (kind == shading_pattern) return drawing.shading_ink(pattern, to_device);
+        return flat;
+    }
+
+    /// Tiling pattern `pattern`, given as `named`, placed by `to_device`, an uncoloured one
+    /// in the gray of `color_given` in `under`. Its cell is a stream, so given by reference.
+    fn tiling_ink(
+        named: Object,
+        pattern: Dict,
+        to_device: Matrix,
+        color_given: []const Object,
+        under: ?color_mod.Base,
+    ) Ink {
+        if (named != .ref) return .nothing;
+        const space: color_mod.Space = if (under) |base| base.space() else .gray;
+        return .{ .pattern = .{ .asked = .{
+            .ref = named.ref,
+            .dict = pattern,
+            .to_device = to_device,
+            .gray = color_mod.of(space, color_given),
+        } } };
+    }
+
+    /// Shading pattern `pattern` placed by `to_device`: nothing for one whose shading can't
+    /// be read.
+    fn shading_ink(drawing: *Drawing, pattern: Dict, to_device: Matrix) Error!Ink {
         const given = pattern.get("Shading") orelse return .nothing;
         const read = try drawing.shading_read(given, to_device) orelse return .nothing;
         const painted: shading.Painted = .of_pattern(read);
@@ -509,12 +498,11 @@ const Drawing = struct {
         return .{ .shaded = shaded };
     }
 
-    /// The tiling pattern `asked` made ready for an operator painting inside `seen`,
-    /// which all it paints is inside (`painted_reach`): a tile the page has made that
-    /// holds it, or a new one, its cell handed to the walk to draw (`pending`); nothing
-    /// where none of it shows, the pattern gray for one whose tile doesn't fit what's
-    /// left of the page's memory for them. An uncoloured one painted in its gray.
+    /// The tiling pattern `asked` made ready for an operator painting inside `seen`: in a
+    /// tile the page has made that holds it, or a new one, its cell then `pending`.
     fn tiled_ink(drawing: *Drawing, asked: tiling.Asked, seen: raster.Box) Error!tile.Ready {
+        assert(seen.x0 <= seen.x1);
+        assert(seen.y0 <= seen.y1);
         const flat: tile.Ready = .{ .gray = color_mod.pattern_gray };
         const cell = try tiling.cell_of(drawing.doc, asked.dict) orelse return .nothing;
         const plan = switch (tile.Plan.of(asked.ref.num, &cell, asked.to_device, seen)) {
@@ -530,13 +518,8 @@ const Drawing = struct {
         return .{ .tiled = .{ .tile = made, .gray = gray } };
     }
 
-    /// The plan a new tile is made by for `asked`, its cell `cell`, whose operator's own
-    /// reach `plan` is, no tile serving it: that, or, once the tiles made for the pattern
-    /// placed so take as much memory as it, one grown from the last (`tile.grown_reach`)
-    /// that fits what's left of the page's memory for tiles and the raster's band. So a
-    /// few shapes in a pattern take tiles of their own reach, and shapes scattered over a
-    /// page in one take a few tiles grown, never a tile each and a search through them,
-    /// their memory no more than twice what tiles of each one's reach would take.
+    /// The plan to make a new tile for `asked` by: its operator's own reach, `plan`, or, once
+    /// the pattern's tiles take as much memory as it, one grown (`tile.grown_reach`).
     fn tile_planned(
         drawing: *Drawing,
         asked: *const tiling.Asked,
@@ -552,21 +535,14 @@ const Drawing = struct {
             .planned => |grown| grown,
             .nothing, .too_large => return plan,
         };
-        // Grown once the memory its smaller tiles take has paid for it
-        if (placed.bytes < grown.bytes()) return plan;
-        if (!(grown.bytes() <= drawing.tiles.bytes_left)) return plan;
-        // A cell grown may be wider than the raster draws across
-        if (!drawing.painter.raster.holds(grown.x.cell_pixels)) return plan;
-        // It holds the operator's reach, but its cell's edges are rounded apart
-        if (!grown.serves(plan)) return plan;
-        return grown;
+        const paid_for = placed.bytes >= grown.bytes();
+        const fits_memory = grown.bytes() <= drawing.tiles.bytes_left;
+        const drawable = fits_memory and drawing.painter.raster.holds(grown.x.cell_pixels);
+        return if (paid_for and drawable and grown.serves(plan)) grown else plan;
     }
 
-    /// A new tile for `plan`, of the pattern `asked`: its cell's content unpacked on top
-    /// of the cells' room (`unpacked`), handed to the walk to draw (`pending`), and let go
-    /// of once its tile is made (`cell_ended`). Null when its cell can't be read, is wider
-    /// than the raster's band, or the tile doesn't fit what's left of the page's memory
-    /// for them: the pattern stands in as its gray.
+    /// A new tile for `plan`, of the pattern `asked`, its cell `pending`, the cell's content
+    /// on top of the cells' room: null for a cell that can't be read, or drawn in the memory left.
     fn tile_begun(
         drawing: *Drawing,
         asked: *const tiling.Asked,
@@ -595,14 +571,12 @@ const Drawing = struct {
         return fresh;
     }
 
-    /// The cell handed back last begun by the walk, in `graphics`: drawn from now on
-    /// into its run's page, by a painter of its own (`Painter.for_cell`), the cell's
-    /// space to its pixels its device, its paint the initial state's (8.7.3.1), clipped
-    /// to the page. What it's drawn from kept, put back as it ends.
+    /// The cell handed back last begun by the walk in `graphics` (8.7.3.1): drawn into its
+    /// run's page by a painter of its own, from the initial state, until it ends.
     pub fn cell_begun(drawing: *Drawing, graphics: *State) Error!void {
-        const was = drawing.pending.?; // The walk begins only the cell handed back
+        const was = drawing.pending.?;
         drawing.pending = null;
-        assert(drawing.cells_drawn < drawing.cells.len); // No deeper than the walk's frames
+        assert(drawing.cells_drawn < drawing.cells.len);
         const begun = &drawing.cells[drawing.cells_drawn];
         begun.was = was;
         begun.device = drawing.device;
@@ -613,11 +587,10 @@ const Drawing = struct {
         graphics.paint = .{ .clip = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height } };
     }
 
-    /// The innermost cell begun has ended: its painter and device put back, and the
-    /// cell handed back to be run again, on black, or, its runs all drawn, its tile made
-    /// from them.
+    /// The innermost cell begun has ended, its painter and device put back: the cell handed
+    /// back to be run again, or null once its runs are all drawn and its tile made of them.
     pub fn cell_ended(drawing: *Drawing) Error!?walk.Cell {
-        assert(drawing.cells_drawn > 0); // The walk ends only the cells it begun
+        assert(drawing.cells_drawn > 0);
         drawing.cells_drawn -= 1;
         const ended = &drawing.cells[drawing.cells_drawn];
         assert(ended.run.tile == ended.was.tile);
@@ -627,24 +600,19 @@ const Drawing = struct {
             drawing.pending.?.run = next;
             return ended.was.cell;
         }
-        // Its content let go of, and any a cell inside it handed back and the walk
-        // refused: the room as it was before the cell's content was unpacked
         drawing.pending = null;
         drawing.cell_room.rewind(ended.was.mark);
         return null;
     }
 
-    /// `gs` (8.4.5): the graphics state parameter dictionary `parameters` set, but for
-    /// its font, which the walk sets, and its soft mask (11.6.5.2): none, or the mask
-    /// its dictionary asks for, its group handed back for the walk to draw
-    /// (transparency.zig `Layers.mask_begun`), the state without a mask until it's made.
-    /// Null when no group's to be drawn.
-    // Assertions: it reads the file's own dictionary, whatever it holds.
+    /// `gs` (8.4.5): the parameters the painting has set from `parameters`, and the group its
+    /// soft mask asks for (11.6.5.2) handed back for the walk to draw: null for none.
     pub fn graphics_state(
         drawing: *Drawing,
         graphics: *State,
         parameters: Dict,
     ) Error!?pdf_object.Ref {
+        assert(drawing.painter.raster.between_shapes());
         const doc = drawing.doc;
         const state = &graphics.paint;
         try parameters_set(doc, drawing.painter.budget, state, parameters);
@@ -661,6 +629,7 @@ const Drawing = struct {
     /// `sh` (8.7.4.2): the shading the resources name painted over the clip, in user
     /// space; nothing for one that can't be read.
     fn shade(drawing: *Drawing, graphics: *const State, resources: Dict, name: Object) Error!void {
+        assert(drawing.painter.raster.between_shapes());
         const named = try drawing.doc.dict_of(resources.get("Shading")) orelse return;
         const given = named.get(name.as_name() orelse return) orelse return;
         const ctm = graphics.ctm;
@@ -668,6 +637,7 @@ const Drawing = struct {
         const painter = &drawing.painter;
         const shaded: shading.Shaded = .of(read, ctm, .of_sh(read), painter.budget, painter.page);
         drawing.painter.paint_shading(&shaded, &graphics.paint);
+        assert(drawing.painter.raster.between_shapes());
     }
 
     /// The shading `given`, to be painted through `to_device`, read once a page: null
@@ -677,30 +647,30 @@ const Drawing = struct {
         given: Object,
         to_device: Matrix,
     ) Error!?*const shading.Shading {
-        if (to_device.inverted() == null) return null; // Squashed flat: nowhere
-        // Device pixels to a unit of shading space, as a mesh is cut by
-        const scale = to_device.scale();
+        if (to_device.inverted() == null) return null;
+        const pixels_per_unit = to_device.scale();
         const painter = &drawing.painter;
         const doc = drawing.doc;
         const budget = painter.budget;
         const shadings = &drawing.shadings;
         const spaces = &drawing.spaces;
         const work = painter.work;
-        const read = try shading.kept(doc, work, spaces, shadings, given, scale, budget) orelse
-            return null;
+        const read = try shading.kept(
+            doc,
+            work,
+            spaces,
+            shadings,
+            given,
+            pixels_per_unit,
+            budget,
+        ) orelse return null;
         assert(read.work >= 1);
         return read;
     }
 };
 
-/// The most a page's pattern cells' room (`Drawing.cell_room`, 8.7.3.2) holds: the
-/// bytes of cells and masks' groups a page's walk reads (pdf/walk.zig
-/// `drawn_walked_max`), which a cell's content is charged to. Each cell's content is
-/// put on top of that of the cells drawing it and let go of as its tile is made, so a
-/// page of hundreds of cells holds at once only the content of those drawn inside each
-/// other; a cell whose content doesn't fit stands in as its pattern's gray. A form's
-/// and a Type 3 glyph's content is the walk's, kept for the page instead, as each is
-/// drawn again and again, where a cell is drawn once into its tile.
+/// The most the cells' room (`Drawing.cell_room`, 8.7.3.2) holds: as many bytes of cells
+/// as a page's walk reads.
 const cell_room_bytes_most = walk.drawn_walked_max;
 /// How often the cells' room is made again, each twice as large, from its least to most.
 const cell_room_growths_max =
@@ -711,9 +681,8 @@ comptime {
     assert(cell_room_bytes_most <= page_work.page_work_bytes / 4);
 }
 
-/// Content stream `ref` unpacked on top of what `room` holds, the block made larger in
-/// `work` while no cell's content is in it; null for content that can't be read, or
-/// doesn't fit.
+/// Content stream `ref` unpacked on top of what `room` holds, which is grown in `work` to
+/// fit it: null for content that can't be read, or doesn't fit.
 fn unpacked(
     room: *page_work.Room,
     work: std.mem.Allocator,
@@ -723,17 +692,14 @@ fn unpacked(
     assert(room.bytes_most == cell_room_bytes_most);
     for (0..cell_room_growths_max + 1) |_| {
         var fixed: std.heap.FixedBufferAllocator = .init(room.left());
+        const larger: u32 = @intCast(room.block.len + 1);
         if (walk.content_of(doc, fixed.allocator(), ref, cell_room_bytes_most)) |read| {
-            // Kept only when read: what reading one that can't be took is free again
             const content = read orelse return null;
             _ = room.take(@intCast(fixed.end_index));
             return content;
         } else |err| switch (err) {
-            error.OutOfMemory => {}, // The room too small for it
+            error.OutOfMemory => if (!try room.grown(work, larger)) return null,
         }
-        // A cell inside another unpacks into what's left: the block holds content
-        const larger: u32 = @intCast(room.block.len + 1);
-        if (!try room.grown(work, larger)) return null;
     }
     return null;
 }
@@ -746,10 +712,8 @@ const shading_pattern = 2;
 /// How a path is painted in an ink: filled, or stroked.
 const Painted = enum { filled, stroked };
 
-/// The pixels what's about to be painted may reach: the clip's box, narrowed to the path
-/// being painted, a pixel past its points filled, and as far as its stroke may reach
-/// stroked (path.zig `Stroke.reach`, a pixel more); the clip's box
-/// alone for text or a picture, which leave no path.
+/// The pixels an operator about to paint may reach: the clip's box, narrowed to the path it
+/// paints, as far past its points as a fill or a stroke goes. Text and pictures have none.
 fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) raster.Box {
     const clip = graphics.paint.clip.box();
     const points = painter.path.points.items;
@@ -777,7 +741,6 @@ fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) 
         std.math.clamp(@ceil(reach[2]), across[0], across[1]),
         std.math.clamp(@ceil(reach[3]), down[0], down[1]),
     };
-    // A point no number gives: the clip's box, as far as anything may reach
     for (box) |side| if (!std.math.isFinite(side)) return clip;
     const x0: u32 = @intFromFloat(box[0]);
     const y0: u32 = @intFromFloat(box[1]);
@@ -826,9 +789,7 @@ fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) void {
         in_device(ctm, .{ .x = rect.x + rect.width, .y = rect.y + rect.height }),
         in_device(ctm, .{ .x = rect.x, .y = rect.y + rect.height }),
     });
-    assert(painter.path.current != null); // Closed back to its corner
-    // A contour of its own, or in place of a move alone just before it, or none for a
-    // path out of room
+    assert(painter.path.current != null);
     assert(painter.path.contours.items.len >= count);
     assert(painter.path.contours.items.len <= count + 1);
 }
@@ -893,7 +854,6 @@ fn set_dash(state: *Paint, dash: walk.Dash) void {
 
 /// A graphics state parameter dictionary's (8.4.5, table 58) line style, constant
 /// opacities (11.6.4.4) and blend mode (11.6.3) set in `state`, its work `budget`'s.
-// Assertions: it only reads the file's own dictionary; `walk.Dash.of` reads the dashes.
 fn parameters_set(
     doc: *Document,
     budget: *Budget,
@@ -921,6 +881,8 @@ fn parameters_set(
     if (parameters.get("BM")) |value| {
         state.blend = try transparency.blend_of(doc, budget, value);
     }
+    assert(state.stroke_alpha <= 1);
+    assert(state.fill_alpha <= 1);
 }
 
 fn opacity(value: Object) f32 {
@@ -946,7 +908,8 @@ fn join_of(join: walk.LineJoin) path_mod.Join {
     };
 }
 
-/// A page of the test PDFs drawn into pixels, `size` square at one pixel a unit.
+/// A page of the test PDFs drawn into pixels, `size` square, its 40 units square turned from
+/// y up to the screen's y down.
 fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u8 {
     assert(size > 0);
     const stream = try test_files.stream(alloc, "", page_content);
@@ -963,7 +926,6 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     var doc = try Document.open(alloc, pdf, "");
     const pixels = try alloc.alloc(u8, size * size);
     const target: Page = .{ .buf = pixels, .width = size, .height = size, .stride = size };
-    // The page's units to pixels: y flipped, as a page's y runs up and the screen's down
     const scale: f32 = @as(f32, @floatFromInt(size)) / 40;
     const to_device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(size) };
     var shape_raster = try Raster.init(alloc, size, size);
@@ -985,8 +947,22 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     return pixels;
 }
 
-fn pixel_at(pixels: []const u8, size: u32, x: u32, y: u32) u8 {
-    return pixels[y * size + x];
+/// A place on a page drawn, its row counted from the page's foot, the gray it's to have,
+/// give or take `within`, and what's there, said when it has another.
+const Spot = struct { what: []const u8, x: u32, y_up: u32, gray: u8, within: u8 = 0 };
+
+fn expect_spots(pixels: []const u8, width: u32, spots: []const Spot) !void {
+    assert(width > 0);
+    assert(pixels.len % width == 0);
+    const height = pixels.len / width;
+    for (spots) |spot| {
+        const gray = pixels[(height - 1 - spot.y_up) * width + spot.x];
+        const least = spot.gray -| spot.within;
+        const most = spot.gray +| spot.within;
+        if (gray >= least and gray <= most) continue;
+        std.debug.print("{s}: gray {d}, not {d}\n", .{ spot.what, gray, spot.gray });
+        return error.TestUnexpectedResult;
+    }
 }
 
 /// The tests' decoders: the testing allocator, as large a workspace as the app's.
@@ -999,60 +975,58 @@ test "a page's fills, strokes, clip and picture land where its content puts them
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A gray square, a black line across, then a picture clipped to its left half
-    const content = "0.5 g 0 0 20 20 re f 0 G 2 w 0 30 m 40 30 l S " ++
-        "q 20 20 10 10 re W n 20 0 0 10 20 20 cm /Im Do Q";
+    const gray_square = "0.5 g 0 0 20 20 re f ";
+    const black_line = "0 G 2 w 0 30 m 40 30 l S ";
+    const picture_clipped_to_its_left = "q 20 20 10 10 re W n 20 0 0 10 20 20 cm /Im Do Q";
+    const content = gray_square ++ black_line ++ picture_clipped_to_its_left;
     const pixels = try test_draw(alloc, content, 40);
-    try std.testing.expectEqual(@as(u8, 128), pixel_at(pixels, 40, 5, 35)); // The square, y flipped
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 25, 35)); // Beside it, white
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 10, 10)); // On the line
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 10, 5)); // Above it
-    // The picture's black half, then its white half clipped away
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 25, 15));
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 35, 15));
+    try expect_spots(pixels, 40, &.{
+        .{ .what = "the square", .x = 5, .y_up = 4, .gray = 128 },
+        .{ .what = "beside the square", .x = 25, .y_up = 4, .gray = 255 },
+        .{ .what = "the line", .x = 10, .y_up = 29, .gray = 0 },
+        .{ .what = "above the line", .x = 10, .y_up = 34, .gray = 255 },
+        .{ .what = "the picture's black half", .x = 25, .y_up = 24, .gray = 0 },
+        .{ .what = "the picture's half clipped away", .x = 35, .y_up = 24, .gray = 255 },
+    });
 }
 
-test "a page filling in an indexed space built on itself draws, refused, not read forever" {
+test "a page filling in an indexed space built on itself draws in gray, the space refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // Once, setting the colour read the space inside itself until the stack ran out
     const pixels = try test_draw(arena.allocator(), "/Self cs 0 sc 0 0 20 20 re f", 40);
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35)); // As gray, black
+    try expect_spots(pixels, 40, &.{.{ .what = "the square", .x = 5, .y_up = 4, .gray = 0 }});
 }
 
-test "inline pictures drawn one after another each in its own indexed space in place" {
+test "inline pictures one after another are each drawn in its own /I space, given in place" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // The same index, 0, black in the first picture's table and white in the second's:
-    // once, the second was drawn in the first's space, kept by the address both were
-    // read at; and `/I`, Indexed abbreviated, read as gray
-    const content = "q 20 0 0 20 0 0 cm BI /W 1 /H 1 /BPC 8 /CS [/I /G 1 <00ff>] " ++
-        "ID \x00 EI Q q 20 0 0 20 20 0 cm BI /W 1 /H 1 /BPC 8 /CS [/I /G 1 <ff00>] " ++
+    const black_first = "/CS [/I /G 1 <00ff>] ";
+    const white_first = "/CS [/I /G 1 <ff00>] ";
+    const content = "q 20 0 0 20 0 0 cm BI /W 1 /H 1 /BPC 8 " ++ black_first ++
+        "ID \x00 EI Q q 20 0 0 20 20 0 cm BI /W 1 /H 1 /BPC 8 " ++ white_first ++
         "ID \x00 EI Q";
     const pixels = try test_draw(arena.allocator(), content, 40);
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 10, 30));
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 30, 30));
+    try expect_spots(pixels, 40, &.{
+        .{ .what = "the first picture", .x = 10, .y_up = 9, .gray = 0 },
+        .{ .what = "the second picture", .x = 30, .y_up = 9, .gray = 255 },
+    });
 }
 
 test "a bowtie clips to its two triangles, never to the box its corners sit on" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // Once, any four points on a box's corners were taken for the box: the bowtie
-    // clipped nothing away
     const content = "0 0 m 10 10 l 10 0 l 0 10 l h W n 0 g 0 0 10 10 re f";
     const pixels = try test_draw(arena.allocator(), content, 40);
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 1, 34)); // Its left triangle
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 5, 38)); // Between the two
+    try expect_spots(pixels, 40, &.{
+        .{ .what = "its left triangle", .x = 1, .y_up = 5, .gray = 0 },
+        .{ .what = "between its triangles", .x = 5, .y_up = 1, .gray = 255 },
+    });
 }
 
-test "a page of thousands of lines dashed a thousandth of a unit draws in bounded time" {
+test "thousands of lines dashed a thousandth of a unit spend the page's time, what's before kept" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Once, each line was cut into up to 4096 dashes for each band of the page, a draw
-    // taking seconds, and past those the pattern went wrong. Each step along its dashes
-    // is work for the page's budget, which its time on the device bounds: they spend it
-    // and are passed over, with what the page draws after them, what it drew before kept
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "0 g 0 0 10 10 re f [0.001 0.001] 0 d 0.1 w ");
     const lines = 3000;
@@ -1061,9 +1035,11 @@ test "a page of thousands of lines dashed a thousandth of a unit draws in bounde
     }
     try content.appendSlice(alloc, "S 0 g 30 30 10 10 re f");
     const pixels = try test_draw(alloc, content.items, 40);
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35)); // Drawn before
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 20, 20)); // The lines
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 35, 5)); // After them
+    try expect_spots(pixels, 40, &.{
+        .{ .what = "the square before the lines", .x = 5, .y_up = 4, .gray = 0 },
+        .{ .what = "the lines", .x = 20, .y_up = 19, .gray = 255 },
+        .{ .what = "the square after them", .x = 35, .y_up = 34, .gray = 255 },
+    });
 }
 
 test "random content draws safely" {
@@ -1128,7 +1104,7 @@ fn drawn(alloc: std.mem.Allocator, pdf: []const u8) ![]u8 {
 
 fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     var doc = try Document.open(alloc, pdf, "");
-    assert(doc.pages.len == 1); // As `text_page` makes it
+    assert(doc.pages.len == 1);
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     var shape_raster = try Raster.init(alloc, target.width, target.height);
@@ -1146,35 +1122,35 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
         &shape_raster,
         null,
     );
-    assert(shape_raster.raster.between_shapes()); // Left empty, as the next draw needs it
+    assert(shape_raster.raster.between_shapes());
     return pixels;
 }
 
-test "a Type 3 font's glyphs are drawn by their descriptions, in any mode" {
+test "a Type 3 font's glyphs are drawn by their descriptions in any mode, uncoloured as text" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // `H` a square its em wide: a coloured glyph's own gray, or an uncoloured one's
-    // white passed over for the text's black
     const Case = struct { description: []const u8, gray: u8 };
+    const uncoloured = "1000 0 0 0 1000 1000 d1 1 g 0 0 1000 1000 re f";
+    const coloured = "1000 0 d0 0.5 g 0 0 1000 1000 re f";
     const cases = [_]Case{
-        .{ .description = "1000 0 0 0 1000 1000 d1 1 g 0 0 1000 1000 re f", .gray = 0 },
-        .{ .description = "1000 0 d0 0.5 g 0 0 1000 1000 re f", .gray = 128 },
+        .{ .description = uncoloured, .gray = 0 },
+        .{ .description = coloured, .gray = 128 },
     };
     const font = "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] " ++
         "/FirstChar 72 /Widths [1000] /CharProcs << /square 6 0 R >> " ++
         "/Encoding << /Differences [72 /square] >> >>";
     for (cases) |case| {
         const description = try test_files.stream(alloc, "", case.description);
-        // Filled or invisible alike: the mode has no effect on a Type 3 glyph (9.3.6)
+        // ISO 32000-1, 9.3.6
         for ([_]u8{ text_state.mode_fill, text_state.mode_invisible }) |mode| {
             const pdf = try text_page(alloc, mode, font, &.{description});
-            const pixels = try drawn(alloc, pdf);
-            // Each `H` 40 units square from (5, 10) on, the next after it, y flipped
-            try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 25]);
-            try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 65]);
-            try std.testing.expectEqual(@as(u8, 255), pixels[(60 - 30) * 100 + 95]);
-            try std.testing.expectEqual(@as(u8, 255), pixels[(60 - 55) * 100 + 25]);
+            try expect_spots(try drawn(alloc, pdf), 100, &.{
+                .{ .what = "the first H, 40 units square", .x = 25, .y_up = 29, .gray = case.gray },
+                .{ .what = "the second H", .x = 65, .y_up = 29, .gray = case.gray },
+                .{ .what = "right of them", .x = 95, .y_up = 29, .gray = 255 },
+                .{ .what = "above them", .x = 25, .y_up = 54, .gray = 255 },
+            });
         }
     }
 }
@@ -1190,26 +1166,25 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const with_font = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    const embedded_ink = ink(try drawn(alloc, with_font));
-    try std.testing.expect(embedded_ink > 100); // Two big letters' worth
+    const two_letters_ink_min = 100;
+    try std.testing.expect(ink(try drawn(alloc, with_font)) > two_letters_ink_min);
     const plain_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " ++
         "/Encoding /WinAnsiEncoding >>";
     const without = try text_page(alloc, 0, plain_font, &.{});
     var no_face = try Fonts.init(alloc, null);
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn_with(alloc, without, &no_face)));
-    try std.testing.expect(!no_face.stand_in_drawn); // None given, none drawn
+    try std.testing.expect(!no_face.stand_in_drawn);
     var own = try Fonts.init(alloc, .{});
-    try std.testing.expect(ink(try drawn_with(alloc, with_font, &own)) > 100);
-    try std.testing.expect(!own.stand_in_drawn); // Its own program drawn
+    try std.testing.expect(ink(try drawn_with(alloc, with_font, &own)) > two_letters_ink_min);
+    try std.testing.expect(!own.stand_in_drawn);
     var standing = try Fonts.init(alloc, .{});
-    try std.testing.expect(ink(try drawn_with(alloc, without, &standing)) > 100);
+    try std.testing.expect(ink(try drawn_with(alloc, without, &standing)) > two_letters_ink_min);
     try std.testing.expect(standing.stand_in_drawn);
     const invisible = try text_page(alloc, 3, embedded_font, &.{ descriptor, program });
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible)));
 }
 
 test "text in a stroking mode has its outline stroked, and filled only when it fills" {
-    // Once every mode that draws filled its glyphs: an outlined title drew solid
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1223,10 +1198,8 @@ test "text in a stroking mode has its outline stroked, and filled only when it f
     const filled = ink(try drawn(alloc, try text_page(alloc, 0, font, &objects)));
     const stroked = ink(try drawn(alloc, try text_page(alloc, 1, font, &objects)));
     const both = ink(try drawn(alloc, try text_page(alloc, 2, font, &objects)));
-    // A hairline round each letter: less than its fill, more than none
     try std.testing.expect(stroked > 0);
     try std.testing.expect(stroked < filled);
-    // Filled and stroked: the fill and its edge, a line's half past it
     try std.testing.expect(both > filled);
 }
 
@@ -1241,15 +1214,14 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    // Drawn twice with room to keep the font: the second time from what was kept
     var roomy = try Fonts.init(alloc, null);
     const first = try drawn_with(alloc, pdf, &roomy);
     const kept = roomy.used();
-    try std.testing.expect(kept > roomy.fonts_from + ttf.len); // The program, copied
+    const program_copied = kept > roomy.fonts_from + ttf.len;
+    try std.testing.expect(program_copied);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &roomy));
-    try std.testing.expectEqual(kept, roomy.used()); // Nothing read again
-    // Room for the table alone: each page reads the font in its own memory, the same
-    const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64)); // And alignment
+    try std.testing.expectEqual(kept, roomy.used());
+    const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64));
     var cramped = try Fonts.init_in(table_only, try .init(alloc), null);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
@@ -1265,7 +1237,6 @@ test "a font that can't be kept is read once a page however often the page sets 
     const font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 " ++
         "/LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 6 0 R >>";
-    // Once, past the kept fonts' table, each `Tf` read and unpacked the font again
     var work_used: [2]u64 = undefined;
     for (&work_used, [_]u32{ 1, 40 }) |*used, sets| {
         var content: std.ArrayList(u8) = .empty;
@@ -1281,7 +1252,6 @@ test "a font that can't be kept is read once a page however often the page sets 
             try test_files.stream(alloc, "", content.items),
         });
         var doc = try Document.open(alloc, pdf, "");
-        // Room for the fonts' table alone: each font this page's
         const roomy = try Fonts.init(alloc, null);
         const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64));
         var fonts = try Fonts.init_in(table_only, try .init(alloc), null);
@@ -1305,10 +1275,9 @@ test "a font that can't be kept is read once a page however often the page sets 
             &shape_raster,
             null,
         );
-        try std.testing.expect(fonts.full); // Not kept
+        try std.testing.expect(fonts.full);
         used.* = work.end_index;
     }
-    // Forty sets of it take a few operands more than one, never forty fonts' programs
     try std.testing.expect(work_used[1] < work_used[0] + ttf.len);
 }
 
@@ -1329,9 +1298,6 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     const device: Matrix = .{ .d = -1, .f = 60 };
     var shape_raster = try Raster.init(alloc, target.width, target.height);
-    // The page's memory runs out at each of its requests in turn, its font kept and
-    // its letters drawn anew each time: once, a letter was kept before it was traced,
-    // and when tracing ran out it stayed kept blank, missing from every page after
     var fonts = try Fonts.init(alloc, null);
     var kept_none: Kept = .none;
     try draw_shown(
@@ -1381,7 +1347,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
             try std.testing.expectEqualSlices(u8, want, pixels);
             continue;
         };
-        break; // Drawn whole: every request it makes was met
+        break;
     } else return error.NeverDrawn;
     try std.testing.expect(failures > 0);
 }
@@ -1404,19 +1370,14 @@ const test_pdfs = [_]TestPdf{
     .{ .data = @embedFile("../pdf/testdata/aes_256_user.pdf"), .password = "user" },
 };
 
-test "the characters collected as a page is drawn are the page's text's, to the bit" {
+test "the characters collected as a page is drawn are its text's to the bit, its pixels the same" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Drawn small and large, turned and moved, as a device may place a page: what's
-    // collected is in the page's own units whatever the device
     const devices = [_]Matrix{
         .{ .a = 0.5, .d = -0.5, .f = 400 },
         .{ .a = 0, .b = 1.3, .c = 1.3, .d = 0, .e = -7.25, .f = 3.5 },
     };
-    // And a page drawing text through the state a page's text is read with: saved and
-    // restored, moved by `cm`, set in forms with their own matrix, kerned, scaled,
-    // raised, invisible, with no font and with a font no program draws
     const show = "BT /F1 12 Tf 72 700 Td (Hello) Tj 3 Tr ( hidden) Tj 0 Tr ET " ++
         "q 0.5 0.2 -0.2 0.5 100 300 cm BT /F1 9 Tf 150 Tz 2 Ts 1 2 Td " ++
         "[(Ke) -120 (rned) 400 (gap)] TJ 14 TL T* (next) ' ET /X1 Do Q " ++
@@ -1465,7 +1426,6 @@ test "the characters collected as a page is drawn are the page's text's, to the 
                     &shape_raster,
                     &collector,
                 );
-                // Collecting takes nothing from the drawing: the same pixels without it
                 try draw_shown(
                     &doc,
                     alloc,
@@ -1479,8 +1439,6 @@ test "the characters collected as a page is drawn are the page's text's, to the 
                     null,
                 );
                 try std.testing.expectEqualSlices(u8, pixels, plain);
-                // To the bit: the same characters, in the same order, at the same places,
-                // as both are made by the same steps on the same numbers
                 const got = collector.list.items;
                 try std.testing.expectEqual(want.len, got.len);
                 for (want, got) |wanted, found| {
@@ -1514,10 +1472,12 @@ fn case_pdf(
     image_stream: ?[]const u8,
 ) ![]u8 {
     assert(contents.len > 0);
-    assert(contents.len < 1000); // Object numbers as the cases count them
+    const first_page_object = 7;
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
     var kids: std.ArrayList(u8) = .empty;
-    for (0..contents.len) |index| try kids.print(alloc, "{d} 0 R ", .{7 + index * 2});
+    for (0..contents.len) |index| {
+        try kids.print(alloc, "{d} 0 R ", .{first_page_object + index * 2});
+    }
     var bodies: std.ArrayList([]const u8) = .empty;
     try bodies.appendSlice(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -1530,10 +1490,13 @@ fn case_pdf(
         try test_files.stream(alloc, "", ttf),
         image_stream orelse "<< >>",
     });
+    assert(bodies.items.len == first_page_object - 1);
     for (contents, 0..) |content, index| {
         try bodies.append(alloc, try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
             "/MediaBox [0 0 {d} {d}] /Contents {d} 0 R /Resources << /Font << /F1 3 0 R >> " ++
-            "/XObject << /Im 6 0 R >> >> >>", .{ case_width, case_height, 8 + index * 2 }));
+            "/XObject << /Im 6 0 R >> >> >>", .{
+            case_width, case_height, first_page_object + 1 + index * 2,
+        }));
         try bodies.append(alloc, try test_files.stream(alloc, "", content));
     }
     return test_files.pdf(alloc, bodies.items);
@@ -1542,8 +1505,8 @@ fn case_pdf(
 /// What drawing a case's page made: its pixels, and its error when it failed.
 const CaseDrawn = struct { pixels: []u8, failed: ?Error };
 
-/// Page `index` of `doc` drawn at a pixel a unit, its pictures by `draw_picture`, in `fonts` and
-/// `shape_raster`, its memory `work`, its budget `budget_left`.
+/// Page `index` of `doc` drawn at a pixel a unit, its pictures by `draw_picture`, with
+/// what's `lent`, its memory `work`.
 fn case_draw(
     draw_picture: DrawPicture,
     alloc: std.mem.Allocator,
@@ -1576,7 +1539,7 @@ const CaseTools = struct {
     budget: Budget,
 
     fn init(alloc: std.mem.Allocator) !CaseTools {
-        comptime assert(case_width <= raster_rows * raster_rows); // A raster holds a row
+        comptime assert(case_width <= raster_rows * raster_rows);
         comptime assert(case_height > 0);
         return .{
             .fonts = try Fonts.init(alloc, null),
@@ -1612,7 +1575,6 @@ test "a page whose budget runs out keeps no letter it didn't draw, for pages aft
     var fresh = try CaseTools.init(alloc);
     const alone = try case_draw(picture.draw, alloc, &doc, alloc, 1, fresh.lent(page_work_max));
     try std.testing.expect(ink(alone.pixels) > 0);
-    // Once, a letter past the budget was kept undrawn: blank on every page after
     var tools = try CaseTools.init(alloc);
     const spent = try case_draw(picture.draw, alloc, &doc, alloc, 0, tools.lent(0));
     try std.testing.expectEqual(@as(u32, 0), ink(spent.pixels));
@@ -1624,8 +1586,6 @@ test "a clip of more edges than a shape holds clips as its shape filled draws" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Thousands of curves across the page in one path: once, past the most edges a
-    // shape holds, the clip took the page to nothing, and the fill was passed over
     var path: std.ArrayList(u8) = .empty;
     try path.appendSlice(alloc, "0 0 m ");
     const curves = page_work.shape_edges_max / 64 + 100;
@@ -1646,13 +1606,23 @@ test "a clip of more edges than a shape holds clips as its shape filled draws" {
     try std.testing.expectEqualSlices(u8, by_fill.pixels, by_clip.pixels);
 }
 
-test "subpaths of no length stroke a dot with round caps alone, a move alone nothing" {
+/// A page of `content` alone, drawn in a page's whole budget.
+fn case_pixels(alloc: std.mem.Allocator, content: []const u8) ![]u8 {
+    assert(content.len > 0);
+    const pdf = try case_pdf(alloc, &.{content}, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const page = try case_draw(picture.draw, alloc, &doc, alloc, 0, tools.lent(page_work_max));
+    try std.testing.expect(page.failed == null);
+    assert(page.pixels.len == case_width * case_height);
+    return page.pixels;
+}
+
+test "a subpath of no length strokes a dot with round caps alone, a move alone nothing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // ISO 32000-1, 8.5.3.2: a subpath of points all at one place is a dot with round
-    // caps, nothing with butt or square ones, whose way is anyone's guess; a move
-    // alone is no subpath, and a move after a move takes its place (8.5.2.1)
+    // ISO 32000-1, 8.5.3.2
     const Case = struct { content: []const u8, inked: bool };
     const cases = [_]Case{
         .{ .content = "2 J 20 w 50 60 m 50 60 l S", .inked = false },
@@ -1661,85 +1631,69 @@ test "subpaths of no length stroke a dot with round caps alone, a move alone not
         .{ .content = "1 J 20 w 50 60 m h S", .inked = true },
         .{ .content = "1 J 20 w 50 60 m S", .inked = false },
         .{ .content = "1 J 20 w 20 60 m 60 60 m 100 60 m 140 60 m S", .inked = false },
-        .{ .content = "1 J 20 w 20 60 m 60 60 m 100 60 l S", .inked = true },
-        // A rectangle after a move alone takes its place: once, a wrong count of
-        // contours stopped the page
-        .{ .content = "0 g 5 5 m 20 20 100 60 re f", .inked = true },
     };
-    var contents: [cases.len][]const u8 = undefined;
-    for (&contents, cases) |*content, case| content.* = case.content;
-    const pdf = try case_pdf(alloc, &contents, null);
-    var doc = try Document.open(alloc, pdf, "");
-    var tools = try CaseTools.init(alloc);
-    for (cases, 0..) |case, index| {
-        const lent = tools.lent(page_work_max);
-        const drawn_case = try case_draw(picture.draw, alloc, &doc, alloc, @intCast(index), lent);
-        try std.testing.expectEqual(case.inked, ink(drawn_case.pixels) > 0);
+    for (cases) |case| {
+        const pixels = try case_pixels(alloc, case.content);
+        try std.testing.expectEqual(case.inked, ink(pixels) > 0);
     }
-    // The line from the second move, not the first
-    const line = try case_draw(
-        picture.draw,
-        alloc,
-        &doc,
-        alloc,
-        cases.len - 2,
-        tools.lent(page_work_max),
-    );
-    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(line.pixels, 30, 60));
-    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(line.pixels, 80, 60));
+}
+
+test "a move, or a rectangle, takes the place of a move alone just before it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // ISO 32000-1, 8.5.2.1
+    const line = try case_pixels(alloc, "1 J 20 w 20 60 m 60 60 m 100 60 l S");
+    try expect_spots(line, case_width, &.{
+        .{ .what = "from the first move", .x = 30, .y_up = 60, .gray = 255 },
+        .{ .what = "from the second move", .x = 80, .y_up = 60, .gray = 0 },
+    });
+    const rectangle_filled = try case_pixels(alloc, "0 g 5 5 m 20 20 100 60 re f");
+    try expect_spots(rectangle_filled, case_width, &.{
+        .{ .what = "the rectangle", .x = 70, .y_up = 50, .gray = 0 },
+        .{ .what = "the move before it", .x = 8, .y_up = 8, .gray = 255 },
+    });
 }
 
 test "a dash of no length with square caps faces the way its path runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Dots every 40 units along a line at 45 degrees: each a square turned with it, a
-    // diamond on the page, where once each was a square lying square to the page
-    const pdf = try case_pdf(alloc, &.{"2 J 20 w [0 40] 0 d 20 10 m 120 110 l S"}, null);
-    var doc = try Document.open(alloc, pdf, "");
-    var tools = try CaseTools.init(alloc);
-    const dots = try case_draw(picture.draw, alloc, &doc, alloc, 0, tools.lent(page_work_max));
-    // The first dot at (20, 10), y up: its centre inked, the corner a square lying
-    // square to the page would have, 9 units each way, not; its diamond's tip, past
-    // where that square's side would be, is
-    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(dots.pixels, 20, 10));
-    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(dots.pixels, 29, 19));
-    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(dots.pixels, 20, 20));
+    const dots = try case_pixels(alloc, "2 J 20 w [0 40] 0 d 20 10 m 120 110 l S");
+    try expect_spots(dots, case_width, &.{
+        .{ .what = "the first dot's centre", .x = 20, .y_up = 10, .gray = 0 },
+        .{ .what = "the corner of a dot square to the page", .x = 29, .y_up = 19, .gray = 255 },
+        .{ .what = "the tip of one turned with the line", .x = 20, .y_up = 20, .gray = 0 },
+    });
 }
 
 test "a dash turning a corner turns it, joined, never cutting across" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A square's sides, one dash 250 long round three of them: once drawn as the chord
-    // from its start to its end, through the square's inside
     const dashed = "4 w [250 1000] 0 d 50 10 m 150 10 l 150 110 l 50 110 l h S";
     const solid = "4 w 50 10 m 150 10 l 150 110 l 100 110 l S";
-    const pdf = try case_pdf(alloc, &.{ dashed, solid }, null);
-    var doc = try Document.open(alloc, pdf, "");
-    var tools = try CaseTools.init(alloc);
-    const by_dash = try case_draw(picture.draw, alloc, &doc, alloc, 0, tools.lent(page_work_max));
-    const by_line = try case_draw(picture.draw, alloc, &doc, alloc, 1, tools.lent(page_work_max));
-    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(by_dash.pixels, 100, 60));
-    try std.testing.expectEqualSlices(u8, by_line.pixels, by_dash.pixels);
+    const by_dash = try case_pixels(alloc, dashed);
+    try expect_spots(by_dash, case_width, &.{
+        .{ .what = "on the way across", .x = 100, .y_up = 60, .gray = 255 },
+    });
+    try std.testing.expectEqualSlices(u8, try case_pixels(alloc, solid), by_dash);
 }
 
 test "a stroke of more edges than a shape holds is drawn whole, as one line at a time" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Rows of round dots, all in one stroke: once, past the most edges a shape holds,
-    // all of it was passed over
     const style = "1 J 0.6 w [0.5 1] 0 d ";
     var one: std.ArrayList(u8) = .empty;
     var each: std.ArrayList(u8) = .empty;
     try one.appendSlice(alloc, style);
     try each.appendSlice(alloc, style);
-    // A row of dots on each row of the page, each dot its caps' two discs: past the
-    // most edges a shape holds together, apart from each other
     const dots_per_row = case_width * 2 / 3;
-    const disc_edges = 14; // Of a disc's 16, those not lying flat, at least
-    comptime assert(case_height * dots_per_row * 2 * disc_edges > page_work.shape_edges_max);
+    const discs_per_dot = 2;
+    const disc_edges_min = 14;
+    const dot_edges_min = discs_per_dot * disc_edges_min;
+    comptime assert(case_height * dots_per_row * dot_edges_min > page_work.shape_edges_max);
     for (0..case_height) |y| {
         try one.print(alloc, "0 {d} m 200 {d} l ", .{ y, y });
         try each.print(alloc, "0 {d} m 200 {d} l S ", .{ y, y });
@@ -1754,13 +1708,10 @@ test "a stroke of more edges than a shape holds is drawn whole, as one line at a
     try std.testing.expectEqual(ink(apart.pixels), ink(together.pixels));
 }
 
-test "clips in thousands of saves take the memory of one, their masks let go at Q" {
+test "clips in hundreds of saves take the memory of one, their masks let go at Q" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Each a triangle's clip in its own q and Q, the page filled inside the last: once,
-    // every mask was kept for the page, and once memory ran out the rest filled
-    // unclipped
     const clip = "q 0 0 m 200 0 l 0 120 l h W n 0 g 0 0 200 120 re f Q ";
     var many: std.ArrayList(u8) = .empty;
     for (0..400) |_| try many.appendSlice(alloc, "q 0 0 m 200 0 l 0 120 l h W n Q ");
@@ -1768,8 +1719,8 @@ test "clips in thousands of saves take the memory of one, their masks let go at 
     const pdf = try case_pdf(alloc, &.{ clip, many.items }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const memory_bytes = 1 << 20; // Room for a few masks, not hundreds
-    const buffer = try alloc.alloc(u8, memory_bytes);
+    const masks_held = 40;
+    const buffer = try alloc.alloc(u8, masks_held * case_width * case_height);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const once = try case_draw(
         picture.draw,
@@ -1783,7 +1734,7 @@ test "clips in thousands of saves take the memory of one, their masks let go at 
     const lent = tools.lent(page_work_max);
     const repeated = try case_draw(picture.draw, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(repeated.failed == null);
-    try std.testing.expect(ink(once.pixels) < case_width * case_height); // Half, clipped
+    try std.testing.expect(ink(once.pixels) < case_width * case_height);
     try std.testing.expectEqualSlices(u8, once.pixels, repeated.pixels);
 }
 
@@ -1791,17 +1742,15 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // 8000 by 8000 bits, a megabyte a thousand rows: once made 64 MB of grays, past a
-    // page's memory, and the page failed there, its text after it lost
     const side = 8000;
     const bits = try alloc.alloc(u8, side / 8 * side);
     @memset(bits, 0x0f);
     const image_dict = std.fmt.comptimePrint("/Type /XObject /Subtype /Image /Width {d} " ++
         "/Height {d} /BitsPerComponent 1 /ColorSpace /DeviceGray", .{ side, side });
     const image_stream = try test_files.stream(alloc, image_dict, bits);
-    const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
-    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
-    const pdf = try case_pdf(alloc, &.{ text, shown }, image_stream);
+    const text_at_right = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET ";
+    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text_at_right;
+    const pdf = try case_pdf(alloc, &.{ text_at_right, shown }, image_stream);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
     const text_alone = try case_draw(
@@ -1817,7 +1766,6 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     const lent = tools.lent(page_work_max);
     const with_picture = try case_draw(picture.draw, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(with_picture.failed == null);
-    // The text right of the picture as it is alone
     for (100..case_width) |x| {
         for (0..case_height) |y| {
             const at = y * case_width + x;
@@ -1826,16 +1774,16 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     }
     try std.testing.expect(ink(text_alone.pixels) > 0);
     const middle_row = (case_height / 2) * case_width;
-    try std.testing.expect(ink(with_picture.pixels[middle_row..][0..100]) > 0); // Picture
+    const picture_row = with_picture.pixels[middle_row..][0..100];
+    try std.testing.expect(ink(picture_row) > 0);
 }
 
 /// A picture as wide as no page short of memory holds a row of it and its grays: its
 /// samples read a row at a time, a picture's memory is a row's and its grays'.
 pub const test_wide_picture = .{ .width = 3_000_000, .height = 1 };
 
-/// A picture XObject of `width` by `height` samples, `components` a sample (gray or
-/// RGB), 8 bits each, Flate-compressed: each row the same random bytes, as a scanned
-/// page compresses well and unpacks to megabytes.
+/// A picture XObject of `width` by `height` samples of `components` bytes, gray or RGB,
+/// Flate-compressed: each row the same random bytes, small as a scanned page's are.
 pub fn test_picture_stream(
     alloc: std.mem.Allocator,
     width: u32,
@@ -1861,13 +1809,11 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A row of 3 MB samples, read as it comes, it and its grays past the page's memory
-    // here
     const wide = test_wide_picture;
     const scan = try test_picture_stream(alloc, wide.width, wide.height, 1);
-    const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
-    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
-    const pdf = try case_pdf(alloc, &.{ text, shown }, scan);
+    const text_at_right = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET ";
+    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text_at_right;
+    const pdf = try case_pdf(alloc, &.{ text_at_right, shown }, scan);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
     const text_alone = try case_draw(
@@ -1884,24 +1830,15 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
     const lent = tools.lent(page_work_max);
     const boxed = try case_draw(picture.draw_or_box, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(boxed.failed == null);
-    // The text right of the picture as it is alone
+    const picture_side = 100;
+    const picture_top = case_height - picture_side;
     for (0..case_height) |y| {
-        const at = y * case_width;
-        const right = 100;
-        const want = text_alone.pixels[at + right ..][0 .. case_width - right];
-        try std.testing.expectEqualSlices(u8, want, boxed.pixels[at + right ..][0..want.len]);
+        const want = text_alone.pixels[y * case_width ..][picture_side..case_width];
+        const row = boxed.pixels[y * case_width ..][0..case_width];
+        try std.testing.expectEqualSlices(u8, want, row[picture_side..]);
+        const left_gray: u8 = if (y < picture_top) 255 else placeholder_gray;
+        for (row[0..picture_side]) |pixel| try std.testing.expectEqual(left_gray, pixel);
     }
-    // The picture's square, the bottom 100 rows' left 100 columns, all the placeholder's
-    for (case_height - 100..case_height) |y| {
-        for (boxed.pixels[y * case_width ..][0..100]) |pixel| {
-            try std.testing.expectEqual(placeholder_gray, pixel);
-        }
-    }
-    // Above it, the page's white
-    for (boxed.pixels[0 .. (case_height - 100) * case_width][0..100]) |pixel| {
-        try std.testing.expectEqual(@as(u8, 255), pixel);
-    }
-    // Drawn whole or not at all, the same page is short of memory
     fixed.reset();
     const whole = try case_draw(
         picture.draw,
@@ -1914,30 +1851,29 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
     try std.testing.expectEqual(@as(?Error, error.OutOfMemory), whole.failed);
 }
 
-fn pixel_at_case(pixels: []const u8, x: u32, y_up: u32) u8 {
-    assert(x < case_width);
-    assert(y_up < case_height);
-    return pixels[(case_height - 1 - y_up) * case_width + x];
-}
-
 /// A TrueType glyph of `points` points on one contour, every one off the curve and far
 /// from the last: a damaged font's, each a curve cut into the most lines one may be.
 fn damaged_glyph(alloc: std.mem.Allocator, points: u16) ![]u8 {
     assert(points > 1);
     var glyph: std.ArrayList(u8) = .empty;
-    const header = [_]i16{ 1, -30000, -30000, 30000, 30000 }; // One contour and its box
+    const contours = 1;
+    const header = [_]i16{ contours, -30000, -30000, 30000, 30000 };
     for (header) |value| try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(value)));
-    try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(points - 1))); // Its last point
-    try glyph.appendSlice(alloc, &.{ 0, 0 }); // No instructions
-    try glyph.appendNTimes(alloc, 0, points); // Off the curve, each x and y in 16 bits
+    const last_point = points - 1;
+    try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(last_point)));
+    const instructions_bytes: u16 = 0;
+    try glyph.appendSlice(alloc, &std.mem.toBytes(instructions_bytes));
+    const off_curve_in_words: u8 = 0;
+    try glyph.appendNTimes(alloc, off_curve_in_words, points);
     for (0..2) |axis| {
         for (0..points) |index| {
             const step: i16 = if ((index + axis) % 2 == 0) 20000 else -20000;
             try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(step)));
         }
     }
-    // Its header, its last point and no instructions, then a flag and two words a point
-    assert(glyph.items.len == header.len * 2 + 4 + @as(u32, points) * 5);
+    const lead_bytes = @sizeOf(@TypeOf(header)) + @sizeOf(u16) + @sizeOf(u16);
+    const point_bytes = @sizeOf(u8) + 2 * @sizeOf(i16);
+    assert(glyph.items.len == lead_bytes + @as(u32, points) * point_bytes);
     return glyph.items;
 }
 
@@ -1945,15 +1881,10 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Once, each of a page's hundreds of glyphs was traced from a damaged font's huge
-    // outline every time it was set, unbounded: seconds on a computer, a minute on the
-    // device. Now an outline past the points a shape holds is kept as none when it's
-    // first read, and the page takes no time to speak of
     const points: u16 = painter_mod.outline_points_max + 1;
     const program = try truetype.test_font(alloc, &.{ "", try damaged_glyph(alloc, points) });
     var content: std.ArrayList(u8) = .empty;
     for (0..400) |index| {
-        // Code 1, glyph 1: a font with no map for its codes draws each its glyph
         try content.print(alloc, "BT /F1 {d} Tf 5 10 Td (\\001) Tj ET ", .{20 + index % 30});
     }
     const pdf = try test_files.pdf(alloc, &.{
@@ -1981,7 +1912,6 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     const took = now_ms() - started;
     try std.testing.expectEqual(@as(u32, 0), ink(drawn_case.pixels));
     try std.testing.expect(took < device_profile.page_draw_ms_max(device_profile.target));
-    // Read once and kept as none
     var kept = tools.fonts.map.valueIterator();
     const font = kept.next().?.*;
     try std.testing.expectEqual(@as(usize, 0), font.outlines.get(1).?.len);
@@ -2070,10 +2000,6 @@ test "a fill of 120,000 triangles draws in a page's memory, as their fills in pa
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Each triangle in its own 2 by 2 cell, so filled at once or in parts each pixel is
-    // covered by one alone. Once, a shape's edges and a path's points and contours were
-    // grown by doubling in the page's memory, every outgrown copy left there: a fill of
-    // a hundred thousand triangles ran out of it, and the page was lost
     const columns = 300;
     const triangles = 120_000;
     const width = 2 * columns;
@@ -2115,7 +2041,7 @@ fn coastline(alloc: std.mem.Allocator, segments: u32) ![]const u8 {
         try content.print(alloc, "{d:.2} {d:.2} l ", .{ x, y });
     }
     try content.appendSlice(alloc, "h f");
-    assert(content.items.len > segments * "0 0 l ".len); // A line each
+    assert(content.items.len > segments * "0 0 l ".len);
     return content.items;
 }
 
@@ -2123,12 +2049,6 @@ test "a coastline of twice the edges a shape holds draws whole in the page's tim
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // More edges than a shape holds, drawn at two pixels a unit, as a screen shows a
-    // page: once, the shape was made whole and charged for all its rows before it was
-    // found too large, then again for half the page, which spent the page's time with
-    // half of it drawn. Twice as many as a shape holds, and a quarter fewer, each more
-    // than it holds: a coastline of 320,000 segments, as this once drew, takes longer
-    // than a page's time to read as well as draw (pdf/walk.zig `byte_work`)
     const segments_more = 2 * page_work.shape_edges_max;
     const segments_fewer = segments_more / 4 * 3;
     comptime assert(segments_fewer > page_work.shape_edges_max);
@@ -2145,9 +2065,8 @@ test "a coastline of twice the edges a shape holds draws whole in the page's tim
     );
     try std.testing.expectEqual(@as(?Error, null), fewer.failed);
     try std.testing.expectEqual(@as(?Error, null), more.failed);
-    // Within the page's time: none of its budget refused
-    try std.testing.expect(more.left > 0);
-    // Both fill the same ring, but for its winding's own pixels
+    const in_time = more.left > 0;
+    try std.testing.expect(in_time);
     const inked = ink(more.pixels);
     try std.testing.expect(inked * 50 >= ink(fewer.pixels) * 49);
     try std.testing.expect(inked * 49 <= ink(fewer.pixels) * 50);
@@ -2157,9 +2076,6 @@ test "a row of more edges than a shape holds is drawn, and the shape around it" 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Thousands of curves across the page within a pixel's height, then the page's
-    // rectangle below them, in one path: once, as the curves' row alone held more edges
-    // than a shape does, the whole fill was passed over
     const width = 612;
     const height = 792;
     var drawn_pages: [2]Drawn = undefined;
@@ -2172,7 +2088,8 @@ test "a row of more edges than a shape holds is drawn, and the shape around it" 
         const pdf = try page_pdf(alloc, content.items, width, height, null);
         drawn_page.* = try drawn_in_page_memory(alloc, pdf, .{ .width = width, .height = height });
         try std.testing.expectEqual(@as(?Error, null), drawn_page.failed);
-        try std.testing.expect(drawn_page.left > 0); // Within the page's time
+        const in_time = drawn_page.left > 0;
+        try std.testing.expect(in_time);
     }
     const page_rectangle = width * 700;
     try std.testing.expect(ink(drawn_pages[1].pixels) >= page_rectangle);
@@ -2183,10 +2100,6 @@ test "a font of huge damaged glyphs takes none of a page's memory, its text afte
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Thirty glyphs of 65,000 points each, and one made of twenty copies of the first:
-    // once each was read whole before it was found past the points a glyph may have,
-    // its points left in the page's memory, and the composite's 1.3 million points
-    // with them ran it out, losing the page
     const points = 65_000;
     var glyphs: std.ArrayList([]const u8) = .empty;
     try glyphs.append(alloc, "");
@@ -2212,58 +2125,54 @@ test "a font of huge damaged glyphs takes none of a page's memory, its text afte
     try std.testing.expectEqualSlices(u8, drawn_alone.pixels, drawn_damaged.pixels);
 }
 
-test "text in a clipping mode clips what's drawn after its text object to its glyphs" {
+/// Whether two counts of pixels are within a tenth of each other.
+fn is_near(a: u32, b: u32) bool {
+    return a * 10 >= b * 9 and a * 9 <= b * 10;
+}
+
+const case_fill = "0 g 0 0 200 120 re f";
+
+test "text in a clipping mode, drawn or not, clips what's drawn after it to its glyphs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // ISO 32000-1, 9.3.6: modes 4 to 7 add the glyphs to the clip at `ET`, 7 drawing
-    // nothing. Once, mode 7 was passed over as invisible text, and a page filling its
-    // whole box after it, as a picture behind words does, was painted black
-    const fill = "0 g 0 0 200 120 re f";
-    const cases = [_][]const u8{
-        "0 g BT /F1 40 Tf 5 60 Td (HH) Tj ET", // The text, filled
-        "BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET " ++ fill, // Clipped to it, then filled
-        "BT /F1 40 Tf 4 Tr 5 60 Td (HH) Tj ET " ++ fill, // Filled and clipped
-        "BT /F1 40 Tf 3 Tr 5 60 Td (HH) Tj ET " ++ fill, // Invisible: no clip
-        "q BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET Q " ++ fill, // Its clip put back by `Q`
-        "BT /F1 40 Tf 7 Tr 5 60 Td ET " ++ fill, // No glyph set: no clip
-        "BT /F1 40 Tf 7 Tr 5 60 Td ( ) Tj ET " ++ fill, // A space: clipped to nothing
-    };
-    const pdf = try case_pdf(alloc, &cases, null);
-    var doc = try Document.open(alloc, pdf, "");
-    var tools = try CaseTools.init(alloc);
-    var inked: [cases.len]u32 = undefined;
-    for (&inked, 0..) |*count, index| {
-        const lent = tools.lent(page_work_max);
-        const drawn_case = try case_draw(picture.draw, alloc, &doc, alloc, @intCast(index), lent);
-        try std.testing.expect(drawn_case.failed == null);
-        count.* = ink(drawn_case.pixels);
-        // Right of the letters, nothing clipped in: white
-        if (index == 1) {
-            try std.testing.expectEqual(@as(u8, 255), pixel_at_case(drawn_case.pixels, 150, 20));
-        }
+    // ISO 32000-1, 9.3.6
+    const text = ink(try case_pixels(alloc, "0 g BT /F1 40 Tf 5 60 Td (HH) Tj ET"));
+    try std.testing.expect(text > 0);
+    const undrawn = "BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET ";
+    const filled = "BT /F1 40 Tf 4 Tr 5 60 Td (HH) Tj ET ";
+    for ([_][]const u8{ undrawn, filled }) |clipping| {
+        const pixels = try case_pixels(alloc, try std.mem.concat(alloc, u8, &.{
+            clipping, case_fill,
+        }));
+        try std.testing.expect(is_near(ink(pixels), text));
+        try expect_spots(pixels, case_width, &.{
+            .{ .what = "right of the letters", .x = 150, .y_up = 20, .gray = 255 },
+        });
     }
-    const page = case_width * case_height;
-    try std.testing.expect(inked[0] > 0);
-    // The glyphs' pixels, a little more or less of their edges than text's contrast gives
-    try std.testing.expect(inked[1] * 10 >= inked[0] * 9);
-    try std.testing.expect(inked[1] * 9 <= inked[0] * 10);
-    try std.testing.expect(inked[2] * 10 >= inked[0] * 9);
-    try std.testing.expect(inked[2] * 9 <= inked[0] * 10);
-    try std.testing.expectEqual(page, inked[3]);
-    try std.testing.expectEqual(page, inked[4]);
-    try std.testing.expectEqual(page, inked[5]);
-    try std.testing.expectEqual(@as(u32, 0), inked[6]);
+    const space = "BT /F1 40 Tf 7 Tr 5 60 Td ( ) Tj ET ";
+    const by_a_space = try case_pixels(alloc, space ++ case_fill);
+    try std.testing.expectEqual(@as(u32, 0), ink(by_a_space));
+}
+
+test "invisible text, a text clip put back by Q, and a text object of no glyph clip nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const invisible = "BT /F1 40 Tf 3 Tr 5 60 Td (HH) Tj ET ";
+    const put_back = "q BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET Q ";
+    const no_glyph = "BT /F1 40 Tf 7 Tr 5 60 Td ET ";
+    for ([_][]const u8{ invisible, put_back, no_glyph }) |text| {
+        const content = try std.mem.concat(alloc, u8, &.{ text, case_fill });
+        const page_whole = case_width * case_height;
+        try std.testing.expectEqual(page_whole, ink(try case_pixels(alloc, content)));
+    }
 }
 
 test "a clip whose points lie near the largest number a float holds clips as one near the page" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // The page below its diagonal on the screen, as a triangle reaching a hundred units
-    // past it and one reaching 3 times 10^38, its sides twice that, past the largest
-    // float: once, the far one's edges overflowed as they were made, and its clip took
-    // the page to nothing. The page's y runs up, the screen's down from its 40th unit
     const far = "300000000000000000000000000000000000000";
     const far_clip = "-" ++ far ++ " " ++ far ++ " m " ++ far ++ " -" ++ far ++ " l -" ++ far ++
         " -" ++ far ++ " l h W n 0 g 0 0 40 40 re f";
@@ -2279,10 +2188,10 @@ test "a shading is painted over the clip by sh, and fills a shape as a pattern" 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Black to white across the page: by `sh` in the lower left, clipped there; as a
-    // pattern filling the upper right; a pattern whose shading can't be read paints none
-    const content = "q 0 0 50 30 re W n /S sh Q /Pattern cs /P scn 50 30 50 30 re f " ++
-        "/Broken scn 0 30 50 30 re f";
+    const by_sh_in_a_clip = "q 0 0 50 30 re W n /S sh Q ";
+    const by_pattern = "/Pattern cs /P scn 50 30 50 30 re f ";
+    const unreadable = "/Broken scn 0 30 50 30 re f";
+    const content = by_sh_in_a_clip ++ by_pattern ++ unreadable;
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -2296,30 +2205,28 @@ test "a shading is painted over the clip by sh, and fills a shape as a pattern" 
         "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray >> >>",
     });
     const pixels = try drawn(alloc, pdf);
-    const width = 100;
-    // Row 50 is the page's 10 up, row 15 its 45 up: each gray as far across as it lies
-    const gray = struct {
-        fn at(all: []const u8, x: u32, y: u32) f32 {
-            return @floatFromInt(all[y * width + x]);
-        }
-    }.at;
-    try std.testing.expectApproxEqAbs(@as(f32, 26), gray(pixels, 10, 50), 2);
-    try std.testing.expectApproxEqAbs(@as(f32, 103), gray(pixels, 40, 50), 2);
-    try std.testing.expectEqual(@as(f32, 255), gray(pixels, 70, 50)); // Past the clip
-    try std.testing.expectApproxEqAbs(@as(f32, 192), gray(pixels, 75, 15), 2);
-    try std.testing.expectEqual(@as(f32, 255), gray(pixels, 25, 15)); // The broken one's
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "sh, near its black", .x = 10, .y_up = 9, .gray = 26, .within = 2 },
+        .{ .what = "sh, towards its white", .x = 40, .y_up = 9, .gray = 103, .within = 2 },
+        .{ .what = "past the clip of sh", .x = 70, .y_up = 9, .gray = 255 },
+        .{ .what = "the pattern", .x = 75, .y_up = 44, .gray = 192, .within = 2 },
+        .{ .what = "the unreadable pattern", .x = 25, .y_up = 44, .gray = 255 },
+    });
 }
 
+/// A mesh of one white triangle two units wide, a flag, x, y and gray of a byte each for
+/// each vertex.
+const test_mesh_triangle = "\x00\x00\x00\xff\x00\x02\x00\xff\x00\x00\x02\xff";
+const test_mesh_dict = "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 " ++
+    "/BitsPerComponent 8 /BitsPerFlag 8 ";
+const test_mesh = test_mesh_dict ++ "/Decode [0 255 0 255 0 1]";
+
 test "a shading whose domain or decode spans past the largest number paints none" {
-    // Each end a number, near the largest: once, a share of the span, 0 times infinity,
-    // was no number, and the page's drawing failed an assertion
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const near_most: [308]u8 = @splat('9');
-    const triangle = "\x00\x00\x00\xff\x00\x02\x00\xff\x00\x00\x02\xff";
-    const mesh_dict = "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 " ++
-        "/BitsPerComponent 8 /BitsPerFlag 8 /Decode [-" ++ near_most ++ " " ++ near_most ++
+    const mesh_dict = test_mesh_dict ++ "/Decode [-" ++ near_most ++ " " ++ near_most ++
         " 0 255 0 1]";
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -2330,60 +2237,68 @@ test "a shading whose domain or decode spans past the largest number paints none
         "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Domain [-" ++
             near_most ++ " " ++ near_most ++ "] " ++
             "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
-        try test_files.stream(alloc, mesh_dict, triangle),
+        try test_files.stream(alloc, mesh_dict, test_mesh_triangle),
     });
     const pixels = try drawn(alloc, pdf);
-    const width = 100;
-    try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // Neither painted
-    try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 5]); // The square, drawn
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "either shading", .x = 50, .y_up = 29, .gray = 255 },
+        .{ .what = "the square after them", .x = 5, .y_up = 4, .gray = 0 },
+    });
 }
 
 test "a page filling shapes many times with a small mesh's pattern is still drawn whole" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A plot's thousands of pattern fills of the whole page, each a mesh of a triangle
-    // in its corner, as a 3D plot draws its facets: once, each was charged for every
-    // pixel of the page it covers, though its mesh paints a handful, and the page's
-    // time ran out before the square drawn after them
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "/Pattern cs /P scn ");
     for (0..4000) |_| try content.appendSlice(alloc, "0 0 100 60 re f ");
-    // Then the same mesh with a black background filling the top left: black where
-    // the mesh isn't, as a pattern's background is painted, however small its mesh
-    try content.appendSlice(alloc, "0 g 90 0 10 10 re f /Pattern cs /B scn 0 50 10 10 re f");
-    // Flag, x, y and gray of each vertex, a byte each: a white triangle two units wide
-    const triangle = "\x00\x00\x00\xff\x00\x02\x00\xff\x00\x00\x02\xff";
-    const mesh_dict = "/ShadingType 4 /ColorSpace /DeviceGray " ++
-        "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1]";
+    try content.appendSlice(alloc, "0 g 90 0 10 10 re f");
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
-            "/Resources << /Pattern << /P 5 0 R /B 7 0 R >> >> >>",
+            "/Resources << /Pattern << /P 5 0 R >> >> >>",
         try test_files.stream(alloc, "", content.items),
         "<< /PatternType 2 /Shading 6 0 R >>",
-        try test_files.stream(alloc, mesh_dict, triangle),
-        "<< /PatternType 2 /Shading 8 0 R >>",
-        try test_files.stream(alloc, mesh_dict ++ " /Background [0]", triangle),
+        try test_files.stream(alloc, test_mesh, test_mesh_triangle),
     });
-    const pixels = try drawn(alloc, pdf);
-    const width = 100;
-    try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 95]); // The square, drawn
-    try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // No mesh there
-    try std.testing.expectEqual(@as(u8, 0), pixels[5 * width + 5]); // The background
+    try expect_spots(try drawn(alloc, pdf), 100, &.{
+        .{ .what = "the square after the fills", .x = 95, .y_up = 4, .gray = 0 },
+        .{ .what = "where the mesh isn't", .x = 50, .y_up = 29, .gray = 255 },
+    });
+}
+
+test "a mesh pattern's background is painted where its mesh isn't, however small the mesh" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /P 5 0 R >> >> >>",
+        try test_files.stream(alloc, "", "/Pattern cs /P scn 0 50 10 10 re f"),
+        "<< /PatternType 2 /Shading 6 0 R >>",
+        try test_files.stream(alloc, test_mesh ++ " /Background [0]", test_mesh_triangle),
+    });
+    try expect_spots(try drawn(alloc, pdf), 100, &.{
+        .{ .what = "the background", .x = 5, .y_up = 54, .gray = 0 },
+        .{ .what = "beside the fill", .x = 50, .y_up = 29, .gray = 255 },
+    });
 }
 
 test "tiling patterns repeat their cells, folded where they overlap, what they leave unpainted" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // On a gray page, a quarter of each page: overlapping cells, the later over the
-    // earlier (O); cells painting a corner alone (C); an uncoloured one painted in the
-    // colour given, its path built before it's set (U); a cell filled with C (N)
-    const content = "0.5 g 0 0 100 60 re f /Pattern cs /O scn 0 0 50 30 re f " ++
-        "/C scn 50 0 50 30 re f 0 30 50 30 re /Under cs 0.25 /U scn f " ++
-        "/Pattern cs /N scn 50 30 50 30 re f";
+    const gray_page = "0.5 g 0 0 100 60 re f ";
+    const overlapping = "/Pattern cs /O scn 0 0 50 30 re f ";
+    const corner_alone = "/C scn 50 0 50 30 re f ";
+    const uncoloured_set_after_its_path = "0 30 50 30 re /Under cs 0.25 /U scn f ";
+    const filled_with_corners = "/Pattern cs /N scn 50 30 50 30 re f";
+    const content = gray_page ++ overlapping ++ corner_alone ++ uncoloured_set_after_its_path ++
+        filled_with_corners;
     const box = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 10 /YStep 10 ";
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -2401,32 +2316,48 @@ test "tiling patterns repeat their cells, folded where they overlap, what they l
             "/Resources << /Pattern << /C 6 0 R >> >>", "/Pattern cs /C scn 0 0 10 10 re f"),
     });
     const pixels = try drawn(alloc, pdf);
-    const at = struct {
-        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
-            return all[(59 - y_up) * 100 + x];
-        }
-    }.gray;
-    // The cell over the one below and left of it: its black, not their white
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 12, 12));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 27, 17));
-    // A corner painted, the rest of each cell the page below
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 62, 2));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 67, 2));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 62, 7));
-    // Uncoloured: in the colour given, its own white ignored, the path kept
-    try std.testing.expectEqual(@as(u8, 64), at(pixels, 2, 32));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 7, 32));
-    // A pattern's cell filled with another, placed in its space
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 52, 32));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 57, 32));
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "a cell's black over the white below it", .x = 12, .y_up = 12, .gray = 0 },
+        .{ .what = "and in a later cell", .x = 27, .y_up = 17, .gray = 0 },
+        .{ .what = "a cell's corner", .x = 62, .y_up = 2, .gray = 0 },
+        .{ .what = "right of the corner", .x = 67, .y_up = 2, .gray = 128 },
+        .{ .what = "above the corner", .x = 62, .y_up = 7, .gray = 128 },
+        .{ .what = "an uncoloured cell in the colour set", .x = 2, .y_up = 32, .gray = 64 },
+        .{ .what = "beside an uncoloured cell", .x = 7, .y_up = 32, .gray = 128 },
+        .{ .what = "a pattern in a pattern's cell", .x = 52, .y_up = 32, .gray = 0 },
+        .{ .what = "beside that pattern", .x = 57, .y_up = 32, .gray = 128 },
+    });
+}
+
+test "a tiling pattern given in place, so of no stream for its cell, paints nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const in_place = "<< /PatternType 1 /PaintType 1 /TilingType 1 /XStep 10 /YStep 10 " ++
+        "/BBox [0 0 10 10] >>";
+    const resources = "<< /Pattern << /P " ++ in_place ++ " >> >>";
+    const page = try drawn_square(alloc, resources, "/Pattern cs /P scn 0 0 40 40 re f", &.{});
+    try std.testing.expectEqual(null, page.failed);
+    try std.testing.expectEqual(@as(u32, 0), ink(page.pixels));
+}
+
+test "an uncoloured tiling pattern in a space that names none for it takes its colour as gray" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const cell = try test_files.stream(alloc, "/PatternType 1 /PaintType 2 /TilingType 1 " ++
+        "/XStep 10 /YStep 10 /BBox [0 0 10 10]", "0 0 10 10 re f");
+    const content = "/Pattern cs 0.25 /P scn 0 0 40 40 re f";
+    const page = try drawn_square(alloc, "<< /Pattern << /P 5 0 R >> >>", content, &.{cell});
+    try expect_spots(page.pixels, 40, &.{
+        .{ .what = "the pattern", .x = 20, .y_up = 20, .gray = 64 },
+    });
 }
 
 test "a tiling pattern paints every shape painted in it, not only the first" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Once its tile was made for the first shape alone and kept in the state: the
-    // squares and lines after it, and the square after one between its cells, unpainted
     const content = "/Pattern cs /P scn 10 30 20 20 re f 60 30 20 20 re f " ++
         "/Pattern CS /P SCN 4 w 10 55 m 30 55 l S 70 55 m 90 55 l S " ++
         "/G scn 40 2 10 10 re f 2 2 10 10 re f";
@@ -2441,26 +2372,20 @@ test "a tiling pattern paints every shape painted in it, not only the first" {
         try test_files.stream(alloc, steps ++ "/BBox [0 0 20 20]", "0 g 0 0 20 20 re f"),
     });
     const pixels = try drawn(alloc, pdf);
-    const at = struct {
-        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
-            return all[(59 - y_up) * 100 + x];
-        }
-    }.gray;
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 20, 40));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 70, 40));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 20, 55));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 80, 55));
-    // The square between the cells unpainted, the one inside a cell painted
-    try std.testing.expectEqual(@as(u8, 255), at(pixels, 45, 7));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 7, 7));
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "the first square", .x = 20, .y_up = 40, .gray = 0 },
+        .{ .what = "the second square", .x = 70, .y_up = 40, .gray = 0 },
+        .{ .what = "the first line", .x = 20, .y_up = 55, .gray = 0 },
+        .{ .what = "the second line", .x = 80, .y_up = 55, .gray = 0 },
+        .{ .what = "a square between the cells", .x = 45, .y_up = 7, .gray = 255 },
+        .{ .what = "a square inside a cell, after it", .x = 7, .y_up = 7, .gray = 0 },
+    });
 }
 
-test "shapes scattered over a page in one pattern are each painted, by a few tiles grown" {
+test "shapes scattered over a page in one pattern are each painted, and nothing between them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Once each square was made a tile of its own, the page's tiles searched through
-    // for every one after: a page of hundreds took time and memory to its bound
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "/Pattern cs /P scn ");
     const across = 10;
@@ -2479,11 +2404,12 @@ test "shapes scattered over a page in one pattern are each painted, by a few til
     });
     const pixels = try drawn(alloc, pdf);
     for (0..down) |row| for (0..across) |column| {
-        const x = column * 10 + 4;
-        const y_up = row * 10 + 4;
-        try std.testing.expectEqual(@as(u8, 0), pixels[(59 - y_up) * 100 + x]);
-        // Between the squares, nothing painted
-        try std.testing.expectEqual(@as(u8, 255), pixels[(59 - y_up) * 100 + x + 3]);
+        const x: u32 = @intCast(column * 10 + 4);
+        const y_up: u32 = @intCast(row * 10 + 4);
+        try expect_spots(pixels, 100, &.{
+            .{ .what = "a square", .x = x, .y_up = y_up, .gray = 0 },
+            .{ .what = "between two squares", .x = x + 3, .y_up = y_up, .gray = 255 },
+        });
     };
 }
 
@@ -2491,9 +2417,6 @@ test "a pattern whose box starts inside the page takes a tile of what shows of i
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // The page reaches left of the box, into the step before it, and the box far past
-    // the page: once taken for a view gone round the cell, all of it asked for, too
-    // large, and the pattern gray stood in
     const cell = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 90000 /YStep 90000 " ++
         "/BBox [40 0 80000 80000]";
     const pdf = try test_files.pdf(alloc, &.{
@@ -2505,18 +2428,19 @@ test "a pattern whose box starts inside the page takes a tile of what shows of i
         try test_files.stream(alloc, cell, "0 g 0 0 80 60 re f"),
     });
     const pixels = try drawn(alloc, pdf);
-    try std.testing.expectEqual(@as(u8, 255), pixels[30 * 100 + 20]); // Left of the box
-    try std.testing.expectEqual(@as(u8, 0), pixels[30 * 100 + 60]);
-    try std.testing.expectEqual(@as(u8, 255), pixels[30 * 100 + 90]); // Unpainted by it
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "left of the box", .x = 20, .y_up = 29, .gray = 255 },
+        .{ .what = "the cell's square, in the box", .x = 60, .y_up = 29, .gray = 0 },
+        .{ .what = "the box past the square", .x = 90, .y_up = 29, .gray = 255 },
+    });
 }
 
 test "a page of more patterns than its tiles' memory holds paints in every one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Each the page's size and painted once, all white but the last: once each kept its
-    // tile, and those after the memory ran out were painted in the pattern gray
-    const tile_bytes = 100 * 60 * 2; // A coloured cell's two runs
+    const coloured_runs = 2;
+    const tile_bytes = 100 * 60 * coloured_runs;
     const count = page_work.tile_bytes_max / tile_bytes + 2;
     const first = 5;
     var content: std.ArrayList(u8) = .empty;
@@ -2529,7 +2453,8 @@ test "a page of more patterns than its tiles' memory holds paints in every one" 
     for (0..count) |index| {
         try content.print(alloc, "/P{d} scn 0 0 100 60 re f ", .{index});
         try patterns.print(alloc, "/P{d} {d} 0 R ", .{ index, first + index });
-        const cell = if (index + 1 == count) "0 g 0 0 100 100 re f" else "1 g 0 0 100 100 re f";
+        const last = index + 1 == count;
+        const cell = if (last) "0 g 0 0 100 100 re f" else "1 g 0 0 100 100 re f";
         try objects.append(alloc, try test_files.stream(alloc, dict, cell));
     }
     objects.items[0] = "<< /Type /Catalog /Pages 2 0 R >>";
@@ -2547,8 +2472,6 @@ test "a tiling pattern whose cell spends the page's time leaves what was drawn b
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Lines of dashes too many to draw: the page's time runs out in the cell, its tile
-    // left unmade
     var cell: std.ArrayList(u8) = .empty;
     try cell.appendSlice(alloc, "0 g 1 w [0.001 0.001] 0 d ");
     for (0..3000) |_| try cell.appendSlice(alloc, "0 5 m 100 5 l S ");
@@ -2562,45 +2485,48 @@ test "a tiling pattern whose cell spends the page's time leaves what was drawn b
         try test_files.stream(alloc, "/PatternType 1 /PaintType 1 /TilingType 1 " ++
             "/XStep 100 /YStep 100 /BBox [0 0 100 100]", cell.items),
     }));
-    try std.testing.expectEqual(@as(u8, 0), pixels[10]);
-    try std.testing.expectEqual(@as(u8, 255), pixels[90]);
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "the square before the pattern", .x = 10, .y_up = 59, .gray = 0 },
+        .{ .what = "the pattern", .x = 90, .y_up = 59, .gray = 255 },
+    });
 }
 
-test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {
+test "a tiling pattern whose cell can't be read stands in as the pattern gray, one after it drawn" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Pattern 5 is no stream: once, what reading it took was kept, and the page's end
-    // found the cells' room not empty. Pattern 6 after it is drawn
-    const content = "/Pattern cs /B scn 0 0 50 60 re f /P scn 50 0 50 60 re f";
+    const content = "/Pattern cs /Unreadable scn 0 0 50 60 re f /P scn 50 0 50 60 re f";
     const box = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 10 /YStep 10 " ++
         "/BBox [0 0 10 10]";
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
-            "/Resources << /Pattern << /B 5 0 R /P 6 0 R >> >> >>",
+            "/Resources << /Pattern << /Unreadable 5 0 R /P 6 0 R >> >> >>",
         try test_files.stream(alloc, "", content),
         "<< " ++ box ++ " >>",
         try test_files.stream(alloc, box, "0 g 0 0 10 10 re f"),
     });
     const pixels = try drawn(alloc, pdf);
-    try std.testing.expectEqual(@as(u8, color_mod.pattern_gray), pixels[30 * 100 + 25]);
-    try std.testing.expectEqual(@as(u8, 0), pixels[30 * 100 + 75]);
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "the unreadable one", .x = 25, .y_up = 29, .gray = color_mod.pattern_gray },
+        .{ .what = "the one after it", .x = 75, .y_up = 29, .gray = 0 },
+    });
 }
 
 test "blend modes, a group's alpha and soft masks paint as transparency asks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // On a gray page, a fifth of its width each: multiplied; a group of black with
-    // white over half of it, at half its alpha, isolated below and not above; filled
-    // under a luminosity mask white on its left, then an alpha mask on its left, halved
-    // by its transfer, the mask let go of above; screened, the first mode known taken
-    const content = "0.5 g 0 0 100 60 re f q /Mul gs 0.5 g 0 0 20 30 re f Q " ++
-        "q /Half gs /Isolated Do /Joined Do Q q /Lum gs 0 g 40 0 20 30 re f Q /Masked Do " ++
-        "q /Alp gs 0 g 60 0 20 30 re f /None gs 60 30 20 30 re f Q " ++
-        "q /Scr gs 0.5 g 80 0 20 30 re f Q";
+    const gray_page = "0.5 g 0 0 100 60 re f ";
+    const multiplied = "q /Mul gs 0.5 g 0 0 20 30 re f Q ";
+    const groups_halved = "q /Half gs /Isolated Do /Joined Do Q ";
+    const under_a_luminosity_mask = "q /Lum gs 0 g 40 0 20 30 re f Q /Masked Do ";
+    const under_an_alpha_mask_then_none = "q /Alp gs 0 g 60 0 20 30 re f " ++
+        "/None gs 60 30 20 30 re f Q ";
+    const screened = "q /Scr gs 0.5 g 80 0 20 30 re f Q";
+    const content = gray_page ++ multiplied ++ groups_halved ++ under_a_luminosity_mask ++
+        under_an_alpha_mask_then_none ++ screened;
     const group = "/Subtype /Form /Group << /S /Transparency /I true >> ";
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -2626,75 +2552,65 @@ test "blend modes, a group's alpha and soft masks paint as transparency asks" {
         try test_files.stream(alloc, group ++ "/BBox [40 30 50 60]", "1 g 40 30 10 30 re f"),
     });
     const pixels = try drawn(alloc, pdf);
-    const at = struct {
-        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
-            return all[(59 - y_up) * 100 + x];
-        }
-    }.gray;
-    try std.testing.expectEqual(@as(u8, 64), at(pixels, 10, 15)); // A half of a half
-    // The group's white over its black, the group then halved: never its black halved
-    // and its white over that halved again
-    for ([_]u32{ 15, 45 }) |y_up| {
-        try std.testing.expectEqual(@as(u8, 64), at(pixels, 25, y_up));
-        try std.testing.expectEqual(@as(u8, 192), at(pixels, 35, y_up));
-    }
-    // Painted where the luminosity mask's group is white, past its box as its backdrop
-    // is: not on the page, where the backdrop's black, and on a white one in a group
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 45, 15));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 55, 15));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 45, 45));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 55, 45));
-    // Half painted where the alpha mask's group paints, through its transfer; none
-    // where it doesn't; whole once the mask's let go of
-    try std.testing.expectEqual(@as(u8, 64), at(pixels, 65, 15));
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 75, 15));
-    try std.testing.expectEqual(@as(u8, 0), at(pixels, 75, 45));
-    try std.testing.expectEqual(@as(u8, 192), at(pixels, 90, 15)); // Screened
-    try std.testing.expectEqual(@as(u8, 128), at(pixels, 90, 45)); // The page around
+    try expect_spots(pixels, 100, &.{
+        .{ .what = "half multiplied by half", .x = 10, .y_up = 15, .gray = 64 },
+        .{ .what = "an isolated group's black, halved", .x = 25, .y_up = 15, .gray = 64 },
+        .{ .what = "its white over black, halved once", .x = 35, .y_up = 15, .gray = 192 },
+        .{ .what = "a joined group's black, halved", .x = 25, .y_up = 45, .gray = 64 },
+        .{ .what = "its white over black, halved once", .x = 35, .y_up = 45, .gray = 192 },
+        .{ .what = "a luminosity mask's white", .x = 45, .y_up = 15, .gray = 0 },
+        .{ .what = "past its box, its backdrop black", .x = 55, .y_up = 15, .gray = 128 },
+        .{ .what = "a mask's white in a group", .x = 45, .y_up = 45, .gray = 0 },
+        .{ .what = "past its box, its backdrop white", .x = 55, .y_up = 45, .gray = 0 },
+        .{ .what = "an alpha mask's paint, halved", .x = 65, .y_up = 15, .gray = 64 },
+        .{ .what = "where the alpha mask has none", .x = 75, .y_up = 15, .gray = 128 },
+        .{ .what = "once the mask is let go of", .x = 75, .y_up = 45, .gray = 0 },
+        .{ .what = "screened, the first mode known", .x = 90, .y_up = 15, .gray = 192 },
+        .{ .what = "the page around", .x = 90, .y_up = 45, .gray = 128 },
+    });
 }
 
 test "what blends on bare paper is laid as itself, as a page is a group of its own" {
-    // Drawn on white, black by Difference left white: a crop mark, a drawing's lines and a
-    // logo's highlights were lost (pdf.js corpus: issue269_2, transparency_group,
-    // issue13520)
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const resources = "/Resources << /ExtGState << /Dif << /BM /Difference >> >> >> ";
     const box = "/Subtype /Form /BBox [0 0 40 40] ";
-    const pages = [_]struct { []const u8, []const u8, []const u8 }{
-        // Named by the page, and by a form drawn in a form it draws
-        .{ resources, "/Dif gs 0 g 0 0 20 40 re f 1 g 0 0 20 20 re f", "" },
-        .{ "", "/In Do", "/Dif gs 0 g 0 0 20 40 re f 1 g 0 0 20 20 re f" },
+    const blending = "/Dif gs 0 g 0 0 20 40 re f 1 g 0 0 20 20 re f";
+    const Case = struct { page_resources: []const u8, content: []const u8, inner_form: []const u8 };
+    const named_by_the_page: Case = .{
+        .page_resources = resources,
+        .content = blending,
+        .inner_form = "",
     };
-    for (pages) |page| {
+    const named_by_a_form_in_a_form: Case = .{
+        .page_resources = "/Resources << /XObject << /In 5 0 R >> >> ",
+        .content = "/In Do",
+        .inner_form = blending,
+    };
+    const naming_itself = "/Resources << /XObject << /In 6 0 R /Self 5 0 R >> >>";
+    for ([_]Case{ named_by_the_page, named_by_a_form_in_a_form }) |case| {
         const pdf = try test_files.pdf(alloc, &.{
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             try std.mem.concat(alloc, u8, &.{
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R ",
-                if (page[0].len > 0) page[0] else "/Resources << /XObject << /In 5 0 R >> >> ",
+                case.page_resources,
                 ">>",
             }),
-            try test_files.stream(alloc, "", page[1]),
-            // Its resources name itself too, looked at once
-            try test_files.stream(
-                alloc,
-                box ++ "/Resources << /XObject << /In 6 0 R /Self 5 0 R >> >>",
-                "/In Do",
-            ),
-            try test_files.stream(alloc, box ++ resources, page[2]),
+            try test_files.stream(alloc, "", case.content),
+            try test_files.stream(alloc, box ++ naming_itself, "/In Do"),
+            try test_files.stream(alloc, box ++ resources, case.inner_form),
         });
-        const pixels = try drawn(alloc, pdf);
-        try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 100, 10, 29)); // On nothing
-        try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 100, 10, 49)); // On black
-        try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 100, 30, 29)); // Paper
+        try expect_spots(try drawn(alloc, pdf), 100, &.{
+            .{ .what = "black on bare paper", .x = 10, .y_up = 30, .gray = 0 },
+            .{ .what = "white on that black", .x = 10, .y_up = 10, .gray = 255 },
+            .{ .what = "the paper", .x = 30, .y_up = 30, .gray = 255 },
+        });
     }
 }
 
 test "layers that leave most of the page as it was cost it little of its time" {
-    // Each charged as if its group had painted all of it, a page of many small groups ran
-    // out of time and lost its last ones (pdf.js corpus: bug1721218_reduced, images)
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -2705,8 +2621,10 @@ test "layers that leave most of the page as it was cost it little of its time" {
     var painted: std.ArrayList(u8) = .empty;
     try painted.appendSlice(alloc, "/H gs ");
     for (0..groups) |_| try painted.appendSlice(alloc, "/G Do ");
-    try painted.appendSlice(alloc, "0 g 99 99 1 1 re f"); // Last, in the far corner
-    for ([_][]const u8{ "/I true", "" }) |isolated| { // Laid by itself, and joined
+    try painted.appendSlice(alloc, "0 g 99 99 1 1 re f");
+    const isolated_group = "/I true";
+    const joined_group = "";
+    for ([_][]const u8{ isolated_group, joined_group }) |isolated| {
         var spent: [2]u64 = undefined;
         for ([_][]const u8{ small, whole }, &spent) |content, *of| {
             const pdf = try test_files.pdf(alloc, &.{
@@ -2725,7 +2643,8 @@ test "layers that leave most of the page as it was cost it little of its time" {
             const page = try drawn_in_page_memory(alloc, pdf, sheet);
             try std.testing.expectEqual(null, page.failed);
             of.* = page_work_max - page.left;
-            try std.testing.expect(pixel_at(page.pixels, 1000, 995, 5) < 255); // Its last
+            const last_square = page.pixels[5 * 1000 + 995];
+            try std.testing.expect(last_square < 255);
         }
         try std.testing.expect(spent[0] < page_work_max / 2);
         try std.testing.expect(spent[1] > 2 * spent[0]);
@@ -2740,6 +2659,8 @@ fn drawn_square(
     content: []const u8,
     rest: []const []const u8,
 ) !Drawn {
+    assert(resources.len > 0);
+    assert(content.len > 0);
     var objects: std.ArrayList([]const u8) = .empty;
     try objects.appendSlice(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -2764,39 +2685,55 @@ test "a blend mode is found wherever the page may draw by it" {
         "/FirstChar 72 /Widths [1000] /CharProcs << /square 5 0 R >> " ++
         "/Encoding << /Differences [72 /square] >> " ++ states ++ ">>";
     const glyph = try test_files.stream(alloc, "", "1000 0 d0 /Dif gs 0 g 0 0 1000 1000 re f");
-    const set = "<< /ExtGState << /G << /Font [" ++ font ++ " 40] >> >> >>";
+    const set_by_a_state = "<< /ExtGState << /G << /Font [" ++ font ++ " 40] >> >> >>";
     const form = "<< /XObject << /X 5 0 R >> >>";
-    const cases = [_]struct { []const u8, []const u8, []const u8 }{
-        // A group of no kind is none, whatever it says of itself
-        .{ form, "/X Do", try test_files.stream(
-            alloc,
-            box ++ states ++ "/Group << /I true >>",
-            black,
-        ) },
-        .{ form, "/X Do", try test_files.stream(
+    const Case = struct { resources: []const u8, content: []const u8, object: []const u8 };
+    const in_a_group_of_no_kind: Case = .{
+        .resources = form,
+        .content = "/X Do",
+        .object = try test_files.stream(alloc, box ++ states ++ "/Group << /I true >>", black),
+    };
+    const in_a_group: Case = .{
+        .resources = form,
+        .content = "/X Do",
+        .object = try test_files.stream(
             alloc,
             box ++ states ++ "/Group << /S /Transparency >>",
             black,
-        ) },
-        // A Type 3 font given in place, and one a graphics state sets
-        .{ "<< /Font << /F " ++ font ++ " >> >>", "BT /F 40 Tf (H) Tj ET", glyph },
-        .{ set, "/G gs BT (H) Tj ET", glyph },
+        ),
     };
-    for (cases) |case| {
-        const page = try drawn_square(alloc, case[0], case[1], &.{case[2]});
+    const in_a_font_given_in_place: Case = .{
+        .resources = "<< /Font << /F " ++ font ++ " >> >>",
+        .content = "BT /F 40 Tf (H) Tj ET",
+        .object = glyph,
+    };
+    const in_a_font_a_state_sets: Case = .{
+        .resources = set_by_a_state,
+        .content = "/G gs BT (H) Tj ET",
+        .object = glyph,
+    };
+    for ([_]Case{
+        in_a_group_of_no_kind,
+        in_a_group,
+        in_a_font_given_in_place,
+        in_a_font_a_state_sets,
+    }) |case| {
+        const page = try drawn_square(alloc, case.resources, case.content, &.{case.object});
         try std.testing.expectEqual(null, page.failed);
-        try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
+        try expect_spots(page.pixels, 40, &.{
+            .{ .what = "black on bare paper", .x = 20, .y_up = 19, .gray = 0 },
+        });
     }
 }
 
 test "resources many forms share are looked through once" {
-    // Looked through again for each form naming them, two thousand took the page's time
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const forms = 2000;
-    // Shared whole, and by the dictionary of forms in each form's own
-    for ([_][]const u8{ "5 0 R", "<< /XObject 6 0 R >>" }) |resources| {
+    const shared_whole = "5 0 R";
+    const sharing_its_forms = "<< /XObject 6 0 R >>";
+    for ([_][]const u8{ shared_whole, sharing_its_forms }) |resources| {
         var named: std.ArrayList(u8) = .empty;
         var rest: std.ArrayList([]const u8) = .empty;
         try rest.appendSlice(alloc, &.{ "<< /XObject 6 0 R >>", "" });
@@ -2809,12 +2746,14 @@ test "resources many forms share are looked through once" {
         }
         rest.items[1] = try std.fmt.allocPrint(alloc, "<< {s} >>", .{named.items});
         const page = try drawn_square(alloc, resources, "/X0 Do", rest.items);
-        try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
+        try expect_spots(page.pixels, 40, &.{
+            .{ .what = "the first form", .x = 20, .y_up = 19, .gray = 0 },
+        });
         try std.testing.expect(page_work_max - page.left < 10 * forms * walk.turn_work);
     }
 }
 
-test "each name of a blend mode's array is paid for" {
+test "each name of a blend mode's array is paid for, as it's looked for and as it's set" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -2824,13 +2763,14 @@ test "each name of a blend mode's array is paid for" {
     const array = try std.fmt.allocPrint(alloc, "[{s}/Difference]", .{modes.items});
     const states = "<< /ExtGState << /G << /BM 5 0 R >> >> >>";
     const page = try drawn_square(alloc, states, "/G gs 0 g 0 0 40 40 re f", &.{array});
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(page.pixels, 40, 20, 20));
-    // Looked for on the page, then set by it
-    try std.testing.expect(page_work_max - page.left > 2 * names * walk.turn_work);
+    try expect_spots(page.pixels, 40, &.{
+        .{ .what = "the last mode's black", .x = 20, .y_up = 19, .gray = 0 },
+    });
+    const names_read = 2 * names;
+    try std.testing.expect(page_work_max - page.left > names_read * walk.turn_work);
 }
 
 test "a gradient on a layer is charged each of its pixels put" {
-    // Charged as a gray's, stored a run at a time, pages of them ran past their time
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

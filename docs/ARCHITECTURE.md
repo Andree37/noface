@@ -32,13 +32,14 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   bookmarks, search, the dictionary format, the reading journal, reading stats.
 - `src/gfx/`: pixels, fonts and pictures.
 - `src/pdf/`: PDF documents: their objects, streams and pages, read into our model. A
-  page's content is gone through by one walk (`walk.zig`), for drawing it and for its
-  text alike, so a highlight saved by its characters' places in one is found in the
-  other. Each operator, glyph and byte it reads is paid from the page's work; once that's
-  spent, each content being read is left as though it ended there, so a walk with less to
-  spend always places the first of the same characters. A locked PDF's file key is derived with AES by table lookups
-  (`key_aes.zig`), about ten times as fast as the standard library's constant-time one
-  on a processor without AES instructions; so it's only for a password typed on the device.
+  page's content is gone through by one walk (`walk.zig`), for drawing it and for its text
+  alike, so a highlight saved by its characters' places in one is found in the other. Each
+  operator, glyph and byte it reads is paid from the page's work; once that's spent, each
+  content being read is left as though it ended there, so a walk with less to spend always
+  places the first of the same characters. A locked PDF's file key is derived with AES by
+  table lookups (`key_aes.zig`), about ten times as fast as the standard library's
+  constant-time one on a processor without AES instructions; so it's only for a password
+  typed on the device.
 - `src/render/`: a PDF page, or an SVG picture, drawn into pixels, and a book's picture
   made gray whatever its format. What a page may cost is bounded (`page_work.zig`).
 - `src/text/`: what a character is, line breaking, and the CSS rules that EPUBs and

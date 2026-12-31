@@ -1,9 +1,6 @@
-//! A book's picture made into grays, whatever it is: an SVG drawn (svg.zig), a JPEG,
-//! PNG or JPEG 2000 decoded (gfx/image.zig). The one place a picture's kind decides
-//! which, for everything that shows a book's pictures: its pages (app.zig), the picture
-//! viewer (screens/reader/picture.zig), its cover saved (cover.zig) and the conformance
-//! tool. A book's picture says whether it's an SVG (model/book.zig `Image.svg`), as its
-//! reader read its header; a cover's bytes are told by their own.
+//! A book's picture made into grays, whatever it is: an SVG drawn (svg.zig), a JPEG, PNG
+//! or JPEG 2000 decoded (gfx/image.zig). The one place a picture's kind decides which,
+//! told by its book (model/book.zig `Image.svg`), or by a cover's own bytes.
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("../gfx/decoded.zig");
@@ -36,10 +33,8 @@ pub fn prepare(
     return pixels;
 }
 
-/// `picture` at its own size, or, past `pixels_max`, as large as that many pixels hold
-/// in its shape, its grays as they are: shown whole and zoomed (image.zig
-/// `decode_gray_from`, which decodes one smaller by halves). An SVG is drawn no wider
-/// than its drawing's memory holds (svg.zig `width_most`). The caller owns the pixels.
+/// `picture` at its own size, or as large as `pixels_max` pixels, and an SVG's drawing's
+/// memory, hold in its shape, its grays as they are. The caller owns the pixels.
 pub fn whole(
     alloc: std.mem.Allocator,
     picture: *const book.Image,
@@ -59,9 +54,8 @@ pub fn whole(
     return gray;
 }
 
-/// A cover's bytes, a picture kept as it is, as large as fits `box` in its own shape,
-/// its grays as they are (image.zig `decode_fitted`), decoded or drawn in `decoders`.
-/// The caller owns the pixels.
+/// A cover's bytes as large as fits `box` in its own shape, its grays as they are,
+/// decoded or drawn in `decoders`. The caller owns the pixels.
 pub fn fitted(
     alloc: std.mem.Allocator,
     decoders: workspace.Memory,
@@ -81,9 +75,8 @@ pub fn fitted(
     return gray;
 }
 
-/// `own` scaled down to hold no more than `pixels_max` pixels and be no wider than
-/// `width_max`, its shape kept, a pixel each way at least; as it is when it's within
-/// both already.
+/// `own`, scaled down where it's past `pixels_max` pixels or `width_max` wide to be
+/// within both, its shape kept, a pixel each way at least.
 fn within(own: rows.Size, pixels_max: u64, width_max: u32) rows.Size {
     assert(own.width > 0);
     assert(own.height > 0);
@@ -114,9 +107,10 @@ test "an SVG is drawn where a picture would be decoded, and a cover's bytes told
     const bytes = "<svg width='400' height='200'><rect width='200' height='200'/></svg>";
     const picture: book.Image = .{ .data = bytes, .width = 400, .height = 200, .svg = true };
     const ready = try prepare(alloc, &picture, .{ .width = 40, .height = 20 });
-    try std.testing.expectEqual(@as(u8, 0), ready[10 * 40 + 5]); // The black half
-    try std.testing.expectEqual(@as(u8, 255), ready[10 * 40 + 35]);
-    // Whole, held to the pixels asked, its shape kept
+    const in_black_half = 10 * 40 + 5;
+    const beside_it = 10 * 40 + 35;
+    try std.testing.expectEqual(@as(u8, 0), ready[in_black_half]);
+    try std.testing.expectEqual(@as(u8, 255), ready[beside_it]);
     const shown = try whole(alloc, &picture, 800);
     try std.testing.expectEqual(@as(u32, 40), shown.width);
     try std.testing.expectEqual(@as(u32, 20), shown.height);
@@ -129,9 +123,7 @@ test "an SVG is drawn where a picture would be decoded, and a cover's bytes told
     try std.testing.expectError(error.Undecodable, neither);
 }
 
-test "an SVG shown whole is drawn no wider than its drawing's memory holds" {
-    // Once, a very wide, thin SVG held to the pixels asked alone was drawn with a band
-    // of rows as wide, past the memory its drawing is lent, and failed an assertion
+test "an SVG shown whole is drawn no wider than its drawing's memory holds, its shape kept" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -144,6 +136,6 @@ test "an SVG shown whole is drawn no wider than its drawing's memory holds" {
     const picture: book.Image = .{ .data = bytes, .width = wide, .height = 300, .svg = true };
     const shown = try whole(alloc, &picture, 24 << 20);
     try std.testing.expect(shown.width <= width_most);
-    try std.testing.expect(shown.height < 300); // Its shape kept
+    try std.testing.expect(shown.height < 300);
     try std.testing.expect(shown.height > 0);
 }

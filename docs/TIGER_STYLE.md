@@ -12,7 +12,7 @@ the reader is left with a device that doesn't answer.
 ## How it's kept
 
 `zig build check` (run by CI on every push, and before every release) runs
-`tools/check/style.zig` over every Zig file in `src/`, `tools/` and `build.zig`, and
+`tools/check/style.zig` over every Zig file in the repository, and
 `zig fmt --check`. The rules it checks are marked **[checked]** below.
 
 **Zero tolerance.** There is no baseline and no debt: any break of any checked rule,
@@ -187,9 +187,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 ### Comments and commits
 
-- **No comments in or beside code [checked: `tools/check/comments.zig`].** Tiger Style asks for comments that say why; here they had become the place
-  where a special case is excused rather than mended. What a comment would say goes where
-  it can be checked:
+- **No comments in or beside code [checked: `tools/check/comments.zig`].** Tiger Style
+  asks for comments that say why; here they had become the place where a special case is
+  excused rather than mended. What a comment would say goes where it can be checked:
 
   | The comment says | Instead |
   |---|---|

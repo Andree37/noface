@@ -41,8 +41,8 @@ pub fn unfilled(comptime T: type) T {
 pub fn untouched_in(alloc: Allocator, comptime T: type, count: u32) error{OutOfMemory}![]T {
     assert(count > 0);
     assert(@sizeOf(T) > 0);
-    const bytes: usize = @as(usize, @sizeOf(T)) * count;
-    const raw = alloc.rawAlloc(bytes, .of(T), @returnAddress()) orelse
+    const bytes = @as(u64, @sizeOf(T)) * count;
+    const raw = alloc.rawAlloc(@intCast(bytes), .of(T), @returnAddress()) orelse
         return error.OutOfMemory;
     const items: [*]T = @ptrCast(@alignCast(raw));
     return items[0..count];

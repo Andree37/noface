@@ -1,5 +1,5 @@
 //! Checks the rules of docs/TIGER_STYLE.md that a program can check, over every Zig file in
-//! src/, tools/ and build.zig, and every script that isn't Zig.
+//! the repository, and every script that isn't Zig.
 //! Usage: style <repo root>. Lists every break, by file and line, and fails if there's one.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -1152,7 +1152,7 @@ fn advice(rule: Rule) []const u8 {
         .recursion => "no recursion: walk with an explicit, bounded stack",
         .compound_assertion => "split it: `assert(a); assert(b);`",
         .assertion_restated => "remove it, or assert something the line above doesn't say",
-        .bool_compared => "use the bool itself, or `orelse` with why no answer means that",
+        .bool_compared => "use the bool itself, or `orelse` with what no answer means",
         .if_without_braces => "a body on its own line takes braces",
         .error_ignored => "handle the error: return it, log it, or answer with what is then " ++
             "missing (a null, a count of none)",
@@ -1207,39 +1207,10 @@ pub fn main(init: std.process.Init) !void {
 /// Folders of the repository that hold nothing of its own: what builds and git keep, whose
 /// files come and go as a build runs, and the tools' local copies, worktrees among them.
 const not_ours = [_][]const u8{ ".git", "zig-out", ".zig-cache", "zig-pkg", ".claude" };
+/// The largest file read.
+const source_bytes_max = 8 << 20;
 /// What scripts are written as, by their file's ending.
 const script_endings = [_][]const u8{ ".sh", ".bash", ".py", ".js", ".rb", ".pl", ".lua" };
-
-/// Every script anywhere in the repository but the Kindle's shim, never looking into a folder
-/// that's `not_ours`, nor another checkout.
-fn find_scripts(
-    io: std.Io,
-    root: std.Io.Dir,
-    gpa: std.mem.Allocator,
-    found: *std.ArrayList(Found),
-) !void {
-    const before = found.items.len;
-    const zig_files_are_found_first = before > 0;
-    assert(zig_files_are_found_first);
-    var walker = try root.walkSelectively(gpa);
-    defer walker.deinit();
-    while (try walker.next(io)) |entry| {
-        if (entry.kind == .directory) {
-            if (listed(&not_ours, entry.basename)) continue;
-            if (own_checkout(io, entry)) continue;
-            try walker.enter(io, entry);
-            continue;
-        }
-        if (entry.kind != .file) continue;
-        if (!is_script(io, root, entry.path)) continue;
-        const source = try root.readFileAlloc(io, entry.path, gpa, .limited(1 << 20));
-        if (is_shim(entry.path, source)) continue;
-        const path = try gpa.dupe(u8, entry.path);
-        const breaks = try gpa.dupe(Break, &.{.{ .rule = .script_not_zig, .line = 1 }});
-        try found.append(gpa, .{ .path = path, .breaks = breaks });
-    }
-    assert(found.items.len >= before);
-}
 
 /// Whether a folder is another checkout of a repository: it has a `.git` of its own.
 fn own_checkout(io: std.Io, entry: std.Io.Dir.Walker.Entry) bool {
@@ -1264,28 +1235,31 @@ fn is_script(io: std.Io, root: std.Io.Dir, path: []const u8) bool {
     return std.mem.eql(u8, start, "#!");
 }
 
-/// Every Zig file's breaks, and every script's, sorted by path.
+/// Every Zig file's breaks, and every script's, sorted by path: all in the repository, but in
+/// a folder that's `not_ours` and another checkout.
 fn find_breaks(io: std.Io, root: std.Io.Dir, gpa: std.mem.Allocator) ![]const Found {
     var found: std.ArrayList(Found) = .empty;
-    for ([_][]const u8{ "src", "tools", "device" }) |folder| {
-        var dir = try root.openDir(io, folder, .{ .iterate = true });
-        defer dir.close(io);
-        var walker = try dir.walk(gpa);
-        while (try walker.next(io)) |entry| {
-            if (entry.kind != .file) continue;
-            const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ folder, entry.path });
-            var breaks: []const Break = &.{};
-            if (std.mem.endsWith(u8, path, ".zig")) {
-                const source = try dir.readFileAlloc(io, entry.path, gpa, .limited(8 << 20));
-                breaks = try check_zig(path, source, gpa);
-            } else continue;
-            try found.append(gpa, .{ .path = path, .breaks = breaks });
+    var walker = try root.walkSelectively(gpa);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .directory) {
+            if (listed(&not_ours, entry.basename)) continue;
+            if (own_checkout(io, entry)) continue;
+            try walker.enter(io, entry);
+            continue;
         }
+        if (entry.kind != .file) continue;
+        const is_zig = std.mem.endsWith(u8, entry.path, ".zig");
+        if (!is_zig and !is_script(io, root, entry.path)) continue;
+        const source = try root.readFileAlloc(io, entry.path, gpa, .limited(source_bytes_max));
+        if (is_shim(entry.path, source)) continue;
+        const path = try gpa.dupe(u8, entry.path);
+        const breaks = if (is_zig)
+            try check_zig(path, source, gpa)
+        else
+            try gpa.dupe(Break, &.{.{ .rule = .script_not_zig, .line = 1 }});
+        try found.append(gpa, .{ .path = path, .breaks = breaks });
     }
-    try find_scripts(io, root, gpa, &found);
-    const build_source = try root.readFileAlloc(io, "build.zig", gpa, .limited(1 << 20));
-    const build_breaks = try check_zig("build.zig", build_source, gpa);
-    try found.append(gpa, .{ .path = "build.zig", .breaks = build_breaks });
     std.mem.sort(Found, found.items, {}, struct {
         fn before(_: void, a: Found, b: Found) bool {
             assert(a.path.len > 0);
@@ -1525,6 +1499,22 @@ test "no comment excuses a break, on its line or just above" {
             try std.testing.expect(rules.contains(rule));
             try std.testing.expect(rules.contains(.comment_in_code));
         }
+    }
+}
+
+test "a description over its length is found in a file as a whole" {
+    const source = "/// One.\n/// Two.\n/// Three.\nconst a = 1;";
+    try std.testing.expectEqual(@as(u32, 1), try count_in(source, .description_long));
+}
+
+test "usize is let be in the files of signatures, and in no other beside them" {
+    const cases = [_]struct { []const u8, u32 }{
+        .{ "src/sys/crash.zig", 0 }, .{ "src/sys/other.zig", 1 }, .{ "lib/crash.zig", 1 },
+    };
+    for (cases) |case| {
+        const breaks = try check_zig(case[0], "const a: usize = 1;", std.testing.allocator);
+        defer std.testing.allocator.free(breaks);
+        try std.testing.expectEqual(case[1], @as(u32, @intCast(breaks.len)));
     }
 }
 

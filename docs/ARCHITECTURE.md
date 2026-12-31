@@ -1033,8 +1033,10 @@ are, not whether it would wait.) Two things follow:
   collects once as many updates have finished as a collect takes (`collect_done`): one made
   sooner could find none queued and wait out the two seconds. An update is counted once it's
   been waited for, never as it's sent, as the driver queues its marker before it wakes who
-  waits. The count can still be more than what's queued, by updates that changed nothing or
-  were made in the night and fast modes; a collect that so finds none waits the two seconds.
+  waits, and only if the driver keeps markers then: it queues none in the night and fast
+  modes. The count can still be more than what's queued, by updates that changed nothing,
+  which the driver doesn't tell of. A collect waits the two seconds only when none at all is
+  queued: when every update since the last, as many as a collect takes, changed nothing.
 - To wait for another program's update, `wait_idle` empties the queue, timing each collect.
   In the night and fast modes, which queue none, it only waits as long as the longest full
   refresh.

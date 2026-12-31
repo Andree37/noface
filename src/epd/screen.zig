@@ -651,7 +651,8 @@ fn collect_done(comptime P: type, comptime S: type, s: *S, fd: i32) void {
     s.done_unread = if (emptied) 0 else s.done_unread -| collected;
 }
 
-/// Waits for `marker`, the update in flight, which it no longer is whatever the wait says.
+/// Waits for `marker`, the update in flight, which it no longer is whatever the wait says. It's
+/// counted to collect only if the driver, asked with nothing in flight, keeps markers.
 fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError!void {
     assert(marker >= P.marker_first);
     assert(marker < s.next_marker);
@@ -661,7 +662,7 @@ fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError
     const waiter = s.waiter.thread != null;
     const ok = if (waiter) s.waiter.wait_for(marker) else wait_driver(P, fd, marker);
     if (!ok) return error.WaitComplete;
-    s.done_unread += 1;
+    if (P.keeps_done(fd)) s.done_unread += 1;
 }
 
 /// Waits, a bounded time, for what the driver is refreshing, whoever sent it, with nothing
@@ -1224,8 +1225,20 @@ test "a driver keeping no markers is never collected from, and is once it keeps 
     for (0..2 * NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
     try std.testing.expectEqual(@as(u32, 0), NoPanel.collects);
     NoPanel.keeps = true;
-    for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
+    const updates_to_collect_before = NoPanel.done_kept_max;
+    for (0..updates_to_collect_before + 1) |_| try show_settled(&screen, .page);
     try std.testing.expectEqual(@as(u32, 1), NoPanel.collects);
+}
+
+test "updates finished while the driver kept no markers are never collected once it does" {
+    var screen = try panel_screen();
+    defer end_test_screen(&screen);
+    NoPanel.keeps = false;
+    for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
+    try std.testing.expectEqual(@as(u32, 0), NoPanel.kept);
+    NoPanel.keeps = true;
+    try show_settled(&screen, .page);
+    try std.testing.expectEqual(@as(u32, 0), NoPanel.collects);
 }
 
 test "refreshes asked while one runs are kept, joined, and sent as one once it's done" {

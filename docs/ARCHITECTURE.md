@@ -867,6 +867,40 @@ and picture puts how much it covers of each pixel through a `Sink` (`painter.zig
   It's drawn clear, with alphas, only when it may blend by a mode that tells paper from
   white, and straight on white in every other case, which gives the same pixels.
 
+## How a PDF's pictures, shadings and margins are drawn
+
+A picture's data (`render/picture.zig`) is never held whole as samples. Raw samples are
+read a row at a time as their filters undo them, a CCITT picture's rows are decoded one
+at a time, and a JBIG2 picture's page, a bit a pixel, is decoded in memory of its own.
+Each gray made is the mean of a square of samples, two squares a side for each pixel
+the picture is drawn on, so a scan's thin strokes keep their share of a pixel however
+small it's drawn. JPEG and JPEG 2000 decoders make the picture smaller themselves. A
+JPEG 2000 is lent only the work that leaves the page time to make its grays and place
+them, and is decoded smaller where it would take more.
+
+A picture's grays are made once a page for all it's drawn alike (`Made`). A raw or
+bilevel picture's squares never depend on what's left of the page's budget, so one drawn
+again finds the grays it was first made. One that's damaged, too large or past the
+budget is passed over, its mask with it, and the rest of the page is drawn. Memory
+running out isn't the picture's fault, so it goes up (`draw`), or is boxed
+(`draw_or_box`).
+
+A colour key (`/Mask` as an array) is compared with the samples as the file holds them.
+A codec's are decoded straight to grays, so a picture that has both is drawn whole.
+
+A shading (`render/shading.zig`) is worked out at each pixel from where it lies: along a
+ramp of grays, each made the first time a pixel needs it, or in a mesh's triangles
+(`render/mesh.zig`). A mesh is decoded twice, to count its triangles and then to make
+them, so it takes no memory for more than it has; every patch is cut alike, or the
+edges two of them share would leave gaps.
+
+A book's pages are cropped by one box, so its text stays one size from page to page
+(`render/crop.zig`). The box is the text's column on each side's pages, as left-hand
+pages often sit apart from right-hand ones, less a head or page number that at least
+half the pages have. It's found from where the text lies, or from a few pages drawn
+small when there's none, and widened to the screen's shape. On each page it slides to
+take in the ink, and grows only for ink bigger than it, such as a cover or a wide table.
+
 ## How an SVG is drawn
 
 A picture's markup is read into a tree once (`svg_tree.zig`), with the style sheets' rules

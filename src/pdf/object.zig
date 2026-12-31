@@ -230,21 +230,29 @@ fn keyword(word: []const u8) ?Object {
 }
 
 /// A name with its `#xx` escapes undone (7.3.5): the file's own bytes when it has none.
-/// Two hex digits follow a `#`, or the name is malformed.
-pub fn name(alloc: std.mem.Allocator, raw: []const u8) Error![]const u8 {
+/// A `#` that two hex digits don't follow begins no escape, and is itself.
+pub fn name(alloc: std.mem.Allocator, raw: []const u8) error{OutOfMemory}![]const u8 {
     if (std.mem.indexOfScalar(u8, raw, '#') == null) return raw;
     var out: std.ArrayList(u8) = try .initCapacity(alloc, raw.len);
     var i: u32 = 0;
     while (i < raw.len) : (i += 1) {
-        if (raw[i] == '#' and i + 2 < raw.len) {
-            const byte = hex_digits.byte(raw[i + 1], raw[i + 2]) orelse return error.Malformed;
+        if (escaped_byte(raw[i..])) |byte| {
             out.appendAssumeCapacity(byte);
-            i += 2;
+            i += name_escape_bytes - 1;
         } else out.appendAssumeCapacity(raw[i]);
     }
     assert(out.items.len <= raw.len);
     assert(out.items.len > 0 or raw.len == 0);
     return out.items;
+}
+
+/// The bytes a name's escape takes, a byte any name may spell so (7.3.5).
+pub const name_escape_bytes = "#xx".len;
+
+/// The byte the escape `rest` of a name begins with stands for: null when it begins with none.
+fn escaped_byte(rest: []const u8) ?u8 {
+    if (rest.len < name_escape_bytes) return null;
+    return if (rest[0] == '#') hex_digits.byte(rest[1], rest[2]) else null;
 }
 
 /// A literal string's bytes with its escapes undone, and any end of line in it a line
@@ -381,13 +389,22 @@ test "an operator inside a damaged content stream's array is passed over, the re
     try std.testing.expectError(error.Malformed, parse_text(alloc, "[(a) 0 Tc (b)]"));
 }
 
-test "a name's escape is two hex digits: a sign or an underscore is no digit" {
+// ISO 32000-1, 7.3.5
+test "a name's escape is a # and two hex digits; any other # is itself, wherever it is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     try std.testing.expectEqualStrings("A B", try name(alloc, "A#20B"));
-    try std.testing.expectError(error.Malformed, name(alloc, "A#+1"));
-    try std.testing.expectError(error.Malformed, name(alloc, "B#_f"));
+    try std.testing.expectEqualStrings("A ", try name(alloc, "A#20"));
+    try std.testing.expectEqualStrings("# ", try name(alloc, "##20"));
+    const without_escapes = [_][]const u8{ "#", "A#", "A#2", "A#+1", "B#_f", "F#1x", "#AQ" };
+    for (without_escapes) |raw| {
+        try std.testing.expectEqualStrings(raw, try name(alloc, raw));
+        const text = try std.fmt.allocPrint(alloc, "<< /{s} 1 /After 2 >>", .{raw});
+        const dict = (try parse_text(alloc, text)).dict;
+        try std.testing.expectEqual(1, dict.get(raw).?.integer);
+        try std.testing.expectEqual(2, dict.get("After").?.integer);
+    }
 }
 
 test "two numbers not followed by R stay numbers" {

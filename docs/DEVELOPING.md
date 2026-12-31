@@ -305,6 +305,13 @@ checked against its files:
 - **A code none of a font's maps knows** (`SfntMaps.glyph_of_code`): read in the Unicode map
   for issue5501, whose only map is a (0 0) one of its codes; taken as the glyph itself for
   issue5701, whose (3 1) map gives each code itself, and issue13107.
+- **A page's own resources put over its ancestors' kind by kind** (`pdf/document.zig`
+  `resources_over`), where 7.7.3.4 has a page's own stand for them whole: issue5954. A name a
+  page's own resources give is never read above it, so a page that gives all it uses draws the
+  same.
+- **A reference to a generation later than the one in use** (`pdf/document.zig` `locate`) read
+  as the one in use, where 7.3.10 has it undefined: issue7496. One to an earlier generation is
+  to nothing.
 - **The document's own memory beside a cover** (`render/cover.zig` `document_bytes`): the
   covers of 1,150 of the files each left more than that unused, so it's ample.
 

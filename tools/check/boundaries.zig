@@ -1,80 +1,7 @@
-//! Fails when a source file imports across an ownership boundary, or has tests that
-//! src/tests.zig doesn't list, nor, for a file of a family's own folder, that folder's
-//! tests.zig (src/<family>/ or src/testing/<family>/), nor, for a panel driver, a
-//! family's declaration picking it (they'd never run). Run with `zig build check`.
+//! Fails when a source file imports across an ownership boundary, or has tests that no list
+//! names, so they'd never run. Run with `zig build check`. Who may import whom, and why, is in
+//! docs/ARCHITECTURE.md, "Folders".
 //! Usage: boundaries <src dir>
-//!
-//! Who may import whom, by top-level folder of src/:
-//!   base    Building blocks for everything: memory budgets, checks, the XML books hold,
-//!           the PostScript syntax PDFs and Type 1 fonts are written in. Imports only base.
-//!   sys     The system: files, processes, time, and the calls behind them (Linux's
-//!           own on a device, the C library's elsewhere). Imports only sys.
-//!   model   Our data: books, settings, library. Imports only model.
-//!   gfx     Pixels and fonts. Imports gfx and sys.
-//!   layout  Setting text into pages. Imports layout, model and gfx.
-//!   ui      Drawing screens and mapping taps. Imports ui, model, layout and gfx.
-//!   input   What touches become for the screens, on any device: taps, holds, strokes,
-//!           the zones a thumb rests in, how a screen takes them. Imports input, sys
-//!           and model.
-//!   kindle, pretend  Each device family's own code (family_reach.zig
-//!           `device_family_folders`): the Kindle's knows Amazon; the pretend reader
-//!           is the tests' second family. One rule for each, made from that list:
-//!           imports its own folder, platform, input, epd, sys and model.
-//!   platform The contracts each device family's code keeps, the check of them, and
-//!           the stand-ins for a feature a family lacks (platform/absent/). Imports
-//!           platform, input, epd, sys and model.
-//!   launcher What runs and watches noface for the launcher (src/launch.zig), on any
-//!           device: the supervisor and its watchdog, and the boot crash guard. The
-//!           device's own parts are given to it. Imports launcher, sys and model.
-//!   epd     The e-ink screen on any device: the framebuffer, its pixels, and the
-//!           refreshes asked of its panel by what they're for. Imports epd, sys and
-//!           model.
-//!   panels  Each panel driver: how a refresh is sent to it. Reached, like a family's
-//!           folder, only through platform.zig. Imports panels, epd, sys and model.
-//!   epub    The open EPUB format, read into our model. Imports epub and model, and
-//!           of gfx only gfx/picture_header.zig (`lent`), whose picture readers give a
-//!           book's pictures their sizes, so a picture is laid out exactly when it can
-//!           be drawn.
-//!   pdf     PDF documents: their objects, streams and pages, read into our model.
-//!           Imports pdf and model, and of gfx only gfx/mq.zig (`lent`), the MQ
-//!           arithmetic decoder its JBIG2 pictures share with JPEG 2000's, and
-//!           gfx/work_budget.zig (`lent`), the work a page may still do, which its
-//!           content's walk charges as the drawing does.
-//!   render  A PDF page, or an SVG picture, drawn into pixels: its paths, text and
-//!           pictures, and a book's picture made gray whatever it is. Imports render,
-//!           pdf, gfx and model.
-//!   library The library's index on the user drive: its books found, kept, sorted and
-//!           read back in memory of a fixed size. Imports library, sys, model, epub, pdf
-//!           and render, and of gfx only gfx/picture_header.zig (`lent`).
-//!   testing What only the tests use: each family's fake device, in testing/<family>/,
-//!           and the world they start in. Imports testing, sys and model. No folder
-//!           above may import it.
-//!   scenarios The scenario tests: the app driven by scripted touches on the fake
-//!           devices. Imports anything, the fake devices too.
-//!   testdata The books and fonts the tests read. Imports only testdata.
-//!   screens The screens on the stack: what's shown and what taps do. Imports anything
-//!           but testing.
-//!   (top)   Files at the top of src/: the App and what it's made of (display, regions,
-//!           user data, languages, typefaces), and the programs' roots. The App's parts
-//!           import anything but screens and testing, as screens build on them; the
-//!           roots (`roots`), which put screens and the App together, or give the tools
-//!           what they use, import anything.
-//!   text    What a character is (a letter, a mark, a space) and its plain form, by
-//!           Unicode's tables. Imports only text; text/unicode.zig alone imports
-//!           uucode, noface's one dependency, so the whole of Unicode is reached
-//!           through it.
-//! Every folder may import base and text. A folder with no rule here fails the check,
-//! so a new one is given its place before anything in it is let through. A file lent
-//! to a folder without its own (`lent`) is that folder's to import alone, and it and
-//! everything it reaches stay in its own folder and base and text: lent, it lends
-//! nothing of the system.
-//!
-//! A device family's own folder (src/kindle/) is reached file by file instead, and only
-//! by the files tools/check/family_reach.zig lists, exactly: the selectors. Only
-//! platform.zig and scenarios/family.zig may name a family (model/families.zig), as the
-//! build does, and none but platform.zig asks what a family's module has (`@hasDecl` or
-//! `@hasField` of platform or a name for it, read token by token): what differs between
-//! families is decided there alone.
 const std = @import("std");
 const assert = std.debug.assert;
 const family_reach = @import("family_reach.zig");
@@ -87,8 +14,8 @@ const Rule = struct {
 
 const rules = fixed_rules ++ family_rules;
 
-/// What a device family's folder may import besides its own files: the contracts it
-/// declares its parts by, and what every device has.
+/// What a device family's folder may import besides its own files: the contracts it declares
+/// its parts by, and what every device has.
 const family_parts = .{ "platform", "input", "epd", "sys", "model" };
 
 /// One rule for each device family's folder, alike.
@@ -132,11 +59,7 @@ const Lent = struct {
     to: []const []const u8,
 };
 
-/// The files lent, each to the folders that read through it alone: a picture's size
-/// from its header, for laying out a book's pictures and checking a saved cover's; and
-/// the MQ arithmetic decoder JPEG 2000 and JBIG2 share (T.800 Annex C, T.88 Annex E),
-/// for a PDF's JBIG2 pictures; and the work a page may still do, which a PDF page's
-/// walk charges what it reads to, drawn or its text read.
+/// The files lent, each to the folders that read through it alone.
 const lent = [_]Lent{
     .{ .file = "gfx/picture_header.zig", .to = &.{ "epub", "library" } },
     .{ .file = "gfx/mq.zig", .to = &.{"pdf"} },
@@ -168,9 +91,8 @@ const app_parts = .{
     "web",
 };
 
-/// The files at the top of src/ that put a program together: a program's start, the
-/// App's assembly with what the library needs reserved, the tests' lists, and what the
-/// tools in tools/ reach src/ through.
+/// The files at the top of src/ that put a program together, or give the tools what they use:
+/// they may import anything.
 const roots = [_][]const u8{
     "main.zig", "setup.zig", "scenarios.zig", "tests.zig", "core.zig", "layouts.zig",
 };
@@ -186,9 +108,8 @@ const resolved_size_max = 256;
 
 comptime {
     for (rules) |rule| {
-        // A folder may always use its own files, and lists itself first.
-        assert(std.mem.eql(u8, rule.allowed[0], rule.folder));
-        // Only the tests may use the fake devices.
+        const lists_itself_first = std.mem.eql(u8, rule.allowed[0], rule.folder);
+        assert(lists_itself_first);
         const tests = std.mem.eql(u8, rule.folder, "testing") or
             std.mem.eql(u8, rule.folder, "scenarios");
         if (!tests) {
@@ -221,10 +142,8 @@ fn resolve(buffer: []u8, file: []const u8, target: []const u8) ?[]const u8 {
     return buffer[0..relative.len];
 }
 
-/// The files `source`, the file `file` under src/, imports by path, in its order, each
-/// resolved against src/ (`resolve`): an import by name (the standard library, a
-/// module) is passed over, as is a path that leaves src/. The path given is good until
-/// the next.
+/// The files `source`, the file `file` under src/, imports by path, each resolved against src/
+/// (`resolve`), good until the next. An import by name, or leaving src/, is passed over.
 const Imports = struct {
     file: []const u8,
     source: []const u8,
@@ -239,14 +158,14 @@ const Imports = struct {
 
     fn next(imports: *Imports) ?[]const u8 {
         const source = imports.source;
-        // Each turn moves past an import's start, so the walk ends
         while (std.mem.indexOfPos(u8, source, imports.at, import_prefix)) |start| {
             const name_start = start + import_prefix.len;
             const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse return null;
             assert(end > imports.at);
             imports.at = @intCast(end);
             const target = source[name_start..end];
-            if (!std.mem.endsWith(u8, target, ".zig")) continue; // By name
+            const by_name = !std.mem.endsWith(u8, target, ".zig");
+            if (by_name) continue;
             return resolve(&imports.buffer, imports.file, target) orelse continue;
         }
         return null;
@@ -263,7 +182,7 @@ pub fn check(
     assert(std.mem.endsWith(u8, file, ".zig"));
     var reached = false;
     const found = try check_reach(file, source, out, allocator, &reached);
-    assert(out.items.len >= found); // A line for each
+    assert(out.items.len >= found);
     return found;
 }
 
@@ -284,7 +203,6 @@ fn check_reach(
         const said = "{s}: writes the touch panel's state (only src/input/ may: call its verbs)\n";
         try out.print(allocator, said, .{file});
     }
-    // Unicode is reached through one file, whatever the folder: roots too
     const imports_uucode = std.mem.indexOf(u8, source, uucode_import) != null;
     if (imports_uucode and !std.mem.eql(u8, file, unicode_file)) {
         found += 1;
@@ -297,15 +215,14 @@ fn check_reach(
     const rule = for (rules) |r| {
         if (std.mem.eql(u8, r.folder, from)) break r;
     } else {
-        // A folder nobody has said the place of: nothing in it passes until one does
         try out.print(allocator, "{s}: src/{s}/ has no boundary rule\n", .{ file, from });
         return found + 1;
     };
     var imports: Imports = .init(file, source);
     while (imports.next()) |resolved| {
         const to = folder_of(resolved);
-        // A family's own folder is reached file by file (`check_family`)
-        if (family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from)) continue;
+        const judged_by_file = family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from);
+        if (judged_by_file) continue;
         const everyones = for (shared) |folder| {
             if (std.mem.eql(u8, folder, to)) break true;
         } else false;
@@ -319,7 +236,6 @@ fn check_reach(
             try out.print(allocator, format, .{ file, resolved, from, what });
         }
     }
-    // Each problem is a line of its own.
     assert(out.items.len - out_size_before >= found);
     return found;
 }
@@ -344,12 +260,11 @@ fn check_lent(
 ) !u32 {
     const home = folder_of(l.file);
     assert(home.len > 0);
-    for (l.to) |folder| assert(!std.mem.eql(u8, folder, home)); // Lent to others
+    for (l.to) |folder| assert(!std.mem.eql(u8, folder, home));
     var reached: std.ArrayList([]const u8) = .empty;
     try reached.append(allocator, l.file);
     var found: u32 = 0;
     var next: u32 = 0;
-    // Each file read once: the walk ends when every reached file is read
     while (next < reached.items.len) : (next += 1) {
         if (reached.items.len > lent_reach_max) return error.LentReachesTooMuch;
         const file = reached.items[next];
@@ -380,11 +295,10 @@ const Tokens = struct {
         const text = try allocator.dupeSentinel(u8, source, 0);
         errdefer allocator.free(text);
         assert(text.len == source.len);
-        assert(text[text.len] == 0); // What the tokenizer stops at
+        assert(text[text.len] == 0);
         var tokens: std.ArrayList(std.zig.Token) = .empty;
         errdefer tokens.deinit(allocator);
         var tokenizer = std.zig.Tokenizer.init(text);
-        // Bounded: each token takes at least a byte of the source, and the end ends it
         for (0..text.len + 1) |_| {
             const token = tokenizer.next();
             if (token.tag == .eof) break;
@@ -399,27 +313,24 @@ const Tokens = struct {
         allocator.free(t.text);
     }
 
-    // usize: a slice's index, as the loops over the tokens give it
-    fn at(t: Tokens, i: usize) []const u8 {
+    fn at(t: Tokens, i: u32) []const u8 {
         assert(i < t.all.len);
         return token_text(t.text, t.all[i]);
     }
 };
 
-/// Whether `source` asks what a family's module has: `@hasDecl` or `@hasField` of
-/// `platform` or of a name for it or for a part of it (`const r = platform.reading_place`,
-/// or an import of platform.zig), read token by token, so neither an alias nor the
-/// form zig fmt spreads over lines gets past.
+/// Whether `source` asks what a family's module has: `@hasDecl` or `@hasField` of `platform`,
+/// or of a name given to it or to a part of it.
 fn asks_family(allocator: std.mem.Allocator, source: []const u8) !bool {
     const t = try Tokens.read(allocator, source);
     defer t.deinit(allocator);
     assert(t.text.len == source.len);
-    var names: std.ArrayList([]const u8) = .empty; // `platform` and every name for it
+    var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(allocator);
     try names.append(allocator, "platform");
     const all = t.all;
-    for (all, 0..) |token, i| {
-        // `const <name> = <a name for it>` or `= @import("...platform.zig")`
+    for (all, 0..) |token, index| {
+        const i: u32 = @intCast(index);
         if (token.tag != .keyword_const or i + 3 >= all.len) continue;
         if (all[i + 1].tag != .identifier or all[i + 2].tag != .equal) continue;
         const value = all[i + 3];
@@ -428,13 +339,14 @@ fn asks_family(allocator: std.mem.Allocator, source: []const u8) !bool {
             i + 5 < all.len and std.mem.endsWith(u8, t.at(i + 5), "platform.zig\"");
         if (named or imported) try names.append(allocator, t.at(i + 1));
     }
-    for (all, 0..) |token, i| {
+    for (all, 0..) |token, index| {
+        const i: u32 = @intCast(index);
         if (token.tag != .builtin or i + 2 >= all.len) continue;
         const asks = std.mem.eql(u8, t.at(i), "@hasDecl") or std.mem.eql(u8, t.at(i), "@hasField");
         if (!asks or all[i + 1].tag != .l_paren or all[i + 2].tag != .identifier) continue;
         if (is_one_of(names.items, t.at(i + 2))) return true;
     }
-    assert(names.items.len >= 1); // `platform` itself, at least
+    assert(names.items.len >= 1);
     return false;
 }
 
@@ -446,7 +358,8 @@ fn writes_panel(allocator: std.mem.Allocator, source: []const u8) !bool {
     assert(t.text.len == source.len);
     const all = t.all;
     assert(all.len <= source.len);
-    for (all, 0..) |token, i| {
+    for (all, 0..) |token, index| {
+        const i: u32 = @intCast(index);
         if (token.tag != .identifier or i == 0 or i + 3 >= all.len) continue;
         if (!std.mem.eql(u8, t.at(i), "panel")) continue;
         if (all[i - 1].tag != .period or all[i + 1].tag != .period) continue;
@@ -516,7 +429,7 @@ fn check_family(
             try out.print(allocator, said, .{file});
         }
     }
-    assert(out.items.len >= found); // A line for each
+    assert(out.items.len >= found);
     return found;
 }
 
@@ -527,19 +440,22 @@ fn has_tests(source: []const u8) bool {
         std.mem.indexOf(u8, source, "\ntest {") != null;
 }
 
-/// The lists a device family's own files' tests run by, read from src/: its code's
-/// tests.zig, its fake device's (testing/<family>/tests.zig), and its declaration
-/// (<family>/family.zig), which picks its panel driver, whose tests run with the family's.
-const FamilyLists = struct { code: []const u8, fake: []const u8, declaration: []const u8 };
+/// The files a device family's own tests run by, read from src/.
+const FamilyLists = struct {
+    /// Its code's tests.zig.
+    code: []const u8,
+    /// Its fake device's (testing/<family>/tests.zig).
+    fake: []const u8,
+    /// Its family.zig, which picks its panel driver, whose tests run with the family's.
+    declaration: []const u8,
+};
 
-/// The folders, inside src/, under which each family has a folder of its own, with its
-/// own tests.zig: its code's, at the top, and its fake device's.
+/// The folders, inside src/, under which each family has a folder of its own: its code's, at
+/// the top, and its fake device's.
 const family_parents = [_][]const u8{ "", "testing/" };
 
-/// Whether `file`'s tests run: listed in src/tests.zig; in a family's own folder, in that
-/// folder's tests.zig by its name there; or, for a panel driver, picked by a family
-/// (`family_lists`, read in `device_family_folders` order). The lists themselves are no
-/// files of tests.
+/// Whether `file`'s tests run: listed in src/tests.zig, or in the tests.zig of its family's
+/// folder; or, for a panel driver, picked by a family (`device_family_folders`, in order).
 fn tests_run(tests_source: []const u8, family_lists: []const FamilyLists, file: []const u8) bool {
     assert(family_lists.len == family_reach.device_family_folders.len);
     assert(std.mem.endsWith(u8, file, ".zig"));
@@ -664,15 +580,15 @@ fn read_family_file(
     return dir.readFileAlloc(io, path, allocator, .limited(1 << 20));
 }
 
-/// Listed files that no longer reach a family's folder: each a problem, so the list
-/// stays exact.
+/// Listed files that no longer reach a family's folder: each a problem, so the list stays
+/// exact.
 fn stale(
     reaching: []const []const u8,
     out: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
 ) !u32 {
     const out_size_before = out.items.len;
-    assert(family_reach.family_importers.len > 0); // The selectors, at least
+    assert(family_reach.family_importers.len > 0);
     var found: u32 = 0;
     for (family_reach.family_importers) |listed_file| {
         if (family_reach.lists(reaching, listed_file)) continue;
@@ -680,61 +596,73 @@ fn stale(
         const format = "{s}: listed in tools/check/family_reach.zig, but reaches no family\n";
         try out.print(allocator, format, .{listed_file});
     }
-    assert(out.items.len - out_size_before >= found); // A line for each
+    assert(out.items.len - out_size_before >= found);
     return found;
 }
 
-test "imports are judged by folder" {
-    const expect_problems = struct {
-        fn expect_problems(expected: u32, file: []const u8, source: []const u8) !void {
-            const allocator = std.testing.allocator;
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(allocator);
-            try std.testing.expectEqual(expected, try check(file, source, &out, allocator));
-        }
-    }.expect_problems;
+fn expect_problems(expected: u32, file: []const u8, source: []const u8) !void {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    try std.testing.expectEqual(expected, try check(file, source, &out, allocator));
+}
+
+test "imports are judged by folder, one without a rule letting nothing through" {
     try expect_problems(0, "model/a.zig", "const b = @import(\"b.zig\");");
     try expect_problems(1, "model/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
-    // A folder with no rule: nothing in it passes, whatever it imports
     try expect_problems(1, "net/a.zig", "const b = @import(\"b.zig\");");
     try expect_problems(0, "scenarios/a.zig", "const t = @import(\"../testing/fake.zig\");");
-    // A family's folder, file by file: a listed file may, any other may not
+    try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
+    try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
+}
+
+test "a family's folder is reached by the listed files alone" {
     try expect_problems(1, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
     try expect_problems(0, "platform.zig", "const k = @import(\"kindle/family.zig\");");
     try expect_problems(1, "core.zig", "const k = @import(\"kindle/kfx.zig\");");
     try expect_problems(1, "scenarios.zig", "const k = @import(\"kindle/kfx.zig\");");
-    // What runs noface is given the device's parts, and asks no family for them
+}
+
+test "what runs noface is given the device's parts, and asks no family for them" {
     try expect_problems(1, "launcher/a.zig", "const p = @import(\"../platform.zig\");");
     try expect_problems(0, "launcher/a.zig", "const h = @import(\"../sys/heartbeat.zig\");");
+}
+
+test "a family is named, and asked what it has, by platform.zig alone, whatever name it's by" {
     try expect_problems(1, "screens/a.zig", "const f = @import(\"../model/families.zig\");");
     try expect_problems(1, "screens/a.zig", "const b = @hasDecl(platform.books, \"x\");");
-    // Through a name for it, or spread over lines, all the same
     try expect_problems(1, "screens/a.zig", "const r = platform.reading_place;\n" ++
         "const b = @hasDecl(r, \"send\");");
     try expect_problems(1, "screens/a.zig", "const p = @import(\"../platform.zig\");\n" ++
         "const b = @hasDecl(\n    p.books,\n    \"x\",\n);");
     try expect_problems(0, "screens/a.zig", "const b = @hasDecl(S, \"takes\");");
-    // The touch panel's state is written by its owner alone
+}
+
+test "the touch panel's state is written by its owner alone" {
     try expect_problems(1, "screens/a.zig", "fn f() void { a.input.panel.last_tick = 0; }");
     try expect_problems(0, "screens/a.zig", "fn f() void { a.input.panel.end_drag(); }");
     try expect_problems(0, "input/a.zig", "fn f() void { a.input.panel.last_tick = 0; }");
-    try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
-    try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
+}
+
+test "a family's fake is its own scenarios' alone, never the shared ones'" {
     try expect_problems(2, "kindle/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
     try expect_problems(2, "screens/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
-    // A family's fake is its own scenarios' alone, never the shared ones'
     const kfx_book = "const b = @import(\"../testing/kindle/kfx_book.zig\");";
     try expect_problems(1, "scenarios/harness.zig", kfx_book);
     try expect_problems(0, "scenarios/family.zig", kfx_book);
     try expect_problems(0, "scenarios/kindle/a.zig", "const b = @import(" ++
         "\"../../testing/kindle/kfx_book.zig\");");
+}
+
+test "the App's parts are below the screens, and the roots above them" {
     try expect_problems(0, "screens/a.zig", "const a = @import(\"../app.zig\");");
-    // The App's parts are below the screens, and the roots above them
     try expect_problems(1, "app.zig", "const r = @import(\"screens/reader.zig\");");
     try expect_problems(2, "display.zig", "const f = @import(\"testing/kindle/fake.zig\");");
     try expect_problems(0, "setup.zig", "const b = @import(\"screens/books.zig\");");
     try expect_problems(1, "tests.zig", "const f = @import(\"testing/kindle/fake.zig\");");
-    // Every folder reaches Unicode through text/, and only text/unicode.zig reaches uucode
+}
+
+test "every folder reaches Unicode through text/, and only text/unicode.zig uucode" {
     try expect_problems(0, "gfx/a.zig", "const u = @import(\"../text/unicode.zig\");");
     try expect_problems(1, "text/a.zig", "const m = @import(\"../model/book.zig\");");
     try expect_problems(0, "text/unicode.zig", "const u = @import(\"uucode\");");
@@ -749,7 +677,10 @@ test "a file with tests must be listed" {
     try std.testing.expect(listed(list, "model/book.zig"));
     try std.testing.expect(!listed(list, "book.zig"));
     try std.testing.expect(!listed(list, "model/catalog.zig"));
-    // A family's own file, by its name in that family's list
+}
+
+test "a family's file is listed by its folder's own list, a panel driver by a family's pick" {
+    const list = "    _ = @import(\"model/book.zig\");\n";
     var family_lists: [family_reach.device_family_folders.len]FamilyLists = undefined;
     for (&family_lists) |*l| l.* = .{
         .code = "    _ = @import(\"events.zig\");\n",
@@ -760,11 +691,9 @@ test "a file with tests must be listed" {
     try std.testing.expect(tests_run(list, &family_lists, "kindle/tests.zig"));
     try std.testing.expect(!tests_run(list, &family_lists, "kindle/lipc.zig"));
     try std.testing.expect(!tests_run(list, &family_lists, "screens/events.zig"));
-    // Its fake device's, by its name in that folder's list
     try std.testing.expect(tests_run(list, &family_lists, "testing/kindle/fake.zig"));
     try std.testing.expect(!tests_run(list, &family_lists, "testing/kindle/events.zig"));
     try std.testing.expect(!tests_run(list, &family_lists, "testing/fake.zig"));
-    // A panel driver, by a family picking it
     try std.testing.expect(tests_run(list, &family_lists, "panels/hwtcon.zig"));
     try std.testing.expect(!tests_run(list, &family_lists, "panels/other.zig"));
 }

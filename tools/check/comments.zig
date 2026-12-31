@@ -50,8 +50,7 @@ pub const clean = [_][]const u8{
     "src/user_data.zig",
     "src/web/",
     "src/wifi_saver.zig",
-    "tools/check/answers.zig",
-    "tools/check/comments.zig",
+    "tools/check/",
 };
 
 pub const Kind = enum { comment_in_code, description_long, description_excuse };
@@ -394,5 +393,5 @@ test "a folder is clean with all in it, a file alone" {
     try std.testing.expect(is_clean("src/text/css.zig"));
     try std.testing.expect(is_clean("tools/check/comments.zig"));
     try std.testing.expect(!is_clean("src/textual.zig"));
-    try std.testing.expect(!is_clean("tools/check/style.zig"));
+    try std.testing.expect(!is_clean("tools/checked.zig"));
 }

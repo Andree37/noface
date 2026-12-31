@@ -1,28 +1,7 @@
-//! The one box mean: a picture's samples brought to pixels of another size or place,
-//! each pixel the mean of the samples its footprint covers, each sample weighted by the
-//! share of it the footprint covers (its area: its shares along the two sides
-//! multiplied), summed in whole numbers and rounded to the nearest gray. Every
-//! reduction of a picture's samples to pixels is this one: a decoded picture fitted to
-//! its size as its rows come (rows.zig), the picture viewer zoomed out
-//! (picture_zoom.zig), and a PDF's pictures drawn on its page (render/picture.zig).
-//!
-//! A footprint along one side is a `Side`: the samples it covers, from `first` to before
-//! `end`, the first and the last in part (`first_share` and `last_share` of a whole
-//! sample's `unit`) and those between whole. A side of `source` samples cut into
-//! `target` pixels gives each pixel exactly `source / target` samples, its ends whole
-//! numbers of `target`ths of a sample (`Side.exact`), so every share is exact. A
-//! footprint placed anywhere, as a page's pixel through a picture's transform or a
-//! zoomed view's is, has its ends rounded to the nearest `fine`th of a sample
-//! (`Side.within`).
-//!
-//! Rounded to the nearest, half up, a mean is off by half a gray at most either way,
-//! where rounded down it was darker by half a gray on average.
-//!
-//! Sums, shares and totals are added and multiplied with wrapping operators: every
-//! picture is at most `decoded.pixels_max` samples, so a box's sum at a whole `fine` of
-//! each, times the lightest gray, stays inside 64 bits (the comptime below), and the
-//! app's safe build need not check each step on the device's 32-bit core, where the
-//! checks cost more than the sums, a pixel's mean being worked out for every pixel.
+//! The box mean: a picture's samples brought to pixels of another size or place, each pixel
+//! the mean of the samples its footprint covers, weighted by the share of each it covers,
+//! in whole numbers to the nearest gray. Every reduction of a picture is this one: as it is
+//! decoded (rows.zig), zoomed out (picture_zoom.zig), and drawn on a PDF's page.
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("decoded.zig");
@@ -32,14 +11,17 @@ const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const gray_max = std.math.maxInt(u8);
 
 /// The shares of a sample a placed footprint's ends are rounded to: the fewest that keep
-/// a pixel mixing two samples within half a gray of their exact mean (a share off by
-/// half a `fine`th moves it by `gray_max / (2 * fine)`).
+/// a pixel mixing two samples within half a gray of their exact mean.
 pub const fine: u32 = gray_max + 1;
 
+/// The most a box's sum holds: every sample of the largest picture, at a whole `fine` of
+/// each side, of the lightest gray. So no sum, share or total here wraps 64 bits.
+const sum_max = @as(u128, decoded.pixels_max) * fine * fine * gray_max;
+
 comptime {
-    assert(gray_max < fine); // So `gray_max / (2 * fine)` is under half a gray
-    // A box's sum: every sample of the largest picture at a whole `fine` squared
-    assert(@as(u128, decoded.pixels_max) * fine * fine * gray_max <= std.math.maxInt(u64));
+    const share_error_doubled = 2 * fine;
+    assert(2 * gray_max < share_error_doubled);
+    assert(sum_max <= std.math.maxInt(u64));
 }
 
 /// The samples a pixel's footprint covers along one side, and how much of each, in
@@ -53,13 +35,12 @@ pub const Side = struct {
     /// A whole sample's share.
     unit: u32,
 
-    /// Pixel `index` of `target` along a side of `source` samples: exactly the samples
-    /// from `index * source / target` to `(index + 1) * source / target`, in shares of
-    /// `target`ths of a sample, `source` of them in all.
+    /// Pixel `index` of `target` along a side of `source` samples, in shares of `target`ths
+    /// of a sample, which make every share exact: `source` of them in all.
     pub fn exact(index: u32, source: u32, target: u32) Side {
         assert(index < target);
         assert(source > 0);
-        const start = @as(u64, index) * source; // In `target`ths of a sample
+        const start = @as(u64, index) * source;
         const finish = start + source;
         const first: u32 = @intCast(start / target);
         const end: u32 = @intCast(div_ceil(u64, finish, target));
@@ -68,22 +49,20 @@ pub const Side = struct {
         return side;
     }
 
-    /// The footprint from `start` to `finish` samples along a side `count` long, its ends
-    /// rounded to the nearest `fine`th of a sample, and at least one apart, so a footprint
-    /// thinner than that still takes some of the sample under it. Null where it covers
-    /// none of the side (or isn't a number); a part past either end is left out.
+    /// The footprint from `start` to `finish` samples along a side `count` long, its ends to
+    /// the nearest `fine`th and one at least apart. Null where it covers none of the side.
     pub fn within(start: f32, finish: f32, count: u32) ?Side {
         assert(count > 0);
         assert(count <= decoded.side_max);
         const length: f32 = @floatFromInt(count);
-        if (!(start < length)) return null; // Past the far end, or no number
-        if (!(finish > 0)) return null; // Before the near end
-        // On the side, in `fine`ths
-        const most = @as(u64, count) * fine;
+        const starts_inside = start < length;
+        const ends_inside = finish > 0;
+        if (!starts_inside or !ends_inside) return null;
+        const count_fine = @as(u64, count) * fine;
         const low: u64 = @intFromFloat(@round(@max(start, 0) * fine));
         const high: u64 = @intFromFloat(@round(@min(finish, length) * fine));
-        const from = @min(low, most - 1);
-        const to = std.math.clamp(high, from + 1, most);
+        const from = @min(low, count_fine - 1);
+        const to = std.math.clamp(high, from + 1, count_fine);
         const first: u32 = @intCast(from / fine);
         const side = shared(first, @intCast(div_ceil(u64, to, fine)), from, to, fine);
         assert(side.end <= count);
@@ -144,8 +123,8 @@ pub const Side = struct {
         side.invariants();
         if (index <= side.first) return 0;
         if (index >= side.end) return side.total();
-        // Past the first, before the last: the first's share and whole ones after it
-        const shares = side.first_share + @as(u64, index - side.first - 1) * side.unit;
+        const whole = index - side.first - 1;
+        const shares = side.first_share + @as(u64, whole) * side.unit;
         assert(shares < side.total());
         return shares;
     }
@@ -165,9 +144,7 @@ pub fn weighted(comptime Value: type, values: []const Value, side: Side) u64 {
 }
 
 /// The mean of the samples of one row of grays, `values`, under the footprint across
-/// `side`: a footprint down within one sample, whose share of it is the same for every
-/// sample across and divides out. The one sample's own gray for a footprint within one,
-/// as the mean of one is.
+/// `side`, its share down the same for each: the sample's own gray for one alone.
 pub fn across(values: []const u8, side: Side) u8 {
     assert(side.first < side.end);
     assert(side.end <= values.len);
@@ -175,13 +152,8 @@ pub fn across(values: []const u8, side: Side) u8 {
     return mean(weighted(u8, values, side), side.total());
 }
 
-/// A footprint across of at most three samples, as a pixel of a picture drawn larger
-/// than its samples, near their size, or up to half of it has: three samples in a row
-/// from `first` and their shares worked out once, so a row of such pixels' means
-/// (`narrow_means`) is three multiplies, two adds and a divide each, in 32 bits, with
-/// nothing checked along the way. The same means `weighted` and `mean` give: a sample
-/// of the three it doesn't cover has a share of none. Twelve bytes, its shares and
-/// total in 16 bits each, as the device's loads are most of a pixel's time, measured.
+/// A footprint across of at most three samples, their shares worked out once, so that a
+/// row of pixels' means (`narrow_means`) is a few steps in 32 bits each.
 pub const Narrow = extern struct {
     first: u32,
     shares: [3]u16,
@@ -191,10 +163,8 @@ pub const Narrow = extern struct {
     /// The pixel outside the picture: no mean.
     pub const outside: Narrow = .{ .first = 0, .shares = @splat(0), .total = 0 };
 
-    /// `side`, of a row `samples` long, as a narrow footprint: its three samples from
-    /// its first, or from the third from the row's end where that's before it, so the
-    /// three lie in the row. Null for one of more than three samples, of shares past
-    /// `fine` (an exact footprint's, whose unit may be anything), or of a row too short.
+    /// `side`, of a row `samples` long, as three samples in the row, a share of none for one
+    /// it doesn't cover. Null for a side that doesn't fit so.
     pub fn of(side: Side, samples: u32) ?Narrow {
         assert(side.first < side.end);
         assert(side.end <= samples);
@@ -208,8 +178,8 @@ pub const Narrow = extern struct {
             .total = 0,
         };
         for (&narrow.shares, narrow.first..) |*share, index| {
-            if (index < side.first or index >= side.end) continue; // Not covered: none
-            share.* = @intCast(side.share(@intCast(index))); // A `fine` at most
+            const covered = index >= side.first and index < side.end;
+            if (covered) share.* = @intCast(side.share(@intCast(index)));
         }
         narrow.total = @intCast(side.total());
         assert(narrow.total <= narrow_most);
@@ -223,20 +193,18 @@ pub const Narrow = extern struct {
 const narrow_most: u32 = 3 * fine;
 
 comptime {
-    assert(narrow_most <= std.math.maxInt(u16)); // A narrow footprint's total in 16 bits
+    assert(narrow_most <= std.math.maxInt(@FieldType(Narrow, "total")));
+    assert(@sizeOf(Narrow) == narrow_bytes);
 }
-/// The most a footprint's shares down may add up to for `narrow_means`: its sums, of
-/// `values` at most the lightest gray times that, times a narrow footprint's shares,
-/// and half the product of their totals, all stay in 32 bits.
+/// The bytes a narrow footprint takes: loading them is most of a pixel's time on the
+/// device, measured.
+const narrow_bytes = 12;
+/// The most a footprint's shares down may add up to for `narrow_means`, whose every sum,
+/// rounding included, then stays in 32 bits.
 pub const narrow_down_most: u32 = std.math.maxInt(u32) / (narrow_most * (gray_max + 1));
 
-/// Each pixel's mean, into `means`, of `values` (a row of grays, or each column's sums
-/// down a footprint whose shares add up to `total_down`) under its narrow footprint
-/// across: as `mean(weighted(...), narrow.total * total_down)` gives it. The bounds that
-/// keep every step in 32 bits (`narrow_down_most`) and every sample inside `values`
-/// (`samples`, the row's length, its footprints made for: `Narrow.of`) are checked once
-/// here, not each step. A footprint within the first of its samples, of a row of grays,
-/// is that sample.
+/// Each pixel's mean, into `means`, of `values` (a row of grays, or sums down a footprint of
+/// `total_down`) under its narrow footprint across: as `weighted` and `mean` give it.
 pub fn narrow_means(
     comptime Value: type,
     means: []u8,
@@ -247,17 +215,19 @@ pub fn narrow_means(
 ) void {
     assert(means.len == narrows.len);
     assert(samples <= values.len);
-    assert(samples >= 3); // As every narrow footprint's row is
+    assert(samples >= 3);
     assert(total_down > 0);
     assert(total_down <= narrow_down_most);
     assert(@as(u64, narrow_most) * total_down * (gray_max + 1) <= std.math.maxInt(u32));
-    const at = values.ptr; // Every footprint's three samples are before `samples`
+    const at = values.ptr;
     for (means, narrows) |*value, narrow| {
-        if (narrow.total == 0) continue; // Outside the picture: no mean
+        const outside = narrow.total == 0;
+        if (outside) continue;
         const w = narrow.shares;
         const three = at + narrow.first;
-        if (Value == u8 and w[0] == narrow.total) {
-            value.* = @truncate(three[0]); // One sample of one row: its own gray
+        const one_gray = Value == u8 and w[0] == narrow.total;
+        if (one_gray) {
+            value.* = @truncate(three[0]);
             continue;
         }
         const sum = @as(u32, three[0]) *% w[0] +% @as(u32, three[1]) *% w[1] +%
@@ -270,11 +240,8 @@ pub fn narrow_means(
 /// The grays added at once by `add_down`: as many as the target's vector registers hold.
 const row_lanes = std.simd.suggestVectorLength(u8) orelse 1;
 
-/// A row of grays, each times `share` (a row's share of a footprint down), added to the
-/// sum below each, `row_lanes` at a time: so a box's rows are summed down whole rows at
-/// once, then each sum weighted across (`weighted`). A hot loop: plain arguments.
-/// Wrapping, as the caller's `Sum` holds a column's sums, its shares down adding up to
-/// its footprint's total at most, times the lightest gray: the checks would only cost.
+/// A row of grays, each times `share` (a row's share of a footprint down), added to the sum
+/// below each, `row_lanes` at a time. `Sum` holds a whole footprint down of the lightest gray.
 pub fn add_down(comptime Sum: type, sums: []Sum, row: []const u8, share: u32) void {
     assert(sums.len == row.len);
     assert(share > 0);
@@ -290,20 +257,18 @@ pub fn add_down(comptime Sum: type, sums: []Sum, row: []const u8, share: u32) vo
     for (sums[whole..], row[whole..]) |*sum, value| sum.* +%= @as(Sum, value) *% share;
 }
 
-/// The mean gray of a box whose samples' grays times their weights add up to `sum`,
-/// the weights to `total`: rounded to the nearest, half up. In 32 bits where both fit,
-/// a single instruction on the device where 64 bits are a call into its C library.
+/// The mean gray of a box whose samples' grays times their weights add up to `sum`, the
+/// weights to `total`: to the nearest, half up, in the device's own 32 bits where both fit.
 pub fn mean(sum: u64, total: u64) u8 {
     assert(total > 0);
-    assert(sum <= total *% gray_max); // A mean of grays is a gray
+    assert(sum <= total *% gray_max);
     const rounded = sum +% total / 2;
-    // In 32 bits only when both fit: a mean under half a gray has a total past its
-    // rounded sum
-    const quotient = if (@max(rounded, total) <= std.math.maxInt(u32))
+    const in_32_bits = @max(rounded, total) <= std.math.maxInt(u32);
+    const quotient = if (in_32_bits)
         @as(u32, @truncate(rounded)) / @as(u32, @truncate(total))
     else
         rounded / total;
-    return @truncate(quotient); // At most `gray_max`, as the sum is
+    return @truncate(quotient);
 }
 
 /// The mean of the grays of the picture `pixels`, `width` across, under the footprint
@@ -331,13 +296,11 @@ test "exact footprints tile their side, each sample's shares adding up to a whol
             try std.testing.expectEqual(@as(u64, source), side.total());
             for (side.first..side.end) |sample| given[sample] += side.share(@intCast(sample));
         }
-        // Every sample given out whole, a `target`th at a time: no more, no less
         for (given[0..source]) |shares| try std.testing.expectEqual(@as(u64, target), shares);
     }
 }
 
 test "a placed footprint's shares are its overlap with each sample, to a fine-th" {
-    // From 1.25 to 3.5 samples: three quarters of sample 1, all of 2, half of 3
     const side = Side.within(1.25, 3.5, 10).?;
     try std.testing.expectEqual(@as(u32, 1), side.first);
     try std.testing.expectEqual(@as(u32, 4), side.end);
@@ -346,7 +309,9 @@ test "a placed footprint's shares are its overlap with each sample, to a fine-th
     try std.testing.expectEqual(fine / 2, side.share(3));
     try std.testing.expectEqual(@as(u64, fine * 9 / 4), side.total());
     try std.testing.expectEqual(@as(u64, fine * 7 / 4), side.before(3));
-    // Within one sample, past the side's ends, outside it, and of no width
+}
+
+test "a placed footprint is what lies on its side, and never thinner than a fine-th" {
     try std.testing.expectEqual(@as(u64, fine / 4), Side.within(5.5, 5.75, 10).?.total());
     const clipped = Side.within(-2, 0.5, 10).?;
     try std.testing.expectEqual(@as(u64, fine / 2), clipped.total());
@@ -357,18 +322,17 @@ test "a placed footprint's shares are its overlap with each sample, to a fine-th
 }
 
 test "a mean is rounded to the nearest gray, half up, in 32 bits or 64 alike" {
-    try std.testing.expectEqual(@as(u8, 34), mean(101, 3)); // 33.67
-    try std.testing.expectEqual(@as(u8, 33), mean(100, 3)); // 33.33
-    try std.testing.expectEqual(@as(u8, 2), mean(3, 2)); // 1.5, half up
+    try std.testing.expectEqual(@as(u8, 34), mean(101, 3));
+    try std.testing.expectEqual(@as(u8, 33), mean(100, 3));
+    try std.testing.expectEqual(@as(u8, 2), mean(3, 2));
     try std.testing.expectEqual(@as(u8, 255), mean(255 * 7, 7));
-    // A box of a hundred million white samples, its sum past 32 bits
     const many: u64 = 100_000_000;
+    comptime assert(255 * many > std.math.maxInt(u32));
     try std.testing.expectEqual(@as(u8, 255), mean(255 * many, many));
-    try std.testing.expectEqual(@as(u8, 128), mean(255 * many / 2, many)); // 127.5
+    try std.testing.expectEqual(@as(u8, 128), mean(255 * many / 2, many));
 }
 
-test "a mean in 32 bits is the one 64 bits give, and a dark box past 32 bits is black" {
-    // Totals either side of where 32 bits end, each with sums from black to white
+test "a mean is the one 64 bits give, its total either side of where 32 bits end" {
     const limit: u64 = std.math.maxInt(u32);
     var prng = std.Random.DefaultPrng.init(0x6d65616e);
     const random = prng.random();
@@ -380,27 +344,35 @@ test "a mean in 32 bits is the one 64 bits give, and a dark box past 32 bits is 
         const wanted: u8 = @intCast((sum + total / 2) / total);
         try std.testing.expectEqual(wanted, mean(sum, total));
     }
-    // Small boxes, every sum
+}
+
+test "a small box's mean is rounded right for every sum" {
     for (1..64) |total| {
         for (0..total * gray_max + 1) |sum| {
             const wanted: u8 = @intCast((sum + total / 2) / total);
             try std.testing.expectEqual(wanted, mean(sum, total));
         }
     }
-    // 2^32 black samples: their rounded sum fits 32 bits, their total doesn't
+}
+
+test "a dark box whose total alone is past 32 bits is as dark as its samples" {
+    const limit: u64 = std.math.maxInt(u32);
     try std.testing.expectEqual(@as(u8, 0), mean(0, limit + 1));
     try std.testing.expectEqual(@as(u8, 0), mean(0, limit + 3));
     try std.testing.expectEqual(@as(u8, 1), mean(limit + 3, limit + 3));
 }
 
 test "a picture's box mean weighs each sample by its share across times its share down" {
-    // A 2 by 2 picture under a footprint of the right half of its left column and
-    // all of its right one, and its bottom row: (100 * 1/2 + 200) / 1.5
+    const right_half_and_whole_column = Side.within(0.5, 2, 2).?;
+    const bottom_row = Side.within(1, 2, 2).?;
     const pixels = [_]u8{ 0, 0, 100, 200 };
-    const columns = Side.within(0.5, 2, 2).?;
-    const rows = Side.within(1, 2, 2).?;
-    try std.testing.expectEqual(@as(u8, 167), of(&pixels, 2, columns, rows));
-    // A footprint within one sample is that sample's gray
+    const nearest = (100 + 2 * 200 + 1) / 3;
+    const mixed = of(&pixels, 2, right_half_and_whole_column, bottom_row);
+    try std.testing.expectEqual(@as(u8, nearest), mixed);
+}
+
+test "the box mean under a footprint within one sample is that sample's gray" {
+    const pixels = [_]u8{ 0, 0, 100, 200 };
     const inside = Side.within(1.2, 1.3, 2).?;
     try std.testing.expectEqual(@as(u8, 200), of(&pixels, 2, inside, inside));
 }
@@ -411,9 +383,9 @@ test "a narrow footprint's mean is the one the general sums give, a row or a col
     var row: [16]u8 = undefined;
     for (0..2000) |_| {
         random.bytes(&row);
-        // A footprint of up to three samples across, and one down of any shares
         const start = random.float(f32) * 13;
-        const side = Side.within(start, start + random.float(f32) * 2, row.len).?;
+        const three_samples_at_most = random.float(f32) * 2;
+        const side = Side.within(start, start + three_samples_at_most, row.len).?;
         const narrow = Narrow.of(side, row.len) orelse continue;
         var means: [1]u8 = undefined;
         narrow_means(u8, &means, &.{narrow}, &row, row.len, 1);

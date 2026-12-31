@@ -24,9 +24,11 @@ pub const Vertex = struct {
     pub const Kind = enum(u8) { move = 1, line = 2, curve = 3, cubic = 4 };
 };
 
+/// The most bytes one vertex takes, thousands of them being kept for a glyph.
+const vertex_bytes_max = 14;
+
 comptime {
-    // Small enough to keep thousands of a glyph's in a few kilobytes
-    assert(@sizeOf(Vertex) <= 14);
+    assert(@sizeOf(Vertex) <= vertex_bytes_max);
     assert(@sizeOf(Vertex.Kind) == 1);
 }
 
@@ -44,9 +46,8 @@ pub const Flat = struct {
     }
 };
 
-/// The outline at `scale` (pixels per font unit) cut into polygons, in two passes: one
-/// to count the points, one to keep them. Each point is placed in pixels before its
-/// curve is cut, so the cut's bound holds in pixels.
+/// The outline at `scale` (pixels per font unit) cut into polygons, each point placed in
+/// pixels before its curve is cut, so the cut's bound holds in pixels.
 pub fn flatten(alloc: std.mem.Allocator, vertices: []const Vertex, scale: f32) Error!Flat {
     assert(scale > 0);
     assert(std.math.isFinite(scale));
@@ -100,8 +101,9 @@ fn flatten_pass(
         }
         at = end;
     }
-    // Counted above: there is at least one move, so a contour
-    contour_lengths[contour.?] = count - start;
+    const last = contour.?;
+    assert(last + 1 == contour_lengths.len);
+    contour_lengths[last] = count - start;
     assert(count >= start);
     return count;
 }
@@ -122,7 +124,6 @@ fn add_point(points: ?[]Point, count: *u32, point: Point) void {
 fn add_cut(points: ?[]Point, count: *u32, curve: [4]Point) void {
     var cut: flatten_mod.Cut = .of(curve);
     const before = count.*;
-    // Bounded: a cut gives `flatten_mod.pieces_max` lines at most
     while (cut.next()) |end| add_point(points, count, end);
     assert(count.* > before);
     assert(count.* - before <= flatten_mod.pieces_max);

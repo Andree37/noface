@@ -1074,6 +1074,7 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
 /// an allocator's interface, the panic handler's. In no other clean file is it said.
 const system_signatures = [_][]const u8{
     "src/base/memory.zig",
+    "src/gfx/workspace.zig",
     "src/main.zig",
     "src/sys/calls.zig",
     "src/sys/calls_portable.zig",

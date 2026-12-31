@@ -18,9 +18,8 @@ const bit_depth = 8;
 /// The compressor's output needs more than its 8-byte header of room before it starts.
 const output_room_min = 64;
 
-/// A note of noface's own written into a PNG file: a private chunk (PNG spec 5.4, its
-/// type's first two letters lower case: ancillary and private), which every decoder,
-/// noface's among them, passes over, and its data. Read back by `png.note`.
+/// A note of noface's own written into a PNG file: a private chunk (PNG, 5.4), which every
+/// decoder passes over, and its data. Read back by `png.note`.
 pub const Note = struct {
     kind: *const [4]u8,
     data: []const u8,
@@ -56,7 +55,6 @@ fn write_png(
 ) !void {
     assert(page.holds_rows());
     try writer.writeAll(png.signature);
-    // The decoder's own IHDR, as it reads it: 8-bit gray, its only methods, no interlace
     const header = records.bytes_of(png.HeaderChunk, .{
         .width = page.width,
         .height = page.height,
@@ -78,9 +76,8 @@ fn write_png(
 /// which the caller frees. The compressor and its window are given back first.
 fn deflated(alloc: std.mem.Allocator, page: Page) ![]u8 {
     assert(page.holds_rows());
-    // The compressor asks for room to write into from the start: a row's worth
-    const room = @max(page.width + 1, output_room_min);
-    var out: std.Io.Writer.Allocating = try .initCapacity(alloc, room);
+    const row_room = @max(page.width + 1, output_room_min);
+    var out: std.Io.Writer.Allocating = try .initCapacity(alloc, row_room);
     errdefer out.deinit();
     const window = try alloc.alloc(u8, flate.max_window_len);
     defer alloc.free(window);
@@ -96,10 +93,13 @@ fn deflated(alloc: std.mem.Allocator, page: Page) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// The most bytes a chunk's data may take (PNG, 5.3).
+const chunk_data_max = std.math.maxInt(u31);
+
 /// A chunk: its length, type and data, then the checksum of its type and data, as the
 /// reader checks it (`png.checksum_holds`).
 pub fn chunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
-    assert(data.len <= std.math.maxInt(u31)); // As long as a chunk may be
+    assert(data.len <= chunk_data_max);
     try writer.writeInt(u32, @intCast(data.len), .big);
     try writer.writeAll(kind);
     try writer.writeAll(data);
@@ -110,7 +110,6 @@ pub fn chunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void
 }
 
 test "a gray picture written comes back the same through the PNG decoder" {
-    // Written with the leak-checking allocator: all it takes but the file is given back
     const gpa = std.testing.allocator;
     var pixels: [5 * 3]u8 = undefined;
     for (&pixels, 0..) |*pixel, index| pixel.* = @intCast(index * 17);
@@ -125,7 +124,12 @@ test "a gray picture written comes back the same through the PNG decoder" {
     var sink: rows.Sink = .{ .size = size, .out = arena.allocator() };
     try png.decode_rows(arena.allocator(), file, &sink);
     try std.testing.expectEqualSlices(u8, &pixels, sink.finish());
-    // Memory short at any point is said so, and nothing taken before it kept
+}
+
+test "memory short at any point of writing a picture is said so, nothing taken before kept" {
+    const gpa = std.testing.allocator;
+    var pixels: [5 * 3]u8 = @splat(17);
+    const page: Page = .{ .buf = &pixels, .width = 5, .height = 3, .stride = 5 };
     for (0..8) |fail_index| {
         var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = fail_index });
         const written = gray(failing.allocator(), page, &.{}) catch |err| {

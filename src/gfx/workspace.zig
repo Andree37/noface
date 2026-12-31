@@ -1,23 +1,20 @@
 //! The memory one picture is decoded in: an arena over the decoders' memory, with a
-//! fixed limit, every block handed back at once when the picture is done. A decoder
-//! asks for what the picture needs as it goes, and frees nothing: a picture too large
-//! for the limit is decoded smaller instead (see `image.zig`).
+//! fixed limit, every block handed back at once when the picture is done. A picture too
+//! large for the limit is decoded smaller (image.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 
-/// The most one picture's decoding may hold, besides its scaled result: enough for a
-/// progressive gray JPEG of `progressive_whole_pixels` decoded whole, leaving a quarter
-/// of the decoders' region to the glyphs drawn meanwhile. A larger one is decoded
-/// smaller (see `image.zig`).
+/// The most one picture's decoding may hold, besides its scaled result: a progressive gray
+/// JPEG of `progressive_whole_pixels` decoded whole.
 pub const bytes_max: u64 = 96 << 20;
 
-/// The most pixels of a progressive gray JPEG decoded whole within `bytes_max`: its
-/// coefficients take two bytes a pixel, and each block's mask a bit a coefficient,
-/// which leaves room for its tables and a few rows of samples.
+/// The most pixels of a progressive gray JPEG decoded whole within `bytes_max`.
 const progressive_whole_pixels: u64 = 44_000_000;
-const progressive_bits_per_pixel = 2 * 8 + 1;
+const coefficient_bits = 16;
+const mask_bits = 1;
+const progressive_bits_per_pixel = coefficient_bits + mask_bits;
 /// What that picture's decoding holds besides its coefficients and masks: tables, rows
 /// of samples, the scaler's sums. Far more than they come to, at its widest.
 const progressive_besides_bytes: u64 = 4 << 20;
@@ -33,9 +30,8 @@ comptime {
     assert(coefficients_bytes + progressive_besides_bytes <= bytes_max);
 }
 
-/// Where pictures are decoded: the memory each one's workspace takes its blocks from,
-/// and the most one may take of it. Lent by whoever decodes, so a picture decoded on
-/// another thread takes nothing from the screen's (decoder_memory.zig `lent`).
+/// Where pictures are decoded, lent by whoever decodes: the memory each one's workspace
+/// takes its blocks from, and the most one may take of it.
 pub const Memory = struct {
     parent: Allocator,
     limit: u64,
@@ -43,7 +39,7 @@ pub const Memory = struct {
     /// A workspace for one picture, within `memory`'s limit.
     pub fn workspace(memory: Memory) Workspace {
         assert(memory.limit > 0);
-        assert(memory.limit <= bytes_max); // No picture's decoding holds more
+        assert(memory.limit <= bytes_max);
         return .init(memory.parent, memory.limit);
     }
 };
@@ -53,11 +49,8 @@ pub const Workspace = struct {
     limit: u64,
     used: u64 = 0,
     peak: u64 = 0,
-    /// Whether a block was refused for the workspace's own limit since the try under way
-    /// began (`begin_try`), not for want of the parent's memory: a decoding past its
-    /// limit never fits however long it waits, where the parent may have room later.
-    /// Kept across `rewind`, as a decoder rewinds within one try (each JPEG 2000 tile's
-    /// memory is given back), and the refusal is the try's.
+    /// Whether a block was refused for the workspace's own limit, which more of the parent's
+    /// memory wouldn't mend, since the try under way began (`begin_try`).
     limit_reached: bool = false,
     blocks: [blocks_max]Block = undefined,
     count: u32 = 0,
@@ -94,9 +87,8 @@ pub const Workspace = struct {
         return .{ .count = work.count, .used = work.used };
     }
 
-    /// `count` items of `T`, counted in 64 bits as a picture's sizes are: refused as
-    /// `alloc` refuses a block past the limit when they'd take more than is left, before
-    /// the count is made a length, which on a 32-bit device can't say every such count.
+    /// `count` items of `T`, refused past the limit while still counted in 64 bits, as a
+    /// 32-bit device can't make every such count a length.
     pub fn alloc_items(work: *Workspace, comptime T: type, count: u64) Allocator.Error![]T {
         comptime assert(@sizeOf(T) > 0);
         const bytes = std.math.mul(u64, count, @sizeOf(T)) catch std.math.maxInt(u64);
@@ -143,14 +135,11 @@ pub const Workspace = struct {
         assert(work.used == 0);
     }
 
-    // usize: std.mem.Allocator's interface
     fn alloc(context: *anyopaque, len: usize, alignment: Alignment, return_address: usize) ?[*]u8 {
         const work: *Workspace = @ptrCast(@alignCast(context));
         assert(work.used <= work.limit);
-        // Every block a decoder takes is counted: one more is a bug
         assert(work.count < blocks_max);
         if (work.refused(len)) return null;
-        // The parent counts it too: a picture shows in the decoders' budget
         const pointer = work.parent.rawAlloc(len, alignment, return_address) orelse return null;
         work.blocks[work.count] = .{ .memory = pointer[0..len], .alignment = alignment };
         work.count += 1;
@@ -162,10 +151,9 @@ pub const Workspace = struct {
 
     /// Only the last block comes back at once, as on a bump region; the others wait
     /// for `rewind` or `reset`.
-    // usize: std.mem.Allocator's interface
     fn free(context: *anyopaque, memory: []u8, alignment: Alignment, return_address: usize) void {
         const work: *Workspace = @ptrCast(@alignCast(context));
-        assert(work.count > 0); // Only blocks this workspace handed out come back
+        assert(work.count > 0);
         assert(memory.len <= work.used);
         const last = work.blocks[work.count - 1];
         if (last.memory.ptr != memory.ptr) return;
@@ -179,22 +167,33 @@ pub const Workspace = struct {
 test "a workspace hands its blocks back at once, and keeps to its limit" {
     var work = Workspace.init(std.testing.allocator, 1000);
     const alloc = work.allocator();
-    const first = try alloc.alloc(u8, 400);
+    _ = try alloc.alloc(u8, 400);
     const kept = work.mark();
     _ = try alloc.alloc(u32, 100);
     try std.testing.expect(!work.limit_reached);
     try std.testing.expectError(error.OutOfMemory, alloc.alloc(u8, 300));
     try std.testing.expect(work.limit_reached);
     try std.testing.expectEqual(@as(u64, 800), work.used);
-    // Given back within the try, the refusal is still the try's
     work.rewind(kept);
     try std.testing.expect(work.limit_reached);
     try std.testing.expectEqual(@as(u64, 400), work.used);
     work.begin_try(kept);
     try std.testing.expect(!work.limit_reached);
     const last = try alloc.alloc(u8, 600);
-    alloc.free(first); // Not the last: waits for the reset
-    alloc.free(last); // The last block comes back at once
+    try std.testing.expectEqual(@as(u64, 1000), work.peak);
+    work.reset();
+    try std.testing.expectEqual(@as(u32, 0), work.count);
+    try std.testing.expectEqual(@as(usize, 600), last.len);
+}
+
+test "the last block freed comes back at once, any other at the reset" {
+    var work = Workspace.init(std.testing.allocator, 1000);
+    const alloc = work.allocator();
+    const first = try alloc.alloc(u8, 400);
+    const last = try alloc.alloc(u8, 600);
+    alloc.free(first);
+    try std.testing.expectEqual(@as(u64, 1000), work.used);
+    alloc.free(last);
     try std.testing.expectEqual(@as(u64, 400), work.used);
     try std.testing.expectEqual(@as(u64, 1000), work.peak);
     work.reset();
@@ -212,8 +211,8 @@ test "items counted past what 32 bits say are refused for the limit, never made 
     try std.testing.expectError(error.OutOfMemory, work.alloc_items(i32, past_32_bits));
     try std.testing.expect(work.limit_reached);
     work.reset();
-    // Bytes past 64 bits too
-    try std.testing.expectError(error.OutOfMemory, work.alloc_items(u64, std.math.maxInt(u64)));
+    const past_64_bits = work.alloc_items(u64, std.math.maxInt(u64));
+    try std.testing.expectError(error.OutOfMemory, past_64_bits);
     try std.testing.expect(work.limit_reached);
     try std.testing.expectEqual(@as(u64, 0), work.used);
 }
@@ -221,7 +220,6 @@ test "items counted past what 32 bits say are refused for the limit, never made 
 test "a workspace tells its own limit from the parent's memory running out" {
     var parent = std.heap.FixedBufferAllocator.init(&.{});
     var work = Workspace.init(parent.allocator(), 1000);
-    // Within the limit, but the parent has nothing: it may have room later
     try std.testing.expectError(error.OutOfMemory, work.allocator().alloc(u8, 10));
     try std.testing.expect(!work.limit_reached);
     try std.testing.expectError(error.OutOfMemory, work.allocator().alloc(u8, 1001));

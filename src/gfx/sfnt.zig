@@ -1,14 +1,11 @@
 //! An sfnt font file's table directory (OpenType, "Organization of an OpenType Font";
 //! TrueType's alike) and the big-endian reads every table of it is read by: zeros
-//! outside the file, so a damaged font reads as less, never past its end. Apart from
-//! truetype.zig, which reads the tables, so a test of a font's table alone (cff.zig's)
-//! finds it without reaching the reader that needs that table.
+//! outside the file, so a damaged font reads as less, never past its end.
 const std = @import("std");
 const assert = std.debug.assert;
 
-// Reading big-endian numbers anywhere in the font, as zeros outside it.
-
-/// Offsets are worked out in 64 bits, so no sum of a font's 32-bit offsets wraps.
+/// A byte of the font, as the reads after it: offsets are 64 bits, so no sum of a font's
+/// own 32-bit ones wraps.
 pub fn byte_at(data: []const u8, at: i64) u8 {
     assert(data.len <= std.math.maxInt(u32));
     if (at < 0 or at >= data.len) return 0;
@@ -38,28 +35,30 @@ pub fn tag_at(data: []const u8, at: i64, tag: *const [4]u8) bool {
 /// A font's table directory: version, table count and search hints, then a record a
 /// table: its tag, checksum, offset and length.
 pub const table_directory_size = 12;
+const table_count_at = @sizeOf(u32);
 const table_record_size = 16;
 /// Where a table's offset and length are in its record.
 const record_offset_at = 8;
 pub const record_length_at = 12;
 
 comptime {
-    assert(table_directory_size >= 4 + 2); // The version and the table count read from it
+    assert(table_directory_size >= table_count_at + @sizeOf(u16));
     assert(table_record_size == 4 * 4);
     assert(record_length_at + 4 == table_record_size);
 }
 
+/// The most bytes a font takes, its offsets being of 32 bits.
+const font_size_max = std.math.maxInt(u32);
+
 /// Whether `data` holds a font (the first, in a collection) whose every table lies
-/// within it, by the same rules truetype.zig `init` reads it by: what's checked before a font file
-/// is offered at all.
+/// within it: what's checked before a font file is offered at all.
 pub fn tables_inside(data: []const u8) bool {
     if (data.len < table_directory_size) return false;
-    // Offsets in a font are 32 bits: a larger file isn't a font
-    if (data.len > std.math.maxInt(u32)) return false;
+    if (data.len > font_size_max) return false;
     const at = first_font_offset(data) orelse return false;
     if (at > data.len - table_directory_size) return false;
-    if (!is_font(data[at..])) return false; // A collection's first is a font too
-    const tables = std.mem.readInt(u16, data[at + 4 ..][0..2], .big);
+    if (!is_font(data[at..])) return false;
+    const tables = std.mem.readInt(u16, data[at + table_count_at ..][0..2], .big);
     if (tables == 0) return false;
     const records_size = @as(u32, tables) * table_record_size;
     if (@as(u64, at) + table_directory_size + records_size > data.len) return false;
@@ -84,7 +83,6 @@ fn is_font(data: []const u8) bool {
 }
 
 /// Where the first font starts: the file's start, or a collection's first.
-// Assertions: it reads a font, outside data: what isn't one gives null.
 pub fn first_font_offset(data: []const u8) ?u32 {
     assert(data.len <= std.math.maxInt(u32));
     if (is_font(data)) return 0;
@@ -96,8 +94,8 @@ pub fn first_font_offset(data: []const u8) ?u32 {
     return ulong(data, 12);
 }
 
-/// The offset of table `tag`, or null if the font has none. Offset 0, where the font
-/// itself starts, is no table: stb_truetype took it as none, and so does this.
+/// The offset of table `tag`, or null if the font has none: one at offset 0, where the
+/// font itself starts, is none, as stb_truetype took it.
 pub fn find_table(data: []const u8, start: u32, tag: *const [4]u8) ?u32 {
     const table = table_at(data, start, tag) orelse return null;
     return if (table.offset == 0) null else table.offset;
@@ -117,11 +115,9 @@ pub fn table_at(data: []const u8, start: u32, tag: *const [4]u8) ?Table {
     };
 }
 
-/// Where table `tag`'s record is in the font's directory: its tag, checksum, offset and
-/// length. Null for a font without one.
-// Assertions: it reads a font's directory, outside data: a table it lacks is null.
+/// Where table `tag`'s record is in the font's directory. Null for a font without one.
 pub fn find_record(data: []const u8, start: u32, tag: *const [4]u8) ?i64 {
-    const tables = ushort(data, @as(i64, start) + 4);
+    const tables = ushort(data, @as(i64, start) + table_count_at);
     const directory = @as(i64, start) + table_directory_size;
     for (0..tables) |i| {
         const record = directory + table_record_size * @as(i64, @intCast(i));

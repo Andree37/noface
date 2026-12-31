@@ -418,8 +418,8 @@ pub fn position_from_0_2(paragraphs: []const Paragraph, old: u32) u32 {
     assert(paragraphs.len > 0);
     const last = paragraphs[paragraphs.len - 1];
     const new_end = (last.position orelse 0) + last.numbered() + 1;
-    const past_the_book_by = old - old_position;
-    return new_end + past_the_book_by;
+    const past_the_book_by = old -| old_position;
+    return new_end +| past_the_book_by;
 }
 
 /// A paragraph's number counting text only. Saved reading positions use this, so
@@ -577,6 +577,10 @@ test "places 0.2.0 saved are found past the chapter it couldn't read" {
     try std.testing.expectEqual(four.position.? + 1, its_o);
     const end = four.position.? + "four".len + 1;
     try std.testing.expect(position_from_0_2(&paras, 99) >= end);
+    const furthest = std.math.maxInt(u32);
+    try std.testing.expectEqual(@as(u32, furthest), position_from_0_2(&paras, furthest));
+    const all_skipped = paras[1..3];
+    try std.testing.expect(position_from_0_2(all_skipped, 0) > paras[2].position.?);
 }
 
 test "byte and character offsets agree" {

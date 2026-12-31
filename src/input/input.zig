@@ -203,6 +203,8 @@ pub const Touch = struct {
     event_count: u32 = 0,
     event_next: u32 = 0,
     slot: u32 = 0,
+    /// Where each slot's finger is, or last was: the kernel tells only a coordinate that
+    /// changes, so both are asked for as the panel is opened.
     xs: [slots_count]i32 = .{ 0, 0 },
     ys: [slots_count]i32 = .{ 0, 0 },
     pending: ?u32 = null,

@@ -83,7 +83,7 @@ const Books = struct {
             .recent => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .added => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .progress => .of(b.ix.numbers(item.id)),
-            .title, .author, .series => unreachable,
+            .title, .author, .series => @panic("an order of texts compares no numbers first"),
         };
     }
 
@@ -97,7 +97,7 @@ const Books = struct {
             .recent => @intCast(@min(of_book.latest(), max)),
             .added => @intCast(@min(of_book.added, max)),
             .progress => 0,
-            .title, .author, .series => unreachable,
+            .title, .author, .series => @panic("an order of texts sets no numbers"),
         };
         if (b.order == .recent) assert(item.key <= of_book.latest());
     }
@@ -254,7 +254,7 @@ pub fn totals(
         if (e.in_progress()) t.in_progress += 1;
         if (e.last == 0 or day_of(e.last, utc_offset) < year_start) continue;
         if (e.is_read()) t.finished_this_year += 1;
-        t.seconds_this_year += e.seconds_read;
+        t.seconds_this_year +|= e.seconds_read;
     }
     assert(t.books == ix.header.count);
     assert(t.finished + t.in_progress <= t.books);

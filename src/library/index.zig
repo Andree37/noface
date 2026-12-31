@@ -85,7 +85,7 @@ pub const Record = extern struct {
                 .pdf => .{ .walked = .pdf },
                 .locked_pdf => .{ .walked = .locked_pdf },
                 .by_name => .{ .walked = .by_name },
-                _ => unreachable,
+                _ => @panic("a record's origin is checked as it's read"),
             };
             assert(Found.of(book_origin_found) == flags.origin);
             return book_origin_found;
@@ -195,8 +195,8 @@ comptime {
 /// The texts of a book, as kept in its blob, in this order.
 const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid };
 
-/// The kind and version of the index's files, raised when what a record holds changes: what
-/// each version changed is in docs/SAVED_DATA.md.
+/// The kind and version of the index's files, raised with a change in how a record is written
+/// or anything in it worked out: what each version changed is in docs/SAVED_DATA.md.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 19 };
 
 /// The print of what the test "an index is written as its version's recorded print"

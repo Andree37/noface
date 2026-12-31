@@ -74,7 +74,6 @@ test "a store's book is named by key and kind, any other by its whole path" {
     e.key = "B0ABC";
     e.kind = "EBOK";
     try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
-    try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
 }
 
 test "a store's book has one name in the cloud and on the device, its sample another" {

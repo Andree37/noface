@@ -226,9 +226,12 @@ PDF read and measured once again.
 
 ## The library index
 
-`file_format` in `src/library/index.zig`. What the library shows of each book. The test
-"an index is written as its version's recorded print" (`builder.zig`) says when to raise
-it. A raise has every book read again once.
+`file_format` in `src/library/index.zig`. What the library shows of each book. It's raised
+when a record is written otherwise, and when a book's title, author, series, format or
+cover is worked out otherwise, as a book whose file hasn't changed isn't read again. The
+test "an index is written as its version's recorded print" (`builder.zig`) notices the
+first, but builds only three books, so it may not notice the second. A raise has every book
+read again once.
 
 - **8:** no book in the cloud without its store key (the device's catalog).
 - **9:** each book's own reading speed.

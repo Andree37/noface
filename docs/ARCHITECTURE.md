@@ -529,6 +529,41 @@ the last are checked, by the compiler, the tests or `zig build check`:
 9. Say what it is on each family's device that has it, in that family's section of
    `docs/DEVICES.md`.
 
+## How an SVG is drawn
+
+A picture's markup is read into a tree once (`svg_tree.zig`), with the style sheets' rules
+that may be for its elements (`svg_style.zig`): an SVG written into a chapter is one
+document with it, so the chapter's rules come before its own. One walk (`svg_walk.zig`)
+goes through the tree, for what draws it (`svg.zig`) and what finds its words
+(`svg_words.zig`) alike, and the painter and rasterizer that draw a PDF's page draw it.
+
+- **Drawn:** nested `svg`s, `g`, `a`, `switch`, `use`, `symbol`, `defs`, the shapes and
+  paths, `text`, and `image` of a picture noface decodes; each with its transform, its
+  fill and stroke (a colour, a gradient as a PDF's shading, a pattern as a PDF's tiles),
+  its `clip-path` and its `opacity`.
+- **Left out, with all inside it:** scripting, animation, filters, masks, markers,
+  `foreignObject`, the document's fonts, and an `image` of another SVG. Of a text: positions
+  past an element's first, `textPath`, vertical text, spacing, kerning, its stroke and its
+  decorations.
+- **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
+  is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
+  its tile whatever its `overflow`, and its content lies from the tile's corner whatever
+  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
+  is an opacity past the groups `transparency.zig` holds inside each other.
+- **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
+  patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
+  gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's
+  attributes and rules are charged to. Past the memory or the budget, what's drawn so far
+  is the picture.
+- **A paint that waits:** a shape or a text painted in a pattern whose tile isn't made yet
+  is put off. The walk enters the pattern to draw its cell, then gives the element again,
+  from its start. A tile is planned for the whole picture, so one serves every element
+  the pattern is placed alike on.
+- **Its words:** a book's pictures are read for them on one budget, past which the rest have
+  none, and a picture has no more text than its markup has bytes, whatever its `use`s
+  repeat. Words past the picture or a nested viewport are left out; those a `clip-path`
+  cuts away are found all the same.
+
 ## How a screen works
 
 noface has one event loop, `screen.run_root` (`screens/screen.zig`), and every screen

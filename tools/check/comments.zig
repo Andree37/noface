@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 /// The files and folders held to these rules, a folder ending in `/`.
 pub const clean = [_][]const u8{
     "src/text/",
+    "tools/check/answers.zig",
     "tools/check/comments.zig",
 };
 
@@ -16,25 +17,31 @@ pub const Found = struct { kind: Kind, line: u32 };
 
 const file_lines_max = 4;
 const declaration_lines_max = 2;
+/// The most letters in a section's number: those of `LB15a`.
+const section_letters_max = 3;
 
 /// Words by which a description tells of a case apart, or why the code is as it is.
 const excuses = [_][]const u8{
-    "anyway",      "because",      "but for",         "even if",   "even though",
-    "even when",   "except",       "fixme",           "for now",   "hack",
-    "instead",     "just in case", "for some reason", "otherwise", "special case",
-    "temporarily", "temporary",    "todo",            "unless",    "usually",
-    "work around", "workaround",
+    "anyway",       "because",         "but for", "even if",     "even though",
+    "even when",    "except",          "for now", "hack",        "instead",
+    "just in case", "for some reason", "kludge",  "otherwise",   "special case",
+    "temporarily",  "unless",          "usually", "work around", "workaround",
 };
+
+/// The marks of work left undone, in capitals as they're written.
+const undone = [_][]const u8{ "FIXME", "TODO", "XXX" };
 
 /// What a citation starts with: the names of the specs noface follows.
 const specs = [_][]const u8{
-    "Adobe",     "BCP",            "CSS",      "CSS Color", "CSS Counter Styles",
-    "CSS Lists", "CSS Namespaces", "Encoding", "EPUB",      "FIPS",
-    "HTML",      "ISO",            "Infra",    "JPEG",      "OCF",
-    "OPDS",      "OpenType",       "PDF",      "PNG",       "RFC",
-    "RSS",       "SVG",            "T.4",      "T.6",       "T.800",
-    "T.81",      "T.88",           "TrueType", "UAX",       "Unicode",
-    "WebP",      "XML",
+    "Adobe",          "BCP",                "CSS",       "CSS Cascading",
+    "CSS Color",      "CSS Counter Styles", "CSS Fonts", "CSS Lists",
+    "CSS Namespaces", "CSS Values",         "Encoding",  "EPUB",
+    "FIPS",           "HTML",               "ISO",       "Infra",
+    "JPEG",           "OCF",                "OPDS",      "OpenType",
+    "PDF",            "PNG",                "RFC",       "RSS",
+    "SVG",            "T.4",                "T.6",       "T.800",
+    "T.81",           "T.88",               "TrueType",  "UAX",
+    "Unicode",        "WebP",               "XML",
 };
 /// The words a citation may have between its sections.
 const between_sections = [_][]const u8{ "and", "annex", "figure", "table", "to" };
@@ -58,7 +65,7 @@ pub fn check(source: [:0]const u8, gpa: std.mem.Allocator) ![]Found {
     defer description.text.deinit(gpa);
     var tokens: std.zig.Tokenizer = .init(source);
     var line: u32 = 1;
-    var at: u32 = 0;
+    var at: u32 = @intCast(tokens.index);
     for (0..source.len + 1) |_| {
         const token = tokens.next();
         assert(token.loc.start >= at);
@@ -147,28 +154,41 @@ const Description = struct {
     }
 };
 
-/// Whether `text` has one of `excuses`, as whole words outside its backticks.
+/// Whether `text` has one of `excuses` or `undone`, as whole words outside its backticks.
 fn has_excuse(text: []const u8) bool {
+    const ticks = std.mem.countScalar(u8, text, '`');
     var pieces = std.mem.splitScalar(u8, text, '`');
-    var quoted = false;
-    while (pieces.next()) |piece| : (quoted = !quoted) {
-        if (quoted) continue;
-        for (excuses) |excuse| if (has_words(piece, excuse)) return true;
+    for (0..ticks + 1) |index| {
+        const piece = pieces.next().?;
+        const closed = index < ticks;
+        if (index % 2 == 1 and closed) continue;
+        for (excuses) |excuse| if (has_words(piece, excuse, same_letter)) return true;
+        for (undone) |mark| if (has_words(piece, mark, same_byte)) return true;
     }
     return false;
 }
 
-fn has_words(text: []const u8, words: []const u8) bool {
+fn same_byte(a: u8, b: u8) bool {
+    return a == b;
+}
+
+/// Whether `a` and `b` are one letter in either case, a hyphen as a space.
+fn same_letter(a: u8, b: u8) bool {
+    const spaced = if (a == '-') ' ' else a;
+    return std.ascii.toLower(spaced) == std.ascii.toLower(b);
+}
+
+fn has_words(text: []const u8, words: []const u8, same: *const fn (u8, u8) bool) bool {
     assert(words.len > 0);
-    var from: u32 = 0;
-    while (std.ascii.findIgnoreCase(text[from..], words)) |past| {
-        const index = from + past;
+    if (text.len < words.len) return false;
+    for (0..text.len - words.len + 1) |index| {
         const end = index + words.len;
+        const found = for (text[index..end], words) |a, b| {
+            if (!same(a, b)) break false;
+        } else true;
         const starts = index == 0 or !std.ascii.isAlphanumeric(text[index - 1]);
         const ends = end == text.len or !std.ascii.isAlphanumeric(text[end]);
-        if (starts and ends) return true;
-        from = @intCast(index + 1);
-        assert(from <= text.len);
+        if (found and starts and ends) return true;
     }
     return false;
 }
@@ -185,17 +205,28 @@ fn is_citation(comment: []const u8) bool {
     return false;
 }
 
-/// Whether `text` is sections alone: words with a digit in them, a spec's version too.
+/// Whether `text` is sections alone, a spec's version among them.
 fn is_sections(text: []const u8) bool {
     if (text.len == 0 or std.ascii.isAlphanumeric(text[0])) return false;
     var words = std.mem.tokenizeAny(u8, text, " ,()");
     var sections: u32 = 0;
     while (words.next()) |word| {
-        if (std.mem.indexOfAny(u8, word, "0123456789") != null) {
+        if (is_section(word)) {
             sections += 1;
         } else if (!is_one_of(&between_sections, word)) return false;
     }
     return sections > 0;
+}
+
+/// Whether `word` numbers a section, as `8.9.7`, `LB15a`, `32000-1` and `A` do.
+fn is_section(word: []const u8) bool {
+    var letters: u32 = 0;
+    for (word) |c| {
+        if (std.ascii.isAlphabetic(c)) letters += 1;
+    }
+    if (word.len == 1 and std.ascii.isUpper(word[0])) return true;
+    return letters <= section_letters_max and
+        std.mem.indexOfAny(u8, word, "0123456789") != null;
 }
 
 fn is_one_of(list: []const []const u8, word: []const u8) bool {
@@ -211,7 +242,7 @@ pub const advice: std.EnumArray(Kind, []const u8) = .init(.{
     \\      something that always holds, a bound among it: an assert, or a type
     \\      what happens to some input: a test whose name says it
     \\      a case apart: find the assumption it breaks, so one path takes every input
-    \\      an error or a result let go: handle it, or call a function named for why
+    \\      an error or a result let go: return it, log it, or answer with what is then missing
     \\      how the parts work together: docs/ARCHITECTURE.md
     ,
     .description_long =
@@ -275,6 +306,8 @@ test "a citation stands alone, with no word besides its sections" {
         "// ISO 32000-1, 8.9.7, table 89",
         "// CSS Counter Styles 3, 6.1",
         "// T.88, 6.2",
+        "// ISO 32000-1, annex A",
+        "// CSS Fonts 4, 5.2",
     };
     for (citations) |citation| try expect_found(&.{}, citation);
     const others = [_][:0]const u8{
@@ -285,8 +318,13 @@ test "a citation stands alone, with no word besides its sections" {
         "// See CSS 2.1, 5.5",
         "// CSS 2.1, 5.5 because 2 books need it",
         "//CSS 2.1",
+        "// CSS 2.1, 2-books-need-this",
     };
     for (others) |other| try expect_found(&.{.{ .kind = .comment_in_code, .line = 1 }}, other);
+}
+
+test "a file that starts with a byte order mark is read past it" {
+    try expect_found(&.{.{ .kind = .comment_in_code, .line = 1 }}, "\u{feff}const a = 1; // One");
 }
 
 test "a description is as long as it may be, blank lines inside it no way round" {
@@ -301,6 +339,10 @@ test "an excuse is found over a line's end, whole words only, not in code's own 
     const broken = [_]Found{.{ .kind = .description_excuse, .line = 1 }};
     try expect_found(&broken, "/// The width, for\n/// now.\nconst a = 1;");
     try expect_found(&broken, "/// Unless it's one.\nconst a = 1;");
+    try expect_found(&broken, "/// A special-case of it.\nconst a = 1;");
+    try expect_found(&broken, "/// The `width, for now.\nconst a = 1;");
+    try expect_found(&broken, "/// The width. TODO: measure.\nconst a = 1;");
+    try expect_found(&.{}, "/// The todo service's temporary file.\nconst a = 1;");
     try expect_found(&.{}, "/// Its exceptions, and `unless`, a hackney.\nconst a = 1;");
 }
 

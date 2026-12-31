@@ -228,50 +228,8 @@ comptime {
 /// The texts of a book, as kept in its blob, in this order.
 const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid };
 
-/// The index's files, each starting with a head (base/saved_file.zig) of its version,
-/// keyed by the build it's part of (`Header.generation`): an index written by a noface
-/// that wrote it differently is built again. Its version is raised whenever a record,
-/// a blob or the header is written differently, or what's in them is worked out
-/// otherwise (the test "an index is written as its version's recorded print", in
-/// builder.zig, says when). 8: no book in the cloud without its store key (the device's
-/// catalog). 9: each book's own reading speed. 10: a PDF's cover, drawn from its first
-/// page. 11: a title written as a shared library names its files, its title alone. 12:
-/// an EPUB's cover saved at the library's size, so each EPUB is read again once, and its
-/// cover, saved whole before, made again over it as the library first shows it. 13: a
-/// book's cover in one state (`catalog.CoverState`), a PDF's made as it's first shown as
-/// an EPUB's is, and what noface's walk found by its bytes (`Record.Found`), its flags a
-/// packed byte; every book read again once, a cover saved before kept. 14: every file
-/// starts with the head every saved file does, its version in it, where a magic named
-/// it; and a book the walk listed by its name alone is kept so
-/// (`catalog.Format.by_name`), read again at the next build, where 13 kept it as read.
-/// 13 and 14 never shipped (0.5.0 wrote 12), and the record's layout is the same, so
-/// the second change is folded into 14, not a version of its own. 15: a PDF's own
-/// information found where a damaged file keeps it (pdf/: a wrong table's missing
-/// objects found, a file without its header read), so a PDF's title, author and
-/// whether it's read at all can differ; and an EPUB's title and author have their
-/// whitespace stripped and collapsed (EPUB 3.3 Reading Systems 5.3), so it's listed by
-/// its tidied name: every book read again, once for both. 16: a PDF the reader now
-/// opens where it was refused (pdf/: an object stream's objects found where its header
-/// numbers them, fonts and pictures read that weren't), so a cover found unmakeable
-/// (`catalog.CoverState.failed`) is tried again: every book read again once. Also in
-/// 16, as one raise a release: any book may be hidden, on the device as well as in the
-/// cloud (model/hidden.zig names a book the store doesn't know by its path), so the
-/// hidden ids hold books on the device and coming down too, which `local` and
-/// `downloading` now count with those listed. 17: a PDF the empty password doesn't open
-/// kept as locked (`catalog.Format.locked_pdf`), without a cover, so opening it asks for
-/// its password straight away, never first trying none; its flags two bytes, its
-/// availability among them: every book read again once. 18: a locked PDF kept as an
-/// origin of its own (`Record.Found.locked_pdf`), three bits where it was a PDF's two
-/// and a bit of its own, so the cover's bits moved: every book read again once. 19: a
-/// book of the device's catalog whose title cleans away to nothing (none in its
-/// database, or only a file name's leftovers) titled by its file's name, as a walked
-/// book is, or else its store key, and a row giving none of them not listed; a file's
-/// name with nothing ahead of its only dot (".epub") titled by the whole of it: every
-/// book has a title. Also in 19, as one raise a release: a PDF's title and author
-/// without a text string's language escape (pdf/info.zig), and a damaged PDF whose
-/// trailer is its cross-reference stream's dictionary read with its `/Info` and
-/// `/Encrypt` (pdf/xref.zig `recover`), so its title, author and lock are its own.
-/// Every book is read again once.
+/// The kind and version of the index's files, raised when a record is written or worked
+/// out otherwise; what each version changed is in docs/SAVED_DATA.md.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 19 };
 
 /// The print of what the test "an index is written as its version's recorded print"

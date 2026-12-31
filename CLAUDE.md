@@ -62,8 +62,7 @@ them before changing code.
   cites the spec section it follows, bare (`// CSS 2.1, 5.5`) or in a description.
 - **Saved data has versions.** When a change alters what a store holds, raise that
   store's version, and record its print again. What each version changed is noted in
-  `docs/SAVED_DATA.md` (above the version itself in a file not yet clear of comments).
-  Each store gets one raise per release. The stores:
+  `docs/SAVED_DATA.md`. Each store gets one raise per release. The stores:
   - `page_store` `layout_version`;
   - `fixed_store`;
   - the library index;

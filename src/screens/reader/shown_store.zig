@@ -49,13 +49,8 @@ const Page = @import("../../gfx/page.zig").Page;
 const fixed_store = @import("fixed_store.zig");
 const workspace = @import("../../gfx/workspace.zig");
 
-/// Raised by hand when what a saved page holds, or how it's written, changes in a way
-/// the key doesn't say; `made_by_print` says when.
-/// 1: the first.
-/// 2: the matrix the page was placed on the screen by is saved with it, and the page is
-/// shown only where it's placed so again (`put`): one saved while its measure failed,
-/// shown whole, and measured on opening again, is drawn, never shown with its words
-/// where the page is placed now.
+/// Raised when what a saved page holds, or how it's written, changes; what each version
+/// changed is in docs/SAVED_DATA.md.
 const version: u32 = 2;
 
 /// A saved page's kind and version, keyed by `Store.key`.

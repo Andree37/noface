@@ -23,6 +23,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 /// Whether a name is one of a list's, as the boundary check asks of its lists too.
 const listed = @import("family_reach.zig").lists;
+const answers = @import("answers.zig");
 const comments = @import("comments.zig");
 
 pub const Rule = enum {
@@ -932,6 +933,7 @@ const Scan = struct {
     in_points: bool, // In a file of points of its own (`own_points`)
     code: []const u8, // The file's code read so far, blank where it isn't code
     clean: bool, // Held to comments.zig's rules, where no marker excuses a function
+    holds_signatures: bool, // One of `system_signatures`
 
     /// A function being read: its name, first line, depth outside it, the assertions
     /// made in it so far, and the line of the `// Assertions:` marker above it, if any.
@@ -969,6 +971,7 @@ pub fn check_zig(path: []const u8, source: []const u8, gpa: std.mem.Allocator) !
         .in_points = listed(&own_points, path),
         .code = buffer,
         .clean = comments.is_clean(path),
+        .holds_signatures = holds_signatures(path),
     };
     errdefer scan.breaks.deinit(gpa);
     defer scan.light.deinit(gpa);
@@ -1036,37 +1039,6 @@ fn note_comments(scan: *Scan, source: []const u8) !void {
     }
 }
 
-/// Whether the function `code` starts with only works out an answer: it gives one back, and
-/// is given nothing it could change (a pointer to write to, memory to fill or to take).
-fn only_answers(code: []const u8) bool {
-    const open = std.mem.indexOfScalar(u8, code, '(') orelse return false;
-    var depth: u32 = 0;
-    const close = for (code[open..], open..) |c, at| {
-        if (c == '(') depth += 1;
-        if (c == ')') depth -= 1;
-        if (depth == 0) break at;
-    } else return false;
-    assert(close > open);
-    const given = code[open + 1 .. close];
-    if (std.mem.trim(u8, given, " \n").len == 0) return false;
-    for ([_][]const u8{ "Allocator", "anytype" }) |state| {
-        if (std.mem.indexOf(u8, given, state) != null) return false;
-    }
-    for ([_][]const u8{ "*", "[]", "[:0]" }) |lead| if (may_write(given, lead)) return false;
-    const rest = std.mem.trimStart(u8, code[close + 1 ..], " \n");
-    assert(rest.len + given.len < code.len);
-    const answer = rest[0 .. std.mem.indexOfScalar(u8, rest, '{') orelse rest.len];
-    return !std.mem.endsWith(u8, std.mem.trimEnd(u8, answer, " \n"), "void");
-}
-
-/// Whether what `lead` points at, in a function's parameters, may be written to.
-fn may_write(given: []const u8, lead: []const u8) bool {
-    var after = std.mem.splitSequence(u8, given, lead);
-    _ = after.first();
-    while (after.next()) |rest| if (!std.mem.startsWith(u8, rest, "const ")) return true;
-    return false;
-}
-
 /// Ends every open function whose closing brace this line holds: its length, and its
 /// assertions toward the file's, unless it's excused from them.
 fn close_functions(scan: *Scan, line_number: u32) !void {
@@ -1086,7 +1058,7 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
         const short = length <= short_function_lines_max;
         if (open.excused_at) |marker_line| {
             if (!light or short) try scan.note(.marker_unused, marker_line, 1);
-        } else if (short or (light and scan.clean and only_answers(scan.code[open.start..]))) {
+        } else if (short or (scan.clean and answers.only_answers(scan.code[open.start..]))) {
             assert(length > 0);
         } else {
             scan.functions += 1;
@@ -1098,6 +1070,22 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
 }
 
 /// Whether a comment is a marker: it starts with `prefix`, and gives a reason after it.
+/// The files that hold the signatures Linux, C and Zig set, which say `usize`: system calls,
+/// an allocator's interface, the panic handler's. In no other clean file is it said.
+const system_signatures = [_][]const u8{
+    "src/base/memory.zig",
+    "src/main.zig",
+    "src/sys/calls.zig",
+    "src/sys/calls_portable.zig",
+    "src/sys/crash.zig",
+    "src/sys/os.zig",
+};
+
+fn holds_signatures(path: []const u8) bool {
+    for (system_signatures) |file| if (std.mem.eql(u8, path, file)) return true;
+    return false;
+}
+
 /// The calls that reach the system, whose results say whether they worked.
 const system_calls = [_][]const u8{
     "linux.",      "calls.",        "std.posix.", "std.os.linux.", "process.",
@@ -1296,7 +1284,7 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
     if (ending.len > 0) scan.after_catch = std.mem.endsWith(u8, ending, " catch");
     const inline_count = count_token(code, "catch {}") +
         count_token(code, "catch unreachable") + count_token(code, "else |_| {}") +
-        system_results_dropped(code);
+        count_token(code, "_: anyerror") + system_results_dropped(code);
     const ignored = inline_count + @intFromBool(wrapped);
     // The reason on the line, or on the comment just above it, as a long one is
     const on_line = is_marker(line.comment, "// Ignored: ");
@@ -1332,7 +1320,7 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
     const usize_here = is_marker(line.comment, "// usize: ");
     if (usize_here or said.usize_at != null) {
         if (sizes == 0) try scan.note(.marker_unused, said.usize_at orelse line_number, 1);
-    } else {
+    } else if (!scan.clean or !scan.holds_signatures) {
         try scan.note(.usize_used, line_number, sizes);
     }
 }
@@ -1369,19 +1357,19 @@ fn advice(rule: Rule) []const u8 {
         .line_length => "lines are at most 100 columns",
         .function_length => "functions are at most 70 lines: split it",
         .function_name => "functions are snake_case",
-        .assertion_density => "two assertions per function on average: state, where listed, " ++
-            "what callers must give and what they get back; or part what works out an answer, " ++
-            "which isn't counted, from what changes something",
+        .assertion_density => "two assertions per function that changes something, on average: " ++
+            "state, where listed, what callers must give and what they get back",
         .recursion => "no recursion: walk with an explicit, bounded stack",
         .compound_assertion => "split it: `assert(a); assert(b);`",
         .assertion_restated => "remove it, or assert something the line above doesn't say",
         .bool_compared => "use the bool itself, or `orelse` with why no answer means that",
         .if_without_braces => "a body on its own line takes braces",
-        .error_ignored => "handle the error: return it, log it, or call a function named for " ++
-            "why it may be let go, which handles it in one place",
+        .error_ignored => "handle the error: return it, log it, or answer with what is then " ++
+            "missing (a null, a count of none)",
         .comment_style => "comments start with a space, and a sentence with a capital",
         .loop_unbounded => "bound the loop, or give it the condition it ends on",
-        .usize_used => "size it (u32, u64); an address is a pointer, never a number",
+        .usize_used => "size it (u32, u64); an address is a pointer; a signature Linux, C or " ++
+            "Zig sets belongs in the files that hold them (`system_signatures`)",
         .script_not_zig => "tooling is Zig",
         .comment_in_code => comments.advice.get(.comment_in_code),
         .description_long => comments.advice.get(.description_long),
@@ -1656,7 +1644,8 @@ test "assertions average per file; a signature may run over lines; nesting" {
 }
 
 test "in a clean file what only answers isn't short of assertions, nothing marked is" {
-    const body = " {\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n}\n";
+    const lines: [6][19]u8 = @splat("    const b = a();\n".*);
+    const body = " {\n" ++ comptime std.mem.sliceAsBytes(&lines) ++ "}\n";
     const cases = [_]struct { []const u8, u32 }{
         .{ "fn f(text: []const u8, at: u32) ?u32", 0 }, .{ "fn f(a: Item) bool", 0 },
         .{ "fn f(\n    a: u8,\n) error{Bad}!u8", 0 },   .{ "fn f(a: u32) u32", 0 },

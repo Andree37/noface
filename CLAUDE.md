@@ -30,10 +30,21 @@ them before changing code.
   70 lines.
 - **No magic numbers.** A number is a fact about the device, or is derived from one
   (points turned into pixels by the screen's density, a share of the width), or is a
-  spec's constant named after its section.
+  spec's constant, its section cited.
   - Screen code sizes come from the physical point scale in `src/ui/style.zig`
     (`pt()`). Never write a bare pixel number in `ui/` or `screens/`. This is settled;
     don't reopen it.
+- **No comments in code.** `zig build check` holds the files listed in
+  `tools/check/comments.zig` to this; the list grows, folder by folder, until it's all
+  of them.
+  - A comment is where something unjustified gets excused. Mend what it makes up for:
+    name the value, assert what always holds, show it in a test, split the step out, or
+    take the special case away. Never just delete the text, or move it elsewhere to say
+    the same.
+  - One description above a file (4 lines at most) or a declaration (2 at most) says what
+    it is, not why or when it differs.
+  - Nothing marks a break of a rule as allowed. In a file not on the list yet, add no
+    new comment or marker.
 - **Simple structure.** All imports go at the top of the file. No ad-hoc modules. No
   patch that makes the structure more complex to get something working. After several
   people or agents work in parallel, one person does a structure pass.
@@ -48,9 +59,10 @@ them before changing code.
 - **Memory is bounded, data isn't.** Never cap how many books a library holds. Bound
   memory per screen or operation, and stream from disk.
 - **Formats follow their spec,** and the official test suites decide what's right. Code
-  cites the spec section it follows.
+  cites the spec section it follows, bare (`// CSS 2.1, 5.5`) or in a description.
 - **Saved data has versions.** When a change alters what a store holds, raise that
-  store's version with a note, and record its print again. Each store gets one raise
+  store's version, and record its print again. What each version changed is noted in
+  `docs/SAVED_DATA.md` (above the version itself in a file not yet clear of comments). Each store gets one raise
   per release. The stores:
   - `page_store` `layout_version`;
   - `fixed_store`;

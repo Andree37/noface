@@ -19,9 +19,11 @@ the reader is left with a device that doesn't answer.
 in any file, fails the check, which lists each one by file and line. Code follows every
 rule from its first line.
 
-The few genuine exceptions are marked in the code, at the exact spot, with the reason.
-The check accepts these five markers and nothing else, and a marker with nothing to
-excuse is itself a break, so none outlives its reason. A reviewer finds them all with
+Files listed in `tools/check/comments.zig` have no exceptions: nothing in them may mark a
+break as allowed ([Comments](#comments-and-commits)). The others still hold markers from
+before that rule, which go as each folder is cleared, and no new one is added. Until then
+the check accepts these five and nothing else, and a marker with nothing to excuse is
+itself a break. A reviewer finds them all with
 `grep -rn "// usize:\|// Assertions:\|// Unbounded:\|// Ignored:\|// Not a size:" src tools build.zig`.
 
 | Marker | Where | Allowed only for |
@@ -61,8 +63,10 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 - **Assertions.** At least **two per function on average [checked]**, counted per
   file, as Tiger Style has it. A file short of that fails with each of its functions
-  below two listed, as the places to add them; one that can't honestly have two is
-  marked `// Assertions: <why>` (above). A function of at most five lines of body is
+  below two listed, as the places to add them. In a file clear of comments, a function
+  that asks a question of values alone is left out of the average: given no pointer,
+  allocator or memory to fill, and answering with a bool, an optional or an error, it
+  has an answer to every input and no state of ours to find wrong. A function of at most five lines of body is
   left out of the average, as a marked one is: it does one thing, and an assertion
   there mostly repeats its line. Never pad a function to meet the average; an
   assertion states something that would be a bug if false. Counted as assertions: `assert`, `check.that`,
@@ -141,7 +145,8 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   won't decode means no picture, nothing worse) says so on that line, in a comment
   starting `// Ignored: ` with the reason; the check accepts that and nothing else.
 
-- **Always say why.** In comments, in commit messages, in this file.
+- **Always say why.** In names, assertions and tests, in commit messages, in this file:
+  not in comments.
 
 ## Performance
 
@@ -174,8 +179,26 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 ### Comments and commits
 
-- Comments are sentences: a capital letter, a full stop **[checked: the space after `//`
-  and the capital]**. A comment after code may be a phrase.
+- **No comments in or beside code [checked: `tools/check/comments.zig`, in the files it
+  lists].** Tiger Style asks for comments that say why; here they had become the place
+  where a special case is excused rather than mended. What a comment would say goes where
+  it can be checked:
+
+  | The comment says | Instead |
+  |---|---|
+  | what a value or a step is | its name: a constant, a field, a function |
+  | what always holds, or why a loop ends | an assertion, a type, a bound in the loop |
+  | what happens to some input | a test whose name says it |
+  | why one case differs | find the assumption it breaks, so one path takes every input |
+  | why an error may be let go | handle it, in one place, by a function named for why |
+  | how parts work together | `docs/ARCHITECTURE.md` |
+
+  Two things are left. **The bare citation of a spec**, `// CSS 2.1, 5.5`: its name and
+  sections and no other word. **A description** above a file, 4 lines at most, or a
+  declaration, 2 at most, which says what it is; words that tell of a case apart or give
+  a reason (`except`, `unless`, `because`, `otherwise`, …) are breaks, outside backticks.
+- In files not listed yet, comments are sentences: a capital letter, a full stop
+  **[checked: the space after `//` and the capital]**.
 - Commit messages say what changed and why, in a line a reader can scan in `git log`.
 
 ### By the numbers

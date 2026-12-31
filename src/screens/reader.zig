@@ -97,7 +97,8 @@ pub const Leaving = struct {
     /// wait for Wi-Fi. Should that do nothing, the place goes out with the device's next.
     pub fn finish_leaving(l: *const Leaving, wifi_note: *const NotePath) void {
         l.keep(wifi_note);
-        if (l.sends) platform.cloud_sync.sync_now();
+        if (!l.sends) return;
+        if (platform.cloud_sync.sync_now()) log.info("sync: asked, leaving noface", .{});
     }
 
     /// The place kept outside noface, and Wi-Fi back on, leaving the book.

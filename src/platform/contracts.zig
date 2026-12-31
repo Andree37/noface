@@ -491,7 +491,8 @@ pub fn store_invariants(comptime M: type) void {
 pub fn CloudSync(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct");
     return struct {
-        pub const sync_now = fn () void;
+        /// Whether it was asked: never in a device test (sys/dry_run.zig).
+        pub const sync_now = fn () bool;
         /// Whether one asked for is still under way, null when it can't be asked.
         pub const syncing = fn () ?bool;
     };

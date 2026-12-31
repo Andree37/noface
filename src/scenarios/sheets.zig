@@ -43,7 +43,6 @@ pub const all = [_]Scenario{
                 const search = tool(.search);
                 const enter = tap_on(keyboard.place(.enter));
                 const first_result = tap_on(goto_ui.lines.place(.{ .row = 0 }));
-                // The reader's sheet starts at its status row, above the bar's own layout
                 const over_field = tap(width / 4, (toolbar.status_row + search_sheet.top) / 2);
                 assert(over_field.act.tap.y >= toolbar.status_row);
                 assert(over_field.act.tap.y < search_sheet.top);
@@ -77,7 +76,7 @@ pub const all = [_]Scenario{
         .name = "with more bookmarks than Go To's list has rows, its next page lists the " ++
             "rest and its first row jumps to the next bookmark, and back again to the first",
         .run = struct {
-            const marked = goto_ui.lines.rows + 1; // One more than a page of the list holds
+            const marked = goto_ui.lines.rows + 1;
             /// Each of the first `marked` pages bookmarked, ending on the page after.
             const marking = steps: {
                 var steps: [marked * 4]Step = undefined;
@@ -97,9 +96,8 @@ pub const all = [_]Scenario{
                 const first_row = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 const next_page = tap_on(goto_ui.lines.place(.next));
                 const prev_page = tap_on(goto_ui.lines.place(.prev));
-                // The last bookmark is on the page `marked - 1` turns on
-                const turns: [marked - 1]Step = @splat(forward);
-                const last_page = try play_on(largest, &turns);
+                const to_last_marked: [marked - 1]Step = @splat(forward);
+                const last_page = try play_on(largest, &to_last_marked);
                 const on = try play_on(largest, &(marking ++ notes ++ .{ next_page, first_row }));
                 try expect(same_place(on.saved, last_page.saved), "next didn't list the rest");
                 const start = try play_on(largest, &.{});
@@ -119,9 +117,10 @@ pub const all = [_]Scenario{
                 const third = try play(&.{ forward, forward });
                 const typed_third = try play(&(go_to_page ++ typed("3") ++ .{search_key}));
                 try expect(same_place(typed_third.saved, third.saved), "page 3 wasn't reached");
-                // A digit typed too many, taken back
-                const fixed = try play(&(go_to_page ++ typed("39") ++ .{ backspace, search_key }));
-                try expect(same_place(fixed.saved, third.saved), "backspace didn't take back 9");
+                const mistyped = typed("39") ++ .{backspace};
+                const taken_back = try play(&(go_to_page ++ mistyped ++ .{search_key}));
+                const on_third = same_place(taken_back.saved, third.saved);
+                try expect(on_third, "backspace didn't take back 9");
                 const second = try play(&.{forward});
                 const past = try play(&(.{forward} ++ go_to_page ++ typed("999") ++ .{search_key}));
                 try expect(same_place(past.saved, second.saved), "a page past the end moved");
@@ -155,10 +154,8 @@ pub const all = [_]Scenario{
             "the place kept with them",
         .run = struct {
             fn run() !void {
-                // The sheet opens on its Font tab, with the typefaces' grid
                 const aa_sheet = [_]Step{ forward, forward, top, text_settings_button };
                 const read = try play(&.{ forward, forward });
-                // The device's second typeface: not the default, its first
                 const second = 1;
                 comptime assert(settings_model.builtin_families.len > second);
                 const name = settings_model.builtin_families[second];
@@ -185,11 +182,11 @@ pub const all = [_]Scenario{
         .name = "with more typefaces than the Aa grid has cells, its last cell turns it to " ++
             "the next page, whose typefaces are chosen and saved like the first's",
         .run = struct {
-            const own = 10; // With the device's own, more than a page
+            const own = 10;
             fn run() !void {
                 const families = comptime offered_families();
                 const per_page = aa.families_per_page(families);
-                // The grid's last cell turns the page; the next page's first is chosen
+                assert(families.names.len > per_page);
                 const pager = tap_on(aa.family_place(families, per_page));
                 const first_of_next = tap_on(aa.family_place(families, 0));
                 const world: World = .{ .own_typefaces = own };

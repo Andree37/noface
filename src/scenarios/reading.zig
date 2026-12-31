@@ -50,39 +50,34 @@ const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
 
-/// How long the speed scenarios' reader looks at a page: a page read through, a third of
-/// the time before Wi-Fi pauses (`wifi_pause.after_us`), so a scenario's pages, read and
-/// read again, stay clear of it, which they aren't about; then one read again, quicker,
-/// one partly read before going back from it, and a glance at one gone back to. Each is
-/// a page's time that counts, past flicking by and short of stepping away.
+/// A page read through: a third of the time before Wi-Fi pauses, so a scenario's pages, read
+/// and read again, stay clear of that.
 const read_page = wait(read_page_ms);
-const reread_page = wait(read_page_ms / 2);
-const partly_read_page = wait(read_page_ms * 3 / 4);
+/// A page read again, quicker.
+const reread_page = wait(reread_page_ms);
+/// A page partly read before going back from it.
+const partly_read_page = wait(partly_read_page_ms);
+/// A glance at a page gone back to.
 const glance_page = wait(glance_page_ms);
 const read_page_ms = taps.wifi_pause_ms / 3;
+const reread_page_ms = read_page_ms / 2;
+const partly_read_page_ms = read_page_ms * 3 / 4;
 const glance_page_ms = read_page_ms / 8;
-/// Pages read quick and slow in turn, each looking like reading whatever a page of the
-/// layout holds: 45 s and 2 min keep the largest screen's words under the fastest speed
-/// counted, and the smallest's over the slowest.
+/// Pages read quick and slow in turn: the largest screen's words in 45 s stay under the
+/// fastest speed counted as reading, and the smallest's in 2 min over the slowest.
 const quick_page = wait(quick_page_ms);
 const slow_page = wait(slow_page_ms);
 const quick_page_ms = 45 * std.time.ms_per_s;
 const slow_page_ms = 2 * std.time.ms_per_min;
 
-/// Long enough for the scenario book, opened at a place of the reader's own, to be laid
-/// out whole in idle moments: the page shown settled and those either side drawn
-/// (`taps.settle_ms`), then a layout step a tick (screens/reader.zig `layout_tick_us`),
-/// `paginate.Progressive.step_pages` pages a step, forward from the place, then back
-/// before it, each at most `book_pages_max`'s steps. That it was, and in that many
-/// pages, the log says (`harness.Outcome.laid_out_pages`), which `expect_laid_out`
-/// checks. A book never opened is laid out whole as it opens instead: it opens at the
-/// device's place, a percent of every page (sys/state.zig `prefer_outside`).
+/// Long enough for the scenario book, opened at a place of the reader's own, to be laid out
+/// whole in idle moments, forward from the place, then back before it (`expect_laid_out`).
 const laid_out = wait(laid_out_ms);
 const laid_out_ms = taps.settle_ms + 2 * layout_steps_max * layout_tick_ms;
 const layout_steps_max = book_pages_max / paginate.Progressive.step_pages + 1;
 const layout_tick_ms = reader.layout_tick_us / std.time.us_per_ms;
-/// The most pages the scenario book takes on any layout's screen: its three chapters,
-/// about 45 KB of text, lay out in far fewer; checked as each scenario laid it out.
+/// The most pages the scenario book takes on any layout's screen, as `expect_laid_out`
+/// checks.
 const book_pages_max = 400;
 
 /// The book was laid out whole in idle moments, within the wait for it (`laid_out`).
@@ -97,22 +92,21 @@ comptime {
     assert(glance_page_ms > stats.min_page_seconds * std.time.ms_per_s);
     assert(slow_page_ms < stats.max_page_seconds * std.time.ms_per_s);
     assert(quick_page_ms < slow_page_ms);
-    // A page read, one partly read and gone back from, glanced at, then read again:
-    // the longest of them, clear of the Wi-Fi pause
-    assert(read_page_ms + read_page_ms * 3 / 4 + glance_page_ms + read_page_ms / 2 <
-        taps.wifi_pause_ms);
+    const longest_rereading_ms = read_page_ms + partly_read_page_ms + glance_page_ms +
+        reread_page_ms;
+    assert(longest_rereading_ms < taps.wifi_pause_ms);
 }
 
 /// A minute, in seconds: what a reading time counted under a sheet or the quick panel
 /// would come to (`taps.a_minute`).
 const a_minute_s = std.time.s_per_min;
 
-/// A minute with something over the page, then, once it's gone, a minute on the page
-/// (`covered_then_read`): read for the second and not the first, the reading time is
-/// one minute, under half of it past or short of that.
+/// Whether `seconds` read are the one minute on the page after a minute with something over
+/// it (`covered_then_read`).
 fn counted_once(seconds: u64) bool {
     return seconds >= a_minute_s / 2 and seconds < a_minute_s * 3 / 2;
 }
+
 /// The paragraphs before a made book's last, pages of them on any screen.
 const paragraphs_before_last = 40;
 
@@ -130,13 +124,10 @@ pub const all = [_]Scenario{
         .name = "the layout breaks pages where page_store.layout_version says it does",
         .run = struct {
             fn run() !void {
-                // Never opened: laid out whole as it opens, its breaks saved as it closes
                 const plain = try play(&.{});
                 try expect(plain.breaks != 0, "no page breaks were saved");
-                // Bold word starts lay words out at their own widths, and break there
                 const bold = try play_on(.{ .bold_starts = true }, &.{});
                 try expect(bold.breaks != 0, "no page breaks were saved with bold word starts");
-                // Compared with those recorded for this model's screen
                 const want = harness.recorded_breaks;
                 if (plain.breaks != want.plain or bold.breaks != want.bold_starts) {
                     std.debug.print(
@@ -166,8 +157,6 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const three_on = try play(&.{ forward, forward, forward });
-                // The toolbar's edge touched as the first page showed: played after the
-                // turn, it would open the toolbar, which the turns after it would close
                 const burst = try play(&.{ forward, queued(top), settle, forward, forward });
                 try expect(same_place(three_on.saved, burst.saved), "the tap was played after");
             }
@@ -181,7 +170,6 @@ pub const all = [_]Scenario{
                 const opened = try play(&.{ top, settle });
                 const start = try play(&.{settle});
                 try expect(opened.screen_hash != start.screen_hash, "the toolbar didn't open");
-                // Back at the first page, the toolbar's edge touched as it was answered
                 const burst = try play(&.{ back, queued(top), settle });
                 try expect(burst.screen_hash == opened.screen_hash, "the tap was dropped");
             }
@@ -198,7 +186,6 @@ pub const all = [_]Scenario{
         .name = "reading time counts only while the page shows",
         .run = struct {
             fn run() !void {
-                // A minute on the page, then a minute with the toolbar open
                 const r = try play(&.{ a_minute, forward, top, a_minute, page_middle });
                 try expect(r.saved.seconds >= 55, "reading time too short");
                 try expect(r.saved.seconds <= 70, "reading time counted the toolbar");
@@ -210,26 +197,22 @@ pub const all = [_]Scenario{
             "speed: not one read again after going back, nor a page flicked past then " ++
             "read; and the book keeps its own speed and the words read with its place",
         .run = struct {
-            // Waits clear of the Wi-Fi pause (`wifi_pause.after_us`), which this isn't about
             fn run() !void {
                 const once = try play(&.{ read_page, forward });
                 try expect(once.speed_pages == 1, "a page read didn't teach the speed");
                 try expect(once.saved.speed_pages == 1, "the book's speed wasn't saved");
                 try expect(once.saved.read_spans[0][1] > 0, "the words read weren't saved");
-                // The first page again, quicker the second time, then on past it
                 const again = try play(&.{
                     read_page, forward, reread_page, back, reread_page, forward,
                 });
                 try expect(again.speed_pages == 1, "a page read again taught the speed");
                 try expect(again.saved.speed_pages == 1, "a page read again taught the book's");
                 try expect(again.saved.speed_ms == once.saved.speed_ms, "the book's time moved");
-                // Three pages flicked past and back, then two read: both teach
                 const flicked = try play(&.{
                     forward,   forward, forward,   back,    back, back,
                     read_page, forward, read_page, forward,
                 });
                 try expect(flicked.speed_pages == 2, "a page flicked past taught nothing after");
-                // The second page read, gone back from, then turned to again: read
                 const left_back = try play(&.{
                     read_page,   forward, partly_read_page, back,
                     glance_page, forward, reread_page,      forward,
@@ -242,9 +225,6 @@ pub const all = [_]Scenario{
         .name = "while reading on, the time left only falls, however unevenly the pages " ++
             "are read, the book's own speed learned on the way",
         .run = struct {
-            // Pages quick and slow in turn, each looking like reading whatever a page of
-            // the layout holds: 45 s and 2 min keep the largest screen's words under the
-            // fastest speed counted, and the smallest's over the slowest
             fn run() !void {
                 const quick = [_]Step{ quick_page, forward };
                 const slow = [_]Step{ slow_page, forward };
@@ -262,21 +242,20 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const a_word = try word_held(.{}, &.{forward});
                 const plain = try play(&.{forward});
-                // The dictionary question, then the definition, each closed above it
-                const defined = [_]Step{ forward, a_word, lift, above_sheet, above_sheet };
-                // The text settings, closed under the sheet
+                const close_question = above_sheet;
+                const close_definition = above_sheet;
+                const defined = [_]Step{
+                    forward, a_word, lift, close_question, close_definition,
+                };
                 const set = defined ++ [_]Step{
                     top, tool(.text), tap_on(toolbar.close_under_sheet()),
                 };
-                // Contents, closed above it
                 const close = tap_on(goto_ui.lines.place(.close));
                 const went = set ++ [_]Step{ top, tool(.goto), close };
-                // The menu, closed above the card
                 const busy_steps = went ++ [_]Step{
-                    top, tool(.more), tap_on(card.place_above()),
-                    past_wifi_pause, // Past the Wi-Fi pause
+                    top,             tool(.more), tap_on(card.place_above()),
+                    past_wifi_pause,
                 };
-                // Each step on draws more: every screen opened, none landed on another
                 var updates = plain.updates;
                 inline for (.{ &defined, &set, &went, &busy_steps }) |steps| {
                     const r = try play(steps);
@@ -295,10 +274,8 @@ pub const all = [_]Scenario{
                 const locked = try play(&.{ forward, lock_it, lock_shown, wake, forward });
                 try expect(same_place(plain.saved, locked.saved), "the place moved");
                 try expect(locked.updates > plain.updates, "the lock screen wasn't drawn");
-                // Woken at once, on a panel whose refreshes and driver's waits take their
-                // time: the page shown with no wait for the driver, nothing drawn over it
-                const timed: World = .{ .panel_takes_time = true };
-                const woke = try play_on(timed, &.{ forward, lock_it, wake, taps.settle });
+                const slow_panel: World = .{ .panel_takes_time = true };
+                const woke = try play_on(slow_panel, &.{ forward, lock_it, wake, taps.settle });
                 try expect(woke.woke_ms_max.? < taps.woke_shown_ms_max, "the wake waited");
             }
         }.run,
@@ -311,7 +288,6 @@ pub const all = [_]Scenario{
                 const contents = tool(.goto);
                 const first_chapter = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 const back_button = tap_on(back_button_ui.place(height));
-                // Back sits in the toolbar's lower part, under the scrubber
                 assert(back_button.act.tap.y >= toolbar.scrub_top);
                 const jumped = try play(&.{
                     forward, forward, forward, top, contents, first_chapter,
@@ -327,9 +303,7 @@ pub const all = [_]Scenario{
                     same_place(read_on.saved, returned.saved),
                     "Back didn't return to the page",
                 );
-                // The toolbar's chapter skip is a jump too
                 const chapter_back = tool(.chapter_prev);
-                // In the toolbar's lower part, above the scrubber
                 assert(chapter_back.act.tap.y >= toolbar.bottom_top);
                 assert(chapter_back.act.tap.y < toolbar.scrub_top);
                 const moved = try play(&.{
@@ -346,7 +320,6 @@ pub const all = [_]Scenario{
                     same_place(read_on.saved, skipped.saved),
                     "Back didn't follow a chapter skip",
                 );
-                // The ⋮ menu's Go to beginning is a jump too, so it can be undone
                 const menu = tool(.more);
                 const beginning = tap_on(more.place(.beginning));
                 const started_over = try play(&.{
@@ -394,8 +367,7 @@ pub const all = [_]Scenario{
         .name = "a book marked finished then unread starts again, and stays unread",
         .run = struct {
             fn run() !void {
-                const read_row = tap_on(more.place(.finished)); // Finished, or unread once it is
-                // Marking it finished leaves the toolbar open: its ⋮ is tapped again
+                const read_row = tap_on(more.place(.finished));
                 const r = try play(&.{
                     forward,     forward,     forward,
                     top,         tool(.more), read_row,
@@ -411,8 +383,6 @@ pub const all = [_]Scenario{
         .name = "the page before a place mid-page ends where that place's page starts",
         .run = struct {
             fn run() !void {
-                // A place a page doesn't start at by itself: the page before it is cut
-                // short there, and must be drawn so, or its last lines show twice
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const r = try play_on(.{
@@ -429,15 +399,13 @@ pub const all = [_]Scenario{
             "not the one forced at the place",
         .run = struct {
             fn run() !void {
-                // Never opened: laid out whole as it opens, its breaks saved as it closes
-                const from_start = try play(&.{});
-                // Opened at its own place: laid out in idle moments, then saved
+                const never_opened = try play(&.{});
                 const mid_page = try play_on(.{ .read_before = .{ .para = 6, .byte = 120 } }, &.{
                     laid_out,
                 });
                 try expect_laid_out(mid_page);
                 try expect(mid_page.breaks != 0, "no page breaks were saved");
-                try expect(mid_page.breaks == from_start.breaks, "the forced break was saved");
+                try expect(mid_page.breaks == never_opened.breaks, "the forced break was saved");
             }
         }.run,
     },
@@ -447,21 +415,23 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const a_word = try word_held(.{ .dictionary = true }, &.{forward});
                 const w = a_word.act.hold;
-                const middle = places.page.middle; // Below the word, near the page's top
+                const middle = places.page.middle;
+                try expect(middle.y > w.y, "the word isn't above the page's middle");
                 const dragged_on: Step = .{ .act = .{ .drag = .{ .x = middle.x, .y = middle.y } } };
                 const interrupt = [_]Step{ lock_it, lock_shown, wake, settle };
                 const scrub = tap_on(toolbar.scrub_place(1, 2));
+                const select_it = tap(w.x, w.y);
                 const cases = [_][]const Step{
-                    &.{ forward, a_word }, // A hold, the finger still down
+                    &.{ forward, a_word },
                     &.{ forward, a_word, dragged_on },
-                    &.{ forward, a_word, lift }, // The definition
-                    &.{ forward, top, scrub }, // The scrubber followed
-                    &.{ forward, top, tool(.text), taps.size_step(1) }, // A slider followed
+                    &.{ forward, a_word, lift },
+                    &.{ forward, top, scrub },
+                    &.{ forward, top, tool(.text), taps.size_step(1) },
                     &.{ forward, top, tool(.more), tap_on(more.place(.go_to_page)) },
                     &.{ forward, top, tool(.search) },
                     &.{ forward, top, tool(.goto) },
                     &.{ forward, top, tool(.more), tap_on(more.place(.details)) },
-                    &.{ forward, a_word, lift, taps.highlight_button, tap(w.x, w.y) }, // Selected
+                    &.{ forward, a_word, lift, taps.highlight_button, select_it },
                 };
                 const after = [_]Step{
                     page_middle, settle, forward, forward, top, page_middle, forward,
@@ -487,7 +457,6 @@ pub const all = [_]Scenario{
                 const world: World = .{ .custom_epub = book };
                 const opened = try play_on(world, &.{settle});
                 try expect(!opened.finished[0], "opening it marked it finished");
-                // Read, as the menu's last row says, then unread, as it says once it's read
                 const read_row = tap_on(more.place(.finished));
                 const twice = [_]Step{ top, tool(.more), read_row, tool(.more), read_row };
                 const r = try play_on(world, &twice);
@@ -506,7 +475,6 @@ pub const all = [_]Scenario{
                 try expect(!there.finished[0], "the last page alone marked it read");
                 const turned_on = try play(&(last_page ++ .{forward}));
                 try expect(turned_on.finished[0], "the turn on past the last page didn't mark it");
-                // Unread from the menu, which starts it again, then to the last page again
                 const unread = [_]Step{ top, tool(.more), tap_on(more.place(.unread)) };
                 const r = try play(&(last_page ++ .{forward} ++ unread ++ last_page));
                 try expect(!r.finished[0], "Mark as unread didn't stay");
@@ -567,7 +535,6 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const alloc = arena.allocator();
-                // Three chapters in one file, each many pages long
                 var body: std.ArrayList(u8) = .empty;
                 for (0..3) |c| {
                     try body.print(alloc, "<h2 id=\"ch{d}\">Chapter {d}</h2>", .{ c, c + 1 });
@@ -578,13 +545,11 @@ pub const all = [_]Scenario{
                     "<li><a href=\"c0.xhtml#ch2\">Chapter 3</a></li>";
                 const book = try made_book.epub(alloc, &.{body.items}, nav);
                 const world: World = .{ .custom_epub = book };
-                // Chapter 2 from the contents
                 const contents = try play_on(world, &.{
                     top, tool(.goto), tap_on(goto_ui.lines.place(.{ .row = 1 })),
                 });
                 const start = try play_on(world, &.{});
                 try expect(!same_place(contents.saved, start.saved), "the contents didn't move");
-                // Chapter 2 from the toolbar's skip, from the first page, and back
                 const skipped = try play_on(world, &.{ top, tool(.chapter_next), page_middle });
                 const to_two = same_place(skipped.saved, contents.saved);
                 try expect(to_two, "the skip didn't go to chapter 2");
@@ -602,7 +567,6 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{ .dictionary = true }, &.{});
-                // The definition open for a minute, closed above it, then a minute read
                 const looked = try play_on(.{ .dictionary = true }, &.{
                     a_word, lift, a_minute, above_sheet, settle, a_minute,
                 });
@@ -675,7 +639,6 @@ pub const all = [_]Scenario{
                 });
                 const once_locked = counted_once(locked.saved.seconds);
                 try expect(once_locked, "the minute locked counted, or the one after didn't");
-                // The picture follows the note's mark on the first page, or is on the next
                 const first = try play_on(.{ .book = .notes }, &.{});
                 const picture_kind = @backingInt(placed.What.picture);
                 const on_first = first.placed[picture_kind] != null;
@@ -702,8 +665,6 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const alloc = arena.allocator();
-                // Pages of paragraphs, then a last one, its end where running once left
-                // the place at the book's end
                 const last = "The end.";
                 var body: std.ArrayList(u8) = .empty;
                 for (0..paragraphs_before_last) |_| {

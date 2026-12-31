@@ -62,9 +62,9 @@ pub const Band = struct {
         const baseline = band.font.centred_baseline(0, @intCast(band.height));
         const room = @as(f32, @floatFromInt(band.width)) - 2 * band.inset;
         const note_width = if (note.len > 0) try band.font.measure(note) else 0;
-        // The caption, then at least an inset's gap before the note
         const gap = if (note.len > 0) band.inset else 0;
-        if (try band.font.measure(caption) + gap + note_width > room) return error.CaptionTooLong;
+        const needed = try band.font.measure(caption) + gap + note_width;
+        if (needed > room) return error.CaptionTooLong;
         try band.font.draw(page, band.inset, baseline, caption);
         if (note.len > 0) {
             const note_x = @as(f32, @floatFromInt(band.width)) - band.inset - note_width;
@@ -84,7 +84,8 @@ test "a caption is drawn in the band, light on black, and one too long refused" 
     var lit: u32 = 0;
     for (band.indices) |index| lit += @intFromBool(index > 0);
     try std.testing.expect(lit > 0);
-    try std.testing.expect(lit < band.indices.len / 4); // Mostly the black band
+    const mostly_black_max = band.indices.len / 4;
+    try std.testing.expect(lit < mostly_black_max);
     try band.draw("Your books", "4× speed");
     const long = "A caption with far more words in it than the band could " ++
         "ever hold in its one line";

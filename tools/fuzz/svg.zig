@@ -1,12 +1,7 @@
-//! SVG pictures made to break noface's drawing: the starting files damaged byte by byte,
-//! a number made one at the edges a float holds or none at all, or a piece of markup
-//! from one tag to another repeated elsewhere, so elements nest deeper, tags don't
-//! nest, and `use`s name what's around them. Each is read for its size as the EPUB
-//! reader reads it (gfx/svg_header.zig), drawn at a size its bytes choose with the
-//! picture its `<image>`s name given as a book gives it (render/svg.zig), its words
-//! found (render/svg_words.zig), and drawn as a cover is, in its own shape
-//! (render/book_picture.zig). One the reader lays out, its root read, must be one the
-//! drawing draws.
+//! SVG pictures made to break noface's drawing: the starting files damaged byte by byte, a
+//! number made one at the edges a float holds or none at all, or a piece of markup repeated
+//! elsewhere. Each is read for its size, drawn, its words found, and drawn as a cover. One
+//! the reader lays out, its root read, must be one the drawing draws.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -41,12 +36,12 @@ pub const Format = common.FileFormat(struct {
     pub const corpus = &core.fuzz_corpus.svgs;
 
     /// A starting file damaged, a number made extreme, or a piece repeated elsewhere.
-    // Assertions: its source's bounds are FileFormat.make's, past this one
     pub fn made(
         alloc: Allocator,
         random: *std.Random,
         source: []const u8,
     ) error{OutOfMemory}![]const u8 {
+        assert(source.len <= std.math.maxInt(u32));
         return switch (random.uintLessThan(u8, 4)) {
             0 => extreme_number(alloc, random, source),
             1 => repeated_piece(alloc, random, source),
@@ -57,48 +52,51 @@ pub const Format = common.FileFormat(struct {
     /// `input` read for its size, drawn at a size chosen from its bytes, and drawn as a
     /// cover: one with a size must draw.
     pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
+        assert(input.len <= std.math.maxInt(u32));
         var prng = common.input_random(input);
         const random = prng.random();
-        const own = core.svg_header.size(input);
         const size: core.rows.Size = .{
             .width = 1 + random.uintLessThan(u32, side_most),
             .height = 1 + random.uintLessThan(u32, side_most),
         };
         const parts = [_]core.book.Part{.{ .href = "p.png", .image = part }};
         const source: core.svg.Source = .{ .bytes = input, .parts = &parts, .styles = &.{styles} };
-        const pixels = core.svg.draw(
-            gpa,
-            core.decoder_memory.lent(),
-            &source,
-            size,
-        ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.Undecodable => {
-                // Laid out, its root read, it's drawn: a picture is never laid out blank
-                if (own != null) std.debug.panic("svg: sized {any}, not drawn", .{own});
-                return .refused;
-            },
-        };
-        assert(pixels.len == size.width * size.height);
-        gpa.free(pixels);
-        if (own) |laid_out| try picture_words_found(gpa, &source, laid_out);
-        const box: core.rows.Size = .{ .width = side_most, .height = side_most };
-        const cover = core.book_picture.fitted(
-            gpa,
-            core.decoder_memory.lent(),
-            input,
-            box,
-        ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.Undecodable => return .read, // Drawn at its size, a cover or not
-        };
-        // In its own shape, within the box
-        assert(cover.width <= box.width);
-        assert(cover.height <= box.height);
-        gpa.free(cover.pixels);
+        const laid_out = core.svg_header.size(input);
+        const drawn = try drawn_at(gpa, &source, size);
+        if (laid_out != null) assert(drawn);
+        if (!drawn) return .refused;
+        if (laid_out) |own| try picture_words_found(gpa, &source, own);
+        try drawn_as_cover(gpa, input);
         return .read;
     }
 });
+
+/// Whether `source` is drawn at `size`, or refused.
+fn drawn_at(gpa: Allocator, source: *const core.svg.Source, size: core.rows.Size) !bool {
+    assert(size.width > 0);
+    assert(size.height > 0);
+    const lent = core.decoder_memory.lent();
+    const pixels = core.svg.draw(gpa, lent, source, size) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Undecodable => return false,
+    };
+    defer gpa.free(pixels);
+    assert(pixels.len == size.width * size.height);
+    return true;
+}
+
+/// `input` drawn as a cover, in its own shape within the box, or refused.
+fn drawn_as_cover(gpa: Allocator, input: []const u8) !void {
+    const box: core.rows.Size = .{ .width = side_most, .height = side_most };
+    const lent = core.decoder_memory.lent();
+    const cover = core.book_picture.fitted(gpa, lent, input, box) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Undecodable => return,
+    };
+    defer gpa.free(cover.pixels);
+    assert(cover.width <= box.width);
+    assert(cover.height <= box.height);
+}
 
 /// What words are found in, as the device's region is: kept until the fuzzer exits, as
 /// noface keeps its regions, and left empty by each input.
@@ -172,9 +170,8 @@ fn number_byte(byte: u8) bool {
     return std.ascii.isDigit(byte) or byte == '.' or byte == 'e' or byte == '-' or byte == '+';
 }
 
-/// `source` with the markup from one tag's start to a later one's repeated at another
-/// tag's start: elements nested and named where they weren't. Damaged plainly when it
-/// has fewer than two tags.
+/// `source` with the markup from one tag's start to a later one's repeated at another tag's
+/// start, so that elements nest where they didn't. Damaged plainly when it has under two tags.
 fn repeated_piece(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8 {
     assert(source.len <= std.math.maxInt(u32));
     const tags: u32 = @intCast(std.mem.count(u8, source, "<"));
@@ -194,11 +191,10 @@ fn tag_start(source: []const u8, index: u32) u32 {
     assert(index < std.mem.count(u8, source, "<"));
     var at: u32 = 0;
     for (0..index + 1) |count| {
-        const found = std.mem.indexOfScalarPos(u8, source, at, '<').?; // As counted
+        const found = std.mem.indexOfScalarPos(u8, source, at, '<').?;
         if (count == index) return @intCast(found);
         at = @intCast(found + 1);
-    }
-    unreachable; // The loop returns at its last turn
+    } else unreachable;
 }
 
 test "a short run of damaged SVGs and every regression: none crashes, hangs or leaks" {

@@ -54,7 +54,8 @@ const full_grids = books: {
     for (&books, 0..) |*b, i| {
         const name = std.fmt.comptimePrint("Jolly Puppy Page {d:0>2}", .{i});
         b.* = downloads.in_cloud(name[name.len - 2 ..], name);
-        if (i % 3 == 2) continue; // One in three stays in the cloud
+        const stays_in_cloud = i % 3 == 2;
+        if (stays_in_cloud) continue;
         b.path = "/mnt/us/documents/" ++ name ++ ".kfx";
         b.availability = .local;
     }
@@ -116,7 +117,6 @@ pub const all = [_]Scenario{
                 later.snapshot = .@"sync-notice-later-page";
                 const on = try play_on(later, &(shown ++ .{ next_page, settle }));
                 try expect(on.looks_right, "the notice looks different on a later page");
-                // Among the hidden books too
                 const hidden = shown ++ library.none_hidden;
                 const quiet_hidden = try play_on(world_of(&.{}), &hidden);
                 const said_hidden = try play_on(world_of(&stuck), &hidden);
@@ -159,7 +159,6 @@ pub const all = [_]Scenario{
         .needs = needs,
         .run = struct {
             fn run() !void {
-                // The page opened from the panel, so a run without the notice does the same
                 const restarted = woken ++ .{long_enough} ++ sync_page.over_library ++
                     sync_page.restart_and(.agree) ++ .{ sync_page.close, settle };
                 const quiet = try play_on(world_of(&.{}), &restarted);
@@ -250,7 +249,6 @@ pub const all = [_]Scenario{
                 const gone = try play_on(world_of(&over), &(shown ++ again));
                 try expect(gone.screen_hash == quiet.screen_hash, "there still with all well");
                 try expect(gone.updates == still.updates + 1, "not one refresh as it went");
-                // Put away, well for a while, then stuck again
                 const waits = woken ++ .{ long_enough, long_enough };
                 const third_s = well_s + 2 * second_wake_s + 60;
                 const relapsed = over ++ .{stuck_at(third_s)};
@@ -320,9 +318,9 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const shown = woken ++ .{long_enough};
-                // High on its taps, over the last row's place where the screen is short
-                const top = draw.bottom_pager.top - style.fingertip;
-                const cross = taps.tap(library_ui.place(.problem_close).x, top);
+                const over_the_last_row = draw.bottom_pager.top - style.fingertip;
+                const cross_x = library_ui.place(.problem_close).x;
+                const cross = taps.tap(cross_x, over_the_last_row);
                 const once = try play_on(world_of(&stuck), &(shown ++ .{ cross, settle }));
                 const twice = shown ++ .{ cross, taps.queued(cross), settle };
                 const both = try play_on(world_of(&stuck), &twice);
@@ -386,7 +384,6 @@ pub const all = [_]Scenario{
                 const quiet_later = try play_on(world_of(&.{}), &later);
                 const said = try play_on(world_of(&stuck), &later);
                 try expect(said.screen_hash != quiet_later.screen_hash, "the line hid the notice");
-                // A page turned there and back says no line
                 const there = [_]Step{ next_page, settle, previous_page, settle };
                 const plain = try play_on(world_of(&.{}), &(later ++ there));
                 const away = try play_on(world_of(&stuck), &(later ++
@@ -401,7 +398,7 @@ pub const all = [_]Scenario{
         .needs = needs,
         .run = struct {
             fn run() !void {
-                const in_cloud = 1; // The grid's second book, the third of all
+                const in_cloud = 1;
                 comptime std.debug.assert(full_grids[1 + in_cloud].availability == .cloud);
                 const asked = [_]Step{
                     settle,
@@ -436,7 +433,7 @@ pub const all = [_]Scenario{
                 const hero = taps.tap_in(library_ui.hero_rect(taps.width));
                 const reading = woken ++ .{ hero, long_enough };
                 var quiet_world = world_of(&.{});
-                quiet_world.read_before = .{}; // The book to continue
+                quiet_world.read_before = .{};
                 var world = world_of(&stuck);
                 world.read_before = .{};
                 const quiet_book = try play_on(quiet_world, &reading);

@@ -1,8 +1,6 @@
-//! A book the device's own software knows, sent to the Kindle: its place there and on
-//! the reader's other devices. One the stock reader left later on this Kindle is opened
-//! at; another device's later one is offered on a card; noface's own is kept there as
-//! the book closes, and a sync asked for. An EPUB copied over the cable is never asked
-//! about.
+//! A book the device's own software knows, sent to the Kindle: its place there and on the
+//! reader's other devices, opened at or offered on a card, and noface's own, kept there and a
+//! sync asked for as the book closes. An EPUB copied over the cable is never asked about.
 const std = @import("std");
 const assert = std.debug.assert;
 const kfx_book = @import("../../testing/kindle/kfx_book.zig");
@@ -89,7 +87,6 @@ pub const all = [_]Scenario{
                 const at_once = try play_on(library_with_sent(alloc, .at_once), &(open ++ close));
                 try expect(at_once.seen.writes > 0, "the sent book's place wasn't kept");
                 try expect(FakeKindle.sync_asked_in(at_once.seen.sets), "no sync at once");
-                // Read past the Wi-Fi pause: closed, Wi-Fi back on but not connected yet
                 const slow = library_with_sent(alloc, .after_a_while);
                 const paused = open ++ [_]taps.Step{taps.past_wifi_pause} ++ close;
                 const closed = try play_on(slow, &paused);
@@ -127,7 +124,6 @@ pub const all = [_]Scenario{
                 const phone = try place_row(arena.allocator(), 4, "Phone");
                 const kindle = sent_with(phone);
                 const went = try play_on(kindle, &.{ settle, go_there });
-                // At the page holding the phone's place, whose start the place keeps
                 try expect(went.saved.para > 0, "Go there didn't go to the phone's place");
                 try expect(went.saved.para <= there_para, "Go there went past the phone's place");
                 const stayed = try play_on(kindle, &.{ settle, stay_here });

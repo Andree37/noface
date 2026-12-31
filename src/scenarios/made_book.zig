@@ -41,9 +41,8 @@ const sheet = ".head { text-align: center; font-weight: normal; font-variant: sm
     " .gone { display: none } ul.plain { list-style: none; padding-left: 0 }" ++
     " q.bare { quotes: none }";
 
-/// A chapter set by that sheet in every way it's followed: a heading and an opening in
-/// small capitals, words slanted, bold and upright again, a letter set in and small, verse,
-/// large text, a list and a quotation without their marks, and text hidden.
+/// A chapter set by that sheet in every way it's followed: letters small, slanted, bold and
+/// upright, blocks set in and to the right, marks left out, and text hidden.
 pub const styled = "<h1 class=\"head\">The Letter from Ulm</h1>" ++
     "<p><span class=\"lead\">The post came early</span>, and with it a <span " ++
     "class=\"slanted\">very <span class=\"upright\">long</span> letter</span>, sealed " ++
@@ -68,11 +67,12 @@ pub const labelled_drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"
     "font-size=\"30\" text-anchor=\"middle\">quiet house</text>" ++
     "</svg>";
 
-/// An EPUB 3 (EPUB 3.3) of `chapters`, each a body's inner XHTML, in its spine in
-/// order as c0.xhtml, c1.xhtml and on; its contents `nav`, the inner of its toc nav's
-/// top <ol> (EPUB 3.3, 7.4); a picture at "p.jpg", and `sheet`. In `alloc`.
+/// An EPUB of `chapters`, each a body's inner XHTML, as c0.xhtml, c1.xhtml and on, a picture
+/// at "p.jpg", and `sheet`, in `alloc`. `nav` is the inner of its contents' top <ol>.
+// EPUB 3.3, 7.4
 pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const u8) ![]const u8 {
-    assert(chapters.len > 0); // A spine holds an item at least (EPUB 3.3, 5.7)
+    // EPUB 3.3, 5.7
+    assert(chapters.len > 0);
     var manifest: std.ArrayList(u8) = .empty;
     var spine: std.ArrayList(u8) = .empty;
     var files: std.ArrayList([2][]const u8) = .empty;
@@ -112,7 +112,7 @@ pub fn epub(alloc: std.mem.Allocator, chapters: []const []const u8, nav: []const
         "<rootfile full-path=\"OEBPS/content.opf\" " ++
         "media-type=\"application/oebps-package+xml\"/>" ++
         "</rootfiles></container>";
-    // The media type first, stored (OCF 3.3, 4.2.4)
+    // OCF 3.3, 4.2.4
     const head = [_][2][]const u8{
         .{ "mimetype", "application/epub+zip" },
         .{ "META-INF/container.xml", container },

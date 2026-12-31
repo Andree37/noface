@@ -1,19 +1,7 @@
-//! Runs public conformance suites against noface's own code on this computer, and
-//! reports each test as passed, failed, out of scope (with the reason), needing an eye,
-//! crashed or hung: the W3C's EPUB 3 reading system tests, the pdf.js test corpus and
-//! PngSuite. Each test file is opened in a child process of this program with a time
-//! limit, so one that crashes or hangs is reported and the run goes on.
-//!
-//! Usage (`zig build conformance -- <command>`, which gives the font and builds it):
-//!   conformance --font <ttf> --cjk-face <otf> --symbols-face <ttf> [--cache <dir>]
-//!               [--jobs <n>] [--links <n>] [--timeout-scale <n>]
-//!               fetch | run [epub] [pdf] [png]
-//! `fetch` downloads the suites into the cache (~/.cache/noface-conformance unless
-//! asked) and builds the EPUB tests; `run` runs them, all unless named, and writes
-//! `report.txt` there. The test files stay in the cache, never in the repository.
-//! `one <suite> <arguments>` is what each child runs.
-//!
-//! macOS only: the pictures are compared with CoreGraphics' (conformance/reference.zig).
+//! Runs public conformance suites against noface's own code on this computer, macOS only, and
+//! reports each test as passed, failed, out of scope, needing an eye, crashed or hung. Its
+//! commands and options are in docs/DEVELOPING.md, "Conformance suites"; `one <suite>
+//! <arguments>` is what each child process runs.
 const std = @import("std");
 const core = @import("core");
 const common = @import("conformance/common.zig");
@@ -26,7 +14,7 @@ const report = @import("conformance/report.zig");
 const unicode_suite = @import("conformance/unicode_suite.zig");
 const assert = std.debug.assert;
 
-/// The linked PDFs downloaded unless asked otherwise: a sample of the corpus's ~460.
+/// The linked PDFs downloaded when no count is asked for: a sample of the corpus's ~460.
 const links_default = 60;
 
 const usage =
@@ -195,8 +183,8 @@ fn run_png(ctx: *const common.Context, rows: *std.ArrayList(report.Row)) !void {
     try driver.run_all(ctx, "png", jobs, outcomes);
     for (names.items, outcomes) |name, *outcome| {
         var row = try report.row_of(ctx, "png", name, outcome, "");
-        // Its kind from its name, also when it crashed before saying
-        row.group = png_suite.group_of(name);
+        const known_even_if_it_crashed = png_suite.group_of(name);
+        row.group = known_even_if_it_crashed;
         try rows.append(ctx.gpa, row);
     }
     assert(outcomes.len == names.items.len);

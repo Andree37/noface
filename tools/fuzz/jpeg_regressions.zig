@@ -17,15 +17,14 @@ pub const makers = [_]common.Maker{
     small_file_huge_frame,
 };
 
-/// A picture of a kilobyte whose frame says 33049 x 18656: its data ran out in the first
-/// rows, and the rest were decoded from zeros before it was turned down, seconds of
-/// work at each scale tried.
+/// A picture of a kilobyte whose frame says 33049 x 18656: once its data ran out, the rest
+/// was decoded from zeros before it was refused, seconds of work at each scale tried.
 fn small_file_huge_frame(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const picture = try alloc.dupe(u8, core.fuzz_corpus.jpegs[0]);
     const frame_at = for (0..picture.len - 1) |at| {
         if (picture[at] != 0xff) continue;
         if (std.mem.indexOfScalar(u8, &frame_codes, picture[at + 1]) != null) break at;
-    } else unreachable; // A starting file has its frame
+    } else unreachable;
     const size_at = frame_at + 2 + frame_size_at;
     std.mem.writeInt(u16, picture[size_at..][0..2], 0x48e0, .big);
     std.mem.writeInt(u16, picture[size_at + 2 ..][0..2], 0x8119, .big);

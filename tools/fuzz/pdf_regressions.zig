@@ -22,14 +22,13 @@ pub fn all(alloc: Allocator) error{OutOfMemory}![]const []const u8 {
         to_unicode_ranges_repeat, forms_multiplied,         heads_left_open,
         xobject_named_empty,      crypt_filter_named_empty,
     };
-    // The regressions pdf/'s own tests open too, made there
-    const shared = [_]Maker{
+    const made_for_pdfs_own_tests = [_]Maker{
         test_files.object_streams_nested,
         test_files.table_rows_unbounded,
         test_files.object_stream_numbered_out,
         test_files.info_past_file,
     };
-    const makers = own ++ shared;
+    const makers = own ++ made_for_pdfs_own_tests;
     comptime assert(makers.len > 0);
     const count = makers.len + wholes.len + past_time.len;
     const inputs = try alloc.alloc([]const u8, count);
@@ -56,11 +55,8 @@ pub const wholes = [_]Whole{
     .{ .make = operands_large, .text = "" },
 };
 
-/// The regressions that once lost a page whole to a part too large for its memory, and
-/// whose part now takes longer than the device's time for a page to walk: each page read
-/// and drawn as far as its time goes (pdf/walk.zig `turn_work`), never lost whole, and
-/// `tail` after the part never reached, so its test (fuzz/pdf.zig) sees the walk end at
-/// the page's time.
+/// The regressions that once lost a page whole to a part too large for its memory, which now
+/// takes longer to walk than the device's time for a page: `tail` after it is never reached.
 pub const past_time = [_]Maker{content_large};
 
 /// What each of `wholes` and `past_time` draws after the part that lost its page: the
@@ -109,10 +105,8 @@ fn to_unicode_object_unreadable(alloc: Allocator) error{OutOfMemory}![]const u8 
     return whole_page(alloc, .{ .content = content, .objects = &.{ font, "<< /Unclosed" } });
 }
 
-/// Fourteen megabytes of content, `q Q` over and over, under half the most a page's
-/// content may hold: copied whole to join it with none, and its unpacking grown past
-/// it, the page ran out of its memory. Its walk then read every operator, several times
-/// the device's time for a page.
+/// Fourteen megabytes of content, `q Q` over and over: copied whole to join it with none, and
+/// its unpacking grown past it, the page ran out of its memory.
 fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const saves = "q Q\n";
     const bytes = 14 << 20;
@@ -121,14 +115,13 @@ fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
     return whole_page(alloc, .{ .content = content, .objects = &.{"null"} });
 }
 
-/// Twelve forms of three megabytes each, drawn once each: each unpacked whole before
-/// it was found longer than the bytes of forms the page may still read, the page ran
-/// out of its memory. Each form is white space, so the first is walked within the
-/// page's time and the second is reached, and refused.
-// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
+/// Twelve forms of three megabytes of white space each, drawn once each: each unpacked whole
+/// before it was found longer than the page may still read, the page ran out of its memory.
 fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const count = 12;
     const form_bytes = 3 << 20;
+    comptime assert(form_bytes < core.page_work.page_work_bytes);
+    comptime assert(count * form_bytes > core.page_work.page_work_bytes);
     const form_content = try alloc.alloc(u8, form_bytes);
     @memset(form_content, ' ');
     const form = try stream(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 612 792] " ++
@@ -136,7 +129,8 @@ fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
     var content: std.ArrayList(u8) = .empty;
     var xobjects: std.ArrayList(u8) = .empty;
     const objects = try alloc.alloc([]const u8, count + 1);
-    objects[0] = "null"; // `/F1`, unused
+    const font_unused = "null";
+    objects[0] = font_unused;
     for (0..count) |i| {
         try content.print(alloc, "/X{d} Do ", .{i});
         try xobjects.print(alloc, "/X{d} {d} 0 R ", .{ i, 6 + i });
@@ -150,25 +144,22 @@ fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
     return whole_page(alloc, page);
 }
 
-/// A text-showing array of four hundred thousand numbers, its operands needing the
-/// most room an operator's are given: each room it outgrew on the way kept, twice its
-/// last in all, the page ran out of its memory.
-// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
+/// A text-showing array of four hundred thousand numbers: each room its operands outgrew on
+/// the way kept, twice the last in all, the page ran out of its memory.
 fn operands_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
-    const count = 400_000;
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "BT [");
-    for (0..count) |_| try content.appendSlice(alloc, "1 ");
+    for (0..400_000) |_| try content.appendSlice(alloc, "1 ");
     try content.appendSlice(alloc, "] TJ ET");
     return whole_page(alloc, .{ .content = content.items, .objects = &.{"null"} });
 }
 
 /// Twenty thousand `Tf`s setting a font given in place, not by reference, its map read
 /// each time: the text of each kept in the page's memory, the page ran out of it.
-// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
 fn font_in_place_set_often(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const count = 20_000;
     const shown = "/F1 12 Tf (a) Tj\n";
+    comptime assert(count * shown.len < core.page_work.page_work_bytes);
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "BT 72 600 Td\n");
     for (0..count) |_| try content.appendSlice(alloc, shown);
@@ -184,9 +175,12 @@ fn font_in_place_set_often(alloc: Allocator) error{OutOfMemory}![]const u8 {
     return whole_page(alloc, page);
 }
 
+/// The few objects a regression needs past its page.
+const rest_max = 4;
+
 /// A page's catalog and page tree, with `rest` after them as objects 3 on.
 fn with_page(alloc: Allocator, page: []const u8, rest: []const []const u8) ![]u8 {
-    assert(rest.len <= 4); // The few objects a regression needs
+    assert(rest.len <= rest_max);
     assert(page.len > 0);
     var bodies: std.ArrayList([]const u8) = .empty;
     try bodies.appendSlice(alloc, &.{
@@ -249,23 +243,25 @@ fn to_unicode_unreadable(alloc: Allocator) error{OutOfMemory}![]const u8 {
 }
 
 /// Sixteen thousand ranges of every two-byte code: a billion map writes, for each page.
-// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
 fn to_unicode_ranges_repeat(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const count = 16_000;
+    const codes = 1 << 16;
+    comptime assert(count * codes > 1_000_000_000);
     var map: std.ArrayList(u8) = .empty;
     try map.appendSlice(alloc, "beginbfrange ");
     for (0..count) |_| try map.appendSlice(alloc, "<0000><FFFF><0041>\n");
     try map.appendSlice(alloc, "endbfrange");
+    assert(map.items.len < core.page_work.page_work_bytes);
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
     return with_font(alloc, font, try stream(alloc, "", map.items));
 }
 
 /// Seven forms, each drawing the next ten times: ten million drawings, the book refused
 /// for want of memory.
-// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
 fn forms_multiplied(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const levels = 7;
     const fan = 10;
+    comptime assert(std.math.pow(u64, fan, levels) == 10_000_000);
     var bodies: std.ArrayList([]const u8) = .empty;
     try bodies.appendSlice(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -282,6 +278,7 @@ fn forms_multiplied(alloc: Allocator) error{OutOfMemory}![]const u8 {
             "<< /XObject << /X {d} 0 R >> >>", .{5 + level + 1});
         try bodies.append(alloc, try stream(alloc, dict, data));
     }
+    assert(bodies.items.len == 4 + levels);
     return test_pdf(alloc, bodies.items);
 }
 

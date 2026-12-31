@@ -1,8 +1,7 @@
-//! WebP pictures made to break noface's decoder: the starting files damaged byte by
-//! byte, or their RIFF chunks dropped, repeated and swapped, one chunk's size made
-//! another, and the file's own size left as it was or made right, decoded to their own
-//! size or any other, straight and through the picture layer the app draws with. A
-//! picture decoded must have given its rows at its header's size: its canvas's.
+//! WebP pictures made to break noface's decoder: the starting files damaged byte by byte, or
+//! their RIFF chunks moved about and resized, decoded straight and through the picture layer
+//! the app draws with. A picture decoded must have given its rows at its header's size: its
+//! canvas's.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -23,6 +22,10 @@ const chunk_header_bytes = 8;
 /// file has.
 const pieces_max = 32;
 
+/// How a WebP is read, whatever's asked: whole, made smaller by the sink, its samples as
+/// they are.
+const whole: Reading = .{ .scale = .whole, .colour = .adobe };
+
 pub const Picture = pictures.PictureFormat(struct {
     pub const name = "webp";
     pub const corpus = &core.fuzz_corpus.webps;
@@ -37,16 +40,15 @@ pub const Picture = pictures.PictureFormat(struct {
         sink: *core.rows.Sink,
         reading: Reading,
     ) bool {
-        assert(reading.scale == .whole); // A WebP is decoded whole, made smaller by the sink
+        assert(std.meta.eql(reading, whole));
         assert(sink.mode == .waiting);
         core.webp.decode_rows(work.allocator(), data, sink) catch return false;
         return true;
     }
 
-    /// A WebP is decoded whole, its samples as they are: nothing is chosen.
     pub fn reading_chosen(random: std.Random) Reading {
         _ = random;
-        return .{ .scale = .whole, .colour = .adobe };
+        return whole;
     }
 
     /// Its rows given at its canvas's size, as its header gives it.
@@ -57,9 +59,8 @@ pub const Picture = pictures.PictureFormat(struct {
 });
 const Format = Picture.Format;
 
-/// A file cut into its chunks and put together again with a few of them dropped,
-/// repeated or swapped, sometimes one chunk's size changed, under a file header whose
-/// size is the new file's, or the old one's.
+/// A file cut into its chunks and put together again with a few of them moved, sometimes one
+/// resized, under a file header whose size is the new file's, or the old one's.
 fn restructured(
     alloc: Allocator,
     random: *std.Random,

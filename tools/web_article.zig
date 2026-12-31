@@ -1,9 +1,6 @@
-//! Makes the book noface makes of a web page (src/web/), on this computer: its article
-//! read from a saved page and written as an EPUB, its pictures left out, to see what
-//! an article becomes without a Kindle.
-//!
+//! Makes the book noface makes of a web page (src/web/), on this computer, from a saved
+//! page, its pictures left out: to see what an article becomes without a Kindle.
 //! Usage: web_article <page.html> <the page's address> <out.epub>
-//! Built for this computer by `zig build host-tools`, into zig-out/bin.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -25,8 +22,8 @@ pub fn main(init: std.process.Init) !void {
     };
     const pictures = try gpa.alloc(?[]const u8, article.pictures.len);
     @memset(pictures, null);
-    const made = "2026-01-01T00:00:00Z"; // Any date: the book is looked at, not kept
-    const book = try core.web_article_book.made(gpa, article, pictures, args[2], made);
+    const any_date = "2026-01-01T00:00:00Z";
+    const book = try core.web_article_book.made(gpa, article, pictures, args[2], any_date);
     assert(book.len > 0);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[3], .data = book });
     std.debug.print("{s}: {d} bytes of article, {d} pictures\n", .{

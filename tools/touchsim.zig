@@ -22,6 +22,8 @@ const abs_mt_tracking_id = evdev.abs_mt_tracking;
 const touch_major_fingertip = 8;
 /// The first finger's id: far from the panel's own, so the app sees a new finger.
 const tracking_id_first = 9000;
+/// The id that lifts the finger down, as the kernel gives it.
+const no_finger = -1;
 /// How long a tap's finger stays down: a finger's, longer than running mode takes
 /// for a drop of sweat (model/running.zig).
 pub const tap_ms = 80;
@@ -29,8 +31,7 @@ pub const tap_ms = 80;
 comptime {
     assert(@sizeOf(InputEvent) == 16);
     assert(abs_mt_position_y == abs_mt_position_x + 1);
-    // A finger's id is never negative while it's down: -1 lifts it.
-    assert(tracking_id_first > 0);
+    assert(tracking_id_first > no_finger);
 }
 
 /// The panel's input device, open for writing, and the finger we press on it. Also
@@ -53,8 +54,8 @@ pub const Panel = struct {
 
     pub fn close(panel: *Panel) void {
         assert(panel.fd >= 0);
-        assert(!panel.finger_down); // Never left pressed
-        _ = linux.close(panel.fd); // Ignored: only written to
+        assert(!panel.finger_down);
+        core.os.close(panel.fd);
         panel.fd = -1;
     }
 
@@ -68,15 +69,14 @@ pub const Panel = struct {
         if (core.os.failed(written) or written != @sizeOf(InputEvent)) return error.TouchNotSent;
     }
 
+    /// Presses the finger, down from its first event on: one that fails part way lifts it.
     pub fn down(panel: *Panel, x: i32, y: i32) error{TouchNotSent}!void {
         assert(!panel.finger_down);
         assert(panel.tracking_id_next >= tracking_id_first);
-        // Down, with its id taken, from its first event: a failure part way still lifts
-        // it, as `up` finds it down with an id given
         const id = panel.tracking_id_next;
         panel.tracking_id_next += 1;
         panel.finger_down = true;
-        errdefer panel.up() catch {}; // Ignored: the first failure is the one reported
+        errdefer panel.lift_after_failure();
         try panel.send(ev_abs, abs_mt_slot, 0);
         try panel.send(ev_abs, abs_mt_tracking_id, id);
         try panel.send(ev_abs, abs_mt_position_x, x);
@@ -94,26 +94,31 @@ pub const Panel = struct {
         try panel.send(ev_syn, 0, 0);
     }
 
-    /// Lifts the finger: up as far as this program knows even if a write fails, as
-    /// there's nothing more it could send.
+    /// Lifts the finger: taken for up when a write fails too, as there's nothing more this
+    /// program could send.
     pub fn up(panel: *Panel) error{TouchNotSent}!void {
         assert(panel.finger_down);
         assert(panel.tracking_id_next > tracking_id_first);
         panel.finger_down = false;
-        try panel.send(ev_abs, abs_mt_tracking_id, -1);
+        try panel.send(ev_abs, abs_mt_tracking_id, no_finger);
         try panel.send(ev_key, btn_touch, 0);
         try panel.send(ev_syn, 0, 0);
     }
 
-    /// A finger pressed at the start and held there `hold_ms`, then moved in `steps`
-    /// even steps, `delay_ms` apart, to the end, where it's left down: lifting it is the
-    /// caller's. A move that fails lifts it.
+    /// Lifts the finger a failed touch would leave down for the next command. Failing too, it
+    /// leaves the first failure to be the one reported.
+    fn lift_after_failure(panel: *Panel) void {
+        assert(panel.finger_down);
+        panel.up() catch std.debug.print("touchsim: the finger may still be down\n", .{});
+        assert(!panel.finger_down);
+    }
+
+    /// A finger pressed at the start and held there `hold_ms`, then moved in `steps` even
+    /// steps, `delay_ms` apart, to the end, where it's left down for the caller to lift.
     pub fn drag(panel: *Panel, asked: Drag) error{TouchNotSent}!void {
         assert(!panel.finger_down);
         try panel.down(asked.x0, asked.y0);
-        // A move that fails lifts the finger, never leaves it down for the next command
-        errdefer panel.up() catch {}; // Ignored: the first failure is the one reported
-        // Press before moving, to start a hold
+        errdefer panel.lift_after_failure();
         sleep_ms(asked.hold_ms);
         var x: i32 = asked.x0;
         var y: i32 = asked.y0;
@@ -123,7 +128,6 @@ pub const Panel = struct {
             y = along(asked.y0, asked.y1, @intCast(step), asked.steps);
             try panel.move(x, y);
         }
-        // The last step lands where the drag ends
         if (asked.steps > 0) assert(x == asked.x1);
         if (asked.steps > 0) assert(y == asked.y1);
         assert(panel.finger_down);
@@ -144,7 +148,8 @@ pub const Drag = struct {
     y1: u16,
     steps: u16,
     delay_ms: u32,
-    hold_ms: u32, // Held still first, to start a hold: 0 for none
+    /// Held still first, to start a hold: 0 for none.
+    hold_ms: u32,
 };
 
 pub fn main(init: std.process.Init.Minimal) !void {
@@ -158,8 +163,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try panel.down(at.x, at.y);
             sleep_ms(tap_ms);
             try panel.up();
-            // When it touched and lifted, on fbrec's clock, for timing what follows
-            std.debug.print("touch {d} {d}\n", .{ down_us, core.os.now_us() });
+            const lifted_us = core.os.now_us();
+            std.debug.print("touch {d} {d}\n", .{ down_us, lifted_us });
         },
         .drag => |drag_asked| {
             try panel.drag(drag_asked);
@@ -194,14 +199,14 @@ fn parse(words: []const [*:0]const u8) error{Usage}!Gesture {
     } };
 }
 
-/// A word as a number of type `T`: a place on the screen in its pixels (no screen is
-/// wider or taller than a u16), or a count or time, which is never negative.
+/// A word as a number of type `T`: a place on the screen in its pixels, a count or a time,
+/// none of them ever negative.
 fn number(comptime T: type, word: [*:0]const u8) error{Usage}!T {
     return std.fmt.parseInt(T, std.mem.sliceTo(word, 0), 10) catch error.Usage;
 }
 
-/// Step `step` of `steps` on the way from `from` to `to`. In 64 bits: a whole screen's
-/// distance times a u16's steps overflows 32.
+/// Step `step` of `steps` on the way from `from` to `to`, worked out in 64 bits, as a whole
+/// screen's distance times a u16's steps overflows 32.
 fn along(from: u16, to: u16, step: u32, steps: u16) i32 {
     assert(steps > 0);
     assert(step <= steps);
@@ -220,9 +225,9 @@ test "touchsim reads every number before touching, and a bad one is a mistake" {
     try std.testing.expectEqual(@as(u32, 500), dragged.hold_ms);
     const no_hold: Words = &.{ "drag", "100", "200", "300", "400", "10", "5" };
     try std.testing.expectEqual(@as(u32, 0), (try parse(no_hold)).drag.hold_ms);
-    // A typo, a negative hold, a place past any screen, a word too few or too many
+    const typo: Words = &.{ "tap", "600", "7OO" };
     const mistakes = [_]Words{
-        &.{ "tap", "600", "7OO" },
+        typo,
         &.{ "tap", "600" },
         &.{ "tap", "600", "700", "800" },
         &.{ "tap", "-1", "700" },

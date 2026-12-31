@@ -1,6 +1,7 @@
 //! What goes wrong: memory running out, a layout cut short, files that can't be read or saved, a
 //! screen that fails, and the app's memory limit.
 const std = @import("std");
+const assert = std.debug.assert;
 const input_mod = @import("../input/action.zig");
 const settings_model = @import("../model/settings.zig");
 const library_ui = @import("../ui/library.zig");
@@ -44,14 +45,17 @@ const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
 
+/// What the pages' region is left that holds not even the first of a layout's pages.
+const no_room_for_a_page = 1;
+
 pub const all = [_]Scenario{
     .{
         .name = "changing the text size again and again takes no more memory",
         .run = struct {
             fn run() !void {
                 const sheet = [_]Step{ top, tool(.text) };
-                // The slider's smallest step, then its largest, each a tap and a lift
-                const change = [_]Step{ size_step(0), lift, largest_size, lift };
+                const smallest_size = size_step(0);
+                const change = [_]Step{ smallest_size, lift, largest_size, lift };
                 const twice = try play(&(sheet ++ change));
                 const often = try play(&(sheet ++ change ++ change ++ change ++ change));
                 try expect(often.book_peak == twice.book_peak, "the book's memory grew");
@@ -74,19 +78,16 @@ pub const all = [_]Scenario{
                 const kept_on = try play_on(.{ .library = true, .read_before = before }, &.{
                     hero, settle, top, home,
                 });
-                // No room for even the first of the new pages: the book closes, failed
                 const failed = try play_on(.{
                     .library = true,
                     .read_before = before,
-                    .pages_bytes = 1,
+                    .pages_bytes = no_room_for_a_page,
                 }, &([_]Step{ hero, settle } ++ bigger));
                 try expect(same_place(kept_on.saved, failed.saved), "the place was lost");
-                // Its pages gone, how far in it is goes by the words before the place
                 const from_start = [_]Step{ hero, settle, top, home };
                 const at_start = try play_on(.{ .library = true }, &from_start);
                 const total = at_start.saved.words_left orelse return error.WordsNotSaved;
                 const left = failed.saved.words_left orelse return error.WordsNotSaved;
-                // Checked, not assumed: a scenario reports and goes on, never crashes
                 if (total == 0 or left > total) return expect(false, "the words left don't add up");
                 const by_words: u32 = @intCast((total - left) * 100 / total);
                 try expect(failed.saved.percent == by_words, "how far in it is changed");
@@ -97,7 +98,6 @@ pub const all = [_]Scenario{
         .name = "a scrub cut short by the lock leaves the place where it was",
         .run = struct {
             fn run() !void {
-                // A quarter of the way through the book, then dragged on to three quarters
                 const quarter = tap_on(toolbar.scrub_place(1, 4));
                 const three_quarters = toolbar.scrub_place(3, 4);
                 const to: input_mod.Point = .{ .x = three_quarters.x, .y = three_quarters.y };
@@ -116,7 +116,6 @@ pub const all = [_]Scenario{
         .name = "a text size drag cut short by the lock leaves the size as it was",
         .run = struct {
             fn run() !void {
-                // The Aa sheet opens on its Font tab, with the text size's slider
                 const largest = aa.step_place(aa.size_row, aa.size_row.steps - 1);
                 const along: Step = .{ .act = .{ .drag = .{ .x = largest.x, .y = largest.y } } };
                 const begin = [_]Step{ top, text_settings_button, size_step(1), along };
@@ -133,37 +132,28 @@ pub const all = [_]Scenario{
         .name = "a book opens and pages through whatever highlights a sync leaves it",
         .run = struct {
             fn run() !void {
-                // Each as Amazon's sync or an older noface could leave it: empty, ending
-                // before it starts, one character, overlapping another, the same span
-                // twice, the same ID twice, across many paragraphs, past the book's end,
-                // and at the largest positions there are
-                const notes =
-                    \\highlight kindle.highlight-0 0 0
-                    \\highlight kindle.highlight-10 10 5
-                    \\highlight kindle.highlight-20 20 21
-                    \\highlight kindle.highlight-30 30 90
-                    \\highlight kindle.highlight-40 40 60
-                    \\highlight kindle.highlight-41 30 90
-                    \\highlight kindle.highlight-30 35 95
-                    \\highlight kindle.highlight-50 50 1500
-                    \\highlight kindle.highlight-900000 900000 1000000
-                    \\highlight kindle.highlight-4294967000 4294967000 4294967295
-                    \\bookmark kindle.bookmark-30 30 30
-                    \\
-                ;
-                // Swiped, as a tap on a highlighted word selects it instead of turning
-                // Past the highlights, all in the first few pages on the smallest screen,
-                // so the toolbar's tap at the top of the page reaches no highlighted word
-                const turns: [8]Step = @splat(swipe(1));
+                const empty = "highlight kindle.highlight-0 0 0\n";
+                const ends_before_its_start = "highlight kindle.highlight-10 10 5\n";
+                const one_character = "highlight kindle.highlight-20 20 21\n";
+                const a_line = "highlight kindle.highlight-30 30 90\n";
+                const inside_another = "highlight kindle.highlight-40 40 60\n";
+                const same_span_again = "highlight kindle.highlight-41 30 90\n";
+                const same_id_again = "highlight kindle.highlight-30 35 95\n";
+                const many_paragraphs = "highlight kindle.highlight-50 50 1500\n";
+                const past_the_end = "highlight kindle.highlight-900000 900000 1000000\n";
+                const largest_positions =
+                    "highlight kindle.highlight-4294967000 4294967000 4294967295\n";
+                const a_bookmark = "bookmark kindle.bookmark-30 30 30\n";
+                const notes = empty ++ ends_before_its_start ++ one_character ++ a_line ++
+                    inside_another ++ same_span_again ++ same_id_again ++ many_paragraphs ++
+                    past_the_end ++ largest_positions ++ a_bookmark;
+                const past_the_highlights: [8]Step = @splat(swipe(1));
                 const world: World = .{ .notes_before = notes };
-                // Go To's notes listed with them
-                const listed_steps = turns ++ .{ top, tool(.goto) };
+                const listed_steps = past_the_highlights ++ .{ top, tool(.goto) };
                 const listed = try play_on(world, &listed_steps);
                 const plain = try play(&listed_steps);
                 try expect(same_place(listed.saved, plain.saved), "the highlights moved the place");
-                // A bookmark set, so the notes file is written again: none stored is lost,
-                // as what noface can't place it leaves for the device that made it
-                const marked_steps = turns ++ .{ top, tool(.bookmark) };
+                const marked_steps = past_the_highlights ++ .{ top, tool(.bookmark) };
                 const marked = try play_on(world, &marked_steps);
                 try expect((try play(&marked_steps)).bookmarks == 1, "the bookmark wasn't set");
                 const stored = std.mem.count(u8, notes, "highlight ");
@@ -195,7 +185,6 @@ pub const all = [_]Scenario{
                 try expect(saved.saved.opened > 0, "the place wasn't saved");
                 try expect(saved.book_last > 0, "a place saved wasn't taken for saved");
                 try expect(refused.saved.opened == 0, "a place the drive refused was kept");
-                // The book's record shows only what's saved: never a place the drive refused
                 try expect(refused.book_last == 0, "a place the drive refused was taken for saved");
             }
         }.run,
@@ -220,7 +209,6 @@ pub const all = [_]Scenario{
                     lift,
                     book_series,
                     not_in_a_series,
-                    // Still on the list, which a tap along its top leaves
                     list_back_to_library,
                 });
                 try expect(r.unreadable_kept, "the series file was written over");
@@ -233,16 +221,12 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const a_word = try word_held(.{ .dictionary = true }, &.{});
                 const define = [_]Step{ a_word, lift };
-                // No room left in the app's budget: Define's copy of the page can't be made
                 const starved: World = .{ .dictionary = true, .app_bytes_spare = 0 };
                 const app_before = (try app_memory()).live;
                 const broken = play_on(starved, &define);
-                // Everything the stopped book held of the app's memory given back
                 try expect((try app_memory()).live == app_before, "the app kept memory");
-                // The book stops, as a book's error does, never noface
                 const stopped = if (broken) |_| false else |err| err == error.BookFailed;
                 try expect(stopped, "the dictionary opened with no memory for it");
-                // The book's, the library's and the action's regions were let go of
                 const after = try play_on(.{ .dictionary = true }, &(define ++ .{away_from_word}));
                 try expect(after.looked_up, "the next run didn't look the word up");
             }
@@ -254,8 +238,6 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const sheet = [_]Step{ hold_in(library_ui.hero_rect(width)), lift };
                 const series = sheet ++ .{book_series};
-                // No room left in the app's budget, however many books there are: the
-                // lists as they are with all of it
                 const starved = try play_on(.{ .library = true, .app_bytes_spare = 0 }, &series);
                 const roomy = try play_on(.{ .library = true }, &series);
                 const no_lists = try play_on(.{ .library = true }, &sheet);
@@ -270,8 +252,6 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const r = try play_on(.{}, &.{ a_minute, forward, forward });
-                // The screen saved as noface starts, Define's copy, and the picture
-                // cache full of pictures a screen each, on this model's screen
                 const later = (setup.app_screens_later + setup.app_pictures) *
                     @as(u64, setup.screen_bytes);
                 const room = setup.region_bytes.app - r.app_peak;
@@ -294,13 +274,12 @@ pub const all = [_]Scenario{
             var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
             defer arena.deinit();
             const book = try made_book.one_paragraph(arena.allocator());
-            _ = try play_on(.{ .custom_epub = book }, &taps.every_control);
+            try takes_every_control(book);
         }
     }.run },
     .{
         .name = "a book of only pictures takes every control",
         .run = struct {
-            // Assertions: the run ending without noface stopping is what's checked
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
@@ -308,7 +287,7 @@ pub const all = [_]Scenario{
                 const nav = made_book.one_entry ++ "<li><a href=\"c1.xhtml\">Two</a></li>" ++
                     "<li><a href=\"c2.xhtml\">Three</a></li>";
                 const book = try made_book.epub(arena.allocator(), &.{ pic, pic, pic }, nav);
-                _ = try play_on(.{ .custom_epub = book }, &taps.every_control);
+                try takes_every_control(book);
             }
         }.run,
     },
@@ -316,18 +295,15 @@ pub const all = [_]Scenario{
         .name = "a word longer than a page, and contents nested deep or listed wide, " ++
             "take every control",
         .run = struct {
-            // Assertions: the run ending without noface stopping is what's checked
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const alloc = arena.allocator();
-                // A word with no break in it, of more letters than a page holds
                 const word = try alloc.alloc(u8, long_word_bytes);
                 @memset(word, 'a');
                 const long = try std.fmt.allocPrint(alloc, "<p>{s}</p><p>After.</p>", .{word});
                 const wordy = try made_book.epub(alloc, &.{long}, made_book.one_entry);
-                _ = try play_on(.{ .custom_epub = wordy }, &taps.every_control);
-                // Contents nested as deep as there are headings, then listed ten times as wide
+                try takes_every_control(wordy);
                 var deep: std.ArrayList(u8) = .empty;
                 var body: std.ArrayList(u8) = .empty;
                 const heading = "<h3 id=\"d{d}\">D{d}</h3><p>Text {d}.</p>";
@@ -338,28 +314,25 @@ pub const all = [_]Scenario{
                 }
                 for (0..contents_headings) |_| try deep.appendSlice(alloc, "</ol></li>");
                 const deep_book = try made_book.epub(alloc, &.{body.items}, deep.items);
-                _ = try play_on(.{ .custom_epub = deep_book }, &taps.every_control);
+                try takes_every_control(deep_book);
                 var wide: std.ArrayList(u8) = .empty;
                 const wide_entry = "<li><a href=\"c0.xhtml#d{d}\">Wide {d}</a></li>";
                 for (0..contents_wide) |i| {
                     try wide.print(alloc, wide_entry, .{ i % contents_headings, i });
                 }
                 const wide_book = try made_book.epub(alloc, &.{body.items}, wide.items);
-                _ = try play_on(.{ .custom_epub = wide_book }, &taps.every_control);
+                try takes_every_control(wide_book);
             }
         }.run,
     },
     .{
         .name = "a book with an empty body opens or is refused, never stops noface",
         .run = struct {
-            // Assertions: the run ending without noface stopping is what's checked
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const book = try made_book.epub(arena.allocator(), &.{""}, made_book.one_entry);
-                _ = play_on(.{ .custom_epub = book }, &taps.every_control) catch |err| {
-                    if (err != error.BookFailed and err != error.EmptyBook) return err;
-                };
+                try opens_or_is_refused(book, &taps.every_control);
             }
         }.run,
     },
@@ -367,22 +340,34 @@ pub const all = [_]Scenario{
         .name = "a book of empty paragraphs and spaces alone opens or is refused, " ++
             "and runs",
         .run = struct {
-            // Assertions: the run ending without noface stopping is what's checked
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
                 const chapters = &.{ "<p> </p><p></p><div>   </div>", "<p>&#160;</p>" };
                 const book = try made_book.epub(arena.allocator(), chapters, made_book.one_entry);
-                _ = play_on(.{ .custom_epub = book }, &taps.every_control) catch |err| {
-                    if (err != error.BookFailed and err != error.EmptyBook) return err;
-                };
-                _ = play_on(.{ .custom_epub = book }, &taps.running_through) catch |err| {
-                    if (err != error.BookFailed and err != error.EmptyBook) return err;
-                };
+                try opens_or_is_refused(book, &taps.every_control);
+                try opens_or_is_refused(book, &taps.running_through);
             }
         }.run,
     },
 };
+
+/// Plays every control the reader has in `book`, an EPUB's bytes, which opens.
+fn takes_every_control(book: []const u8) !void {
+    assert(book.len > 0);
+    const r = try play_on(.{ .custom_epub = book }, &taps.every_control);
+    try expect(r.opened[0], "the book didn't open");
+}
+
+/// Plays `steps` in `book`, an EPUB's bytes noface may say it can't open, never stop at.
+fn opens_or_is_refused(book: []const u8, steps: []const Step) !void {
+    assert(book.len > 0);
+    assert(steps.len > 0);
+    _ = play_on(.{ .custom_epub = book }, steps) catch |err| switch (err) {
+        error.BookFailed, error.EmptyBook => return,
+        else => return err,
+    };
+}
 
 /// A word's letters, more than any screen's page holds on its lines.
 const long_word_bytes = 30_000;

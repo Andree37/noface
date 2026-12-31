@@ -1,13 +1,7 @@
-//! The tour's test folder: demo books and a reading history for noface to show while
-//! the tour is recorded, never a reader's own. `seed <folder>/tour` downloads public
-//! domain books from Project Gutenberg into tour/seed/documents (once: those there are
-//! kept), dates them so the library shows them in the order listed here, writes a
-//! reading journal of the weeks before today into tour/seed/data, as noface keeps it
-//! (model/journal.zig), and puts the tour's script beside them as tour/tour.e2e.
-//! tools/e2e.zig copies seed/ in as a run starts. The books are Project Gutenberg's
-//! editions of works in the public domain in the United States, under the Project
-//! Gutenberg License their files carry; none is committed. `curl` downloads them, as
-//! the conformance tool's fetch does (tools/conformance/fetch.zig).
+//! The tour's test folder, never a reader's own: demo books from Project Gutenberg, dated so
+//! the library lists them in the order here, and a reading journal of the weeks before
+//! today, both in its seed/, which tools/e2e.zig copies in as a run starts; and the script
+//! (docs/DEVELOPING.md, "How the tour was recorded").
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -16,8 +10,7 @@ const journal = core.journal;
 const gutenberg = "https://www.gutenberg.org";
 
 /// A demo book: its Project Gutenberg number, and the name it's saved under. A series is
-/// named as a shared library names its files, "Title -- Author -- Series #n", which
-/// is how noface finds it (model/catalog.zig `file_name`).
+/// named "Title -- Author -- Series #n" (model/catalog.zig `file_name`).
 const Book = struct { number: u32, name: []const u8, pdf: bool = false };
 
 /// Newest first, as the library lists them: its covers, then a series of four and one
@@ -68,8 +61,8 @@ comptime {
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io, folder: []const u8) !void {
     assert(folder.len > 0);
-    // Named after its shelf, as tools/e2e.zig plays only on such a test folder
-    if (!std.mem.eql(u8, std.fs.path.basename(folder), "tour")) return error.NotTourFolder;
+    const its_shelf = "tour";
+    if (!std.mem.eql(u8, std.fs.path.basename(folder), its_shelf)) return error.NotTourFolder;
     const cwd = std.Io.Dir.cwd();
     const documents = try std.fs.path.join(gpa, &.{ folder, "seed", "documents" });
     const data = try std.fs.path.join(gpa, &.{ folder, "seed", "data" });
@@ -96,8 +89,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, folder: []const u8) !void {
     std.debug.print("seeded {s}: {d} books\n", .{ folder, books.len });
 }
 
-/// Downloads `book` to `path`, unless it's there already: into a file beside it,
-/// renamed into place once whole, so a download cut short is made again.
+/// Downloads `book` to `path` if it isn't there already.
 fn download(gpa: std.mem.Allocator, io: std.Io, book: Book, path: []const u8) !void {
     assert(book.number > 0);
     assert(path.len > 0);
@@ -105,13 +97,12 @@ fn download(gpa: std.mem.Allocator, io: std.Io, book: Book, path: []const u8) !v
     cwd.access(io, path, .{}) catch return download_new(gpa, io, book, path);
 }
 
-/// Downloads `book` to `path`, which isn't there yet.
+/// Downloads `book` to `path`, which isn't there yet, by way of a file beside it, renamed
+/// into place once whole. A PDF is one of the files Gutenberg made the book from.
 fn download_new(gpa: std.mem.Allocator, io: std.Io, book: Book, path: []const u8) !void {
     assert(book.number > 0);
     assert(path.len > 0);
     const cwd = std.Io.Dir.cwd();
-    // Its PDF, where Gutenberg keeps the files it was made from; else its EPUB 3, pictures
-    // and all
     const n = book.number;
     const url = if (book.pdf)
         try std.fmt.allocPrint(gpa, "{s}/files/{d}/{d}-pdf.pdf", .{ gutenberg, n, n })
@@ -143,13 +134,11 @@ fn history_journal(today: i32) journal.Journal {
     const random = prng.random();
     for (0..history_days) |back| {
         const day = today - history_days + @as(i32, @intCast(back));
-        // The days just before today all read, so the streak runs to yesterday
         const lately = back + streak_days >= history_days;
         const read = lately or random.uintLessThan(u32, 10) < days_read_per_ten;
         if (!read) continue;
         const seconds = journal.streak_seconds + random.uintLessThan(u32, day_seconds_max);
         j.add(day, seconds, seconds / seconds_per_page);
-        // A book finished now and then
         if (back % days_per_finished_book == days_per_finished_book - 1) j.finish(day);
     }
     assert(j.len > 0);

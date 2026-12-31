@@ -1,18 +1,14 @@
-//! A fake device's part of a scenario's world (scenarios/harness.zig `World`): how its
-//! own software starts, and what it saw noface do, each keyed by the family-only
-//! feature it belongs to (model/offers.zig `Feature`), not by a family. A fake reads
-//! the fields of the features its family declares and leaves the rest; so a scenario
-//! of a feature runs on every family that has it. Where a start is the device's own
-//! answer (`ReadingPlaceStart`, `NotesStart`), it is written in that family's own
-//! format, as its database gives it: a scenario setting one is its family's (today the
-//! Kindle's, under scenarios/kindle/).
+//! A fake device's part of a scenario's world (scenarios/harness.zig `World`): how its own
+//! software starts, and what it saw noface do, each keyed by the family-only feature it
+//! belongs to (model/offers.zig `Feature`). A fake reads the fields of the features its family
+//! declares, so a scenario of a feature runs on every family that has it.
 const std = @import("std");
 const wifi_pause = @import("../model/wifi_pause.zig");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
 const offers = @import("../model/offers.zig");
 const file = @import("../sys/file.zig");
-const linux = @import("../sys/calls.zig");
+const os = @import("../sys/os.zig");
 const path_in = @import("../base/path.zig").path_in;
 const fetched_model = @import("../model/fetched.zig");
 
@@ -21,7 +17,6 @@ const fetched_model = @import("../model/fetched.zig");
 pub const StartError = error{ OutOfMemory, CantWrite };
 comptime {
     @setEvalBranchQuota(10_000);
-    // Keyed by feature: each part of the device's start is a feature's
     for (@typeInfo(Device).@"struct".field_names) |name| {
         assert(std.meta.stringToEnum(offers.Feature, name) != null);
     }
@@ -39,9 +34,8 @@ pub const Device = struct {
     notes: NotesStart = .{},
 };
 
-/// Its radio: off, as in airplane mode, whether it goes unanswered for a while once
-/// switched, as a radio going down can, whether Wi-Fi is connected, and how soon it
-/// connects once the radio is turned back on.
+/// Its radio: off, as in airplane mode, unanswered for a while once switched, or connected,
+/// and how soon it connects once turned back on.
 pub const RadioStart = struct {
     off: bool = false,
     slow: bool = false,
@@ -65,7 +59,7 @@ pub const BluetoothStart = struct { on: bool = false };
 /// in the cloud. Its fake writes them as its device's list. None by default.
 pub const CatalogStart = struct {
     books: []const catalog.Entry = &.{},
-    /// What it lists instead some time after a sync is first asked for, as a book lands:
+    /// What it lists some time after a sync is first asked for, as a book lands:
     /// written the next time noface has the list written out.
     later: ?Later = null,
 
@@ -84,13 +78,13 @@ pub const CloudSyncStart = struct {
     answers_us: u64 = 0,
 };
 
-/// What the device's own software says of its downloads and syncs, in its family's words
-/// (on a Kindle, lines of its system log, kindle/sync_health.zig): each said so long
-/// after a sync is first asked for, in order. Nothing by default, as a device that doesn't say.
+/// What the device's own software says of its downloads and syncs, in its family's words (on
+/// a Kindle, lines of its system log, kindle/sync_health.zig), in order.
 pub const SyncHealthStart = struct {
     said: []const Said = &.{},
 
     pub const Said = struct {
+        /// How long after a sync is first asked for it's said.
         after_sync_us: u64,
         lines: []const u8,
         /// Its log moved aside just before, and these the first of a fresh one.
@@ -107,23 +101,20 @@ pub const SyncServicesStart = struct {
     asker_stopped: bool = false,
 
     /// `unfinished` when the command never ends in its time, `unanswered` when the services
-    /// restart but don't answer, `left_stopped` when each is stopped and not started again.
+    /// restart but don't answer, waited for the longest, `left_stopped` when none starts again.
     pub const Restart = enum { works, refused, unfinished, unanswered, left_stopped };
 };
 
-/// The device's own places for the first book, as its database answers as the book
-/// opens, in its family's format: on a Kindle "<dataset>|<position>|<time ms>|<device>"
-/// lines (kindle/reading_place.zig).
-/// Only a book the device names is asked about.
+/// The device's own places for the first book, as its database answers, in its family's
+/// format: on a Kindle "<dataset>|<position>|<time ms>|<device>" (kindle/reading_place.zig).
 pub const ReadingPlaceStart = struct { places: []const u8 = "" };
 
 /// The device's own notes for the book opened, as its database answers, in its family's
-/// format: on a Kindle "id|start|end" lines of each kind (kindle/annotation_db.zig);
-/// and whether its database is locked,
-/// every read of it failing.
+/// format: on a Kindle "id|start|end" lines of each kind (kindle/annotation_db.zig).
 pub const NotesStart = struct {
     highlights: []const u8 = "",
     bookmarks: []const u8 = "",
+    /// The database locked, every read of it failing.
     unreadable: bool = false,
     /// No notes database at all, as on a device never signed in to an account.
     absent: bool = false,
@@ -149,9 +140,8 @@ pub const RadioSeen = struct { asked_off: bool = false, off_at_end: bool = false
 /// Whether noface started the job a sync needs, found stopped.
 pub const CloudSyncSeen = struct { restarted: bool = false };
 
-/// How often noface asked for the sync services' restart, and for that of all of them, not
-/// the one that carries the downloads alone; whether all of them run at the
-/// end, and whether a book was asked of the store while they were being restarted.
+/// How often noface asked for the sync services' restart, and for that of all of them; whether
+/// all run at the end, and whether a book was asked of the store as they were restarted.
 pub const SyncServicesSeen = struct {
     restarts: u32 = 0,
     whole_restarts: u32 = 0,
@@ -174,21 +164,21 @@ pub const Web = struct {
 
     pub const Page = struct { address: []const u8, body: []const u8 };
 
-    /// What a script started under the fake comes to at once, as `spawn` is shown its
-    /// arguments: a fetch (article_download.zig `fetch`, its script's name "fetch",
-    /// then its folder and address) writes the page into the folder and ends well, or
-    /// ends with `missing`, the family's code for an address with no page; a pictures'
-    /// fetch ends well with none fetched. Null for any other, which keeps running.
+    /// What a script started under the fake comes to at once, by its arguments: a fetch
+    /// writes its page or ends with `missing`, a pictures' ends well; null for any other.
     pub fn ran(web: Web, argv: []const []const u8, missing: u32) ?u32 {
         assert(argv.len > 0);
         assert(missing > 0);
         if (argv.len < 4) return null;
         if (std.mem.eql(u8, argv[3], "pictures")) return 0;
         if (!std.mem.eql(u8, argv[3], "fetch")) return null;
-        assert(argv.len >= 6); // Its folder and address, then its most
+        assert(argv.len >= fetch_arguments_min);
         const found = web.page_at(argv[5]) orelse return missing;
         return if (fetched_into(argv[4], found.body)) 0 else missing;
     }
+
+    /// A shell, its flag and its script, the script's name, then its folder and address.
+    const fetch_arguments_min = 6;
 
     fn page_at(web: Web, address: []const u8) ?Page {
         assert(address.len > 0);
@@ -207,7 +197,7 @@ fn fetched_into(folder: []const u8, body: []const u8) bool {
     if (folder.len >= folder_buffer.len) return false;
     @memcpy(folder_buffer[0..folder.len], folder);
     folder_buffer[folder.len] = 0;
-    _ = linux.mkdir(folder_buffer[0..folder.len :0], 0o755); // Ignored: the write says
+    os.make_folder(folder_buffer[0..folder.len :0]);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = path_in(&path_buffer, folder, fetched_model.fetched_name) catch return false;
     return file.write_small(path, body);

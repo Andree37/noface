@@ -1,10 +1,7 @@
-//! The scenario tests, noface-scenarios: plays scripted touches through the real app,
-//! on a screen in memory and a clock it moves itself, and checks what came of them.
-//! Each scenario gets its own folder under /tmp and a generated book, so nothing of the
-//! reader's is read or written, and the screen is never touched.
-//!
-//! Built for Linux: GitHub runs it on every change, and on the device it's the
-//! self-test (`noface-scenarios`), done in seconds.
+//! The scenario tests, noface-scenarios: scripted touches played through the real app on a
+//! screen in memory and a clock they move themselves, and what came of them. Each runs in a
+//! folder of its own under /tmp on a made book: nothing of the reader's is read or written.
+//! GitHub runs them on every push, and `noface selftest` on the device.
 const std = @import("std");
 const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
@@ -46,7 +43,6 @@ const scenarios = harness.runnable(&(reading.all ++ words.all ++ sheets.all ++ l
     family.all[0..family.all.len].*));
 
 comptime {
-    // Each scenario is reported by its name, so no two may share one
     @setEvalBranchQuota(100_000);
     for (scenarios, 0..) |s, index| {
         assert(s.name.len > 0);
@@ -58,10 +54,10 @@ comptime {
 /// scenarios read the very lines the device's log has.
 pub const std_options: std.Options = .{ .logFn = logging.plain, .log_level = logging.level };
 
-/// The panic handler for noface-scenarios: the message reaches the terminal even
-/// when it happens mid-scenario.
+/// The panic handler for noface-scenarios: the message reaches the terminal from the midst
+/// of a scenario as well.
 pub const panic = std.debug.FullPanic(struct {
-    fn crash(msg: []const u8, first: ?usize) noreturn { // usize: Zig's panic handler signature
+    fn crash(msg: []const u8, first: ?usize) noreturn {
         show_crashes();
         std.debug.defaultPanic(msg, first);
     }
@@ -75,7 +71,6 @@ fn run_scenarios() u32 {
         const t0 = real_ms();
         harness.calls_begin();
         if (s.run()) {
-            // What it asked of the device, as well as what it did
             if (harness.calls_end(s.name)) {
                 std.debug.print("ok    {s} ({d} ms)\n", .{ s.name, real_ms() - t0 });
             } else {
@@ -99,14 +94,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (run_scenarios() > 0) std.process.exit(1);
 }
 
-/// `noface selftest`, on the reader's device: the scenarios, then this device's own
-/// fonts, dictionaries and a few of its books, opened in memory with nothing saved
-/// where the reader's things are. True when everything passed.
+/// `noface selftest`, on the reader's device: the scenarios, then this device's own fonts,
+/// dictionaries and a few of its books, in memory. True when everything passed.
 pub fn selftest() bool {
     comptime assert(scenarios.len > 0);
     comptime assert(selftest_books_opened_max <= selftest_books_tried_max);
     var ok = run_scenarios() == 0;
     std.debug.print("\nthis {s}\n", .{platform.device_word});
+    ok = selftest_fonts() and ok;
+    ok = selftest_build_id() and ok;
+    ok = selftest_dictionaries() and ok;
     ok = selftest_files() and ok;
     ok = selftest_books() and ok;
     const result = if (ok) "everything passed" else "something failed (see FAIL above)";
@@ -114,12 +111,12 @@ pub fn selftest() bool {
     return ok;
 }
 
-/// This device's own fonts, the dictionaries if installed, and the files its family
-/// checks (`storage.checked_files`).
-fn selftest_files() bool {
+/// The device's own typefaces that come with noface's settings, each usable.
+fn selftest_fonts() bool {
     comptime assert(settings_model.builtin_families.len > 0);
     var ok = true;
     for (settings_model.builtin_families, 0..) |name, i| {
+        assert(name.len > 0);
         const path = (font_files.Offered{}).path(@intCast(i), false, false);
         const usable = if (file.map(path)) |data| usable: {
             defer file.unmap(data);
@@ -128,14 +125,23 @@ fn selftest_files() bool {
         std.debug.print("{s}  font {s}\n", .{ if (usable) "ok  " else "FAIL", name });
         ok = ok and usable;
     }
-    // A crash's report names the build, to read it in that build's symbols
+    return ok;
+}
+
+/// The build's ID, by which a crash's report is read in that build's symbols.
+fn selftest_build_id() bool {
     var id_buffer: [crash.build_id_bytes_max]u8 = undefined;
     const id = crash.build_id(&id_buffer);
     std.debug.print("{s}  build ID, {d} bytes\n", .{ if (id.len > 0) "ok  " else "FAIL", id.len });
-    ok = ok and id.len > 0;
-    // Each language's, by the name the app looks it up by
+    return id.len > 0;
+}
+
+/// The dictionaries installed, by the names the app looks them up by.
+fn selftest_dictionaries() bool {
+    var ok = true;
     for (std.enums.values(hyphen.Lang)) |lang| {
         const name = languages.dictionary_file(lang);
+        assert(name.len > 0);
         var buf: [file.own_path_bytes_max]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(
             &buf,
@@ -143,16 +149,25 @@ fn selftest_files() bool {
             .{name},
             0,
         ) catch continue;
+        assert(std.fs.path.isAbsolute(path));
         const data = file.map(path) catch {
             std.debug.print("--    {s} not installed\n", .{name});
             continue;
         };
-        defer file.unmap(data); // Tens of MB each, in an address space the scenarios crowd
+        defer file.unmap(data);
         const readable = dictionary.Dictionary.open(data) != null;
         std.debug.print("{s}  {s}\n", .{ if (readable) "ok  " else "FAIL", name });
         ok = ok and readable;
     }
+    return ok;
+}
+
+/// The files the device's family checks (`storage.checked_files`).
+fn selftest_files() bool {
+    var ok = true;
     for (storage.checked_files) |checked| {
+        assert(checked.path[0] == '/');
+        assert(checked.what.len > 0);
         const there = file.exists(checked.path);
         std.debug.print("{s}  {s}\n", .{ if (there) "ok  " else "FAIL", checked.what });
         ok = ok and there;
@@ -162,28 +177,26 @@ fn selftest_files() bool {
 
 /// A few of the reader's books, each opened to its first page with its own highlights
 /// and bookmarks: they come from outside noface, and must never stop a book opening.
-// Assertions: it lists the reader's own books, outside data, and reports on them
 fn selftest_books() bool {
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A list that can't be read opens no book: said, and failed, so a run that opened
-    // none never reports everything passed
-    var ok = true;
-    if (selftest_epubs(alloc)) |epubs| {
-        ok = selftest_open("epub", epubs) and ok;
-    } else |err| {
-        std.debug.print("FAIL  listing epub books: {s}\n", .{@errorName(err)});
-        ok = false;
-    }
     const own = family.selftest;
-    if (own.books(alloc)) |device_books| {
-        ok = selftest_open(own.kind, device_books) and ok;
-    } else |err| {
-        std.debug.print("FAIL  listing {s} books: {s}\n", .{ own.kind, @errorName(err) });
-        ok = false;
-    }
+    comptime assert(own.kind.len > 0);
+    comptime assert(!std.mem.eql(u8, own.kind, "epub"));
+    var ok = selftest_listed("epub", selftest_epubs(alloc));
+    ok = selftest_listed(own.kind, own.books(alloc)) and ok;
     return ok;
+}
+
+/// Opens the first of the books listed of one kind: a list that can't be read has failed.
+fn selftest_listed(kind: []const u8, listed: anyerror![]const RealBook) bool {
+    assert(kind.len > 0);
+    const books = listed catch |err| {
+        std.debug.print("FAIL  listing {s} books: {s}\n", .{ kind, @errorName(err) });
+        return false;
+    };
+    return selftest_open(kind, books);
 }
 
 /// The first EPUBs in the documents folder. Their notes are in noface's own files,
@@ -203,7 +216,6 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
                 .author = "",
                 .percent = 0,
                 .last = 0,
-                // Found in the documents folder, as noface's walk finds it
                 .origin = .{ .walked = .epub },
             },
         };
@@ -211,18 +223,17 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
     return books;
 }
 
-/// Opens up to `selftest_books_opened_max` of `books`. Protected ones (most bought from
-/// a store) open in the device's own reader instead, so they're passed over, not failed.
+/// Opens up to `selftest_books_opened_max` of `books`, passing over those noface leaves to
+/// the device's own reader. Each is said by kind and number, never title.
 fn selftest_open(kind: []const u8, books: []const RealBook) bool {
+    assert(kind.len > 0);
     assert(books.len <= selftest_books_tried_max);
     if (books.len == 0) {
-        // Said, so a run with nothing of this kind to open is told from one that passed
         std.debug.print("--    no {s} books to open\n", .{kind});
         return true;
     }
     var ok = true;
     var opened: u32 = 0;
-    // Named by kind and number, not title: this report is pasted into public issues
     for (books, 1..) |book, number| {
         assert(opened <= selftest_books_opened_max);
         if (opened == selftest_books_opened_max) break;

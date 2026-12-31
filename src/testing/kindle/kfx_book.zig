@@ -1,10 +1,7 @@
-//! A book in Amazon's KFX format, as Send to Kindle makes one, written for the tests:
-//! paragraphs of plain words, each numbered with Amazon's positions, so the scenarios
-//! read a book the device's own software knows by name and numbers, as they read an
-//! EPUB copied over the cable. Only what noface's parser reads (kindle/kfx.zig) is
-//! written: the container, its index, a document with one section, its story, and the
-//! tables that give each paragraph its position. The text is our own, made from a
-//! seed, the same every run.
+//! A book in Amazon's KFX format, as Send to Kindle makes one, written for the tests from a
+//! seed: paragraphs of plain words, each at Amazon's positions, so the scenarios read a book
+//! the device's own software knows by name and numbers. It has what noface's parser reads
+//! (kindle/kfx.zig), and no more.
 const std = @import("std");
 const assert = std.debug.assert;
 const kfx = @import("../../kindle/kfx.zig");
@@ -14,7 +11,7 @@ const records = @import("../../base/record.zig");
 const container_version = 2;
 const entity_version = 1;
 
-// The ids of the book's own entities, and its first element's.
+/// The ids of the book's own entities, and its first element's.
 const id_section = 1000;
 const id_story = 1001;
 const id_positions = 1002;
@@ -49,7 +46,7 @@ pub fn paragraphs(alloc: std.mem.Allocator) ![paragraphs_count][]const u8 {
     var texts: [paragraphs_count][]const u8 = undefined;
     var random = std.Random.DefaultPrng.init(seed);
     for (&texts) |*text| text.* = try paragraph(alloc, random.random());
-    assert(texts[0].len > 0);
+    for (texts) |text| assert(text.len > words_per_paragraph);
     return texts;
 }
 
@@ -72,7 +69,7 @@ fn paragraph(alloc: std.mem.Allocator, random: std.Random) ![]const u8 {
 pub fn position_of(texts: []const []const u8, i: u32) u32 {
     assert(i < texts.len);
     var position: u32 = position_first;
-    for (texts[0..i]) |text| position += @intCast(text.len); // Plain words: a byte a character
+    for (texts[0..i]) |text| position += @intCast(text.len);
     assert(position >= position_first);
     return position;
 }
@@ -80,6 +77,7 @@ pub fn position_of(texts: []const []const u8, i: u32) u32 {
 /// The book with paragraphs `texts`.
 fn write(alloc: std.mem.Allocator, texts: []const []const u8) ![]u8 {
     assert(texts.len > 0);
+    assert(texts.len <= paragraphs_count);
     var entities: [5]Entity = .{
         .{ .id = id_document, .kind = kfx.t_document, .bytes = try document(alloc) },
         .{ .id = id_section, .kind = kfx.t_section, .bytes = try section(alloc) },
@@ -117,6 +115,7 @@ fn container(alloc: std.mem.Allocator, entities: []Entity) ![]u8 {
         }, .little);
         try index.appendSlice(alloc, &row);
     }
+    assert(index.items.len == entities.len * @sizeOf(kfx.IndexRow));
     const index_offset = header_size + body.items.len;
     var info: Ion = .{ .alloc = alloc };
     try info.structure(&.{
@@ -144,7 +143,6 @@ fn container(alloc: std.mem.Allocator, entities: []Entity) ![]u8 {
 }
 
 /// The reading order: one section.
-// Assertions: a fixed entity, checked by the parse-back test.
 fn document(alloc: std.mem.Allocator) ![]const u8 {
     var ion: Ion = .{ .alloc = alloc };
     const order = try ion.structure_value(&.{
@@ -179,7 +177,6 @@ fn story(alloc: std.mem.Allocator, texts: []const []const u8) ![]const u8 {
 }
 
 /// Where the section starts in the book's positions.
-// Assertions: a fixed entity, checked by the parse-back test.
 fn positions(alloc: std.mem.Allocator) ![]const u8 {
     var ion: Ion = .{ .alloc = alloc };
     const row = try ion.structure_value(&.{
@@ -222,18 +219,21 @@ const Ion = struct {
     /// The length follows the descriptor, when it's too long for its low four bits.
     const length_follows = 14;
 
+    const no_symbol = 0;
+
     fn uint(ion: *Ion, n: u64) ![]const u8 {
         const b = be_bytes(n);
         return ion.value(type_uint, b.buffer[0..b.len], b.len);
     }
 
     fn symbol(ion: *Ion, id: u32) ![]const u8 {
-        assert(id > 0); // Symbol 0 is no symbol
+        assert(id != no_symbol);
         const b = be_bytes(id);
         return ion.value(type_symbol, b.buffer[0..b.len], b.len);
     }
 
     fn string(ion: *Ion, text: []const u8) ![]const u8 {
+        assert(text.len > 0);
         return ion.value(type_string, text, text.len);
     }
 
@@ -244,8 +244,10 @@ const Ion = struct {
 
     /// A struct's bytes: each field's symbol, then its value.
     fn structure_value(ion: *Ion, fields: []const struct { u32, []const u8 }) ![]const u8 {
+        assert(fields.len > 0);
         var body: std.ArrayList(u8) = .empty;
         for (fields) |field| {
+            assert(field[1].len > 0);
             try append_var_uint(ion.alloc, &body, field[0]);
             try body.appendSlice(ion.alloc, field[1]);
         }
@@ -254,11 +256,13 @@ const Ion = struct {
 
     /// The stream's one value, a struct.
     fn structure(ion: *Ion, fields: []const struct { u32, []const u8 }) !void {
+        assert(ion.top.len == 0);
         ion.top = try ion.structure_value(fields);
     }
 
     fn done(ion: *const Ion) []const u8 {
         assert(ion.top.len > 0);
+        assert(ion.top[0] >> 4 == type_struct);
         return ion.top;
     }
 
@@ -273,7 +277,7 @@ const Ion = struct {
             try append_var_uint(ion.alloc, &out, len);
         }
         try out.appendSlice(ion.alloc, body);
-        assert(out.items.len > body.len); // Its descriptor, then its body
+        assert(out.items.len > body.len);
         return out.items;
     }
 };
@@ -294,7 +298,9 @@ fn be_bytes(n: u64) BeBytes {
 
 /// Seven bits a byte, the last byte flagged by its high bit.
 fn append_var_uint(alloc: std.mem.Allocator, out: *std.ArrayList(u8), n: u64) !void {
-    var groups: [10]u8 = undefined; // 64 bits, seven a byte
+    const last_byte = 0x80;
+    const bits_a_byte = 7;
+    var groups: [(@bitSizeOf(u64) + bits_a_byte - 1) / bits_a_byte]u8 = undefined;
     var count: u32 = 0;
     var rest = n;
     for (&groups) |*group| {
@@ -306,11 +312,12 @@ fn append_var_uint(alloc: std.mem.Allocator, out: *std.ArrayList(u8), n: u64) !v
     assert(rest == 0);
     assert(count > 0);
     var i = count;
-    while (i > 0) { // Bounded by `count`
+    while (i > 0) {
         i -= 1;
-        const last: u8 = if (i == 0) 0x80 else 0;
+        const last: u8 = if (i == 0) last_byte else 0;
         try out.append(alloc, groups[i] | last);
     }
+    assert(out.getLast() & last_byte != 0);
 }
 
 test "noface's parser reads the book back, each paragraph at the position written" {

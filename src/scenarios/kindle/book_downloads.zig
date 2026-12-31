@@ -128,15 +128,15 @@ pub const each_way_said = [_]Said{
 /// Hide.
 const again_rows = 3;
 
-/// The look after `sync_fails_s` hears the sync's failure and begins the services' restart,
-/// over in a second or so: Download is tapped within it, `asked_again_ms` after the sync
-/// was asked, and the book's failure said again after that, before the restart is over.
-/// Something is said just before a look, `fresh_s` after the sync, as a Kindle's log goes
-/// on, so the two clocks are told apart to the second.
+/// When the sync's failure is heard: the look after it begins the services' restart.
 const sync_fails_s = 16;
 const restart_begins_us = 4 * platform.sync_health.look_us;
+/// When Download is tapped, after the sync was asked, and the book's failure said again: both
+/// before the restart is over, in a second or so.
 const asked_again_ms = 19_600;
 const failed_again_s = 20;
+/// When something is said just before a look, as a Kindle's log goes on, so its clock and
+/// noface's are told apart to the second.
 const fresh_s = 14;
 comptime {
     assert(sync_fails_s * std.time.us_per_s < restart_begins_us);
@@ -198,8 +198,6 @@ pub const all = [_]Scenario{
                 var world = library_of(&one_book, &one_waiting);
                 const waiting = try play_on(world, &seen);
                 try expect(waiting.screen_hash != asked.screen_hash, "it isn't shown waiting");
-                // Landed, as the library finds once woken again, the catalog's word taken
-                // over the log's, which last said it was waiting
                 const landed = seen ++ kindle.locked_and_woken;
                 const landed_s = 30;
                 world.device.catalog.later = .{
@@ -233,7 +231,6 @@ pub const all = [_]Scenario{
                 const r = try play_on(library_of(&one_book, &failing), &again);
                 try expect(r.seen.store.downloads_asked == 1, "it wasn't asked for again");
                 try expect(!r.opened[0], "a book not here was opened");
-                // Shown downloading, as one asked for with nothing heard of it
                 const quiet = library_of(&one_book, &.{});
                 const never_failed = try play_on(quiet, &(kindle.locked_and_woken ++ [_]Step{
                     half_a_minute,
@@ -243,7 +240,6 @@ pub const all = [_]Scenario{
                     settle,
                 }));
                 try expect(r.screen_hash == never_failed.screen_hash, "still shown as failed");
-                // Then waiting, by its new transfers
                 const waits = failing ++ [_]Said{
                     said_at(50, book_asked_for(50, "A", 43)),
                     said_at(55, network_failed(55, "44", "5m")),
@@ -274,7 +270,6 @@ pub const all = [_]Scenario{
                     said_at(fresh_s, line(fresh_s, "powerd[401]", "I def:state::active")),
                     kindle.all_failed_at(sync_fails_s),
                 };
-                // Its failure said again, as the Kindle does, once the restart is under way
                 const said_twice = failing ++ [_]Said{
                     said_at(failed_again_s, given_up(failed_again_s, 41)),
                 };
@@ -288,7 +283,7 @@ pub const all = [_]Scenario{
                 var world = library_of(&one_book, &said_twice);
                 const at_once = try play_on(world, &again);
                 try expect(at_once.seen.sync_services.restarts == 0, "restarted, though young");
-                world.device.sync_services = .{ .restart = .unanswered }; // As long as it can take
+                world.device.sync_services = .{ .restart = .unanswered };
                 const held = try play_on(world, &again);
                 try expect(held.seen.sync_services.restarts == 1, "not restarted");
                 const meanwhile = held.seen.sync_services.download_meanwhile;
@@ -297,7 +292,6 @@ pub const all = [_]Scenario{
                 world.device.sync_health.said = &failing;
                 const once = try play_on(world, &again);
                 try expect(held.screen_hash == once.screen_hash, "shown as failed again");
-                // Asked at once, the same words are news
                 try expect(held.screen_hash != at_once.screen_hash, "never shown as failed");
             }
         }.run,
@@ -309,7 +303,6 @@ pub const all = [_]Scenario{
         .needs = needs,
         .run = struct {
             fn run() !void {
-                // Others wait: nothing that says this one does
                 const others = [_]Said{
                     said_at(10, book_asked_for(10, "Z", 41)),
                     said_at(20, network_failed(20, "41", "10m")),
@@ -328,7 +321,6 @@ pub const all = [_]Scenario{
                 const card_steps = [_]Step{ first_book, settle };
                 const coming = try play_on(world, &(seen ++ card_steps));
                 try expect(coming.looks_right, "the card of a book just asked for differs");
-                // Its time over, with nothing heard
                 world.snapshot = null;
                 const past = [_]Step{taps.past_sync_downloads};
                 const quiet = try play_on(world, &(seen ++ past));
@@ -359,14 +351,12 @@ pub const all = [_]Scenario{
                 };
                 const world = library_of(&one_book, &brought);
                 const quiet = library_of(&one_book, &.{});
-                // The watch over, its next try still to come: waiting, as the Kindle said
                 const four_minutes = taps.wait(4 * std.time.ms_per_min);
                 const watched = kindle.locked_and_woken ++ [_]Step{four_minutes};
                 const still = try play_on(world, &watched);
                 const cloud = try play_on(quiet, &watched);
                 try expect(still.screen_hash != cloud.screen_hash, "not shown waiting till then");
                 const long_after = watched ++ [_]Step{taps.wait(6 * std.time.ms_per_min)};
-                // The library's notice that downloads are stuck put away: its tile alone
                 const put_away = taps.tap_on(library_ui.place(.problem_close));
                 const no_tap = taps.tap_on(taps.pager_count);
                 const stale = try play_on(world, &(long_after ++ [_]Step{ put_away, settle }));
@@ -399,7 +389,7 @@ pub const all = [_]Scenario{
                 const card_steps = [_]Step{ first_book, settle };
                 const radios = [_]@FieldType(World.Device, "radio"){
                     .{ .connects = .never },
-                    .{ .off = true }, // The reader's airplane mode
+                    .{ .off = true },
                 };
                 for (radios) |radio| {
                     var world = library_of(&one_book, &.{});

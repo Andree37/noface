@@ -209,6 +209,8 @@ const woken_an_hour = locked_and_woken ++ [_]Step{
     taps.wait(std.time.ms_per_hour - taps.settle_ms - taps.lock_shown_ms),
 };
 
+/// Past the time failures are taken for one moment without Wi-Fi.
+const past_one_moment_s = 130;
 /// What the services say through `wakes`: soon after each, one transfer done, then another
 /// timed out as it has long been, left for half an hour.
 const one_bad: [1 + 2 * wakes]Said = said: {
@@ -217,7 +219,7 @@ const one_bad: [1 + 2 * wakes]Said = said: {
     for (0..wakes) |i| {
         const at_s = i * std.time.s_per_hour;
         const good_s = at_s + 20;
-        const bad_s = good_s + 130; // Not in the time a moment without Wi-Fi is told by
+        const bad_s = good_s + past_one_moment_s;
         said[1 + 2 * i] =
             said_at(good_s, try_ended(good_s, "COMPLETED", "44", "curl=0,srv=200"));
         said[2 + 2 * i] = said_at(bad_s, network_failed(bad_s, "43", "30m"));
@@ -296,7 +298,6 @@ pub const all = [_]Scenario{
                     const left = try repaired(young, &woken_and_watched);
                     try expect(left.restarts == 0, "restarted though started half a day ago");
                 }
-                // Its list behind transfers being carried: the services work
                 const behind = library_with(&.{list_failed_at(60)});
                 const waited = try repaired(behind, &woken_and_watched);
                 try expect(waited.restarts == 0, "restarted though transfers were carried");
@@ -318,7 +319,6 @@ pub const all = [_]Scenario{
                 const airplane = try repaired(world, &flying);
                 try expect(airplane.syncs == 1, "no sync was asked on waking");
                 try expect(airplane.restarts == 0, "restarted in airplane mode");
-                // Its sync asked on waking, then Wi-Fi off and on again, never to reconnect
                 var nowhere = world;
                 nowhere.device.radio = .{
                     .connects = .after_a_while,
@@ -387,7 +387,6 @@ pub const all = [_]Scenario{
                 const r = try repaired(world, &woken_and_watched);
                 try expect(r.restarts == 0, "restarted for an old failure");
                 try expect(r.syncs == 1, "not the wake's sync alone");
-                // Failing still since the sync asked: that calls for it
                 const since = library_with(&.{ comptime said_at(0, hours_ago), all_failed_at(20) });
                 const now = try repaired(since, &woken_and_watched);
                 try expect(now.restarts == 1, "not restarted for a failure since");
@@ -406,12 +405,12 @@ pub const all = [_]Scenario{
                     const steps = locked_and_woken ++ [_]Step{taps.wait(at_ms)} ++
                         [_]Step{ lock_it, lock_shown, wake, settle, sync_looked_at };
                     var world = library_with(failed_soon);
-                    world.device.sync_services.restart = .unanswered; // As long as it can take
+                    world.device.sync_services.restart = .unanswered;
                     const r = try repaired(world, &steps);
                     try expect(r.all_run, "a service was left stopped");
-                    if (r.restarts == 0) continue; // Locked before the failure was heard
+                    const locked_before_failing = r.restarts == 0;
+                    if (locked_before_failing) continue;
                     try expect(r.restarts == 1, "restarted again on the wake");
-                    // Its sync asked before the lock too, or once, after the wake
                     try expect(r.syncs == 2 or r.syncs == 3, "not one sync after");
                     if (r.syncs == 2) cut_short += 1;
                 }
@@ -452,7 +451,6 @@ pub const all = [_]Scenario{
                     try expect(r.seen.store.downloads_asked == 1, "not asked for once");
                     const lost = r.seen.sync_services.download_meanwhile;
                     try expect(!lost, "asked of services being restarted");
-                    // Noface leaving then can't hold it: asked for all the same
                     const left = try play_on(world, &tapped);
                     try expect(left.seen.store.downloads_asked == 1, "dropped as noface left");
                 }
@@ -469,7 +467,6 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 var steps: std.ArrayList(Step) = .empty;
                 try steps.appendSlice(arena.allocator(), &locked_and_woken);
-                // Page after page, from before the sync fails till after the restart
                 for (0..turns_through_restart) |_| {
                     try steps.appendSlice(arena.allocator(), &.{ forward, a_turn_apart });
                 }
@@ -477,14 +474,13 @@ pub const all = [_]Scenario{
                 const well = try play_on(.{}, steps.items);
                 var world = library_with(failed_soon);
                 world.library = false;
-                world.device.sync_services.restart = .unanswered; // As long as it can take
+                world.device.sync_services.restart = .unanswered;
                 world.sets_into = arena.allocator();
                 const r = try play_on(world, steps.items);
                 try expect(r.seen.sync_services.restarts == 1, "not restarted once");
                 try expect(same_place(r.saved, well.saved), "the pages turned are others");
                 try expect(r.screen_hash == well.screen_hash, "the page looks different");
                 const asked = try FakeKindle.wifi_steps_in(arena.allocator(), r.seen.sets);
-                // Off as it locked and back on waking, and not off again
                 const kept: []const FakeKindle.WifiStep =
                     &.{ .radio_off, .radio_on, .sync, .sync };
                 try expect(std.mem.eql(FakeKindle.WifiStep, asked, kept), "Wi-Fi went off");
@@ -498,14 +494,12 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const stuck = try play_on(library_with(timing_out), &woken_and_watched);
-                // The list fails before the second transfer times out
                 try expect(stuck.health_said.get(.sync_failing) == 1, "the sync wasn't said");
                 try expect(stuck.health_said.get(.downloads_stuck) == 1, "stuck not said once");
                 try expect(stuck.health_said.get(.none) == 0, "said well while stuck");
                 const down = timing_out ++ [_]Said{both_down};
                 const over = try play_on(library_with(down), &woken_and_watched);
                 try expect(over.health_said.get(.downloads_stuck) == 1, "stuck not said once");
-                // Downloads well, the sync that failed is what's left to say
                 try expect(over.health_said.get(.sync_failing) == 2, "the failed sync was lost");
             }
         }.run,
@@ -581,23 +575,31 @@ pub const all = [_]Scenario{
             "aside meanwhile, clears one that failed",
         .run = struct {
             fn run() !void {
-                const late_s = 200; // Past the first sync's watch, before the next wake
+                const late_s = 200;
                 comptime assert(late_s * std.time.us_per_s > wifi_pause.download_watch_us);
                 comptime assert(late_s * std.time.us_per_s < watched_us);
                 const next_s = watched_us / std.time.us_per_s + 60;
                 const twice = woken_and_watched ++ woken_and_watched;
                 var worked = said_at(next_s, list_taken_in(next_s));
                 worked.log_afresh = true;
-                const cases = [_]struct { said: []const Said, failing: u32, none: u32 }{
-                    .{ .said = &.{list_failed_at(late_s)}, .failing = 1, .none = 0 },
-                    // Never news once the next one works
+                const cases = [_]struct {
+                    said: []const Said,
+                    answers_us: u64 = 0,
+                    failing: u32,
+                    none: u32,
+                }{
+                    .{
+                        .said = &.{list_failed_at(late_s)},
+                        .answers_us = std.time.us_per_s,
+                        .failing = 1,
+                        .none = 0,
+                    },
                     .{ .said = &.{ list_failed_at(late_s), worked }, .failing = 0, .none = 0 },
                     .{ .said = &.{ list_failed_at(60), worked }, .failing = 1, .none = 1 },
                 };
-                for (cases, 0..) |case, i| {
+                for (cases) |case| {
                     var world = library_with(case.said);
-                    // The first with a Kindle that takes a while to answer as it's asked
-                    if (i == 0) world.device.cloud_sync.answers_us = std.time.us_per_s;
+                    world.device.cloud_sync.answers_us = case.answers_us;
                     const r = try play_on(world, &twice);
                     const failing = r.health_said.get(.sync_failing);
                     try expect(failing == case.failing, "the failure said, or not, wrongly");
@@ -668,8 +670,6 @@ pub const all = [_]Scenario{
             const looks_ms = panel.sync_checks_max * look_ms;
 
             fn run() !void {
-                // Open for longer than a look's time, with nothing to tick for, then tapped.
-                // The fake Kindle never says its sync began, so the last look gives it up
                 comptime std.debug.assert(taps.settle_ms > look_ms);
                 const tapped = [_]Step{
                     pull_down, settle, on_panel(panel.over_book, .sync),
@@ -686,7 +686,7 @@ pub const all = [_]Scenario{
         .name = "leaving noface from the quick panel mid-book keeps the place",
         .run = struct {
             fn run() !void {
-                const panel_home = taps.panel_home.?; // Offered: the scenario needs it
+                const panel_home = taps.panel_home.?;
                 const plain = try play(&.{ forward, forward });
                 const left = try play(&.{ forward, forward, pull_down, panel_home });
                 try expect(same_place(plain.saved, left.saved), "the place was lost");
@@ -713,8 +713,6 @@ pub const all = [_]Scenario{
                 const r = try play_on(.{ .device = radio_slow }, &.{ past_wifi_pause, forward });
                 try expect(r.seen.radio.asked_off, "airplane mode wasn't turned on");
                 try expect(!r.seen.radio.off_at_end, "Wi-Fi was left off");
-                // The note may stay, as Wi-Fi coming back went unconfirmed too: the
-                // launcher or the next start checks again, so it's kept until Wi-Fi is seen on
             }
         }.run,
         .needs = needs(&.{.radio}),
@@ -728,18 +726,15 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const alloc = arena.allocator();
-                // Wi-Fi connected once the radio is back on, as the fake Kindle says
                 const world: World = .{ .sets_into = alloc };
                 const woken = [_]Step{ past_wifi_pause, lock_it, lock_shown, wake, settle };
                 const r = try play_on(world, &woken);
                 const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
                 const back: []const FakeKindle.WifiStep = &.{ .radio_off, .radio_on, .sync };
                 try expect(std.mem.eql(FakeKindle.WifiStep, steps, back), "not off, on, sync");
-                // Past when the book would pause it again: on still, for the downloads
                 const reading = try play_on(world, &(woken ++ [_]Step{ past_wifi_pause, forward }));
                 const kept = try FakeKindle.wifi_steps_in(alloc, reading.seen.sets);
                 try expect(std.mem.eql(FakeKindle.WifiStep, kept, back), "a download was cut");
-                // Their time over: off again, and back on as the book closes at the end
                 const downloaded = woken ++ [_]Step{ past_sync_downloads, forward };
                 const later = try play_on(world, &downloaded);
                 const again = try FakeKindle.wifi_steps_in(alloc, later.seen.sets);
@@ -761,8 +756,6 @@ pub const all = [_]Scenario{
                     past_wifi_pause, lock_it, lock_shown, wake, settle, lock_it, lock_shown,
                 });
                 const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
-                // Off, back on and synced on waking, off again under the second lock, and
-                // back on as the book closes at the end
                 const expected: []const FakeKindle.WifiStep =
                     &.{ .radio_off, .radio_on, .sync, .radio_off, .radio_on };
                 try expect(std.mem.eql(FakeKindle.WifiStep, steps, expected), "on under the lock");
@@ -787,7 +780,6 @@ pub const all = [_]Scenario{
                     past_wifi_pause, lock_it, lock_shown, wake, past_wifi_pause, forward,
                 });
                 const steps = try FakeKindle.wifi_steps_in(alloc, r.seen.sets);
-                // Given up on: no sync, nor its downloads' time, so off again at the pause's
                 const expected: []const FakeKindle.WifiStep =
                     &.{ .radio_off, .radio_on, .radio_off, .radio_on };
                 try expect(std.mem.eql(FakeKindle.WifiStep, steps, expected), "not given up");
@@ -967,19 +959,17 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                // In airplane mode, as noface leaves it a while into a book
                 const kindle: World = .{ .device = radio_off, .sets_into = arena.allocator() };
                 const r = try play_on(kindle, &.{
                     pull_down,
-                    settle, // Seen, and its status read, before a finger reaches it
+                    settle,
                     on_panel(panel.over_book, .wifi),
                     on_panel(panel.over_book, .close),
-                    past_wifi_pause, // Past when noface would turn Wi-Fi off while reading
+                    past_wifi_pause,
                     forward,
                 });
                 var turned_on = false;
                 for (r.seen.sets) |set| {
-                    // Only noface's own screens: the Kindle's settings never asked for
                     try expect(std.mem.indexOf(u8, set, "appmgrd") == null, "noface left");
                     if (std.mem.eql(u8, set, "com.lab126.cmd wirelessEnable 1")) turned_on = true;
                 }
@@ -995,7 +985,6 @@ pub const all = [_]Scenario{
             "stays on; airplane mode tapped then is the reader's own",
         .run = struct {
             fn run() !void {
-                // A couple of minutes into the book: noface has paused Wi-Fi
                 const paused = [_]Step{ past_wifi_pause, forward, pull_down, settle };
                 const close = on_panel(panel.over_book, .close);
                 const later = [_]Step{ close, past_wifi_pause, forward };
@@ -1004,7 +993,6 @@ pub const all = [_]Scenario{
                 const off = back_on.seen.radio.off_at_end;
                 try expect(!off, "Wi-Fi didn't come back on, or didn't stay");
                 try expect(!back_on.wifi_note_left, "noface still counts it as its own pause");
-                // Airplane mode, shown off while paused: tapped, it's on, and the reader's
                 const plane_tapped = paused ++ .{on_panel(panel.over_book, .airplane)} ++ later;
                 const kept_off = try play(&plane_tapped);
                 try expect(kept_off.seen.radio.off_at_end, "the airplane tile turned the radio on");
@@ -1019,10 +1007,6 @@ pub const all = [_]Scenario{
             "again as the status moved on under it, the panel having read it first",
         .run = struct {
             fn run() !void {
-                // Airplane mode turned on in the panel over the library, then the status
-                // read again once a minute has passed: the strip as if it had been on
-                // all along, with no Wi-Fi shown
-                // Past the status's minute, and settled once it's drawn
                 const minute_on = [_]Step{ taps.a_minute, settle };
                 const close = on_panel(panel.over_library, .close);
                 const library: World = .{ .library = true };
@@ -1046,18 +1030,14 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const library: World = .{ .library = true };
                 const search = [_]Step{ tap_on(library_ui.place(.search)), settle };
-                // Minutes on, each a new one on the Kindle's clock, settled once it's drawn
                 const minutes_on = [_]Step{ taps.a_minute, taps.a_minute, settle };
                 const opened = try play_on(library, &search);
                 const open_on = try play_on(library, &(search ++ minutes_on));
                 try expect(open_on.screen_hash != opened.screen_hash, "the clock stood still");
                 try expect(open_on.updates > opened.updates, "the clock moved on wasn't shown");
-                // As the search opened once the minutes had passed: the strip as the library
-                // in front drew it, the rest as the search draws it
                 const opened_later = try play_on(library, &(minutes_on ++ search));
                 const same = open_on.screen_hash == opened_later.screen_hash;
                 try expect(same, "the strip under the search isn't the library's");
-                // A book's card dims the whole screen, the strip with it: nothing drawn on it
                 const hero = library_ui.hero_rect(taps.width);
                 const card = [_]Step{ taps.hold_in(hero), lift, settle };
                 const carded = try play_on(library, &card);
@@ -1109,14 +1089,11 @@ pub const all = [_]Scenario{
                     tile(.sync),
                     on_panel(panel.over_book, .close),
                 });
-                // Brightness and warmth a step up, then back down, each
                 for ([_][]const u8{ "flIntensity", "currentAmberLevel" }) |level| {
                     const steps = try levels_set(arena.allocator(), r.seen.sets, level);
                     try expect(steps.len == 2, "a level wasn't stepped twice");
                     try expect(steps[0] > steps[1], "a level didn't step up, then down");
                 }
-                // The rest in order, from the pretend Kindle's readings: the schedule off,
-                // Wi-Fi on, Bluetooth off
                 const asked = [_][]const u8{
                     "com.lab126.powerd amberSchedEnable 1",
                     "com.lab126.cmd wirelessEnable 0",
@@ -1138,8 +1115,6 @@ pub const all = [_]Scenario{
             "before, is marked read in the store once, and one marked unread since stays",
         .run = struct {
             fn run() !void {
-                // Read to its end in noface when 99% counted as read: marked in the store
-                // (calls.txt), shown as the store's mark shows it
                 const stepped = try play_on(.{
                     .library = true,
                     .device = read_kept(false),
@@ -1156,7 +1131,6 @@ pub const all = [_]Scenario{
                 try expect(shown_read, "it isn't shown read as the store's mark shows it");
                 const marked_asked = store_marked.seen.store.marks_read_asked;
                 try expect(marked_asked == 0, "a book the store marked was asked");
-                // Its file saved since by this noface (marked unread, say): left as it is
                 const unread = try play_on(.{
                     .library = true,
                     .device = read_kept(false),

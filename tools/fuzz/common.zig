@@ -1,18 +1,6 @@
-//! What every format's fuzzing shares (tools/fuzz.zig): the run as asked for, the loop
-//! that makes each input and runs it, a watchdog that ends the run on an input taking
-//! longer than `Run.input_ms_max`, and the input being run, saved to a file when it
-//! crashes, hangs or is too slow, so it can be read again alone (`replay`).
-//!
-//! A format is a type with `make(f, alloc, random, corpus) ![]const u8`, an input made
-//! in `alloc` (one of the corpus's files changed, when there are any, or one of its own),
-//! and `check(f, input) void`, the input run through noface's real entry points: any
-//! error they return is the input's, a crash or a hang is noface's.
-//!
-//! An input's time is the processor time the run takes, not the time on the clock, so a
-//! computer busy with other work (the gates build and test many things at once) waits
-//! without it counting. Sharing a processor's core still slows the run's own work, as a
-//! slower computer does, so what an input may take is no time of this computer's but
-//! one the device states (`page_ms`), whose processor is slower than any.
+//! What every format's fuzzing shares (tools/fuzz.zig): the run as asked for, the loop that
+//! makes each input and runs it, a watchdog for hangs, and the input being run, saved when
+//! it breaks noface. What a format gives it is in docs/DEVELOPING.md, "Fuzzing".
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -56,27 +44,24 @@ pub const Run = struct {
     /// Files whose bytes inputs are made from, besides the format's own.
     corpus: []const []const u8,
     /// The longest an input may take, all of noface's entry points it's run through, in
-    /// processor time: its format's `input_ms_max`, unless asked.
+    /// processor time.
     input_ms_max: u64,
     /// Whether to say how it goes as it runs: not in the unit tests.
     verbose: bool,
 };
 
-/// The longest the device may take to draw a page (model/device.zig `page_draw_ms_max`):
-/// what a format's inputs are allowed, as a hang detector's limit. Every computer the
-/// fuzzer runs on is faster than the device's processor, so an input past it here is
-/// past it on the device too, but only one way: an input is caught once it takes some
-/// times the device's page time on the device, as fast as this computer is to it. It
-/// catches hangs and gross slowness, never an input slow only on the device.
+/// The longest the device may take to draw a page: what a format's inputs are allowed here,
+/// where they run faster, as a hang detector's limit.
 pub const page_ms: u64 = core.device.page_draw_ms_max(core.device.target);
 
 comptime {
-    assert(page_ms > watch_poll_ms); // The watchdog looks at an input many times
+    assert(page_ms > watch_poll_ms);
 }
 
 /// How often the watchdog looks at the input being run.
 const watch_poll_ms = 50;
-/// The number the first of a format's kept inputs is run under.
+/// The number the first of a format's kept inputs is run under, past any input a run makes,
+/// so that a regression's number says it's one.
 const kept_first = 1 << 62;
 /// How often a long run says how far it's got, in inputs.
 const progress_every = 10_000;
@@ -84,8 +69,8 @@ const progress_every = 10_000;
 /// The input being run, for the watchdog and the crash handler to save: written before
 /// each input starts, read only once it has gone wrong.
 pub const Current = struct {
-    /// The folder the run is in, its whole path: where an input is saved, named whole as
-    /// `core.file` writes a file (it syncs the folder its path names).
+    /// The folder the run is in, where an input is saved: its whole path, as `core.file`
+    /// syncs the folder a file's path names.
     folder: []const u8 = "",
     format: []const u8 = "",
     seed: u64 = 0,
@@ -99,16 +84,14 @@ pub var current: Current = .{};
 /// What `current.folder` is kept in.
 var folder_buffer: [core.file.path_bytes_max]u8 = undefined;
 
-/// Writes the input being run to `fuzz-<format>-<why>.bin` in the folder the run is in,
-/// and says where: for a crash's handler or the watchdog, so nothing here may fail.
+/// Writes the input being run to `fuzz-<format>-<why>.bin` in the folder the run is in, and
+/// says where. For a crash's handler or the watchdog: what it can't save, it says unsaved.
 pub fn save_current(why: []const u8) void {
     assert(why.len > 0);
     var file_buffer: [core.file.path_bytes_max]u8 = undefined;
     var name_buffer: [core.file.path_bytes_max]u8 = undefined;
-    // A name or a path too long for a file's is said, unsaved
     const file = std.fmt.bufPrint(&file_buffer, "fuzz-{s}-{s}.bin", .{ current.format, why }) catch
         "";
-    // An input is run only in a run's `drive`, which names its folder
     if (current.input.len > 0) assert(current.folder[0] == '/');
     const saving = current.input.len > 0 and file.len > 0;
     const name: [:0]const u8 = if (saving)
@@ -147,16 +130,12 @@ const Watchdog = struct {
             save_current("hang");
             std.process.exit(1);
         }
-        assert(w.stop.load(.acquire)); // Told to, as the run ended
+        assert(w.stop.load(.acquire));
     }
 };
 
 /// Runs `kept`, the format's inputs that once broke noface, then makes `run.iterations`
-/// inputs of `format` and runs each, each made from the run's seed and its own number
-/// alone, so any is made again without the ones before it. `TooSlow` for one that
-/// finishes but past the time allowed, which a watchdog ends the run for when it
-/// doesn't finish at all. A run that says how it goes says its slowest input too, and
-/// its time against the time allowed.
+/// inputs, each from the run's seed and its own number alone: `TooSlow` for one too slow.
 pub fn drive(
     run: *const Run,
     comptime Format: type,
@@ -177,13 +156,11 @@ pub fn drive(
         watchdog.stop.store(true, .release);
         thread.join();
     }
-    const folder_len = std.process.currentPath(run.io, &folder_buffer) catch {
-        return error.SystemResources; // A folder whose path can't be had, inputs unsaved
-    };
+    const folder_len = std.process.currentPath(run.io, &folder_buffer) catch
+        return error.SystemResources;
     current = .{ .folder = folder_buffer[0..folder_len], .format = run.format, .seed = run.seed };
     assert(current.folder[0] == '/');
     var slowest: Slowest = .{};
-    // Numbered past any input a run makes, so a regression's number says it's one
     for (kept, 0..) |input, index| {
         const numbered = kept_first + index;
         slowest.note(numbered, try check_one(run, Format, format, input, numbered));
@@ -194,9 +171,9 @@ pub fn drive(
         _ = arena.reset(.retain_capacity);
         var prng = std.Random.DefaultPrng.init(input_seed(run.seed, index));
         var random = prng.random();
-        // A crash in the making is this input's, though there's none yet to save
         current.index = index;
-        current.input = "";
+        const not_made_yet = "";
+        current.input = not_made_yet;
         const input = try format.make(arena.allocator(), &random, run.corpus);
         slowest.note(index, try check_one(run, Format, format, input, index));
         if (run.verbose and (index + 1) % progress_every == 0) {
@@ -232,15 +209,16 @@ fn check_one(
     input: []const u8,
     index: u64,
 ) Error!u64 {
-    assert(current.started_us.load(.acquire) == 0); // One input at a time
+    const none_running = 0;
+    assert(current.started_us.load(.acquire) == none_running);
     assert(run.input_ms_max > 0);
     current.index = index;
     current.input = input;
-    const started = @max(1, cpu_us(run.io)); // Never 0, which says none is running
+    const started = @max(none_running + 1, cpu_us(run.io));
     current.started_us.store(started, .release);
     format.check(input);
     const took_us = cpu_us(run.io) -| started;
-    current.started_us.store(0, .release);
+    current.started_us.store(none_running, .release);
     if (took_us > run.input_ms_max * std.time.us_per_ms) {
         save_current("slow");
         return error.TooSlow;
@@ -259,10 +237,8 @@ pub fn starting_files(
     return if (corpus.len > 0) corpus else own;
 }
 
-/// What a format's checks take memory from, checked after every input: an allocator
-/// that knows each block still held, which must come back to what it held before the
-/// input, and the decoders' budget the app's pictures and glyphs are decoded in, whose
-/// live bytes must come back to none. A leak is a finding as a crash is.
+/// What a format's checks take memory from, checked after every input, as a leak is a finding
+/// like a crash: an allocator, and the decoders' budget, each to hold what it held before.
 pub const Memory = struct {
     debug_allocator: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init,
     decoders: *core.memory.Budget,
@@ -298,9 +274,8 @@ pub const Memory = struct {
     }
 };
 
-/// How a format's inputs came out: read as files of their kind, or refused. Either is
-/// right for a damaged file; a crash, a hang, a leak or a wrong answer is what's looked
-/// for.
+/// How a format's inputs came out: read as files of their kind, or refused. Either is right
+/// for a damaged file.
 pub const Outcome = enum { read, refused };
 
 pub const Tally = struct {
@@ -319,13 +294,8 @@ pub const Tally = struct {
     }
 };
 
-/// A format whose inputs are its starting files changed by `Kind.made`, each checked by
-/// `Kind.checked` in the fuzzer's `Memory`, which it must leave as it found it, its
-/// outcome tallied. `Kind` declares its `name`, its own starting files (`corpus`), and:
-///   made(alloc, random, source) error{OutOfMemory}![]const u8: an input from a file;
-///   checked(gpa, input) !Outcome: the input through noface's entry points, an error
-///     only for the check's own memory running out, never the input's.
-/// The pictures' and archives' fuzzers are one.
+/// A format whose inputs are its starting files, `Kind.corpus`, changed by `Kind.made`, each
+/// checked by `Kind.checked` in the fuzzer's `Memory`, which must be left as it was.
 pub fn FileFormat(comptime Kind: type) type {
     comptime assert(Kind.name.len > 0);
     comptime assert(Kind.corpus.len > 0);
@@ -368,14 +338,13 @@ pub fn FileFormat(comptime Kind: type) type {
                 std.debug.panic("fuzz {s}: {t}", .{ Kind.name, err });
             };
             f.tally.note(outcome);
-            assert(f.memory.decoders.live == 0); // The picture layer's memory given back
+            assert(f.memory.decoders.live == 0);
         }
     };
 }
 
-/// A format's run as `fuzz` asks it, for a format whose `Format` is set up by `init`,
-/// counts its outcomes in `tally` and lets go of its memory by `deinit`: its regressions
-/// `kept`, then its inputs.
+/// A format's run as `fuzz` asks it: its regressions `kept`, then its inputs, checked by a
+/// `Format` that counts them in its `tally`.
 pub fn fuzz_format(
     comptime Format: type,
     run: *const Run,
@@ -425,9 +394,11 @@ pub fn input_random(input: []const u8) std.Random.DefaultPrng {
 /// The seed input `index` of a run seeded `seed` is made from: the two mixed, so near
 /// numbers make inputs nothing alike.
 fn input_seed(seed: u64, index: u64) u64 {
-    var mixed = seed ^ (index *% 0x9e3779b97f4a7c15); // The golden ratio's bits, spread
+    const golden_ratio_bits = 0x9e3779b97f4a7c15;
+    const splitmix64_constant = 0xbf58476d1ce4e5b9;
+    var mixed = seed ^ (index *% golden_ratio_bits);
     mixed ^= mixed >> 31;
-    mixed *%= 0xbf58476d1ce4e5b9; // SplitMix64's mixing constant
+    mixed *%= splitmix64_constant;
     mixed ^= mixed >> 27;
     return mixed;
 }

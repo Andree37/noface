@@ -1,23 +1,7 @@
-//! Runs noface's readers of outside files on inputs made to break them, and stops at
-//! the first that crashes noface, takes longer than it may, leaks, or reads a file
-//! wrong: a file of any bytes must be read or refused, never take the reader down or
-//! hang it, and a file written another way the format allows must read the same. Each
-//! format is a module of its own in fuzz/, which makes its inputs from its starting
-//! files (src/testdata/fuzz.zig, or a corpus folder's) or whole, and runs them through
-//! noface's real entry points with the device's memory; fuzz/common.zig is what they
-//! share: the run, a watchdog for hangs, the memory checked after every input, and the
-//! input being run, saved to a file in the folder the run is in when it fails
-//! (`fuzz-<format>-<crash|hang|slow>.bin`). Plain damage is fuzz/mutate.zig's, for
-//! every format; damage of a format's own shape is its module's.
-//!
-//! Usage (`zig build fuzz -- <format> [iterations] [seed] [corpus folder] [input ms]`):
-//!   fuzz jpeg 300000 7
-//!   fuzz pdf 200000 7 ~/.cache/noface-conformance/pdfjs
-//!   fuzz pdf replay fuzz-pdf-crash.bin
-//! Each input is made from the seed and its own number alone, so a run with the same
-//! seed makes the same inputs. A format's inputs that once broke a reader
-//! (fuzz/<format>_regressions.zig) run first, every time. `replay` runs one saved input
-//! alone. A short run of each format is a unit test, which `zig build test` runs.
+//! Runs noface's readers of outside files on inputs made to break them, and stops at the
+//! first that crashes noface, takes too long, leaks, or reads a file wrong
+//! (docs/DEVELOPING.md, "Fuzzing"). Usage: fuzz <format> [iterations] [seed]
+//! [corpus folder] [input ms], or fuzz <format> replay <file>
 const std = @import("std");
 const core = @import("core");
 const common = @import("fuzz/common.zig");
@@ -33,8 +17,8 @@ const webp = @import("fuzz/webp.zig");
 const zip = @import("fuzz/zip.zig");
 const assert = std.debug.assert;
 
-/// A format fuzzed: the name it's asked for by, its run, and the longest one of its
-/// inputs may take unless asked, in processor time (common.zig `Run`).
+/// A format fuzzed: the name it's asked for by, its run, and the longest one of its inputs
+/// may take, in processor time, when the run is given no time of its own.
 const Format = struct {
     name: []const u8,
     fuzz: *const fn (run: *const common.Run) common.Error!void,
@@ -174,7 +158,7 @@ fn read_corpus(io: std.Io, gpa: std.mem.Allocator, folder: []const u8) ![]const 
         if (entry.kind != .file) continue;
         const limit: std.Io.Limit = .limited(corpus_file_bytes_max);
         const data = dir.readFileAlloc(io, entry.name, gpa, limit) catch |err| switch (err) {
-            error.StreamTooLong => continue, // Too large to fuzz quickly: passed over
+            error.StreamTooLong => continue,
             else => return err,
         };
         try files.append(gpa, data);
@@ -189,7 +173,7 @@ var crashed: std.atomic.Value(bool) = .init(false);
 
 /// A crash says which input it was, and saves it, before Zig's own report.
 pub const panic = std.debug.FullPanic(struct {
-    fn on_panic(msg: []const u8, first: ?usize) noreturn { // usize: Zig's panic handler signature
+    fn on_panic(msg: []const u8, first: ?usize) noreturn {
         if (!crashed.swap(true, .acq_rel)) common.save_current("crash");
         std.debug.defaultPanic(msg, first);
     }
@@ -197,14 +181,9 @@ pub const panic = std.debug.FullPanic(struct {
 
 /// A bad read or a stack run out (a crash, not a panic) says which input it was too.
 pub const debug = struct {
-    // Assertions: a crash's own handler, where one failing would only hide the crash
-    pub fn handleSegfault(
-        addr: ?usize, // usize: Zig's signal handler signature
-        name: []const u8,
-        registers: ?std.debug.CpuContextPtr,
-    ) noreturn {
+    pub fn handleSegfault(addr: ?usize, name: []const u8, regs: ?std.debug.CpuContextPtr) noreturn {
         if (!crashed.swap(true, .acq_rel)) common.save_current("crash");
-        std.debug.defaultHandleSegfault(addr, name, registers);
+        std.debug.defaultHandleSegfault(addr, name, regs);
     }
 };
 

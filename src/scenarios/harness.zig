@@ -49,10 +49,11 @@ const online = @import("../screens/online.zig");
 const sync_health = @import("../model/sync_health.zig");
 const test_books = @import("../testdata/books.zig");
 const device = @import("../model/device.zig");
-/// How far a pixel's gray may stray from its reference snapshot's, as fonts render a
-/// little differently from one computer to the next, and how many pixels a snapshot
-/// holds for each one that may stray further before it differs.
+/// How many grays a pixel may stray from its reference's: fonts render a little differently
+/// from one computer to the next.
 const snapshot_gray_slack = 48;
+/// How many pixels a snapshot holds for each one that may stray further: so few may that a
+/// short line of text added or lost is seen.
 const snapshot_pixels_per_miss = 5000;
 /// When a place a scenario sets as read before was last opened (November 2023): before
 /// any run, so a book opened in one reads later.
@@ -94,8 +95,8 @@ pub const TestBook = enum {
         return found;
     }
 
-    /// How the device's own software names the book, as its catalog lists it: none
-    /// for an EPUB copied over the cable, which noface's walk finds instead.
+    /// The book as the device's catalog lists it, or as noface's walk finds a file copied
+    /// over the cable.
     fn names(b: TestBook) Names {
         const n: Names = switch (b) {
             .scenario, .notes => .{ .key = "", .kind = "", .guid = "", .origin = epub_found },
@@ -107,8 +108,6 @@ pub const TestBook = enum {
                 .guid = family.device_book.guid,
             },
         };
-        // Only the device's own books have a key and a kind of the store's; the ones
-        // noface finds have neither
         assert((n.key.len > 0) == (n.origin == .device));
         assert((n.kind.len > 0) == (n.origin == .device));
         return n;
@@ -130,38 +129,54 @@ pub const TestBook = enum {
 pub const Outcome = struct {
     saved: state.State,
     updates: u32,
-    wifi_note_left: bool, // Whether noface's "I turned Wi-Fi off" note is still there
-    looked_up: bool, // The dictionary was opened for a word
-    offers_dictionary: bool, // Still asks to download a missing dictionary
-    ms: u64, // How long the run took, by the wall clock
-    // The screen at the end matched its reference image, if one was asked for
+    /// Whether noface's "I turned Wi-Fi off" note is still there.
+    wifi_note_left: bool,
+    /// Whether the dictionary was opened for a word.
+    looked_up: bool,
+    /// Whether it still asks to download a missing dictionary.
+    offers_dictionary: bool,
+    /// How long the run took, by the wall clock.
+    ms: u64,
+    /// Whether the screen at the end matched its reference image, if one was asked for.
     looks_right: bool,
-    // The screen at the end, hashed: two runs that end on different screens differ here
+    /// The screen at the end, hashed.
     screen_hash: u64,
-    opened: [2]bool, // Whether the first two books were opened
-    finished: [2]bool, // Whether they were marked finished
-    highlights: u32, // Highlights and bookmarks saved for the book
+    /// Whether the first two books were opened, and whether they were marked finished.
+    opened: [2]bool,
+    finished: [2]bool,
+    /// How many of each are saved for the book.
+    highlights: u32,
     bookmarks: u32,
-    // The most of the book's region, and of the pages', in use at once
+    /// The most of the book's region, and of the pages', in use at once.
     book_peak: u64,
     pages_peak: u64,
-    breaks: u64, // A digest of the page breaks saved for the book, 0 when none were
-    notes: u64, // A digest of the book's notes file, 0 when it has none
-    hidden: u32, // Books hidden from the library, as its file lists them (model/hidden.zig)
-    unreadable_kept: bool, // Every file made unreadable is still there, unread and unwritten
-    place_kept: bool, // The first book's place, made unreadable, was never written over
+    /// Digests of the page breaks saved for the book and of its notes file, 0 for none.
+    breaks: u64,
+    notes: u64,
+    /// Books hidden from the library, as its file lists them (model/hidden.zig).
+    hidden: u32,
+    /// Whether every file made unreadable is still there, unread and unwritten.
+    unreadable_kept: bool,
+    /// Whether the first book's place, made unreadable, was never written over.
+    place_kept: bool,
     /// When the book read alone was last opened, as its record says after the run: 0
     /// when no save of its place landed. A library's run reads none of it.
     book_last: u64,
-    saved_speed_pages: u32, // Pages the speed saved in its file has counted
-    app_peak: u64, // The most of the app's region in use at once, this run or before
-    shown: [3]?Shown, // As `World.pages_into` asks: the pages buffered at the end
-    running_pace: ?f64, // Running's pace, once it has one
-    awake_at_end: bool, // The device held awake as the steps ran out, before noface stopped
+    /// Pages the speed saved in its file has counted.
+    saved_speed_pages: u32,
+    /// The most of the app's region in use at once, this run or before.
+    app_peak: u64,
+    /// The pages buffered at the end, as `World.pages_into` asks.
+    shown: [3]?Shown,
+    /// Running's pace, once it has one.
+    running_pace: ?f64,
+    /// Whether the device was held awake as the steps ran out, before noface stopped.
+    awake_at_end: bool,
     /// What a book laid out by its file was read to hold had been saved as the steps ran
     /// out, before noface was told to stop and closed the book (reader/fixed_store.zig).
     fixed_saved_at_end: bool,
-    speed_pages: u32, // Pages the reader's speed in the hand has counted
+    /// Pages the reader's speed in the hand has counted.
+    speed_pages: u32,
     /// Where the app last placed what moves with the page, by `placed.What`: a note's
     /// mark, a picture, a highlight's Delete bubble.
     placed: [placed_kinds]?style.Point,
@@ -179,11 +194,12 @@ pub const Outcome = struct {
     /// How often the log the app wrote said each of what may be wrong with the device's
     /// downloads and syncs (screens/online.zig `health_log`).
     health_said: HealthSaid,
-    /// What the fake device saw noface do, by feature; its `sets` copied as
-    /// `World.sets_into` asks, none otherwise.
+    /// What the fake device saw noface do, by feature, its `sets` copied where
+    /// `World.sets_into` says.
     seen: World.Seen,
-    settings: settings_model.Settings, // In use at the end
-    saved_settings: settings_model.Settings, // As the settings file has them
+    /// Those in use at the end, and as the settings file has them.
+    settings: settings_model.Settings,
+    saved_settings: settings_model.Settings,
 };
 
 /// The app's messages in a scenario's folder, as noface's own log on the device.
@@ -193,12 +209,12 @@ pub const placed_kinds = std.enums.values(placed.What).len;
 /// A page drawn, and its words where they were drawn.
 pub const Shown = struct { page: u32, words: []const book_model.Word };
 
-/// The most books a scenario puts in the documents folder: the library's picture's
-/// shelf of them (looks.zig), or the hero, a first page of the library full under it,
-/// a second full, and one over, so three pages can be paged through, whichever is more
-/// on this screen.
+/// The most books a scenario puts in the documents folder.
 pub const books_max = @max(shelf_books, three_pages_books);
+/// Enough books to page through three pages of the library: the hero with a first page full
+/// under it, a second full, and one over.
 pub const three_pages_books = 1 + library_ui.grid_size(true) + library_ui.grid_size(false) + 1;
+/// The books in the library's picture (looks.zig).
 pub const shelf_books = 6;
 
 /// Where a scenario begins: the app's folder and books, and how the fake device starts.
@@ -213,19 +229,20 @@ pub const World = struct {
     device: Device = .{},
     /// The web its fetches reach (testing/world.zig `Web`): none by default.
     web: world_model.Web = .{},
+    /// A dictionary there, so holding a word opens its sheet straight away.
     dictionary: bool = false,
     /// The books in the documents folder, all the scenario book under these names. A
     /// scenario that starts in a book opens the first.
     books: []const []const u8 = &.{"book.epub"},
     /// What each of them is.
     book: TestBook = .scenario,
-    /// An EPUB's bytes written for each of the books instead of `book`'s: one the
-    /// scenario made itself (made_book.zig).
+    /// An EPUB the scenario made itself (made_book.zig), written for each of the books in
+    /// place of `book`'s.
     custom_epub: ?[]const u8 = null,
     /// Keeps every setting noface changed on the device, in this memory, for the
     /// outcome's `seen.sets`.
     sets_into: ?std.mem.Allocator = null,
-    /// Starts in the library instead of the first book.
+    /// Starts in the library, not in the first book.
     library: bool = false,
     /// Runs as a device test does (`noface-launch e2e`): the device tests' switch on,
     /// nothing written into the device's own records nor any sync asked (sys/dry_run.zig).
@@ -233,8 +250,8 @@ pub const World = struct {
     /// Typefaces of the reader's own offered after the device's, as from its fonts
     /// folder: each the test font under its own name ("Own 1", "Own 2", ...).
     own_typefaces: u32 = 0,
-    /// A book read a while already, so the library shows it to continue, and opens
-    /// at its place.
+    /// A book read a while already, so the library shows it to continue, and it opens at its
+    /// place, the rest of it laid out on ticks.
     read_before: ?ReadBefore = null,
     /// The first book's notes file before the run, as a sync or an older noface could
     /// have left it: "<highlight|bookmark> <id> <start> <end>" lines. Empty for none.
@@ -275,9 +292,8 @@ pub const World = struct {
     read_days: []const ReadDay = &.{},
     /// "Show time left" (Aa, More), on as shipped.
     time_left: bool = true,
-    /// Each refresh takes the panel's quickest time on the test clock
-    /// (model/device.zig `refreshes`), so a touch made while one runs finds it running;
-    /// otherwise each is done as it's sent.
+    /// Whether each refresh takes the panel's quickest time on the test clock, so a touch
+    /// made while one runs finds it running, or is done as it's sent.
     panel_takes_time: bool = false,
 };
 
@@ -305,9 +321,8 @@ pub const ReadBefore = struct {
 pub const RealBook = struct {
     /// Its row in the book list, whose key finds its notes; an EPUB's made from its path
     entry: catalog.Entry,
-    /// The device's answers for its notes, read before the run: during it the fake
-    /// device answers every program noface starts. Unreadable when the database gave no
-    /// whole answer: it opens as the app opens it then, its notes off.
+    /// The device's answers for its notes, read before the run, in which the fake device
+    /// answers: unreadable when the database gave no whole answer.
     notes: world_model.NotesStart = .{},
 };
 
@@ -315,9 +330,8 @@ pub const RealBook = struct {
 /// the reference images carried, so they don't weigh on the app.
 const with_snapshots = @import("root") == @import("../scenarios.zig");
 
-/// The model this build is laid out for (`layout`). Its screens and page breaks are
-/// recorded to compare with in src/testdata/recorded/<model>/, as every model's are:
-/// one added to device.Model is recorded as it's added (docs/DEVELOPING.md).
+/// The model this build is laid out for, whose screens and page breaks are recorded in
+/// src/testdata/recorded/<model>/ (docs/DEVELOPING.md).
 pub const layout_model = layout.model;
 const recorded_dir = "../testdata/recorded/" ++ layout.model ++ "/";
 
@@ -334,16 +348,12 @@ pub const recorded_breaks: Breaks = breaks: {
     break :breaks .{ .plain = plain, .bold_starts = bold_starts };
 };
 
-/// Set (from NOFACE_WRITE_SNAPSHOTS) to write each snapshot's screen to this folder as
-/// <name>.pgm, to make new reference images, instead of comparing.
+/// The folder NOFACE_WRITE_SNAPSHOTS names, where each snapshot's screen is written as
+/// <name>.pgm to make new reference images, compared with none.
 pub var write_snapshots: ?[]const u8 = null;
 
-/// Every command each scenario asked of the fake device that changes it, and every
-/// program it would have started: a "## <scenario>" line, then each run's after a
-/// "-- run" line. One file for each family, for every model of it: what noface does to
-/// the device doesn't hang on its screen. A scenario's commands that differ from these
-/// fail it, so a change to what noface does to the device is always seen, and named in
-/// the commit that makes it.
+/// What each scenario asks of the fake device, as recorded for its family: a
+/// "## <scenario>" line, then the commands of each of its runs after a "-- run" line.
 const recorded_calls = if (with_snapshots) family.calls_file else "";
 
 /// The commands of the scenario under way, every run of it (`calls_keep`), on the
@@ -356,7 +366,7 @@ var calls_written: std.ArrayList(u8) = .empty;
 /// A run's commands, kept as it ends.
 fn calls_keep(fake: *const Fake) void {
     const calls = fake.calls() orelse {
-        calls_overflow = true; // Its own transcript was cut short
+        calls_overflow = true;
         return;
     };
     if (calls_now.items.len + calls.len > Fake.calls_bytes_max) calls_overflow = true;
@@ -377,9 +387,8 @@ pub fn calls_begin() void {
     assert(calls_now.items.len == 0);
 }
 
-/// Whether the commands scenario `name` asked are those recorded for it; while writing
-/// snapshots, they're kept to write instead (`calls_write`). The self-test on the device
-/// carries none, and compares none.
+/// Whether the commands scenario `name` asked are those recorded for it, where they're
+/// carried; while writing snapshots, they're kept to write (`calls_write`).
 pub fn calls_end(name: []const u8) bool {
     assert(name.len > 0);
     if (calls_overflow) {
@@ -402,15 +411,13 @@ pub fn calls_end(name: []const u8) bool {
 /// The commands recorded for scenario `name` in `all`, or null for none.
 fn calls_section(all: []const u8, name: []const u8) ?[]const u8 {
     assert(name.len > 0);
-    // "\n## <name>\n": a whole heading line, never the start of a longer name's
-    var heading_buffer: [512]u8 = undefined;
-    const line = std.fmt.bufPrint(&heading_buffer, "\n## {s}\n", .{name}) catch return null;
-    const heading = line[1..];
+    var line_buffer: [512]u8 = undefined;
+    const after_another = std.fmt.bufPrint(&line_buffer, "\n## {s}\n", .{name}) catch return null;
+    const heading = after_another[1..];
     const start = if (std.mem.startsWith(u8, all, heading))
         0
-    else if (std.mem.indexOf(u8, all, line)) |at| at + 1 else return null;
+    else if (std.mem.indexOf(u8, all, after_another)) |at| at + 1 else return null;
     const body = all[start + heading.len ..];
-    // Up to the next heading's line, which may come straight after: none run
     const end = if (std.mem.startsWith(u8, body, "## "))
         0
     else if (std.mem.indexOf(u8, body, "\n## ")) |at| at + 1 else body.len;
@@ -424,9 +431,8 @@ fn calls_same(recorded: []const u8, now: []const u8) bool {
     if (std.mem.eql(u8, recorded, now)) return true;
     var want = std.mem.splitScalar(u8, recorded, '\n');
     var got = std.mem.splitScalar(u8, now, '\n');
-    var line: u32 = 1;
-    // Bounded: each pass takes a line of one of them, and they're finite
-    while (line <= recorded.len + now.len + 1) : (line += 1) {
+    const lines_max = recorded.len + now.len + 1;
+    for (1..lines_max + 1) |line| {
         const w = want.next() orelse "(end)";
         const g = got.next() orelse "(end)";
         if (std.mem.eql(u8, w, g)) continue;
@@ -452,9 +458,8 @@ pub fn reference_image(comptime name: []const u8) []const u8 {
     return @embedFile(recorded_dir ++ name ++ ".png");
 }
 
-/// The screens compared with a reference image, each
-/// src/testdata/recorded/<model>/<name>.png: recorded for a model only where its family
-/// offers what the screen needs (`snapshot_needs`).
+/// The screens compared with a reference image, src/testdata/recorded/<model>/<name>.png,
+/// each recorded for the models whose family offers what it needs (`snapshot_needs`).
 pub const Snapshot = enum {
     page,
     toolbar,
@@ -524,6 +529,13 @@ pub const Snapshot = enum {
     @"catalog-search-address",
 };
 
+/// What a cloud book's actions, its download from the store and its cards need.
+const cloud_books: std.EnumSet(offers_model.Feature) = .initMany(&.{ .catalog, .store });
+
+/// What the device's word on how downloads are getting on needs.
+const downloads_told: std.EnumSet(offers_model.Feature) =
+    .initMany(&.{ .catalog, .store, .sync_health });
+
 /// What the page of syncs and downloads, and the library's notice of them, need.
 const syncs: std.EnumSet(offers_model.Feature) =
     .initMany(&.{ .catalog, .store, .sync_services });
@@ -532,21 +544,16 @@ const syncs: std.EnumSet(offers_model.Feature) =
 /// need: a feature's own screens are recorded only for the models of a family with it.
 fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     return switch (which) {
-        // Another device's place, offered on a card
         .offer => .initOne(.reading_place),
-        // A cloud book's actions and the card asking to download it, and a book coming
-        // down from the store with its card
-        .hide, .downloading, .@"menu-no-mark" => .initMany(&.{ .catalog, .store }),
-        .@"download-ask", .@"download-coming" => .initMany(&.{ .catalog, .store }),
-        // How the device says downloads are getting on
+        .hide, .downloading, .@"menu-no-mark" => cloud_books,
+        .@"download-ask", .@"download-coming" => cloud_books,
         .downloads,
         .@"download-tapped",
         .@"download-waiting",
         .@"download-failed",
         .@"download-asked",
         .@"download-unconnected",
-        => .initMany(&.{ .catalog, .store, .sync_health }),
-        // Its syncs and downloads, and its services restarted
+        => downloads_told,
         .@"sync-page", .@"sync-page-problems", .@"sync-page-unseen" => syncs,
         .@"sync-page-ask", .@"sync-page-ask-retry", .@"sync-page-book" => syncs,
         .@"sync-page-restarting", .@"sync-page-restarted" => syncs,
@@ -599,19 +606,17 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     };
 }
 
-/// Whether `pixels` match the reference image `name`, allowing for anti-aliasing:
-/// pixels more than a few grays apart may be at most 1 in 5,000 (about 430), fewer
-/// than a short line of text has, so one added or lost is seen.
+/// Whether `pixels`, the whole screen, match the reference image of `which`, as far as
+/// `snapshot_gray_slack` and `snapshot_pixels_per_miss` let them stray.
 pub fn matches_reference(alloc: std.mem.Allocator, which: Snapshot, pixels: []const u8) !bool {
-    assert(pixels.len == width * height); // The whole screen, as the script left it
-    assert(platform.offers.has.supersetOf(snapshot_needs(which))); // Taken only where offered
+    assert(pixels.len == width * height);
+    assert(platform.offers.has.supersetOf(snapshot_needs(which)));
     const name = @tagName(which);
     if (write_snapshots) |dir| {
         try matches_reference_write(alloc, dir, name, pixels);
         return true;
     }
-    if (!with_snapshots) return true; // The self-test doesn't carry them
-    // Carried only where recorded: a screen the family can't show has no image
+    if (!with_snapshots) return true;
     const encoded = switch (which) {
         inline else => |w| if (comptime platform.offers.has.supersetOf(snapshot_needs(w)))
             reference_image(@tagName(w))
@@ -642,8 +647,7 @@ pub fn matches_reference_write(
     assert(name.len > 0);
     assert(pixels.len == width * height);
     var dir_buf: [256]u8 = undefined;
-    // Ignored: the writes after it say if the folder is missing
-    _ = linux.mkdir(try std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0), 0o755);
+    os.make_folder(try std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0));
     var name_buf: [256]u8 = undefined;
     const file_name = try std.fmt.bufPrint(&name_buf, "{s}.pgm", .{name});
     var path_buf: [256]u8 = undefined;
@@ -656,7 +660,8 @@ pub fn matches_reference_write(
     if (!file.write_small(path, out)) return error.CantWrite;
 }
 
-/// Every word in the scenario book, for a small English dictionary of them.
+/// Every word in the scenario book, for a small English dictionary of them, sorted as its
+/// lookup needs.
 pub const book_words = [_][]const u8{
     "a",     "bright", "chapter", "evening", "garden", "green", "house",  "letter",
     "light", "long",   "morning", "new",     "old",    "page",  "quiet",  "reader",
@@ -664,7 +669,6 @@ pub const book_words = [_][]const u8{
 };
 
 comptime {
-    // A dictionary's words are sorted, as its lookup's binary search needs
     for (book_words[0 .. book_words.len - 1], book_words[1..]) |earlier, later| {
         assert(std.mem.order(u8, earlier, later) == .lt);
     }
@@ -674,13 +678,12 @@ comptime {
 pub fn write_dictionary(alloc: std.mem.Allocator, path: [*:0]const u8) !void {
     var body: std.ArrayList(u8) = .empty;
     var offsets: std.ArrayList(u32) = .empty;
-    for (book_words) |w| { // Already sorted, and already folded
+    for (book_words) |w| {
         try offsets.append(alloc, @intCast(body.items.len));
         const definition = "{s}\x00{s}\x00noun\n1 the scenario book's word \"{s}\"\n";
         try body.print(alloc, definition, .{ w, w, w });
     }
     try offsets.append(alloc, @intCast(body.items.len));
-    // Where each word starts, and where the last one ends
     assert(offsets.items.len == book_words.len + 1);
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(alloc, dictionary.magic);
@@ -692,7 +695,7 @@ pub fn write_dictionary(alloc: std.mem.Allocator, path: [*:0]const u8) !void {
         try out.appendSlice(alloc, &word);
     }
     try out.appendSlice(alloc, body.items);
-    assert(dictionary.Dictionary.open(out.items) != null); // As noface reads it
+    assert(dictionary.Dictionary.open(out.items) != null);
     if (!file.write_small(path, out.items)) return error.CantWrite;
 }
 
@@ -718,7 +721,6 @@ pub fn count_notes(state_path: []const u8, kind: []const u8) u32 {
     assert(state_path.len > 0);
     var path_buf: [file.own_path_bytes_max]u8 = undefined;
     const path = state.sibling(&path_buf, state_path, .notes) catch return 0;
-    // Mapped whole, however many notes it has: none when there's no file
     const content = file.map(path) catch return 0;
     defer file.unmap(content);
     var n: u32 = 0;
@@ -735,10 +737,8 @@ pub fn play(steps: []const Step) !Outcome {
     return play_on(.{}, steps);
 }
 
-/// Opens the scenario book in a fresh app on a fake device, plays `steps`, and
-/// returns what was saved and what the device was asked to do. The app's memory is
-/// reserved and sealed as on the device, so one asked of the system as it runs fails
-/// the scenario; the harness's own (the fake device, the folder) is apart from it.
+/// Opens the scenario book in a fresh app on a fake device, its memory reserved and sealed as
+/// on the device, plays `steps`, and returns what was saved and what the device was asked.
 pub fn play_on(world: World, steps: []const Step) !Outcome {
     assert(world.books.len > 0);
     assert(world.books.len <= books_max);
@@ -758,21 +758,16 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     os.fake_us = 1_000_000_000;
     defer os.fake_us = null;
 
-    // Nothing reaches the real device: its own software is answered by a fake, and
-    // the Wi-Fi saver's note goes in this folder
     var fake = try Fake.init(harness);
     try fake.start(&world.device, world.web, dir);
     fake.install();
     defer fake.release();
     defer calls_keep(&fake);
-    // The device tests' switch in this folder, on as the world says
     var switch_buf: [file.own_path_bytes_max]u8 = undefined;
     dry_run.at = try path_in(&switch_buf, dir, "noface-dry-run");
     defer dry_run.at = own_paths.dry_run;
     if (!dry_run.set(world.device_tests)) return error.CantWrite;
 
-    // The first book's saved reading, if it's laid out by its file, looked for as the
-    // steps run out
     var state_buf: [file.own_path_bytes_max]u8 = undefined;
     const state_path = try state.path_for(&state_buf, dir, book_paths[0]);
     var fixed_buf: [file.own_path_bytes_max]u8 = undefined;
@@ -784,8 +779,6 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
         devices.screen.memory_driver_us = panel_driver_us;
     }
 
-    // Before any font: the decoders allocate through it, in the region the device has,
-    // so a picture with no room there has none here
     const decoders_budget = try setup.decoders();
     decoder_memory.use(decoders_budget);
     defer decoder_memory.stop_using(decoders_budget);
@@ -814,15 +807,11 @@ pub const Stage = struct {
 /// Assembles the scenario's app on the device's budget, plays the steps in it, and
 /// lets it go: what it left, once it has given all of its memory back.
 pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
-    assert(world.pages_bytes <= setup.region_bytes.pages); // Within the pages' region
+    assert(world.pages_bytes <= setup.region_bytes.pages);
     const kept = try play_on_kept(stage.harness, stage.dir);
     const app_budget = try app_memory();
-    // What an earlier scenario's app kept, which that scenario reported
     const live_before = app_budget.live;
-    defer app_budget.limit_to(setup.region_bytes.app); // Whatever the scenario left
-    // Work done in turn, on the scenario's own thread: what a step does is done by the
-    // next, so each scenario plays the same every time (sys/worker.zig tests a job run
-    // beside gives back the same)
+    defer app_budget.limit_to(setup.region_bytes.app);
     var work: Worker = .{ .runs = .in_turn };
     try work.start();
     defer work.stop();
@@ -843,10 +832,8 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
         if (world.app_bytes_spare) |spare| app_budget.limit_to(app_budget.live + spare);
         try play_on_start(&a, world, stage.dir, stage.book_paths);
         const run = try play_on_sealed(&a, world, stage.book_paths[0], stage.dir);
-        // Every step was played: the steps ran out and noface was told to stop, or the
-        // last one left noface itself
-        const played = stage.devices.script.at == steps.len;
-        try expect(played, "noface left before the script ended");
+        const every_step_played = stage.devices.script.at == steps.len;
+        try expect(every_step_played, "noface left before the script ended");
         break :outcome try play_on_outcome(&a, world, stage.book_paths, .{
             .alloc = stage.harness,
             .fake = stage.fake,
@@ -862,10 +849,8 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
     return outcome;
 }
 
-/// The app's region in the scenarios, reserved by the first and kept for good: the
-/// device's size and limit, with no arena over it, so an app that needs more than the
-/// device gives it fails here too. Each scenario's app gives all of it back as it ends
-/// (`App.release`), for the next.
+/// The app's region in the scenarios, reserved by the first and kept for good, with the
+/// device's size and limit: an app that needs more than the device gives fails here too.
 pub var app_region: memory.Region = undefined;
 pub var app_budget_kept: memory.Budget = undefined;
 pub var app_reserved = false;
@@ -878,7 +863,7 @@ pub fn app_memory() !*memory.Budget {
         app_reserved = true;
     }
     assert(app_budget_kept.region == &app_region);
-    assert(app_budget_kept.limit == setup.region_bytes.app); // As main.zig gives it
+    assert(app_budget_kept.limit == setup.region_bytes.app);
     return &app_budget_kept;
 }
 
@@ -891,7 +876,7 @@ pub fn play_on_sealed(
     dir: []const u8,
 ) !Played {
     assert(!memory.sealed);
-    assert(a.app_budget.region != null); // The app's memory comes from a region
+    assert(a.app_budget.region != null);
     const late_before = memory.late_requests;
     memory.seal();
     defer memory.sealed = false;
@@ -906,9 +891,8 @@ pub fn play_on_dir(buffer: []u8) ![:0]const u8 {
     run_counter += 1;
     var name_buffer: [32]u8 = undefined;
     const name = try std.fmt.bufPrint(&name_buffer, "scenarios-{d}", .{run_counter});
-    // A new folder for each run: one that couldn't be made would run on what's left
     const dir = try test_paths.folder_path(buffer, name);
-    assert(run_counter > runs_before); // A name no other run has used
+    assert(run_counter > runs_before);
     assert(std.mem.indexOf(u8, dir, name) != null);
     return dir;
 }
@@ -935,7 +919,6 @@ pub fn play_on_devices(
     screen.* = try platform.Screen.fake(alloc, width, height);
     const script = try alloc.create(input_mod.Script);
     script.* = .{ .steps = steps };
-    // The screen as the steps left it, before noface is told to stop and tidies up
     const last_screen = try alloc.alloc(u8, width * height);
     @memset(last_screen, 0xff);
     const keep = try alloc.create(Keep);
@@ -964,9 +947,8 @@ pub fn play_on_devices(
 /// The most typefaces of the reader's own a scenario offers.
 pub const own_typefaces_max = 16;
 
-/// The device's typefaces, then `count` of the reader's own, each the test font written
-/// into the scenario's folder `dir`, under its own name. Kept in `alloc`, which outlives
-/// the App, as main.zig keeps the ones it finds.
+/// The device's typefaces, then `count` of the reader's own, each the test font written into
+/// the scenario's folder `dir` under a name of its own, kept in `alloc`.
 pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_files.Offered {
     assert(count <= own_typefaces_max);
     if (count == 0) return .{};
@@ -979,7 +961,7 @@ pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_
     const own = try alloc.alloc([4][:0]const u8, count);
     for (names[settings_model.builtin_families.len..], own, 1..) |*name, *files, n| {
         name.* = try std.fmt.allocPrint(alloc, "Own {d}", .{n});
-        files.* = .{ regular, bold, regular, bold }; // Regular, bold, italic, bold italic
+        files.* = .{ regular, bold, regular, bold };
     }
     const offered: font_files.Offered = .{ .families = .offer(names), .own = own };
     assert(offered.families.count() == settings_model.builtin_families.len + count);
@@ -1003,7 +985,7 @@ pub fn play_on_kept(alloc: std.mem.Allocator, dir: [:0]const u8) !Kept {
     const files = try alloc.create(setup.DataFiles);
     files.* = .{};
     try files.init(dir);
-    assert(std.mem.startsWith(u8, files.settings, dir)); // In the scenario's folder
+    assert(std.mem.startsWith(u8, files.settings, dir));
     return .{ .kit = kit, .files = files };
 }
 
@@ -1022,16 +1004,15 @@ pub const Keep = struct {
     fn call(ctx: *anyopaque) void {
         const k: *@This() = @ptrCast(@alignCast(ctx));
         assert(k.into.len <= k.screen.pixels.len);
-        assert(k.into.len == width * height); // The whole of the pretend screen
+        assert(k.into.len == width * height);
         @memcpy(k.into, k.screen.pixels[0..k.into.len]);
         k.awake = k.fake.held_awake();
         k.watched_existed = file.exists(k.watched);
     }
 };
 
-/// When a scenario's books were changed last, which the library takes as when they were
-/// added: the start of time, as the fixtures' books, giving none, are added, so where a
-/// book sorts never hangs on the clock the scenario runs by.
+/// When a scenario's books were last changed, which the library takes as when they were
+/// added: the start of time, as the fixtures' books, so none sorts by the scenario's clock.
 const book_modified_s = 0;
 
 /// Fills a scenario's folder: its books, and the dictionary if asked for (the device's
@@ -1070,7 +1051,7 @@ pub fn play_on_folder(
 /// fails on it, where noface renaming its own file over it would make it readable.
 pub fn unreadable_kept(world: World, dir: []const u8) !bool {
     assert(dir.len > 0);
-    assert(std.fs.path.isAbsolute(dir)); // The scenario's own folder, under /tmp
+    assert(std.fs.path.isAbsolute(dir));
     for (world.unreadable) |name| {
         var link_buffer: [file.path_bytes_max]u8 = undefined;
         const link = try path_in(&link_buffer, dir, name);
@@ -1083,7 +1064,7 @@ pub fn unreadable_kept(world: World, dir: []const u8) !bool {
 /// gone, emptied or written over is not.
 fn still_unopened(path: [*:0]const u8) bool {
     const data = file.map(path) catch |err| switch (err) {
-        error.OpenFailed => return true, // The link, still
+        error.OpenFailed => return true,
         error.NotFound, error.SeekFailed, error.EmptyFile, error.MmapFailed => return false,
     };
     file.unmap(data);
@@ -1099,7 +1080,6 @@ fn saved_speed_pages(a: *const app.App) u32 {
 /// The reading journal with the days of `read_days` read, counted back from `today`.
 fn journal_of(today: i32, read_days: []const ReadDay) journal_model.Journal {
     var j: journal_model.Journal = .{};
-    // Oldest first, as the journal keeps them
     var day_index = read_days.len;
     while (day_index > 0) {
         day_index -= 1;
@@ -1122,10 +1102,8 @@ pub fn play_on_start(
     assert(a.display.screen.width == width);
     assert(a.display.screen.height == height);
     a.documents = dir;
-    a.logs_placed = true; // The scenarios tap what moves with the text where it's logged
-    a.checks_copies = true; // Every library page copied is checked against one drawn fresh
-    // Each run starts as a new reader: nothing read before, every setting as shipped,
-    // and the regions' peaks its own
+    a.logs_placed = true;
+    a.checks_copies = true;
     a.regions.book.restart_peak();
     a.regions.pages_budget.limit_to(world.pages_bytes);
     assert(world.text_size < settings_model.sizes.len);
@@ -1137,8 +1115,6 @@ pub fn play_on_start(
     a.user.running_pace = null;
     a.user.speed = world.speed;
     a.user.journal = journal_of(a.today(), world.read_days);
-    // Every typeface the settings could pick is the test font: no device fonts needed.
-    // A real book is set in the device's own, found by the app as it always does.
     if (world.real_book == null) {
         a.typefaces.stand_in = .{ go_regular, go_bold, go_regular, go_bold };
     }
@@ -1165,7 +1141,7 @@ pub fn play_on_start(
             .speed_words = if (before.speed) |b| b.words else 0,
             .speed_ms = if (before.speed) |b| b.ms else 0,
         });
-        if (!saved_before) return error.CantWrite; // The scenario's setting, not the app's
+        if (!saved_before) return error.CantWrite;
     }
     if (world.place_unreadable) {
         var place_buf: [file.own_path_bytes_max]u8 = undefined;
@@ -1181,12 +1157,11 @@ pub fn play_on_start(
     }
 }
 
-/// Plays the script in the library or the first book, the app's own messages kept out
-/// of the run's in the scenario folder's log, which says where it placed what moves
-/// with the page (screens/placed.zig).
+/// Plays the script in the library or the first book, the app's own messages kept out of the
+/// run's in the scenario folder's log (`app_log`).
 pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []const u8) !Played {
     assert(book_path.len > 0);
-    assert(hidden_stderr == -1); // One scenario at a time
+    assert(hidden_stderr == null);
     const names = world.book.names();
     var entry = if (world.real_book) |real| real else catalog.Entry{
         .path = book_path,
@@ -1200,31 +1175,25 @@ pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []co
         .origin = names.origin,
     };
     assert(std.mem.eql(u8, entry.path, book_path));
-    // The app reports as it goes; a run shows only its results
-    const saved_stderr: i32 = @intCast(linux.dup(2));
+    const saved_stderr: i32 = @intCast(linux.dup(stderr));
     hidden_stderr = saved_stderr;
     defer {
-        hidden_stderr = -1;
-        // Ignored: the tests' own output put back: nothing is lost if it fails
-        _ = linux.dup2(saved_stderr, 2);
-        // Ignored: the tests' own output put back: nothing is lost if it fails
-        _ = linux.close(saved_stderr);
+        hidden_stderr = null;
+        point_stderr_at(saved_stderr);
+        os.close(saved_stderr);
     }
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
     const log_path = try path_in(&log_buffer, dir, app_log);
     const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true };
     const quiet = linux.open(log_path, flags, 0o644);
     if (!os.failed(quiet)) {
-        // Ignored: the app's output kept out of the run's: it shows if this fails
-        _ = linux.dup2(@intCast(quiet), 2);
-        // Ignored: the tests' quiet output: nothing is lost if it fails
-        _ = linux.close(@intCast(quiet));
+        point_stderr_at(@intCast(quiet));
+        os.close(@intCast(quiet));
     }
     const t0 = real_ms();
     if (world.library) {
         try library_screen.run_library(a);
     } else {
-        // Read once up front, as noface's start does in the library before any book
         a.quick = platform.status.read(a.quick);
         const progress = try reader.read_book(a, &entry);
         return .{ .ms = real_ms() - t0, .book_last = progress.last };
@@ -1241,16 +1210,17 @@ pub const Ran = struct {
     alloc: std.mem.Allocator,
     fake: *const Fake,
     last_screen: []const u8,
-    awake_at_end: bool, // As `Keep` found it when the steps ran out
-    fixed_saved_at_end: bool, // As `Keep` found it when the steps ran out
+    /// As `Keep` found them when the steps ran out.
+    awake_at_end: bool,
+    fixed_saved_at_end: bool,
     ms: u64,
     book_last: u64,
-    dir: []const u8, // The scenario's folder
+    /// The scenario's folder.
+    dir: []const u8,
 };
 
 /// The log the app wrote in the scenario's folder `dir`, mapped (let go of with
-/// `file.unmap`), or null when it wrote nothing. One that can't be read fails the
-/// scenario.
+/// `file.unmap`), or null when it wrote nothing.
 fn app_log_mapped(dir: []const u8) !?[]const u8 {
     assert(dir.len > 0);
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -1259,7 +1229,7 @@ fn app_log_mapped(dir: []const u8) !?[]const u8 {
         error.EmptyFile => return null,
         else => return err,
     };
-    assert(text.len > 0); // `map` never maps an empty file
+    assert(text.len > 0);
     return text;
 }
 
@@ -1304,13 +1274,12 @@ pub fn laid_out_logged(dir: []const u8) !?u32 {
     return pages;
 }
 
-/// The library's page turns, as the log the app wrote says: those copied from a page
-/// drawn ahead and those drawn, and the copies checked against a fresh drawing
-/// (`App.checks_copies`): the same, not, or not checked at all; and every page drawn
-/// whole, shown or ahead of a turn.
+/// The library's page turns, as the log the app wrote says: copied from a page drawn ahead or
+/// drawn, and each copy as a fresh drawing of its page found it (`App.checks_copies`).
 pub const LibraryTurns = struct {
     copied: u32 = 0,
     drawn: u32 = 0,
+    /// Pages drawn whole, shown or ahead of a turn.
     pages_drawn: u32 = 0,
     copies_same: u32 = 0,
     copies_unlike: u32 = 0,
@@ -1406,7 +1375,7 @@ pub fn health_logged(dir: []const u8) !HealthSaid {
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
     assert(dir.len > 0);
     var placed_at: [placed_kinds]?style.Point = @splat(null);
-    const text = (try app_log_mapped(dir)) orelse return placed_at; // Placed nothing
+    const text = (try app_log_mapped(dir)) orelse return placed_at;
     defer file.unmap(text);
     assert(text.len > 0);
     for (std.enums.values(placed.What), &placed_at) |what, *at| {
@@ -1437,7 +1406,6 @@ pub fn play_on_outcome(
     ran: Ran,
 ) !Outcome {
     assert(ran.last_screen.len == width * height);
-    // Something was drawn, at least the first screen
     try expect(a.display.screen.updates > 0, "nothing was drawn");
     var state_buf: [file.own_path_bytes_max]u8 = undefined;
     var note_buf: [8]u8 = undefined;
@@ -1447,7 +1415,6 @@ pub fn play_on_outcome(
     for (world.books[0..@min(2, world.books.len)], 0..) |_, i| {
         var b: [file.own_path_bytes_max]u8 = undefined;
         const s = state.look(try a.state_path(&b, book_paths[i]));
-        // Opened in the run, after the time a place read before it says
         opened[i] = s.opened > read_before_opened;
         finished[i] = s.finished;
     }
@@ -1480,7 +1447,6 @@ pub fn play_on_outcome(
         .notes = notes_digest(state_path),
         .hidden = hidden_count(a),
         .unreadable_kept = try unreadable_kept(world, ran.dir),
-        // Still the link: nothing was renamed over it
         .place_kept = !world.place_unreadable or still_unopened(state_path),
         .book_last = ran.book_last,
         .saved_speed_pages = saved_speed_pages(a),
@@ -1497,10 +1463,8 @@ pub fn play_on_outcome(
     };
 }
 
-/// A digest of the page breaks saved beside the book's state file, without the key
-/// they're saved under or the words saved after them: where the pages break, nothing
-/// else, read a piece at a time so a book of any length is digested whole. 0 when none
-/// were saved.
+/// A digest of the page breaks saved beside the book's state file, of any length, without
+/// the key they're saved under or the words saved after them: 0 when none were saved.
 pub fn breaks_digest(state_path: []const u8) u64 {
     assert(state_path.len > 0);
     var path_buf: [file.own_path_bytes_max]u8 = undefined;
@@ -1508,7 +1472,7 @@ pub fn breaks_digest(state_path: []const u8) u64 {
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (os.failed(rc)) return 0;
     const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd); // Ignored: only read
+    defer os.close(fd);
     var header: [page_store.header_len]u8 = undefined;
     const got_header = linux.read(fd, &header, header.len);
     if (os.failed(got_header) or got_header != header.len) return 0;
@@ -1516,9 +1480,7 @@ pub fn breaks_digest(state_path: []const u8) u64 {
     if (left == 0) return 0;
     var h = std.hash.Wyhash.init(0);
     var buf: [4096]u8 = undefined;
-    // Each read moves on by at least a byte, or ends the file
-    for (0..std.math.maxInt(u32)) |_| {
-        if (left == 0) break;
+    while (left > 0) {
         const want: u32 = @intCast(@min(left, buf.len));
         const got = linux.read(fd, &buf, want);
         if (os.failed(got) or got == 0) break;
@@ -1535,10 +1497,9 @@ pub fn notes_digest(state_path: []const u8) u64 {
     var path_buf: [file.own_path_bytes_max]u8 = undefined;
     const path = state.sibling(&path_buf, state_path, .notes) catch return 0;
     assert(std.mem.startsWith(u8, path, std.fs.path.dirname(state_path) orelse ""));
-    // Mapped whole, so two files differing anywhere differ here: 0 when there's none
     const content = file.map(path) catch return 0;
     defer file.unmap(content);
-    assert(content.len > 0); // An empty file doesn't map
+    assert(content.len > 0);
     return std.hash.Wyhash.hash(0, content);
 }
 
@@ -1556,12 +1517,12 @@ pub fn pages_shown(alloc: std.mem.Allocator, a: *const app.App) ![3]?Shown {
     return shown;
 }
 
-/// Removes a scenario's folder (`play_on_dir`) and what's in it.
+/// Removes a scenario's folder (`play_on_dir`) and what's in it: one left is said, for the
+/// room it takes in the device's small /tmp.
 pub fn clean_up(dir: [:0]const u8) void {
     assert(dir.len > 0);
-    assert(dir[0] == '/'); // Never relative to where the tests run
+    assert(dir[0] == '/');
     test_paths.remove_folder(dir);
-    // Left over, it takes room in /tmp, which on the device is small: said, so it's seen
     if (file.presence(dir) != .absent) std.debug.print("not removed: {s}\n", .{dir});
 }
 
@@ -1595,12 +1556,12 @@ pub fn runnable(comptime all: []const Scenario) []const Scenario {
 
 /// Whether two of the pages shown are next to each other in the book.
 pub fn adjacent_pages(shown: [3]?Shown) bool {
-    comptime assert(shown.len >= 2); // Two at least, to be next to each other
+    comptime assert(shown.len >= 2);
     for (shown, 0..) |first, index| {
         const one = first orelse continue;
         for (shown[index + 1 ..]) |second| {
             const other = second orelse continue;
-            assert(one.page != other.page); // A page is in one buffer at most
+            assert(one.page != other.page);
             if (one.page + 1 == other.page or other.page + 1 == one.page) return true;
         }
     }
@@ -1630,8 +1591,6 @@ pub fn shown_words(shown: [3]?Shown, page: u32) []const book_model.Word {
 pub fn word_held(world: World, before: []const Step) !Step {
     const shown = try play_on(world, before);
     const at = shown.placed[@backingInt(placed.What.word)] orelse return error.WordNotPlaced;
-    // Below the top edge's strip, where a touch reaches words, and far enough above
-    // `away_from_word` that a tap there misses its line and the handles under it
     try expect(at.y >= touch_zones.top_zone, "the word is in the top edge's strip");
     try expect(at.y < toolbar.bottom_top, "the word is under the toolbar's bottom");
     const clear = away_from_word.act.tap.y > at.y + 2 * style.fingertip;
@@ -1641,24 +1600,24 @@ pub fn word_held(world: World, before: []const Step) !Step {
 
 /// The word drawn next after `word` on its line, if any.
 pub fn word_after(words: []const book_model.Word, word: book_model.Word) ?book_model.Word {
-    assert(word.w > 0); // A word drawn, so one can be right of it
+    assert(word.w > 0);
     var after: ?book_model.Word = null;
     for (words) |other| {
         if (other.y != word.y or other.x <= word.x) continue;
         if (after == null or other.x < after.?.x) after = other;
     }
-    if (after) |found| assert(found.x > word.x); // Right of it, on its line
+    if (after) |found| assert(found.x > word.x);
     return after;
 }
 
 /// Whether any word was drawn on two of the pages shown.
 pub fn word_shown_twice(shown: [3]?Shown) bool {
-    comptime assert(shown.len >= 2); // Two at least, to share a word
+    comptime assert(shown.len >= 2);
     for (shown, 0..) |first, index| {
         const one = first orelse continue;
         for (shown[index + 1 ..]) |second| {
             const other = second orelse continue;
-            assert(one.page != other.page); // A page is in one buffer at most
+            assert(one.page != other.page);
             for (one.words) |word| {
                 for (other.words) |again| {
                     if (word.para == again.para and word.start == again.start) return true;
@@ -1670,29 +1629,36 @@ pub fn word_shown_twice(shown: [3]?Shown) bool {
 }
 
 pub fn expect(ok: bool, why: []const u8) !void {
-    assert(why.len > 0); // A failure says what went wrong
+    assert(why.len > 0);
     if (!ok) {
         std.debug.print("    {s}\n", .{why});
         return error.ScenarioFailed;
     }
 }
 
-/// The real stderr, kept aside while a scenario's app output goes nowhere; -1 when
-/// it's in place. A crash puts it back first, so its message is seen.
-pub var hidden_stderr: i32 = -1;
+/// The real stderr, kept aside while a scenario's app writes to its log: null when it's in
+/// place.
+var hidden_stderr: ?i32 = null;
 
-pub fn show_crashes() void {
-    // Ignored: showing a crash's report is all that's left to do
-    if (hidden_stderr >= 0) _ = linux.dup2(hidden_stderr, 2);
+/// Has what's written to stderr go to the file open on `fd`.
+fn point_stderr_at(fd: i32) void {
+    if (!os.failed(linux.dup2(fd, stderr))) return;
+    std.debug.print("stderr still goes where it did\n", .{});
 }
 
-/// Real time, for how long a scenario really took: the app's own clock is the fake one.
-/// Monotonic: the wall clock can be set back mid-run, as a device does after waking,
-/// and a time taken from it then would be less than zero.
+const stderr = 2;
+
+/// Puts the real stderr back in place for a crash's message to be seen.
+pub fn show_crashes() void {
+    if (hidden_stderr) |real| point_stderr_at(real);
+}
+
+/// Milliseconds on a clock that's never set back, for how long a scenario really took: the
+/// app's own clock is the fake one.
 pub fn real_ms() u64 {
     var ts: linux.timespec = undefined;
-    // Ignored: the monotonic clock always answers
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    const rc = linux.clock_gettime(.MONOTONIC, &ts);
+    assert(!os.failed(rc));
     return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(ts.nsec)) / 1_000_000;
 }
 

@@ -1,10 +1,7 @@
-//! JPEG 2000 pictures made to break noface's decoder: the starting files damaged byte
-//! by byte, or a codestream's marker segments (its main header's, and each tile-part
-//! whole) dropped, repeated and swapped, decoded at every scale to their own size or
-//! any other, straight and through the picture layer the app draws with: its components
-//! taken as a PDF may ask (a colour space, an index, its opacity), and its work held to
-//! a budget of any size. A picture decoded must have given its rows at no more than its
-//! header's size at that scale.
+//! JPEG 2000 pictures made to break noface's decoder: the starting files damaged byte by
+//! byte, or a codestream's marker segments moved about, decoded at every scale, straight and
+//! through the picture layer the app draws with. A picture decoded must have given its rows
+//! at no more than its header's size at that scale.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -55,15 +52,14 @@ pub const Picture = pictures.PictureFormat(struct {
 });
 const Format = Picture.Format;
 
-/// The decoder's rows, its components taken as the input's own bytes choose.
+/// The decoder's rows. The input's own bytes choose what its components are taken as, as a
+/// PDF asks, and how much work it may do, down to none.
 fn decode_taken(
     work: *Workspace,
     data: []const u8,
     sink: *core.rows.Sink,
     reading: Reading,
 ) bool {
-    // The input's own bytes choose what its components are taken as, and how much
-    // work it may do: as a PDF asks, and down to none
     assert(data.len <= std.math.maxInt(u32));
     assert(sink.mode == .waiting);
     var prng = common.input_random(data);
@@ -96,7 +92,7 @@ fn decode_taken(
 const work_most = 1 << 20;
 
 /// A codestream cut into its marker segments, each tile-part whole, and put together
-/// again with a few of them dropped, repeated or swapped. A JP2 file is damaged instead.
+/// again with a few of them dropped, repeated or swapped. A JP2 file is damaged plainly.
 fn restructured(
     alloc: Allocator,
     random: *std.Random,
@@ -113,8 +109,7 @@ fn restructured(
 }
 
 /// The codestream's pieces after SOC: each marker segment of its main header, then each
-/// tile-part by its Psot, the rest of the file the last; none for a file that isn't a
-/// codestream, or one whose lengths run past it.
+/// tile-part by its Psot, the rest of the file the last; none for a file of another kind.
 fn segments(source: []const u8, pieces: *[pieces_max][]const u8) u32 {
     assert(source.len <= std.math.maxInt(u32));
     if (!std.mem.startsWith(u8, source, &start_of_codestream)) return 0;
@@ -148,7 +143,8 @@ test "a codestream cut into its pieces and joined again in order is itself" {
     for (core.fuzz_corpus.jpxs) |source| {
         var pieces: [pieces_max][]const u8 = undefined;
         const count = segments(source, &pieces);
-        if (count == 0) continue; // A JP2 file
+        const is_jp2_file = count == 0;
+        if (is_jp2_file) continue;
         cut += 1;
         try std.testing.expect(count >= 3);
         var order: [pieces_max]u8 = undefined;

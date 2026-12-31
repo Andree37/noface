@@ -1,15 +1,7 @@
-//! JBIG2 data made to break noface's decoder (pdf/jbig2.zig): jbig2enc's codings of a
-//! page and the pages of ITU-T T.88 H.1's datastream (src/testdata/fuzz.zig `jbig2s`,
-//! `jbig2_datastream`), or a corpus folder's files, damaged byte by byte and segment by
-//! segment: segments dropped, repeated, swapped and moved between the globals and the
-//! picture's own, their data's lengths and their regions' sizes made anything. Each is
-//! decoded straight in a checked allocator, twice, the same page each time, and again
-//! with half the work it took, which never takes more than it's given; then it's drawn
-//! as a PDF's picture or stencil mask, its globals a stream of their own, through what
-//! reads and shows a book's pages on the device (fuzz/pdf.zig).
-//!
-//! An input is a head of `head_bytes`: how it's drawn (`Flags`) and the globals'
-//! length, big-endian; then the globals, then the picture's own data.
+//! JBIG2 data made to break noface's decoder (pdf/jbig2.zig): jbig2enc's codings and the
+//! pages of ITU-T T.88 H.1's datastream, damaged byte by byte and segment by segment, moved
+//! between the globals and the picture's own. An input is a head of `head_bytes`: how it's
+//! drawn (`Flags`) and the globals' length, big-endian; then the globals, then the data.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -23,8 +15,8 @@ const Allocator = std.mem.Allocator;
 
 /// An input's head: its flags, and its globals' length's four bytes.
 const head_bytes = 5;
-/// A JBIG2 file's header before H.1's segments (T.88 D.4): its ID string, its flags and
-/// its count of pages.
+/// A JBIG2 file's header before H.1's segments (T.88 D.4): its ID string, its flags and its
+/// count of pages.
 const file_header_bytes = 13;
 /// The pages of H.1's datastream, each a picture of its own, the global segments (page
 /// 0) its globals.
@@ -88,7 +80,6 @@ pub const Format = pdf.DrawnFormat(struct {
         defer first_memory.deinit();
         var first_work: jbig2.Work = .{ .left = work_max };
         const first = try jbig2.decode(&first_memory, read.globals, read.data, &first_work);
-        // The same page again: nothing of the decoding but its input decides it
         var again_memory: jbig2.Memory = .init(gpa, memory_max);
         defer again_memory.deinit();
         var again_work: jbig2.Work = .{ .left = work_max };
@@ -96,7 +87,6 @@ pub const Format = pdf.DrawnFormat(struct {
         assert(first_work.done == again_work.done);
         assert((first == null) == (again == null));
         if (first) |page| assert(std.mem.eql(u8, page.bytes, again.?.bytes));
-        // Half the work: no more than it's given
         var half_memory: jbig2.Memory = .init(gpa, memory_max);
         defer half_memory.deinit();
         var half_work: jbig2.Work = .{ .left = first_work.done / 2 };
@@ -139,7 +129,6 @@ fn datastream_page(alloc: Allocator, page: u32) error{OutOfMemory}![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var segments: jbig2.Segments = .{ .stream = datastream[file_header_bytes..] };
     for (0..segments_max) |_| {
-        // Ignored: H.1's own file, each of whose segments is read
         const segment = segments.next() catch break orelse break;
         const kind = segment.header.kind_of();
         const ends = kind == .end_of_page or kind == .end_of_file;
@@ -160,9 +149,8 @@ fn any_start(random: *std.Random, corpus: []const []const u8) Start {
 /// A damage of a segment's own shape.
 const SegmentDamage = enum { moved, to_globals, data_length, region_size };
 
-/// `start` with its segments damaged as a whole: a few dropped, repeated or swapped
-/// (mutate.zig `moved`), one moved to the globals, or one's data's length or its
-/// region's size made anything, often a small or a huge one.
+/// `start` with its segments damaged as a whole: a few dropped, repeated or swapped, one
+/// moved to the globals, or one's data's length or its region's size made anything.
 fn segments_damaged(
     alloc: Allocator,
     random: *std.Random,
@@ -200,7 +188,6 @@ fn split(
     var count: u32 = 0;
     assert(pieces.len == segments_max);
     for (pieces) |*piece| {
-        // Ignored: a segment that can't be read ends them, the rest left whole
         const segment = segments.next() catch break orelse break;
         piece.* = try alloc.dupe(u8, segment.bytes);
         count += 1;
@@ -230,7 +217,6 @@ fn region_at(piece: []const u8, random: *std.Random) ?u32 {
 }
 
 /// The four bytes at `at` of `piece` made anything, often a small or a huge value.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn field_damaged(random: *std.Random, piece: []u8, at: ?u32) void {
     const place = at orelse return;
     if (place + 4 > piece.len) return;
@@ -270,11 +256,9 @@ fn read_of(input: []const u8) ?Read {
     return read;
 }
 
-/// A PDF of one page, the input's data its picture at its page's own size: a stencil
-/// mask or a picture of gray, as its flags say, its globals a stream `/JBIG2Globals`
-/// names.
+/// A PDF of one page, the input's data its picture at its page's own size, as its flags say,
+/// down to a few screens' worth, its globals a stream `/JBIG2Globals` names.
 fn pdf_of(alloc: Allocator, read: *const Read, width: u32, height: u32) ![]const u8 {
-    // Drawn no larger than a screen's worth of pages, sampled down past it
     const drawn_width = std.math.clamp(width, 1, core.style.screen_width * 4);
     const drawn_height = std.math.clamp(height, 1, core.style.screen_height * 4);
     assert(drawn_width > 0);

@@ -63,13 +63,12 @@ pub const all = [_]Scenario{
                 const a_word = try word_held(world, &.{});
                 var marked = world;
                 marked.snapshot = .@"drawing-words";
-                // On a page and back, so the page is drawn again with what was saved
                 const steps = [_]Step{ a_word, lift, highlight_button, away_from_word };
-                const r = try play_on(marked, &(steps ++ .{ forward, swipe(-1) }));
+                const page_drawn_again = [_]Step{ forward, swipe(-1) };
+                const r = try play_on(marked, &(steps ++ page_drawn_again));
                 try expect(r.looked_up, "the drawing's word wasn't looked up");
                 try expect(r.highlights == 1, "the drawing's word wasn't highlighted");
                 try expect(r.looks_right, "the drawing with its word highlighted looks different");
-                // Held, then dragged to a word set after it, higher on the page, twice
                 var looked = world;
                 looked.pages_into = arena.allocator();
                 const first = try play_on(looked, &.{});
@@ -83,7 +82,6 @@ pub const all = [_]Scenario{
                     a_word, drag_to(last), back, drag_to(last), lift,
                 });
                 try expect(dragged.highlights == 1, "the words dragged over weren't highlighted");
-                // Its middle, between its words
                 const picture = first.placed[@backingInt(placed.What.picture)] orelse
                     return error.PictureNotPlaced;
                 const held = try play_on(world, &.{ hold(picture.x, picture.y), lift });
@@ -98,18 +96,10 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{}, &.{});
-                const r = try play(&.{
-                    // Asked: Not now, then the sheet closed
-                    a_word,
-                    lift,
-                    card_row(2, 1),
-                    above_sheet,
-                    // Not asked again: straight to the sheet
-                    a_word,
-                    lift,
-                    highlight_button,
-                    away_from_word,
-                });
+                const not_now = card_row(2, 1);
+                const asked = [_]Step{ a_word, lift, not_now, above_sheet };
+                const not_asked = [_]Step{ a_word, lift, highlight_button, away_from_word };
+                const r = try play(&(asked ++ not_asked));
                 try expect(!r.offers_dictionary, "it would ask again");
                 try expect(r.highlights == 1, "the word wasn't highlighted");
             }
@@ -121,7 +111,6 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{}, &.{});
-                // The fake device starts no programs, so curl never runs
                 const r = try play(&.{
                     a_word,         lift,             card_row(2, 0),
                     card_row(1, 0), highlight_button, away_from_word,
@@ -136,41 +125,31 @@ pub const all = [_]Scenario{
             "holding a picture shows it whole until its button, the book reading on after both",
         .run = struct {
             fn run() !void {
-                // Where the first page put its note's mark and its picture, as its log says
                 const first = try play_on(.{ .book = .notes }, &.{});
                 const mark_at = first.placed[@backingInt(placed.What.note)] orelse
                     return error.MarkNotPlaced;
-                // The picture follows the mark on the first page, or on the next where a
-                // small screen has no room left for it there
                 const picture_kind = @backingInt(placed.What.picture);
                 const on_first = first.placed[picture_kind] != null;
                 const next = if (on_first) first else try play_on(.{ .book = .notes }, &.{forward});
                 const picture = next.placed[picture_kind] orelse return error.PictureNotPlaced;
                 const turns_to_picture: u32 = if (on_first) 0 else 1;
                 const mark = tap_on(mark_at);
-                // The note's panel open over the page, then closed by a tap above it
                 const noted = try play_on(.{ .book = .notes, .snapshot = .note }, &.{mark});
                 try expect(noted.looks_right, "the note's panel looks different");
-                // Closed, the page turns again as before: a tap on an open panel would
-                // only close it
                 const turned = try play_on(.{ .book = .notes }, &.{forward});
                 try expect(!same_place(turned.saved, first.saved), "the book didn't turn");
                 const above = tap_on(places.page.top);
                 const closed = try play_on(.{ .book = .notes }, &.{ mark, above, forward });
                 try expect(same_place(closed.saved, turned.saved), "the note stayed open");
-                // On the picture's page, the picture whole, then closed by its button; the
-                // viewer follows a finger from its touch, and acts on its lift. Each list
-                // starts with the turn to the picture's page, skipped when it's the first
                 const close = tap_on(places.find("picture.close").?);
                 const at = hold(picture.x, picture.y);
-                const held_from_start = [_]Step{ forward, at, lift };
-                const held = held_from_start[1 - turns_to_picture ..];
+                const turned_and_held = [_]Step{ forward, at, lift };
+                const held = turned_and_held[1 - turns_to_picture ..];
                 const shown = try play_on(.{ .book = .notes, .snapshot = .picture }, held);
                 try expect(shown.looks_right, "the picture shown whole looks different");
-                const closed_from_start = held_from_start ++ .{ close, lift, forward };
-                const closed_then_on = closed_from_start[1 - turns_to_picture ..];
+                const turned_and_closed = turned_and_held ++ .{ close, lift, forward };
+                const closed_then_on = turned_and_closed[1 - turns_to_picture ..];
                 const put_back = try play_on(.{ .book = .notes }, closed_then_on);
-                // A page on from the picture's
                 const page_after: [2]Step = @splat(forward);
                 const to_after = page_after[0 .. turns_to_picture + 1];
                 const after = try play_on(.{ .book = .notes }, to_after);
@@ -194,7 +173,6 @@ pub const all = [_]Scenario{
                 const returned = try play_on(.{ .dictionary = true }, &found);
                 const brought_back = same_place(returned.saved, on_its_page.saved);
                 try expect(brought_back, "Go To didn't bring it back");
-                // Tapped, it's selected: its handles and its Delete bubble
                 const selected_steps = found ++ .{tap(held_at.x, held_at.y)};
                 const world: World = .{ .dictionary = true, .snapshot = .highlight };
                 const selected = try play_on(world, &selected_steps);
@@ -213,15 +191,12 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
                 defer arena.deinit();
-                // Read before, so it opens with its first pages and lays out the rest on
-                // ticks, as a book opened again after a layout change does
                 const read: World = .{ .dictionary = true, .read_before = .{} };
                 const a_word = try word_held(read, &.{});
                 const held_at = a_word.act.hold;
                 const highlighted = [_]Step{ a_word, lift, highlight_button, away_from_word };
                 var looked = read;
                 looked.pages_into = arena.allocator();
-                // Where the word held and the one after it were drawn on the first page
                 const first = try play_on(looked, &highlighted);
                 const words = shown_words(first.shown, 0);
                 const held = selection.word_under(words, held_at.x, held_at.y) orelse
@@ -229,7 +204,6 @@ pub const all = [_]Scenario{
                 const next = word_after(words, held) orelse
                     return expect(false, "nothing after the word on its line");
                 const handle = selection.end_handle(&.{held});
-                // The highlight tapped to select it, then the whole book laid out on ticks
                 const selected = highlighted ++ [_]Step{ tap(held_at.x, held_at.y), settle };
                 const kept = try play_on(read, &(selected ++ .{away_from_word}));
                 const dragged = try play_on(read, &(selected ++ .{
@@ -255,7 +229,6 @@ pub const all = [_]Scenario{
                 const world: World = .{ .notes_before = notes, .dictionary = true };
                 var looked = world;
                 looked.pages_into = arena.allocator();
-                // The second page, every word of it highlighted
                 const second = try play_on(looked, &.{swipe(1)});
                 const words = shown_words(second.shown, 1);
                 try expect(words.len > 4, "no words on the second page");
@@ -266,7 +239,6 @@ pub const all = [_]Scenario{
                     return error.DeleteNotPlaced;
                 const removed = try play_on(world, &.{ swipe(1), on_word, tap_on(bubble) });
                 try expect(removed.highlights == 0, "the highlight wasn't deleted");
-                // Its start handle, on the second page's first word, dragged on two words
                 const start = selection.start_handle(words[0..1]);
                 const dragged = try play_on(world, &.{
                     swipe(1),              on_word,

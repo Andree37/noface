@@ -1,8 +1,6 @@
-//! Downloads the suites into the cache, and builds the EPUB tests' books: run once
-//! (`zig build conformance -- fetch`), and again to fill in what's missing. Nothing is
-//! downloaded into the repository: the test files' licences are their own (W3C, the
-//! pdf.js project and the files' authors, Willem van Schaik's), and none is committed.
-//! `curl`, `tar` and `zip` do the work, as macOS has them.
+//! Downloads the suites into the cache with `curl`, `tar` and `zip`, and builds the EPUB
+//! tests' books: run once, and again to fill in what's missing. Nothing is downloaded into the
+//! repository: the test files' licences are their own.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -41,8 +39,8 @@ pub fn run(ctx: *const common.Context) !void {
     std.debug.print("fetched into {s}\n", .{ctx.cache});
 }
 
-/// Downloads `url` as `name` in the downloads folder and unpacks it into `folder`, the
-/// paths `patterns` keep, unless `folder` is there already.
+/// Downloads `url` as `name` in the downloads folder and unpacks the paths `patterns` keep
+/// into `folder`, which is there only once whole: a run cut short unpacks again.
 fn archive(
     ctx: *const common.Context,
     url: []const u8,
@@ -69,13 +67,12 @@ fn archive(
     const head = [_][]const u8{ "tar", "xzf", file, "-C", unpacking };
     const argv = try std.mem.concat(ctx.gpa, []const u8, &.{ &head, patterns });
     try driver.must(ctx, .{ .argv = argv, .timeout_ms = archive_timeout_ms });
-    // Renamed whole once unpacked, so a run cut short unpacks again
     try std.Io.Dir.cwd().rename(unpacking, std.Io.Dir.cwd(), target, ctx.io);
     assert(ctx.exists(target));
 }
 
-/// Downloads `url` as `name` in `folder`, unless it's there already: a file read as it
-/// is, renamed into place once whole.
+/// Downloads `url` as `name` in `folder`, renamed into place once whole. One that's there
+/// already is kept.
 fn single(ctx: *const common.Context, url: []const u8, folder: []const u8, name: []const u8) !void {
     assert(url.len > 0);
     assert(name.len > 0);
@@ -124,10 +121,9 @@ fn zip_book(ctx: *const common.Context, source: []const u8, book: []const u8) !v
     defer dir.close(ctx.io);
     var it = dir.iterate();
     while (try it.next(ctx.io)) |entry| {
-        // The first entry, added on its own; and the Finder's, never part of a book
-        const left_out = std.mem.eql(u8, entry.name, "mimetype") or
-            std.mem.eql(u8, entry.name, ".DS_Store");
-        if (left_out) continue;
+        const added_on_its_own = std.mem.eql(u8, entry.name, "mimetype");
+        const is_the_finders = std.mem.eql(u8, entry.name, ".DS_Store");
+        if (added_on_its_own or is_the_finders) continue;
         try parts.append(ctx.gpa, try ctx.gpa.dupe(u8, entry.name));
     }
     const first: driver.Job = .{
@@ -139,9 +135,8 @@ fn zip_book(ctx: *const common.Context, source: []const u8, book: []const u8) !v
     try driver.must(ctx, .{ .argv = parts.items, .timeout_ms = zip_timeout_ms, .cwd = source });
 }
 
-/// A sample of the PDFs pdf.js links to rather than keeps (its `.link` files, a URL
-/// each): `ctx.links` of them, spread evenly over the names in order, so the same
-/// sample is taken each time. One that won't download, or isn't a PDF, is skipped.
+/// A sample of the PDFs pdf.js links to (its `.link` files, a URL each): `ctx.links` of them,
+/// spread evenly over the names in order. One that won't download, or isn't a PDF, is skipped.
 fn linked_pdfs(ctx: *const common.Context) !void {
     assert(ctx.cache.len > 0);
     const links = try link_names(ctx);
@@ -169,8 +164,7 @@ fn linked_pdfs(ctx: *const common.Context) !void {
         if (outcome.succeeded() and try starts_as_pdf(ctx, file)) {
             kept += 1;
         } else {
-            // Ignored: a download that never came leaves nothing to remove
-            std.Io.Dir.cwd().deleteFile(ctx.io, file) catch {};
+            ctx.remove(file);
         }
     }
     std.debug.print("linked PDFs: {d} of {d} new ones downloaded\n", .{ kept, jobs.items.len });

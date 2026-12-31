@@ -6,9 +6,8 @@ const flate = @import("core").pdf_test_files.flate;
 const type1 = @import("core").type1;
 const Allocator = std.mem.Allocator;
 
-/// Numbers at the edges noface's readers bound: zero and one, a byte's, two bytes',
-/// 32 and 64 bits' most and least, the most objects a document numbers (xref.zig), a
-/// real past an f32 and one too small to be.
+/// Numbers at the edges noface's readers bound: zero and one, a byte's, two bytes', 32 and 64
+/// bits' most and least, the most objects a document numbers, reals past an f32's ends.
 const edges = [_][]const u8{
     "0",
     "1",
@@ -86,6 +85,11 @@ pub fn keyword(random: *std.Random) []const u8 {
     return one_of(random, &keywords);
 }
 
+/// Whether `text` has as many of `close` as of `open`, as what's written whole has.
+fn paired(text: []const u8, open: []const u8, close: []const u8) bool {
+    return std.mem.count(u8, text, open) == std.mem.count(u8, text, close);
+}
+
 /// The objects of a PDF being made, by number, each object's body once it's written.
 const Maker = struct {
     alloc: Allocator,
@@ -131,7 +135,6 @@ const Maker = struct {
 };
 
 /// A PDF made whole from `random`, in `alloc`.
-// Assertions: it writes what `random` chooses, any of which is an input.
 pub fn pdf(alloc: Allocator, random: *std.Random) ![]const u8 {
     var m: Maker = .{ .alloc = alloc, .random = random };
     const catalog = try m.reserve();
@@ -139,6 +142,7 @@ pub fn pdf(alloc: Allocator, random: *std.Random) ![]const u8 {
     var fonts: std.ArrayList(u32) = .empty;
     for (0..random.uintLessThan(u32, fonts_max + 1)) |_| try fonts.append(alloc, try font(&m));
     const forms = try make_forms(&m, fonts.items);
+    assert(forms.len <= forms_max);
     const resources = try resources_of(&m, fonts.items, forms);
     const pages = try page_tree(&m, root, resources, fonts.items, forms);
     m.set(catalog, try m.print("<< /Type /Catalog /Pages {d} 0 R >>", .{root}));
@@ -157,8 +161,8 @@ pub fn pdf(alloc: Allocator, random: *std.Random) ![]const u8 {
 }
 
 /// Forms, each drawing others (itself, at times), with the fonts and pictures to draw.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn make_forms(m: *Maker, fonts: []const u32) ![]const u32 {
+    assert(fonts.len <= fonts_max);
     const count = m.random.uintLessThan(u32, forms_max + 1);
     const nums = try m.alloc.alloc(u32, count);
     for (nums) |*n| n.* = try m.reserve();
@@ -170,26 +174,25 @@ fn make_forms(m: *Maker, fonts: []const u32) ![]const u32 {
         });
         m.set(n, try stream(m, dict, try content(m, @intCast(fonts.len), @intCast(nums.len))));
     }
+    assert(m.bodies.items.len >= nums.len);
     return nums;
 }
 
-/// A form's transparency group (11.6.6), isolated and knockout or not, half the time;
-/// else nothing.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// A form's transparency group (11.6.6), isolated and knockout or not, half the time.
 fn group(m: *Maker) ![]const u8 {
     if (!m.chance(50)) return "";
-    const flags = [_][]const u8{ "true", "false", "1", "/x" };
-    const spaces = [_][]const u8{ "/DeviceGray", "/DeviceCMYK", "/", "[/Indexed]" };
     return m.print("/Group << /S /Transparency /I {s} /K {s} /CS {s} >>", .{
-        pick(m, &flags), pick(m, &flags), pick(m, &spaces),
+        pick(m, &group_flags), pick(m, &group_flags), pick(m, &group_spaces),
     });
 }
 
-/// Graphics states (8.4.5): `/G0` a line's, its opacities and a blend mode; `/G1` a soft
-/// mask of a form's group, or another object, any kind, backdrop and transfer; `/G2`
-/// none.
-// Assertions: it writes what `random` chooses, any of which is an input.
+const group_flags = [_][]const u8{ "true", "false", "1", "/x" };
+const group_spaces = [_][]const u8{ "/DeviceGray", "/DeviceCMYK", "/", "[/Indexed]" };
+
+/// Graphics states (8.4.5): `/G0` a line's, its opacities and a blend mode; `/G1` a soft mask
+/// of a form's group or another object; `/G2` one of none.
 fn graphics_states(m: *Maker, forms: []const u32) ![]const u8 {
+    assert(forms.len <= forms_max);
     const modes = [_][]const u8{ "/Normal", "/Multiply", "/Screen", "/SoftLight", "/Color", "/" };
     const kinds = [_][]const u8{ "/Luminosity", "/Alpha", "/", "1" };
     const transfers = [_][]const u8{ "/Identity", "<< /FunctionType 2 /Domain [0 1] /N 1 >>" };
@@ -197,7 +200,7 @@ fn graphics_states(m: *Maker, forms: []const u32) ![]const u8 {
         try m.print("{d} 0 R", .{forms[m.random.uintLessThan(u32, @intCast(forms.len))]})
     else
         try m.any_ref();
-    return m.print("/ExtGState << /G0 << /D [[{s} {s}] {s}] /LW {s} /CA {s} /ca {s} " ++
+    const states = try m.print("/ExtGState << /G0 << /D [[{s} {s}] {s}] /LW {s} /CA {s} /ca {s} " ++
         "/BM [{s} {s}] >> /G1 << /SMask << /S {s} /G {s} /BC [{s} {s}] /TR {s} >> >> " ++
         "/G2 << /SMask /None >> >> ", .{
         m.number(),          m.number(), m.number(),      m.number(),
@@ -205,12 +208,15 @@ fn graphics_states(m: *Maker, forms: []const u32) ![]const u8 {
         pick(m, &kinds),     masked,     m.number(),      m.number(),
         pick(m, &transfers),
     });
+    assert(paired(states, "<<", ">>"));
+    return states;
 }
 
 /// Resources naming `fonts` as /F0 on and `forms` as /X0 on, with a picture, graphics
 /// states and colour spaces.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn resources_of(m: *Maker, fonts: []const u32, forms: []const u32) ![]const u8 {
+    assert(fonts.len <= fonts_max);
+    assert(forms.len <= forms_max);
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(m.alloc, "<< /Font << ");
     for (fonts, 0..) |f, i| try out.print(m.alloc, "/F{d} {d} 0 R ", .{ i, f });
@@ -224,13 +230,17 @@ fn resources_of(m: *Maker, fonts: []const u32, forms: []const u32) ![]const u8 {
         "/C2 [/ICCBased {s}] /C3 [/Separation /x /DeviceRGB null] >> >>", .{
         m.number(), try string(m), try m.any_ref(),
     });
+    assert(paired(out.items, "<<", ">>"));
     return out.items;
 }
 
-/// The page tree: under `root`, pages or nodes of them, a node's kids at times shared
-/// with another or leading back up. How many pages.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// The page tree: under `root`, pages, or a node of them the root at times names twice, whose
+/// kids may lead back up. How many pages.
 fn page_tree(m: *Maker, root: u32, res: []const u8, fonts: []const u32, forms: []const u32) !u32 {
+    assert(root >= 1);
+    assert(root <= m.bodies.items.len);
+    assert(fonts.len <= fonts_max);
+    assert(forms.len <= forms_max);
     const count = 1 + m.random.uintLessThan(u32, pages_max);
     var kids: std.ArrayList(u8) = .empty;
     for (0..count) |_| {
@@ -246,7 +256,8 @@ fn page_tree(m: *Maker, root: u32, res: []const u8, fonts: []const u32, forms: [
         }));
         try kids.print(m.alloc, "{d} 0 R ", .{page});
     }
-    if (m.chance(5)) try kids.print(m.alloc, "{d} 0 R ", .{root}); // Back up the tree
+    const leads_back_up = m.chance(5);
+    if (leads_back_up) try kids.print(m.alloc, "{d} 0 R ", .{root});
     const shared = m.chance(5);
     const array = if (shared) try m.add(try m.print("[{s}]", .{kids.items})) else 0;
     const list = if (shared)
@@ -254,11 +265,11 @@ fn page_tree(m: *Maker, root: u32, res: []const u8, fonts: []const u32, forms: [
     else
         try m.print("[{s}]", .{kids.items});
     if (m.chance(30)) {
-        // A node between: the root's kids it, and at times the array the node has too
         const node = try m.add(try m.print("<< /Type /Pages /Parent {d} 0 R /Kids {s} >>", .{
             root, list,
         }));
-        const also = if (shared and m.chance(50)) try m.print(" {d} 0 R", .{node}) else "";
+        const named_twice = shared and m.chance(50);
+        const also = if (named_twice) try m.print(" {d} 0 R", .{node}) else "";
         m.set(root, try m.print("<< /Type /Pages /Kids [{d} 0 R{s}] /Count {d} >>", .{
             node, also, count,
         }));
@@ -268,29 +279,38 @@ fn page_tree(m: *Maker, root: u32, res: []const u8, fonts: []const u32, forms: [
     return count;
 }
 
-/// A font: simple, of a standard face or its own widths and differences, its program
-/// any object or a Type 1 program of its own, or composite, its encoding a CMap of its
-/// own, its widths in runs; each with a `ToUnicode` map.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// A font, simple or composite, with a `ToUnicode` map.
 fn font(m: *Maker) !u32 {
     const to_unicode = try m.add(try stream(m, "", try unicode_map(m)));
-    if (m.random.boolean()) {
-        const subtypes = [_][]const u8{ "/Type1", "/TrueType", "/Type3", "/", "/MMType1" };
-        const faces = [_][]const u8{ "/Helvetica", "/ABCDEF+Times-Roman", "/Courier", "/" };
-        const program = if (m.random.boolean())
-            try m.print("/FontFile2 {s}", .{try m.any_ref()})
-        else
-            try m.print("/FontFile {d} 0 R", .{try m.add(try stream(m, "", try type1_program(m)))});
-        const base = pick(m, &.{ "/BaseEncoding /WinAnsiEncoding", "/BaseEncoding /Bogus", "" });
-        return m.add(try m.print("<< /Type /Font /Subtype {s} /BaseFont {s} /FirstChar {s} " ++
-            "/Widths [{s} {s} {s}] /Encoding << {s} " ++
-            "/Differences [{s} /a /b {s} /fi /uni0041 {s} /g42] >> /ToUnicode {d} 0 R " ++
-            "/FontDescriptor << /MissingWidth {s} {s} >> >>", .{
-            pick(m, &subtypes), pick(m, &faces), m.number(), m.number(), m.number(),
-            m.number(),         base,            m.number(), m.number(), m.number(),
-            to_unicode,         m.number(),      program,
-        }));
-    }
+    return if (m.random.boolean()) simple_font(m, to_unicode) else composite_font(m, to_unicode);
+}
+
+/// A simple font, of a standard face or its own widths and differences, its program any
+/// object or a Type 1 program of its own.
+fn simple_font(m: *Maker, to_unicode: u32) !u32 {
+    assert(to_unicode >= 1);
+    assert(to_unicode <= m.bodies.items.len);
+    const subtypes = [_][]const u8{ "/Type1", "/TrueType", "/Type3", "/", "/MMType1" };
+    const faces = [_][]const u8{ "/Helvetica", "/ABCDEF+Times-Roman", "/Courier", "/" };
+    const program = if (m.random.boolean())
+        try m.print("/FontFile2 {s}", .{try m.any_ref()})
+    else
+        try m.print("/FontFile {d} 0 R", .{try m.add(try stream(m, "", try type1_program(m)))});
+    const base = pick(m, &.{ "/BaseEncoding /WinAnsiEncoding", "/BaseEncoding /Bogus", "" });
+    return m.add(try m.print("<< /Type /Font /Subtype {s} /BaseFont {s} /FirstChar {s} " ++
+        "/Widths [{s} {s} {s}] /Encoding << {s} " ++
+        "/Differences [{s} /a /b {s} /fi /uni0041 {s} /g42] >> /ToUnicode {d} 0 R " ++
+        "/FontDescriptor << /MissingWidth {s} {s} >> >>", .{
+        pick(m, &subtypes), pick(m, &faces), m.number(), m.number(), m.number(),
+        m.number(),         base,            m.number(), m.number(), m.number(),
+        to_unicode,         m.number(),      program,
+    }));
+}
+
+/// A composite font, its encoding a CMap of its own, its widths in runs.
+fn composite_font(m: *Maker, to_unicode: u32) !u32 {
+    assert(to_unicode >= 1);
+    assert(to_unicode <= m.bodies.items.len);
     const encoding = try m.add(try stream(m, "", try cid_map(m)));
     const descendant = try m.add(try m.print("<< /Type /Font /Subtype /CIDFontType2 " ++
         "/DW {s} /W [{s} [{s} {s}] {s} {s} {s} {s} [{s}]] >>", .{
@@ -307,9 +327,8 @@ fn font(m: *Maker) !u32 {
     }));
 }
 
-/// The glyph names a made Type 1 program's charstrings take: `.notdef`, the characters
-/// the pages show (`string`, and the numbers shown) and the fonts' encodings name, an
-/// accented glyph's parts, and none.
+/// The glyph names a made Type 1 program's charstrings take: those of the characters the pages
+/// show and the fonts' encodings name, `.notdef`, an accented glyph and its parts, and none.
 const type1_glyph_names = [_][]const u8{
     ".notdef", "zero",  "one",    "two",    "three", "four", "five",  "six",    "seven", "eight",
     "nine",    "minus", "hyphen", "period", "A",     "B",    "C",     "D",      "a",     "b",
@@ -318,15 +337,38 @@ const type1_glyph_names = [_][]const u8{
 /// A charstring's start that draws: `0 500 hsbw 0 0 rmoveto` (Adobe Type 1 Font Format,
 /// 6.2 and 6.4), so the commands after it draw from a point.
 const type1_start = [_]u8{ 139, 248, 136, 13, 139, 139, 21 };
+/// The random bytes eexec's plain text starts with, encrypted not all hex digits (Adobe Type 1
+/// Font Format, 7.2), and those a charstring's does (5.3), the count `/lenIV` says at most.
+const type1_private_lead = "\x10\x20\x30\x40";
+const type1_charstring_lead: [4]u8 = @splat(0);
 
-/// A Type 1 font program (Adobe Type 1 Font Format): its clear text with a matrix and
-/// an encoding, Standard or its own, then its Private dictionary's subroutines and its
-/// charstrings, encrypted as a font's maker does, in binary or hex; its counts at the
-/// edges, its charstrings commands of every kind on too few operands, enough or more.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// A Type 1 font program (Adobe Type 1 Font Format): its clear text with a matrix and an
+/// encoding, Standard or its own, then its Private dictionary, encrypted, in binary or hex.
 fn type1_program(m: *Maker) ![]const u8 {
+    const private = try type1_private(m);
+    var file: std.ArrayList(u8) = .empty;
+    try file.print(m.alloc, "%!FontType1-1.0: F\n/FontMatrix [{s} 0 0 {s} 0 0] def\n/Encoding ", .{
+        m.number(), m.number(),
+    });
+    try file.appendSlice(m.alloc, pick(m, &.{
+        "StandardEncoding def\n",
+        "256 array dup 65 /A put dup 97 /a put dup 300 /b put dup -1 /fi put readonly def\n",
+    }));
+    try file.appendSlice(m.alloc, "currentfile eexec\n");
+    if (m.random.boolean()) {
+        for (private) |byte| try file.print(m.alloc, "{X:0>2}", .{byte});
+    } else try file.appendSlice(m.alloc, private);
+    try file.appendSlice(m.alloc, "\n0000000000000000\ncleartomark\n");
+    assert(file.items.len > private.len);
+    return file.items;
+}
+
+/// A Private dictionary's subroutines and its charstrings, encrypted as a font's maker does,
+/// its counts at the edges.
+fn type1_private(m: *Maker) ![]const u8 {
     var private: std.ArrayList(u8) = .empty;
-    try private.appendSlice(m.alloc, "\x10\x20\x30\x40"); // Random, and not hex
+    comptime assert(!std.ascii.isHex(type1_private_lead[0]));
+    try private.appendSlice(m.alloc, type1_private_lead);
     try private.print(m.alloc, "dup /Private 8 dict dup begin /lenIV {s} def /Subrs {s} array\n", .{
         pick(m, &.{ "4", "4", "-1", "0", "-2", "65536" }), m.number(),
     });
@@ -340,36 +382,29 @@ fn type1_program(m: *Maker) ![]const u8 {
     }
     try private.appendSlice(m.alloc, "end end mark currentfile closefile\n");
     type1.encrypt(private.items, type1.keys.eexec);
-    var file: std.ArrayList(u8) = .empty;
-    try file.print(m.alloc, "%!FontType1-1.0: F\n/FontMatrix [{s} 0 0 {s} 0 0] def\n/Encoding ", .{
-        m.number(), m.number(),
-    });
-    try file.appendSlice(m.alloc, pick(m, &.{
-        "StandardEncoding def\n",
-        "256 array dup 65 /A put dup 97 /a put dup 300 /b put dup -1 /fi put readonly def\n",
-    }));
-    try file.appendSlice(m.alloc, "currentfile eexec\n");
-    if (m.random.boolean()) {
-        for (private.items) |byte| try file.print(m.alloc, "{X:0>2}", .{byte});
-    } else try file.appendSlice(m.alloc, private.items);
-    try file.appendSlice(m.alloc, "\n0000000000000000\ncleartomark\n");
-    return file.items;
+    return private.items;
 }
+
+/// The command whose next byte is a command of its own (6.4).
+const escape = 12;
 
 /// A charstring after `head`, as a Private dictionary writes one: commands of every
 /// kind, each after a few numbers, encrypted after their random bytes.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn type1_entry(m: *Maker, out: *std.ArrayList(u8), head: []const u8, tail: []const u8) !void {
+    assert(head.len > 0);
+    assert(tail.len > 0);
     var bytes: std.ArrayList(u8) = .empty;
-    try bytes.appendNTimes(m.alloc, 0, 4); // The random bytes `/lenIV` says
+    try bytes.appendSlice(m.alloc, &type1_charstring_lead);
     if (m.chance(75)) try bytes.appendSlice(m.alloc, &type1_start);
     for (0..m.random.uintLessThan(u32, 24)) |_| {
         for (0..m.random.uintLessThan(u32, 8)) |_| try type1_number(m, &bytes);
         const code = m.random.uintLessThan(u8, 32);
         try bytes.append(m.alloc, code);
-        // An escaped command: a known one, or any byte
-        const escaped = [_]u8{ 0, 1, 2, 6, 7, 12, 16, 17, 33, m.random.int(u8) };
-        if (code == 12) try bytes.append(m.alloc, escaped[m.random.uintLessThan(u32, escaped.len)]);
+        const escaped_known = [_]u8{ 0, 1, 2, 6, 7, 12, 16, 17, 33 };
+        const escaped = escaped_known ++ [_]u8{m.random.int(u8)};
+        if (code == escape) {
+            try bytes.append(m.alloc, escaped[m.random.uintLessThan(u32, escaped.len)]);
+        }
     }
     type1.encrypt(bytes.items, type1.keys.charstring);
     try out.print(m.alloc, "{s} {d} RD ", .{ head, bytes.items.len });
@@ -377,19 +412,31 @@ fn type1_entry(m: *Maker, out: *std.ArrayList(u8), head: []const u8, tail: []con
     try out.print(m.alloc, " {s}\n", .{tail});
 }
 
-/// A charstring's number: an OtherSubr's or a subroutine's, one of one byte or two, or
-/// a 32-bit one.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// The first bytes of a charstring's numbers (6.2): of one byte, which is 0 at `number_zero`,
+/// of two, and of a 32-bit one after it.
+const number_first = 32;
+const number_zero = 139;
+const number_two_byte_first = 247;
+const number_32_bit = 255;
+
+/// A charstring's number: an OtherSubr's or a subroutine's, one of one byte or two, or a
+/// 32-bit one.
 fn type1_number(m: *Maker, bytes: *std.ArrayList(u8)) !void {
+    comptime assert(number_first < number_zero);
+    comptime assert(number_two_byte_first < number_32_bit);
     switch (m.random.uintLessThan(u32, 4)) {
-        0 => try bytes.append(m.alloc, 139 + m.random.uintLessThan(u8, 4)),
-        1 => try bytes.append(m.alloc, 32 + m.random.uintLessThan(u8, 215)),
+        0 => try bytes.append(m.alloc, number_zero + m.random.uintLessThan(u8, 4)),
+        1 => {
+            const count = number_two_byte_first - number_first;
+            try bytes.append(m.alloc, number_first + m.random.uintLessThan(u8, count));
+        },
         2 => {
-            const first = 247 + m.random.uintLessThan(u8, 8);
+            const count = number_32_bit - number_two_byte_first;
+            const first = number_two_byte_first + m.random.uintLessThan(u8, count);
             try bytes.appendSlice(m.alloc, &.{ first, m.random.int(u8) });
         },
         else => {
-            try bytes.append(m.alloc, 255);
+            try bytes.append(m.alloc, number_32_bit);
             try bytes.appendSlice(m.alloc, &std.mem.toBytes(m.random.int(u32)));
         },
     }
@@ -399,19 +446,20 @@ fn pick(m: *Maker, choices: []const []const u8) []const u8 {
     return one_of(m.random, choices);
 }
 
-/// A code or a character as a CMap gives it: one to five bytes of hex, at the edges.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// Codes and characters as a CMap gives them at the edges: one to five bytes of hex, none and
+/// half a byte.
+const hex_codes_at_edges = [_][]const u8{
+    "<00>",       "<FF>",       "<0000>", "<FFFF>",       "<0041>", "<00000000>",
+    "<FFFFFFFF>", "<D83DDE00>", "<8140>", "<0102030405>", "<>",     "<4>",
+};
+
+/// A code or a character as a CMap gives it, at an edge or any of two bytes, as likely.
 fn hex_code(m: *Maker) ![]const u8 {
-    const codes = [_][]const u8{
-        "<00>",       "<FF>",       "<0000>", "<FFFF>",       "<0041>", "<00000000>",
-        "<FFFFFFFF>", "<D83DDE00>", "<8140>", "<0102030405>", "<>",     "<4>",
-    };
-    if (m.random.boolean()) return pick(m, &codes);
+    if (m.random.boolean()) return pick(m, &hex_codes_at_edges);
     return m.print("<{X:0>4}>", .{m.random.int(u16)});
 }
 
 /// A `ToUnicode` map: single codes, ranges (all of them at times), arrays.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn unicode_map(m: *Maker) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(m.alloc, "/CIDInit /ProcSet findresource begin begincmap ");
@@ -426,12 +474,13 @@ fn unicode_map(m: *Maker) ![]const u8 {
         });
     }
     try out.appendSlice(m.alloc, "endcmap end");
+    assert(paired(out.items, "beginbfchar", "endbfchar"));
+    assert(paired(out.items, "beginbfrange", "endbfrange"));
     return out.items;
 }
 
 /// An encoding CMap: codespaces of one to four bytes, CID ranges and single CIDs,
 /// overlapping at times.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn cid_map(m: *Maker) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(m.alloc, "begincmap 2 begincodespacerange {s} {s} {s} {s} endcodespacerange ", .{
@@ -445,12 +494,13 @@ fn cid_map(m: *Maker) ![]const u8 {
         });
     }
     try out.appendSlice(m.alloc, "endcmap");
+    assert(paired(out.items, "begincidrange", "endcidrange"));
+    assert(paired(out.items, "begincidchar", "endcidchar"));
     return out.items;
 }
 
 /// A picture: its size, depth and colour space at the edges, its data a few bytes,
 /// raw or through a filter.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn image(m: *Maker) !u32 {
     const spaces = [_][]const u8{
         "/DeviceGray",
@@ -478,13 +528,15 @@ fn image(m: *Maker) !u32 {
         "/BitsPerComponent {s} /ColorSpace {s} {s}", .{
         m.number(), m.number(), m.number(), pick(m, &spaces), pick(m, &filters),
     });
+    assert(paired(dict, "<<", ">>"));
     return m.add(try stream(m, dict, data));
 }
 
 /// A content stream of operators of every kind, with operands of the right kinds most
-/// of the time, naming fonts `/F0` on and forms `/X0` on.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// of the time, naming fonts, forms and colour spaces (`resources_of`), or one past them.
 fn content(m: *Maker, fonts: u32, forms: u32) ![]const u8 {
+    assert(fonts <= fonts_max);
+    assert(forms <= forms_max);
     var out: std.ArrayList(u8) = .empty;
     for (0..m.random.uintLessThan(u32, operators_max)) |_| {
         const operator = try content_operator(m, fonts, forms);
@@ -495,12 +547,14 @@ fn content(m: *Maker, fonts: u32, forms: u32) ![]const u8 {
 }
 
 /// One operator and its operands.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn content_operator(m: *Maker, fonts: u32, forms: u32) ![]const u8 {
+    assert(fonts <= fonts_max);
+    assert(forms <= forms_max);
     const n = m.number();
     const o = m.number();
     const font_index = m.random.uintAtMost(u32, fonts);
-    const space_index = m.random.uintLessThan(u32, 5); // `/C0` to `/C3`, and one past
+    const colour_spaces = 4;
+    const space_index = m.random.uintAtMost(u32, colour_spaces);
     return switch (m.random.uintLessThan(u32, 24)) {
         0 => "q",
         1 => "Q",
@@ -544,7 +598,6 @@ fn string(m: *Maker) ![]const u8 {
 
 /// An encryption dictionary of any version and revision, its key lengths and crypt
 /// filters at the edges.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn encrypt(m: *Maker) ![]const u8 {
     const methods = [_][]const u8{ "/V2", "/AESV2", "/AESV3", "/None", "/", "/Bogus" };
     const filters = [_][]const u8{ "/StdCF", "/Identity", "/", "/Missing" };
@@ -552,21 +605,22 @@ fn encrypt(m: *Maker) ![]const u8 {
     m.random.bytes(entry);
     const hex = std.fmt.bytesToHex(entry[0..32].*, .upper);
     const long_hex = std.fmt.bytesToHex(entry[0..48].*, .upper);
-    return m.print("<< /Filter /Standard /V {s} /R {s} /Length {s} /CF << /StdCF << /CFM {s} " ++
-        "/Length {s} >> >> /StmF {s} /StrF {s} /O <{s}> /U <{s}> /OE <{s}> /UE <{s}> /P {s} " ++
-        "/EncryptMetadata {s} >>", .{
+    const dict = try m.print("<< /Filter /Standard /V {s} /R {s} /Length {s} " ++
+        "/CF << /StdCF << /CFM {s} /Length {s} >> >> /StmF {s} /StrF {s} " ++
+        "/O <{s}> /U <{s}> /OE <{s}> /UE <{s}> /P {s} /EncryptMetadata {s} >>", .{
         m.number(),                     m.number(),        m.number(),        pick(m, &methods),
         m.number(),                     pick(m, &filters), pick(m, &filters), &long_hex,
         &long_hex,                      &hex,              &hex,              m.number(),
         pick(m, &.{ "false", "true" }),
     });
+    assert(paired(dict, "<<", ">>"));
+    return dict;
 }
 
-/// A stream object of `dict`'s entries and `data`, through a filter chosen at random
-/// (none, Flate with or without a predictor, ASCII hex, a chain, one noface hasn't),
-/// its length right or wrong.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// A stream object of `dict`'s entries and `data`, through a filter chosen at random, a chain
+/// of them, one noface hasn't or none, its length right or wrong.
 fn stream(m: *Maker, dict: []const u8, data: []const u8) ![]const u8 {
+    assert(paired(dict, "<<", ">>"));
     var filter: []const u8 = "";
     var bytes = data;
     switch (m.random.uintLessThan(u32, 8)) {
@@ -589,6 +643,7 @@ fn stream(m: *Maker, dict: []const u8, data: []const u8) ![]const u8 {
         }),
         else => {},
     }
+    assert(paired(filter, "<<", ">>"));
     const length = if (m.chance(10)) m.number() else try m.print("{d}", .{bytes.len});
     return m.print("<< {s} {s} /Length {s} >>\nstream\n{s}\nendstream", .{
         dict, filter, length, bytes,
@@ -600,12 +655,14 @@ const Table = enum { classic, stream, packed_objects, none };
 
 /// The PDF of `m`'s objects with `trailer`'s entries, listed by a table of a kind
 /// chosen at random, its offsets right but at times wrong.
-// Assertions: it writes what `random` chooses, any of which is an input.
 fn write(m: *Maker, trailer: []const u8) ![]const u8 {
+    assert(m.bodies.items.len > 0);
+    assert(paired(trailer, "<<", ">>"));
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(m.alloc, "%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
     const table = m.random.enumValue(Table);
     const packed_count: u32 = if (table == .packed_objects) pack(m) else 0;
+    assert(packed_count <= packed_max);
     const offsets = try m.alloc.alloc(u32, m.bodies.items.len);
     for (m.bodies.items, offsets, 1..) |body, *o, num| {
         o.* = @intCast(out.items.len);
@@ -635,12 +692,14 @@ fn classic(m: *Maker, out: *std.ArrayList(u8), offsets: []const u32, trailer: []
     try out.print(m.alloc, "trailer\n<< /Size {d} {s} >>\n", .{ offsets.len + 1, trailer });
 }
 
-/// The last few non-stream objects packed in an object stream, its filter at times an
-/// object inside it: how many were packed.
-// Assertions: it writes what `random` chooses, any of which is an input.
-fn pack(m: *Maker) u32 {
+/// The most objects of a made PDF packed in an object stream.
+const packed_max = 4;
+
+/// How many of the last objects may be packed in an object stream, `packed_max` at most: as
+/// many as aren't streams themselves (ISO 32000-1, 7.5.7).
+fn pack(m: *const Maker) u32 {
     var count: u32 = 0;
-    for (0..@min(4, m.bodies.items.len)) |back| {
+    for (0..@min(packed_max, m.bodies.items.len)) |back| {
         const body = m.bodies.items[m.bodies.items.len - 1 - back];
         if (std.mem.indexOf(u8, body, "stream") != null) break;
         count += 1;
@@ -649,8 +708,7 @@ fn pack(m: *Maker) u32 {
 }
 
 /// A cross-reference stream of `offsets`, the last `packed_count` objects in an object
-/// stream written before it, its `/W`, `/Index` and `/Size` at times wrong.
-// Assertions: it writes what `random` chooses, any of which is an input.
+/// stream written before it, whose filter is at times an object inside it.
 fn stream_table(
     m: *Maker,
     out: *std.ArrayList(u8),
@@ -658,6 +716,8 @@ fn stream_table(
     trailer: []const u8,
     packed_count: u32,
 ) !u32 {
+    assert(offsets.len == m.bodies.items.len);
+    assert(packed_count <= offsets.len);
     const total: u32 = @intCast(offsets.len);
     const object_stream = total + 1;
     const xref_num = total + 2;
@@ -677,7 +737,7 @@ fn stream_table(
         });
     }
     var rows: std.ArrayList(u8) = .empty;
-    try rows.appendSlice(m.alloc, &.{ 0, 0, 0, 0, 0, 0xff, 0xff });
+    try row(m, &rows, 0, 0, 0xffff);
     for (offsets, 0..) |o, i| {
         if (i >= total - packed_count) {
             try row(m, &rows, 2, object_stream, @intCast(i - (total - packed_count)));
@@ -686,6 +746,7 @@ fn stream_table(
     try row(m, &rows, 1, object_stream_at, 0);
     const table_at: u32 = @intCast(out.items.len);
     try row(m, &rows, 1, table_at, 0);
+    assert(rows.items.len == (xref_num + 1) * row_bytes);
     const widths = if (m.chance(10)) try m.print("[{s} 4 2]", .{m.number()}) else "[1 4 2]";
     const index_wrong = try m.print("/Index [{s} {s}]", .{ m.number(), m.number() });
     const index = if (m.chance(10)) index_wrong else "";
@@ -695,6 +756,9 @@ fn stream_table(
     try out.appendSlice(m.alloc, "\nendstream\nendobj\n");
     return table_at;
 }
+
+/// A cross-reference stream's row, as `/W [1 4 2]` lays it out: its fields' bytes in all.
+const row_bytes = 1 + 4 + 2;
 
 fn row(m: *Maker, rows: *std.ArrayList(u8), kind: u8, second: u32, third: u16) !void {
     try rows.append(m.alloc, kind);

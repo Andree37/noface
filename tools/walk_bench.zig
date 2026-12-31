@@ -1,16 +1,6 @@
-//! Times a PDF page's content walk (src/pdf/walk.zig) on this computer or on the
-//! device, for the work it charges a page (`turn_work`, `byte_work`): pages each of
-//! one kind of operator that draws nothing, made in memory, each read for its text
-//! (pdf/text.zig `chars`) and drawn as the reader shows it (render/view.zig `show`).
-//! For each kind it prints the turns and bytes the page walks, and the nanoseconds a
-//! turn takes read and drawn, past an empty page's, then what a piece of a page's work
-//! is on the device (model/device.zig `draw_work_per_ms`): a turn's and a byte's cost
-//! are those turned into pieces. Nothing is read from or written to a file.
-//!
+//! Times a PDF page's content walk (src/pdf/walk.zig), for the work it charges a page
+//! (`turn_work`, `byte_work`). What it prints is in docs/DEVELOPING.md, "Benches".
 //! Usage: walk_bench
-//! Built by `zig build tools`: zig-out/bin/walk_bench_host for this computer, and
-//! zig-out/bin/walk_bench_safe for the device with the app's own safety checks, as the
-//! app is built and as the walk's costs are measured.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -25,22 +15,25 @@ const pdf = struct {
 const memory = core.memory;
 const Page = core.page.Page;
 
-/// The content of each kind's page, past its last line: a page's worth on the device in
-/// a fraction of its time, within what a page's walk may do, so the walk reads it to
-/// its end, read and drawn, in a few megabytes.
+/// The content of each kind's page, past its last line: a page's worth on the device in a
+/// fraction of its time, and within what a page's walk may do.
 const page_bytes = 256 << 10;
 /// Each page read and drawn this many times, the quickest kept: the first may fault
 /// its memory in.
 const runs = 3;
-/// What every page ends with, the last character a whole walk places.
+/// What every page ends with, in `last_line_turns` turns of the walk: the last character a
+/// whole walk places.
 const last_line = "BT /F1 12 Tf 3 Tr (z) Tj ET\n";
 const last_char = 'z';
+const last_line_turns = 5;
 
 /// A kind of page: the line its content repeats, and the turns the walk takes on one.
 const Kind = struct { name: []const u8, line: []const u8, turns: u32 };
 
-/// The glyphs of a line of invisible text: placed and collected, none drawn.
+/// The glyphs of a line of invisible text, placed and collected, none drawn: BT, Tf, Tr, Tj
+/// and ET take a turn each, and every glyph one.
 const glyphs_a_line = 100;
+const text_operators_a_line = 5;
 const glyphs_line: [glyphs_a_line]u8 = @splat('a');
 
 const kinds = [_]Kind{
@@ -61,7 +54,7 @@ const kinds = [_]Kind{
     .{
         .name = "glyphs",
         .line = "BT /F1 12 Tf 3 Tr (" ++ glyphs_line ++ ") Tj ET\n",
-        .turns = 5 + glyphs_a_line, // BT, Tf, Tr, Tj and ET, and a turn a glyph
+        .turns = text_operators_a_line + glyphs_a_line,
     },
 };
 
@@ -72,7 +65,6 @@ const Timed = struct { turns: u64, bytes: u64, text_ns: u64, draw_ns: u64 };
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     core.decoder_memory.use(try core.setup.decoders());
-    // Reserved once and kept to the end, as noface keeps its regions
     var region = try memory.Region.reserve("pages", .bump, core.setup.region_bytes.pages);
     const limit = region.bytes.len;
     var budget: memory.Budget = .{ .name = "pdf page", .region = &region, .limit = limit };
@@ -103,8 +95,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// The page of `line` over and over, to `page_bytes`, then `last_line`, read and drawn
-/// `runs` times each in `budget`, on `screen`: each walked whole, its last character
-/// placed, its quickest times kept. `turns` is the walk's turns on one `line`.
+/// `runs` times each, walked whole: its quickest times. `turns` is the walk's on one `line`.
 fn timed_page(budget: *memory.Budget, screen: []u8, line: []const u8, turns: u32) !Timed {
     assert(line.len <= page_bytes);
     assert(turns > 0 or line.len == 0);
@@ -133,7 +124,7 @@ fn timed_page(budget: *memory.Budget, screen: []u8, line: []const u8, turns: u32
     const lent = core.decoder_memory.lent();
     var view = try pdf.view.View.open(alloc, lent, doc, .{}, no_ink, null, area, budget);
     if (view.book == null) view.find_book(budget);
-    _ = view.measure(budget, 0); // Measured once, as the reader does, never timed
+    _ = view.measure(budget, 0);
     const page: Page = .{
         .buf = screen,
         .width = area.width,
@@ -141,7 +132,7 @@ fn timed_page(budget: *memory.Budget, screen: []u8, line: []const u8, turns: u32
         .stride = area.width,
     };
     var timed: Timed = .{
-        .turns = @as(u64, lines) * turns + 5, // `last_line`'s turns
+        .turns = @as(u64, lines) * turns + last_line_turns,
         .bytes = content.len,
         .text_ns = std.math.maxInt(u64),
         .draw_ns = std.math.maxInt(u64),
@@ -157,7 +148,7 @@ fn timed_page(budget: *memory.Budget, screen: []u8, line: []const u8, turns: u32
         const showing = view.show(budget, 0, page);
         const t3 = core.os.now_us();
         const drawn = try (showing.drawn orelse return error.NotShown);
-        if (drawn.len != read.len) return error.NotWhole; // Drawn as far as it's read
+        if (drawn.len != read.len) return error.NotWhole;
         timed.text_ns = @min(timed.text_ns, (t1 - t0) * std.time.ns_per_us);
         timed.draw_ns = @min(timed.draw_ns, (t3 - t2) * std.time.ns_per_us);
     }

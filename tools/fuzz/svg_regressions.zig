@@ -14,9 +14,8 @@ pub const makers = [_]common.Maker{
     pattern_past_the_root,
 };
 
-/// A clip path whose shape lies past the picture, inside a group clipped by it: its
-/// clip, narrowed to nothing there, was taken for one within the clip around it, which
-/// a clip past it isn't, and the drawing stopped on that.
+/// A clip path whose shape lies past the picture, inside a group clipped by it: its clip,
+/// narrowed to nothing there, was taken for one within the clip around it, and asserted on.
 fn clip_past_the_picture(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const svg = "<svg width='10' height='10'><clipPath id='c'><rect x='50' width='5' " ++
         "height='5'/></clipPath><g clip-path='url(#c)'><rect width='10' height='10'/>" ++

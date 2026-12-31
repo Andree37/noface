@@ -1,20 +1,7 @@
-//! PDFs made to break noface's PDF reading, run through what reads them on the device
-//! with the memory it has there: the library's reading of a book's title and author at
-//! every start (`info.about`), its objects alone (`Document.open_objects`), the book
-//! opened as the reader opens it, every page's text read (`format.parse_open`), and its
-//! first pages' text read, then shown as the reader shows them, measured, cropped and
-//! drawn on the device's screen (`text.chars`, render/view.zig `View.show`).
-//! A file of any bytes must come out of each opened or refused, never crash or hang.
-//!
-//! Inputs are made by pdf_make.zig: whole PDFs of every part noface reads, written as
-//! a file would be or broken on purpose, or the corpus's files, each then changed in a
-//! few places. The run starts with the inputs that once crashed or hung noface
-//! (pdf_regressions.zig), each kept so it never does again. The first input to run an
-//! entry point out of its memory is saved too, to look at: a small file that needs
-//! the whole of a region is how a bound left out shows.
-//!
-//! The pictures only a PDF holds (ccitt.zig, jbig2.zig) are decoded straight and then
-//! drawn through the same entry points, as `DrawnFormat`s.
+//! PDFs made to break noface's PDF reading (pdf_make.zig), run through what reads them on the
+//! device with the memory it has there (`Entry`), after those that once did
+//! (pdf_regressions.zig). A file of any bytes must come out of each opened or refused, never
+//! crash or hang; the first to run one out of its memory is saved too, to look at.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -36,11 +23,8 @@ const Document = pdf.document.Document;
 /// The pages of an input drawn: each takes a screen's fill, and its first few reach
 /// what the rest would.
 const pages_drawn_max = 3;
-/// The longest one input may take, in processor time, as a hang detector's limit: a
-/// fixed allowance for the whole input, its library reading, its objects, its opening
-/// with every page's text read, and up to `pages_drawn_max` pages read and drawn, of
-/// `pages_drawn_max` times the device's page time (common.zig `page_ms`), whatever
-/// it draws. It isn't the device's time for each page shown.
+/// The longest one input may take through every entry point, in processor time, as a hang
+/// detector's limit: not the device's time for each page shown.
 pub const input_ms_max = pages_drawn_max * common.page_ms;
 /// The longest title and author the library keeps (library/index.zig).
 const title_bytes_max = 256;
@@ -129,21 +113,21 @@ pub const Format = struct {
         assert(f.decoders.live == 0);
     }
 
-    /// How entry point `entry` came out: the input saved the first time it ran out of
-    /// memory.
-    // Assertions: it counts, and saves an input, whatever the outcome.
+    /// Counts how entry point `entry` came out, and saves the input the first time it ran out of
+    /// memory: a small file that needs a whole region shows a bound left out.
     fn note(f: *Format, entry: Entry, outcome: Outcome) void {
         f.outcomes.getPtr(entry).counts.getPtr(outcome).* += 1;
         if (outcome != .out_of_memory or f.saved.contains(entry)) return;
         f.saved.insert(entry);
-        var name: [32]u8 = undefined;
-        // Room for every entry's name: one past it would only be saved under "memory"
-        const why = std.fmt.bufPrint(&name, "memory-{t}", .{entry}) catch "memory";
-        common.save_current(why);
+        common.save_current(switch (entry) {
+            inline else => |named| "memory-" ++ @tagName(named),
+        });
     }
 
-    // Assertions: it prints what was counted.
     fn print(f: *const Format) void {
+        const inputs = f.outcomes.get(.about).total();
+        assert(f.outcomes.get(.objects).total() == inputs);
+        assert(f.outcomes.get(.opened).total() == inputs);
         for (std.enums.values(Entry)) |entry| {
             const c = f.outcomes.get(entry).counts;
             std.debug.print("  {t:<8} read {d:>8}  refused {d:>8}  out of memory {d:>6}\n", .{
@@ -157,14 +141,8 @@ pub const Format = struct {
 /// it's drawn as (pdf_make.zig `picture_page`), when there's one.
 pub const Checked = struct { outcome: common.Outcome, pdf: ?[]const u8 };
 
-/// A format whose inputs are decoded straight in the fuzzer's `Memory`, which each must
-/// leave as it found it, then drawn as a PDF's picture through `Format`, in the device's
-/// memory, their outcome tallied. `Kind` declares its `name` and:
-///   made(alloc, random, corpus) error{OutOfMemory}![]const u8: an input;
-///   checked(gpa, alloc, input) !Checked: the input decoded in `gpa` and checked, and the
-///     PDF it's drawn as made in `alloc`, emptied for each; an error only for the
-///     check's own memory running out, never the input's.
-/// The CCITT and JBIG2 fuzzers are one.
+/// A format of pictures only a PDF holds, `Kind.made`: each decoded straight by `Kind.checked`
+/// in the fuzzer's `Memory`, then drawn as a PDF's through `Format`, in the device's.
 pub fn DrawnFormat(comptime Kind: type) type {
     comptime assert(Kind.name.len > 0);
     comptime assert(@hasDecl(Kind, "made"));
@@ -222,7 +200,13 @@ pub fn DrawnFormat(comptime Kind: type) type {
 /// was given.
 const Outcome = enum { read, refused, out_of_memory };
 
-const Counts = struct { counts: std.EnumArray(Outcome, u64) = .initFill(0) };
+const Counts = struct {
+    counts: std.EnumArray(Outcome, u64) = .initFill(0),
+
+    fn total(c: *const Counts) u64 {
+        return c.counts.get(.read) + c.counts.get(.refused) + c.counts.get(.out_of_memory);
+    }
+};
 
 /// The library's reading of the title and author, at every start.
 fn about(f: *Format, input: []const u8) Outcome {
@@ -258,6 +242,7 @@ fn opened(f: *Format, input: []const u8) Outcome {
     const alloc = f.book_budget.allocator();
     var view = open_view(f, alloc, input) catch |err| return of_error(err);
     const count = @min(view.doc.pages.len, pages_drawn_max);
+    assert(f.scratch.empty());
     for (0..count) |index| f.note(.page, draw_page(f, &view, @intCast(index)));
     return .read;
 }
@@ -282,9 +267,8 @@ fn open_view(f: *Format, alloc: std.mem.Allocator, input: []const u8) !pdf.view.
     );
 }
 
-/// Page `index`'s text read, then shown on the device's screen as the reader shows it,
-/// each in the page's memory, the characters collected as it's drawn checked against
-/// its text's.
+/// Page `index`'s text read, then shown on the device's screen as the reader shows it, each in
+/// the page's memory: the characters it draws are its text's first, to the bit.
 fn draw_page(f: *Format, view: *pdf.view.View, index: u32) Outcome {
     assert(index < view.doc.pages.len);
     const page = view.doc.pages[index];
@@ -292,7 +276,6 @@ fn draw_page(f: *Format, view: *pdf.view.View, index: u32) Outcome {
         f.pages_budget.reset(.keep);
         return of_error(err);
     };
-    // Kept past the page's memory, which the drawing has whole, as on the device
     _ = f.text_arena.reset(.retain_capacity);
     const chars = f.text_arena.allocator().dupe(pdf.text.Char, read) catch {
         return .out_of_memory;
@@ -309,8 +292,6 @@ fn draw_page(f: *Format, view: *pdf.view.View, index: u32) Outcome {
     const held = showing.held orelse return .read;
     f.drawn = .{ .held = held, .chars = chars };
     const drawn = showing.drawn.? catch |err| return of_error(err);
-    // The page's characters as it's drawn are the first of its text's, to the bit, all
-    // of them but where the drawing's work ran out first (pdf/walk.zig)
     assert(drawn.len <= chars.len);
     const read_first = std.mem.sliceAsBytes(chars[0..drawn.len]);
     assert(std.mem.eql(u8, std.mem.sliceAsBytes(drawn), read_first));
@@ -358,9 +339,8 @@ const Drawn = struct { held: pdf.view.Held, chars: []const pdf.text.Char };
 /// it's drawn, the share of the page inked, and a row's share of it.
 const FirstPage = struct { outcome: Outcome, text: []const u8, ink_share: f64, row_share: f64 };
 
-/// `input` opened as a book and its first page shown, each with the device's memory,
-/// as `opened` and `draw_page` do; its text made in `alloc`, its ink that of what of
-/// the screen it was held to.
+/// `input` opened as a book and its first page shown, as `opened` and `draw_page` do: its text
+/// made in `alloc`, its ink that of the part of the screen it was held to.
 fn first_page(f: *Format, alloc: std.mem.Allocator, input: []const u8) !FirstPage {
     assert(f.book.empty());
     defer f.book_budget.reset(.keep);
@@ -388,9 +368,6 @@ fn first_page(f: *Format, alloc: std.mem.Allocator, input: []const u8) !FirstPag
 }
 
 test "a page once lost whole to one part of it is drawn and read, the rest of it whole" {
-    // Each of these once failed its whole page, nothing drawn and no text read, for a
-    // part of it that can't be read or is large, as `regressions.wholes` says: now the
-    // part is passed over or bounded, and what the page draws after it is all there
     var f: Format = undefined;
     try f.init(std.heap.page_allocator);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -401,15 +378,12 @@ test "a page once lost whole to one part of it is drawn and read, the rest of it
         try std.testing.expectEqual(Outcome.read, seen.outcome);
         try std.testing.expect(std.mem.indexOf(u8, seen.text, whole.text) != null);
         try std.testing.expect(std.mem.indexOf(u8, seen.text, regressions.tail_text) != null);
-        // The lower half's ink, but for its anti-aliased edge, a row at most
-        try std.testing.expect(seen.ink_share >= regressions.tail_ink_share - seen.row_share);
+        const antialiased_edge = seen.row_share;
+        try std.testing.expect(seen.ink_share >= regressions.tail_ink_share - antialiased_edge);
     }
 }
 
 test "a page once lost whole to a part longer than its time is read as far as its time goes" {
-    // Each of these once failed its whole page for a part too large for its memory, as
-    // `regressions.past_time` says: now the page is read, and its walk ends at the
-    // page's time, inside that part, so what's after it isn't reached
     var f: Format = undefined;
     try f.init(std.heap.page_allocator);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

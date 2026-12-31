@@ -1,17 +1,7 @@
-//! Records the framebuffer as a run of small frames, for demo videos and for timing
-//! how soon a screen is drawn after a touch. Each frame keeps every `scale`-th pixel
-//! of every `scale`-th row, prefixed by when it was taken (monotonic microseconds,
-//! the clock touchsim prints). It reads only those rows, so the screen's slow memory
-//! isn't read whole, and reads them as tools/e2e.zig does: at the driver's stride.
+//! Records the framebuffer as a run of small frames, for demo videos and for timing how soon
+//! a screen is drawn after a touch, and the touches made meanwhile beside it, without taking
+//! them from the app on screen (docs/DEVELOPING.md, "What fbrec and e2e write").
 //! Usage: fbrec <seconds> <frames-per-second> <scale> <out-file>
-//! Output: "FBREC <width> <height>\n", then per frame an 8-byte little-endian
-//! timestamp and width*height gray bytes. A frame the same as the one written before it
-//! isn't written again, so a frame's time is when the screen first showed it, and an
-//! e-ink screen, still most of the time, takes little room; the last frame taken is
-//! written whatever it holds, so the recording says when it ended. Touches on the
-//! screen, from anyone or anything, go to "<out-file>.touches", one "<down|up> <time>"
-//! line each, on the same clock: the panel's events are read alongside without taking
-//! them from the app on screen.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -46,6 +36,7 @@ const Recording = struct {
     scale: u32,
     width_out: u32,
     height_out: u32,
+    /// What puts a touch's time, the panel's wall clock, on the frames' monotonic one.
     wall_to_monotonic_us: i64,
 };
 
@@ -64,13 +55,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const rc = linux.open(argv[4], .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
     if (core.os.failed(rc)) return error.CantWrite;
     const out: i32 = @intCast(rc);
-    // Ignored: whether the frames were written is told as each is
-    defer _ = linux.close(out);
+    defer core.os.close(out);
     var head: [64]u8 = undefined;
     const header = core.line.of(&head, "FBREC {d} {d}\n", .{ width_out, height_out });
     if (!core.file.write_all(out, header)) return error.CantWrite;
 
-    // The touch panel, read beside whoever has it: events carry their own time
     const touch_flags: linux.O = .{ .ACCMODE = .RDONLY, .NONBLOCK = true };
     const found = core.events.find_inputs();
     const touch_rc = linux.open(core.events.touch_path(found), touch_flags, 0);
@@ -82,14 +71,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const touches_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true };
     const touches_rc = linux.open(touches_path_z, touches_flags, 0o644);
     const touches_out: i32 = if (core.os.failed(touches_rc)) -1 else @intCast(touches_rc);
-    defer if (touches_out >= 0) {
-        _ = linux.close(touches_out); // Ignored: each line was written whole or stopped the log
-    };
-    // Event times are wall-clock; the frames use the monotonic clock. The offset
-    // between the two, taken once, puts both on one clock.
+    defer if (touches_out >= 0) core.os.close(touches_out);
     var wall: linux.timespec = undefined;
-    // Ignored: the wall clock always answers
-    _ = linux.clock_gettime(.REALTIME, &wall);
+    const answered = linux.clock_gettime(.REALTIME, &wall);
+    assert(!core.os.failed(answered));
     const wall_us: i64 = @as(i64, wall.sec) * 1_000_000 + @divTrunc(@as(i64, wall.nsec), 1000);
     const recording = Recording{
         .screen = screen,
@@ -130,20 +115,21 @@ fn record(
     const end_us = now_us() + @as(u64, seconds) * 1_000_000;
     var next_us = now_us();
     var frames: Frames = .{};
-    var unwritten = false; // The last frame taken was the same as the one written before
-    var taken_us: u64 = 0; // When it was taken
-    var touches_logged = true; // Until a line of them can't be written
+    var last_taken_is_unwritten = false;
+    var last_taken_us: u64 = 0;
+    var touches_logged = true;
     while (now_us() < end_us) {
         const taking_us = now_us();
         if (!record_frame(recording, frame, &row, taking_us)) {
             std.debug.print("fbrec: stopped, the screen couldn't be read\n", .{});
             break;
         }
-        taken_us = taking_us;
+        last_taken_us = taking_us;
         frames.taken += 1;
-        unwritten = frames.written > 0 and std.mem.eql(u8, frame[frame_header_size..], written);
-        // A frame not written whole (a full drive): the recording ends with the last one
-        if (!unwritten) {
+        const shown_already = frames.written > 0 and
+            std.mem.eql(u8, frame[frame_header_size..], written);
+        last_taken_is_unwritten = shown_already;
+        if (!shown_already) {
             if (!core.file.write_all(recording.out, frame)) {
                 std.debug.print("fbrec: stopped, the frame wasn't written\n", .{});
                 break;
@@ -160,16 +146,15 @@ fn record(
         const now = now_us();
         if (next_us > now) core.os.sleep_ms((next_us - now) / 1000);
     }
-    // The last frame taken, the same as the one written before it, written again for its
-    // time, the recording's end: from `written`, as a read that failed after it leaves
-    // `frame` holding only what it got of the screen
-    if (unwritten and write_again(recording.out, taken_us, written)) frames.written += 1;
+    if (last_taken_is_unwritten and write_again(recording.out, last_taken_us, written)) {
+        frames.written += 1;
+    }
     assert(frames.written <= frames.taken);
     return frames;
 }
 
-/// Writes a frame of `pixels` taken at `time_us`, as `record` writes one: whether it was
-/// written whole.
+/// Writes the frame of `pixels`, the last written, again at `time_us`, the recording's end:
+/// whether it was written whole.
 fn write_again(out: i32, time_us: u64, pixels: []const u8) bool {
     assert(time_us > 0);
     assert(pixels.len > 0);
@@ -178,7 +163,8 @@ fn write_again(out: i32, time_us: u64, pixels: []const u8) bool {
     return core.file.write_all(out, &header) and core.file.write_all(out, pixels);
 }
 
-/// Fills `frame` with the time and every `scale`-th pixel of every `scale`-th row.
+/// Fills `frame` with the time and every `scale`-th pixel of every `scale`-th row, of the
+/// screen shown as it starts. One that fails leaves `frame` holding part of a screen.
 fn record_frame(
     recording: *const Recording,
     frame: []u8,
@@ -191,7 +177,6 @@ fn record_frame(
     assert(recording.height_out * recording.scale <= screen.height);
     const width_out = recording.width_out;
     std.mem.writeInt(u64, frame[0..frame_header_size], time_us, .little);
-    // Where the shown screen starts, once a frame: it may flip between two
     const first = screen.top();
     for (0..recording.height_out) |y| {
         if (!screen.read_row(row, first, @as(u32, @intCast(y)) * recording.scale)) return false;
@@ -209,7 +194,8 @@ fn log_touches(touch: i32, out: i32, wall_to_monotonic_us: i64) bool {
     var events: [events_per_read]InputEvent = undefined;
     for (0..touch_reads_max) |_| {
         const n = linux.read(touch, @ptrCast(&events), @sizeOf(@TypeOf(events)));
-        if (core.os.failed(n) or n < @sizeOf(InputEvent)) return true; // Nothing more yet
+        const none_yet = core.os.failed(n) or n < @sizeOf(InputEvent);
+        if (none_yet) return true;
         for (events[0 .. n / @sizeOf(InputEvent)]) |event| {
             if (event.kind != ev_abs or event.code != abs_mt_tracking_id) continue;
             const time_us = @as(i64, event.sec) * 1_000_000 + event.usec + wall_to_monotonic_us;

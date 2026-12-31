@@ -1,9 +1,7 @@
-//! PngSuite (http://www.schaik.com/pngsuite/), Willem van Schaik's test pictures for
-//! PNG decoders: every file decoded by noface's own decoder, through the call a book's
-//! picture is decoded by (gfx/image.zig `decode_gray`). A file whose name starts with
-//! "x" is damaged on purpose and must be refused; every other must decode, to grays
-//! within a step or two of CoreGraphics' decoding of it, made gray as noface makes it
-//! and over white where it's transparent.
+//! PngSuite (http://www.schaik.com/pngsuite/), Willem van Schaik's test pictures for PNG
+//! decoders. A file whose name starts with "x" is damaged on purpose and must be refused;
+//! every other must decode as a book's picture does, to grays within a step or two of
+//! CoreGraphics' decoding of it.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");

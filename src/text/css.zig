@@ -1,5 +1,5 @@
 //! Style sheets (CSS 2.1): a sheet's rules, those that match an element in the order they
-//! apply, and their declarations. Selectors of a type, classes, an id and an attribute, in
+//! apply, and their declarations. Selectors of a type, classes, an id and attributes, in
 //! others or children of them (5.5, 5.6), are read, and `@media` for screens; all else is
 //! passed over (4.1.7). The text is borrowed from the book.
 const std = @import("std");
@@ -526,7 +526,7 @@ fn name_byte(byte: u8) bool {
 }
 
 /// Where the first byte of `text` from `from` on that's one of `wanted` is, outside its
-/// comments and strings: its end for none.
+/// comments, strings and addresses: its end for none.
 fn find(text: []const u8, from: u32, wanted: []const u8) u32 {
     assert(text.len <= std.math.maxInt(u32));
     assert(from <= text.len);
@@ -534,13 +534,51 @@ fn find(text: []const u8, from: u32, wanted: []const u8) u32 {
     while (at < text.len) {
         const byte = text[at];
         if (std.mem.indexOfScalar(u8, wanted, byte) != null) return at;
-        at = switch (byte) {
-            '/' => comment_end(text, at) orelse at + 1,
-            '"', '\'' => string_end(text, at),
-            else => at + 1,
-        };
+        at = comment_end(text, at) orelse token_end(text, at);
+        assert(at <= text.len);
     }
     return @intCast(text.len);
+}
+
+/// Past the string or the address that opens at `at`, or else the byte there.
+fn token_end(text: []const u8, at: u32) u32 {
+    assert(at < text.len);
+    return switch (text[at]) {
+        '"', '\'' => string_end(text, at),
+        'u', 'U' => address_end(text, at) orelse at + 1,
+        else => at + 1,
+    };
+}
+
+/// Past the unquoted `url()` that opens at `at`: null for none there, or one that holds what
+/// only a string may.
+fn address_end(text: []const u8, at: u32) ?u32 {
+    // CSS 2.1, 4.1.1, 4.3.4
+    assert(at < text.len);
+    const opening = "url(";
+    if (!std.ascii.startsWithIgnoreCase(text[at..], opening)) return null;
+    if (at > 0 and name_byte(text[at - 1])) return null;
+    const start = past_whitespace(text, @intCast(at + opening.len));
+    var end = start;
+    while (end < text.len) : (end += 1) switch (text[end]) {
+        '\\' => end += 1,
+        ')' => return end + 1,
+        '"', '\'', '(' => return null,
+        else => |byte| if (std.mem.indexOfScalar(u8, whitespace, byte) != null) {
+            const close = past_whitespace(text, end);
+            const closes = close < text.len and text[close] == ')';
+            return if (closes) close + 1 else null;
+        },
+    };
+    return null;
+}
+
+/// Where the white space from `from` on ends.
+fn past_whitespace(text: []const u8, from: u32) u32 {
+    assert(from <= text.len);
+    const past = std.mem.indexOfNonePos(u8, text, from, whitespace) orelse text.len;
+    assert(past >= from);
+    return @intCast(past);
 }
 
 /// Past the comment that opens at `at`, to the text's end if it never closes: null for
@@ -574,11 +612,8 @@ fn bare(text: []const u8) ?[]const u8 {
     const start = skip_space_and_comments(text, 0);
     var end = start;
     while (end < text.len) {
-        end = switch (text[end]) {
-            '/' => if (comment_end(text, end) != null) break else end + 1,
-            '"', '\'' => string_end(text, end),
-            else => end + 1,
-        };
+        if (comment_end(text, end) != null) break;
+        end = token_end(text, end);
     }
     assert(end >= start);
     if (skip_space_and_comments(text, end) < text.len) return null;
@@ -589,8 +624,7 @@ fn bare(text: []const u8) ?[]const u8 {
 fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     var at = from;
     while (at < text.len) {
-        const past = std.mem.indexOfNonePos(u8, text, at, whitespace) orelse text.len;
-        at = @intCast(past);
+        at = past_whitespace(text, at);
         if (at == text.len) break;
         at = comment_end(text, at) orelse break;
     }
@@ -708,6 +742,30 @@ test "a declaration's importance may stand apart from its `!`, in any case; anot
         try std.testing.expectEqualStrings(expected.value, read.value);
     }
     try std.testing.expect(declarations.next() == null);
+}
+
+test "an address in `url()` is one token, whatever it holds; a quoted one is a string's" {
+    // CSS 2.1, 4.3.4
+    var groups: Groups = .of("a{fill:url(#g!1); b: URL( data:x;y,{}/*z ) !important; " ++
+        "c: url( ');!}' ); d: url(\\);!); e: url(x y); f: curl(!); g: url(never;} h{i:j}");
+    const group = groups.next().?;
+    var declarations: Declarations = .{ .text = group.declarations };
+    const want = [_]Declaration{
+        .{ .name = "fill", .value = "url(#g!1)" },
+        .{ .name = "b", .value = "URL( data:x;y,{}/*z )" },
+        .{ .name = "c", .value = "url( ');!}' )" },
+        .{ .name = "d", .value = "url(\\);!)" },
+        .{ .name = "e", .value = "url(x y)" },
+        .{ .name = "g", .value = "url(never" },
+    };
+    for (want) |expected| {
+        const read = declarations.next().?;
+        try std.testing.expectEqualStrings(expected.name, read.name);
+        try std.testing.expectEqualStrings(expected.value, read.value);
+    }
+    try std.testing.expect(declarations.next() == null);
+    var selectors = groups.next().?.each();
+    try std.testing.expectEqualStrings("h", selectors.next().?.subject.name.?);
 }
 
 test "comments and strings may stand anywhere; what a comment is inside of is passed over" {

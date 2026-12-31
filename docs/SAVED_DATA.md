@@ -387,8 +387,11 @@ or fitted. A raise has each saved cover made again once.
   and the last of one in many `tspan`s, are drawn; and a style sheet of its own for
   print isn't read, and its rules for elements in others or children of them are.
 - **6:** an SVG's own style sheet read further: a declaration whose `important` stands
-  apart from its `!`, and a rule for elements with several attributes (text/css.zig);
-  and the text after a `<` that starts no tag drawn (base/xml.zig).
+  apart from its `!`, a rule for elements with several attributes, and an address in an
+  unquoted `url()` with a `!` or a `;` in it (text/css.zig); its own attributes without a
+  value read, one of a property given none leaving what's inherited (base/xml.zig,
+  render/svg_style.zig); and the text after a `<` that starts no tag drawn
+  (base/xml.zig).
 
 ## The page shown last
 

@@ -1,8 +1,7 @@
-//! A catalog's search, as its OpenSearch description says it (OpenSearch 1.1 Draft 6):
-//! the template of the address its results are at (`template`), and that address with
-//! the words searched for filled in (`filled`). Only results noface reads as a catalog's
-//! page are asked for: an Atom feed. The description is outside data: what can't be read
-//! in it is passed over.
+//! A catalog's search, as its OpenSearch description says it (OpenSearch 1.1 Draft 6): the
+//! template of the address its results are at (`template`), an Atom feed's alone, and that
+//! address with the words searched for filled in (`filled`). The description is outside data:
+//! what can't be read in it is passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
@@ -10,18 +9,17 @@ const search = @import("../model/search.zig");
 const feed = @import("feed.zig");
 const url = @import("url.zig");
 
-/// A search's address, with its parameters to fill (OpenSearch 1.1, "OpenSearch URL
-/// template syntax"), and where its counts start (the `Url` element's `indexOffset` and
-/// `pageOffset`, 1 when it doesn't say).
+/// A search's address, with its parameters to fill (OpenSearch 1.1, "OpenSearch URL template
+/// syntax").
 pub const Template = struct {
     address: []const u8,
+    /// Where its counts of results, and of pages, start (`indexOffset` and `pageOffset`).
     index_offset: u32 = 1,
     page_offset: u32 = 1,
 };
 
-/// What's `typed` as a catalog's search template, into `buffer`: a web address as the
-/// library's search takes one (url.zig `typed_address`) that's a template noface
-/// searches by (`searchable`). Null for anything else.
+/// What's `typed` as a catalog's search template, into `buffer`: a web address, as the library's
+/// search takes one, that noface searches by (`searchable`). Null for anything else.
 pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]const u8 {
     assert(typed.len <= url.typed_most);
     const address = url.typed_address(buffer, typed) orelse return null;
@@ -30,30 +28,26 @@ pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]co
     return address;
 }
 
-/// Whether `address`, outside data (typed, or a catalog's line), is a template noface
-/// searches by: an address it fetches, holding the words' parameter, that, filled, is
-/// an address it fetches too (`fill_into`).
+/// Whether `address`, outside data (typed, or a catalog's line), is a template noface searches
+/// by: fetchable, as it's written and filled (`fill_into`), and holding the words' parameter.
 pub fn searchable(address: []const u8) bool {
     if (address.len > url.address_bytes_max) return false;
     if (!url.fetchable(address)) return false;
     if (!url.holds_terms(address)) return false;
     var room: [fill_bytes_max]u8 = undefined;
-    const words = "words"; // Any word filled in, to see it makes an address
-    const made = fill_into(&room, .{ .address = address }, words);
+    const any_word = "words";
+    const made = fill_into(&room, .{ .address = address }, any_word);
     if (made) |filled_in| assert(url.fetchable(filled_in));
     return made != null;
 }
 
-/// The template of the description in `data`, fetched from `base`, read into `alloc`:
-/// its first `Url` of the results (its `rel` holding "results", the default) as an Atom
-/// feed (the media type, its parameters aside), with the words' parameter in it. Null
-/// for none, or a description past what's read.
+/// The template of the description in `data`, fetched from `base`, read into `alloc`: its first
+/// `Url` with one (`results_template`). Null for none, or a description past what's read.
 pub fn template(alloc: std.mem.Allocator, data: []const u8, base: []const u8) !?Template {
     assert(url.fetchable(base));
     assert(feed.list_bytes_max > 0);
     if (data.len > feed.list_bytes_max) return null;
     var tokens: xml.Tokenizer = .{ .data = xml.without_mark(data) };
-    // Bounded: each token moves on through the description
     while (tokens.next()) |token| switch (token) {
         .open => |tag| {
             if (!std.mem.eql(u8, tag.name, "Url")) continue;
@@ -64,8 +58,8 @@ pub fn template(alloc: std.mem.Allocator, data: []const u8, base: []const u8) !?
     return null;
 }
 
-/// The template a `Url` element of `attributes` gives, made whole against `base`: null
-/// for one not of an Atom feed's results, or without the words' parameter.
+/// The template a `Url` element of `attributes` gives, made whole against `base`: null for one
+/// not of results, its `rel` when it says none, as an Atom feed, or without the words' parameter.
 fn results_template(
     alloc: std.mem.Allocator,
     attributes: []const u8,
@@ -106,7 +100,6 @@ pub fn filled(alloc: std.mem.Allocator, t: Template, terms: []const u8) !?[]cons
     assert(url.fetchable(t.address));
     var out: std.ArrayList(u8) = .empty;
     var rest = t.address;
-    // Bounded: each parameter moves on through the template
     while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
         const close = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse break;
         try out.appendSlice(alloc, rest[0..open]);
@@ -119,28 +112,23 @@ pub fn filled(alloc: std.mem.Allocator, t: Template, terms: []const u8) !?[]cons
     return if (url.fetchable(address)) address else null;
 }
 
-/// The room `fill_into` fills a template in: the longest address it gives, and the
-/// list it's built in grown past that before it's turned down.
+/// The room `fill_into` fills a template in: the longest address it gives, and the list it's
+/// built in grown past that before it's turned down.
 pub const fill_bytes_max = 4 * url.address_bytes_max;
 
-/// The address of `t` searching for `terms` (`filled`), into `buffer`: null for one past
-/// what noface fetches, or past the room.
+/// The address of `t` searching for `terms` (`filled`), into `buffer`: null for one past what
+/// noface fetches, or past the room.
 pub fn fill_into(buffer: *[fill_bytes_max]u8, t: Template, terms: []const u8) ?[]const u8 {
     assert(terms.len > 0);
     assert(url.fetchable(t.address));
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
-    // Out of room is an address past the longest fetched
     const address = filled(fixed.allocator(), t, terms) catch return null;
     if (address) |made| assert(made.len <= url.address_bytes_max);
     return address;
 }
 
-/// Parameter `given` of `t`, its name and a question mark after it when it's optional,
-/// filled into `out`: the words, percent-encoded; the counts' first numbers, as the
-/// template's offsets say; the results a page holds, left to the server where it may be
-/// ("OpenSearch URL template syntax": an optional parameter given no value is filled
-/// empty), else as many as a page is read to; any language; UTF-8; and any other, its
-/// own or another namespace's, left empty (OpenSearch 1.1, "OpenSearch 1.1 parameters").
+/// Parameter `given` of `t`, a question mark after its name when it's optional, filled into
+/// `out` (OpenSearch 1.1, "OpenSearch 1.1 parameters"): one not known here is left empty.
 fn fill(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
@@ -152,6 +140,7 @@ fn fill(
     const before = out.items.len;
     const name = std.mem.trimEnd(u8, given, "?");
     const optional = name.len < given.len;
+    const server_sets_count = optional;
     assert(name.len <= given.len);
     if (std.mem.eql(u8, name, url.terms_name)) {
         try percent_encoded(alloc, out, terms);
@@ -159,7 +148,7 @@ fn fill(
         try out.print(alloc, "{d}", .{t.index_offset});
     } else if (std.mem.eql(u8, name, "startPage")) {
         try out.print(alloc, "{d}", .{t.page_offset});
-    } else if (std.mem.eql(u8, name, "count") and !optional) {
+    } else if (std.mem.eql(u8, name, "count") and !server_sets_count) {
         try out.print(alloc, "{d}", .{feed.items_max});
     } else if (std.mem.eql(u8, name, "language")) {
         try out.append(alloc, '*');
@@ -172,7 +161,7 @@ fn fill(
 /// `text` percent-encoded into `out` (RFC 3986, 2.1): every byte but the unreserved
 /// characters (2.3), a UTF-8 character's bytes each.
 fn percent_encoded(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    assert(text.len <= search.query_bytes_max); // What's typed
+    assert(text.len <= search.query_bytes_max);
     const before = out.items.len;
     for (text) |byte| {
         const unreserved = std.ascii.isAlphanumeric(byte) or
@@ -206,7 +195,12 @@ test "the first Url of an Atom feed's results is the template, its offsets read"
     try std.testing.expectEqualStrings(want, t.address);
     try std.testing.expectEqual(@as(u32, 0), t.index_offset);
     try std.testing.expectEqual(@as(u32, 2), t.page_offset);
-    // Without the words' parameter, or none of Atom's: no search noface makes
+}
+
+test "a description without the words' parameter, or no Url at all, gives no search" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     const wordless = "<OpenSearchDescription><Url type=\"application/atom+xml\" " ++
         "template=\"https://lib.example/all\"/></OpenSearchDescription>";
     try std.testing.expectEqual(null, try template(alloc, wordless, "https://lib.example/"));
@@ -225,12 +219,22 @@ test "a template is filled: the words encoded, the counts from their offsets, th
     const address = (try filled(alloc, t, "caf\u{e9} & tea")).?;
     const want = "https://lib.example/s?q=caf%C3%A9%20%26%20tea&i=0&p=1&n=&l=*&e=UTF-8&a=&x=";
     try std.testing.expectEqualStrings(want, address);
-    // A count the server requires: as many as a page is read to
-    const counted = (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" ++
-        "&n={count}" }, "tea")).?;
+}
+
+test "a count the server requires is as many results as a page is read to" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const required: Template = .{ .address = "https://lib.example/s?q={searchTerms}&n={count}" };
+    const counted = (try filled(arena.allocator(), required, "tea")).?;
     const counted_want =
         std.fmt.comptimePrint("https://lib.example/s?q=tea&n={d}", .{feed.items_max});
     try std.testing.expectEqualStrings(counted_want, counted);
+}
+
+test "the unreserved characters of a search's words are left as they are (RFC 3986, 2.3)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     try std.testing.expectEqualStrings(
         "https://lib.example/s?q=a-b_c.d~e",
         (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" }, "a-b_c.d~e")).?,
@@ -270,12 +274,10 @@ test "only an address with the words' parameter, fetched and fetchable filled, s
     for (refused) |address| try std.testing.expect(!searchable(address));
 }
 
-test "a template whose words' parameter is marked optional is still a search" {
+test "a template whose words' parameter is marked optional, \"{name?}\", is still a search" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // OpenSearch 1.1, "OpenSearch URL template syntax": any parameter, searchTerms among
-    // them, may be written "{name?}"
     const optional = "https://lib.example/s?q={searchTerms?}";
     const description = "<OpenSearchDescription><Url type=\"application/atom+xml\" " ++
         "template=\"" ++ optional ++ "\"/></OpenSearchDescription>";

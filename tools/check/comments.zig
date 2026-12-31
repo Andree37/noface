@@ -13,6 +13,7 @@ pub const clean = [_][]const u8{
     "src/pretend/",
     "src/sys/",
     "src/text/",
+    "src/web/",
     "tools/check/answers.zig",
     "tools/check/comments.zig",
 };

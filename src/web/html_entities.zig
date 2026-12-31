@@ -1,10 +1,7 @@
-//! HTML's named character references (HTML 13.5): each name a `&` may be followed by
-//! in a page's text, `;` and all where the name has one, and the characters it stands
-//! for, sorted by name for a binary search. Generated from the table's own data, the
-//! HTML Standard's entities.json (https://html.spec.whatwg.org/entities.json), all 2231
-//! of its names. The HTML Standard is by WHATWG (Apple, Google, Mozilla, Microsoft),
-//! under the Creative Commons Attribution 4.0 International License
-//! (https://creativecommons.org/licenses/by/4.0/); listed in THIRD_PARTY_NOTICES.md.
+//! HTML's named character references (HTML 13.5), `;` and all where the name has one, and what
+//! each stands for, sorted by name for a binary search. Generated from the HTML Standard's
+//! entities.json (https://html.spec.whatwg.org/entities.json), by WHATWG under CC BY 4.0
+//! (https://creativecommons.org/licenses/by/4.0/): see THIRD_PARTY_NOTICES.md.
 
 pub const Entry = struct { name: []const u8, characters: []const u8 };
 

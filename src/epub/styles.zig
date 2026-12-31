@@ -598,7 +598,7 @@ pub const Styles = struct {
         assert(styles.sheet_count < sheets_max); // No more are asked for
         styles.sheets[styles.sheet_count] = text;
         styles.sheet_count += 1;
-        var groups: css.Groups = .{ .text = text };
+        var groups: css.Groups = .of(text);
         while (groups.next()) |group| {
             var said: Said = .{};
             said.declare(group.declarations);

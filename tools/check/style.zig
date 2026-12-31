@@ -23,6 +23,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 /// Whether a name is one of a list's, as the boundary check asks of its lists too.
 const listed = @import("family_reach.zig").lists;
+const answers = @import("answers.zig");
+const comments = @import("comments.zig");
 
 pub const Rule = enum {
     /// A line over 100 columns: two files side by side must fit on a screen.
@@ -93,6 +95,11 @@ pub const Rule = enum {
     /// takes comes from a budget of a region reserved at startup, counted and limited.
     /// One that can't says why on that line or just above it: `// System memory: `.
     allocator_unbudgeted,
+    /// In the files held to comments.zig's rules: a comment in or beside code but a bare
+    /// citation, a description over its length, and one telling of a case apart.
+    comment_in_code,
+    description_long,
+    description_excuse,
 };
 
 pub const rule_count = @typeInfo(Rule).@"enum".field_names.len;
@@ -924,6 +931,9 @@ const Scan = struct {
     lays_out: bool, // In the screens' code, where a size comes from style.zig's scale
     budgeted: bool, // In the app's code, where memory comes from a budget (`is_budgeted`)
     in_points: bool, // In a file of points of its own (`own_points`)
+    code: []const u8, // The file's code read so far, blank where it isn't code
+    clean: bool, // Held to comments.zig's rules, where no marker excuses a function
+    holds_signatures: bool, // One of `system_signatures`
 
     /// A function being read: its name, first line, depth outside it, the assertions
     /// made in it so far, and the line of the `// Assertions:` marker above it, if any.
@@ -935,6 +945,7 @@ const Scan = struct {
         depth: i32,
         assertions: u32 = 0,
         excused_at: ?u32,
+        start: u32, // Where its first line starts in `code`
     };
     const open_max = 16;
 
@@ -958,6 +969,9 @@ pub fn check_zig(path: []const u8, source: []const u8, gpa: std.mem.Allocator) !
         .lays_out = is_layout(path),
         .budgeted = is_budgeted(path),
         .in_points = listed(&own_points, path),
+        .code = buffer,
+        .clean = comments.is_clean(path),
+        .holds_signatures = holds_signatures(path),
     };
     errdefer scan.breaks.deinit(gpa);
     defer scan.light.deinit(gpa);
@@ -992,6 +1006,7 @@ pub fn check_zig(path: []const u8, source: []const u8, gpa: std.mem.Allocator) !
     // can't count as a use of its name
     try note_unused_imports(&scan, source, buffer);
     try marked_for_nothing(&scan, scan.said);
+    if (scan.clean) try note_comments(&scan, source);
     if (scan.assertions < scan.functions * assertions_per_function_min) {
         // Short on average: each function below two is where to add them
         assert(scan.light.items.len > 0);
@@ -1005,6 +1020,23 @@ pub fn check_zig(path: []const u8, source: []const u8, gpa: std.mem.Allocator) !
         }
     }.before);
     return scan.breaks.toOwnedSlice(gpa);
+}
+
+/// Notes what the file's comments break of comments.zig's rules.
+fn note_comments(scan: *Scan, source: []const u8) !void {
+    assert(scan.clean);
+    const text = try scan.gpa.dupeSentinel(u8, source, 0);
+    defer scan.gpa.free(text);
+    const found = try comments.check(text, scan.gpa);
+    defer scan.gpa.free(found);
+    for (found) |one| {
+        assert(one.line > 0);
+        try scan.note(switch (one.kind) {
+            .comment_in_code => .comment_in_code,
+            .description_long => .description_long,
+            .description_excuse => .description_excuse,
+        }, one.line, 1);
+    }
 }
 
 /// Ends every open function whose closing brace this line holds: its length, and its
@@ -1026,8 +1058,8 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
         const short = length <= short_function_lines_max;
         if (open.excused_at) |marker_line| {
             if (!light or short) try scan.note(.marker_unused, marker_line, 1);
-        } else if (short) {
-            assert(length <= function_lines_max);
+        } else if (short or (scan.clean and answers.only_answers(scan.code[open.start..]))) {
+            assert(length > 0);
         } else {
             scan.functions += 1;
             scan.assertions += open.assertions;
@@ -1038,6 +1070,22 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
 }
 
 /// Whether a comment is a marker: it starts with `prefix`, and gives a reason after it.
+/// The files that hold the signatures Linux, C and Zig set, which say `usize`: system calls,
+/// an allocator's interface, the panic handler's. In no other clean file is it said.
+const system_signatures = [_][]const u8{
+    "src/base/memory.zig",
+    "src/main.zig",
+    "src/sys/calls.zig",
+    "src/sys/calls_portable.zig",
+    "src/sys/crash.zig",
+    "src/sys/os.zig",
+};
+
+fn holds_signatures(path: []const u8) bool {
+    for (system_signatures) |file| if (std.mem.eql(u8, path, file)) return true;
+    return false;
+}
+
 /// The calls that reach the system, whose results say whether they worked.
 const system_calls = [_][]const u8{
     "linux.",      "calls.",        "std.posix.", "std.os.linux.", "process.",
@@ -1151,6 +1199,7 @@ fn check_zig_code(scan: *Scan, line: *const Line, line_number: u32, said: Said) 
             .start_line = line_number,
             .depth = scan.depth,
             .excused_at = said.assertions_at,
+            .start = @intCast(@intFromPtr(code.ptr) - @intFromPtr(scan.code.ptr)),
         };
         excuse_used = true;
         scan.pending = null;
@@ -1235,7 +1284,7 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
     if (ending.len > 0) scan.after_catch = std.mem.endsWith(u8, ending, " catch");
     const inline_count = count_token(code, "catch {}") +
         count_token(code, "catch unreachable") + count_token(code, "else |_| {}") +
-        system_results_dropped(code);
+        count_token(code, "_: anyerror") + system_results_dropped(code);
     const ignored = inline_count + @intFromBool(wrapped);
     // The reason on the line, or on the comment just above it, as a long one is
     const on_line = is_marker(line.comment, "// Ignored: ");
@@ -1271,7 +1320,7 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
     const usize_here = is_marker(line.comment, "// usize: ");
     if (usize_here or said.usize_at != null) {
         if (sizes == 0) try scan.note(.marker_unused, said.usize_at orelse line_number, 1);
-    } else {
+    } else if (!scan.clean or !scan.holds_signatures) {
         try scan.note(.usize_used, line_number, sizes);
     }
 }
@@ -1308,23 +1357,28 @@ fn advice(rule: Rule) []const u8 {
         .line_length => "lines are at most 100 columns",
         .function_length => "functions are at most 70 lines: split it",
         .function_name => "functions are snake_case",
-        .assertion_density => "two assertions per function on average: add them where listed," ++
-            " or say above one why it can't: `// Assertions: <why>`",
+        .assertion_density => "two assertions per function that changes something, on average: " ++
+            "state, where listed, what callers must give and what they get back",
         .recursion => "no recursion: walk with an explicit, bounded stack",
         .compound_assertion => "split it: `assert(a); assert(b);`",
         .assertion_restated => "remove it, or assert something the line above doesn't say",
         .bool_compared => "use the bool itself, or `orelse` with why no answer means that",
         .if_without_braces => "a body on its own line takes braces",
-        .error_ignored => "handle the error, or say why on that line: `// Ignored: <why>`",
+        .error_ignored => "handle the error: return it, log it, or answer with what is then " ++
+            "missing (a null, a count of none)",
         .comment_style => "comments start with a space, and a sentence with a capital",
-        .loop_unbounded => "bound the loop, or say why above it: `// Unbounded: <why>`",
-        .usize_used => "size it (u32, u64), or `// usize: <why>` where the ABI needs it",
+        .loop_unbounded => "bound the loop, or give it the condition it ends on",
+        .usize_used => "size it (u32, u64); an address is a pointer; a signature Linux, C or " ++
+            "Zig sets belongs in the files that hold them (`system_signatures`)",
         .script_not_zig => "tooling is Zig",
+        .comment_in_code => comments.advice.get(.comment_in_code),
+        .description_long => comments.advice.get(.description_long),
+        .description_excuse => comments.advice.get(.description_excuse),
         .marker_unused => "the marker excuses nothing: remove it",
         .import_inline => "move the import to the top of the file",
         .import_unused => "remove the import",
-        .allocator_unbudgeted => "take it from a budget (base/memory.zig), or say why it " ++
-            "can't: `// System memory: <why>`",
+        .allocator_unbudgeted => "take it from a budget (base/memory.zig), " ++
+            "or be given an allocator",
         .layout_number => "take it from style.zig's scale (style.space, style.text, " ++
             "style.fingertip…) or work it out from the parts it sits by; in a file of " ++
             "points of its own (src/input/touch.zig), give it to its pt( in points",
@@ -1340,6 +1394,14 @@ pub fn main(init: std.process.Init) !void {
     defer root.close(io);
     const found = try find_breaks(io, root, gpa);
     assert(found.len > 0);
+    for (comments.clean) |place| {
+        for (found) |f| {
+            if (std.mem.startsWith(u8, f.path, place)) break;
+        } else {
+            std.debug.print("{s}: no file there to hold to comments.zig's rules\n", .{place});
+            return error.CleanPlaceMissing;
+        }
+    }
 
     var total: u32 = 0;
     var rules_broken: std.EnumSet(Rule) = .empty;
@@ -1579,6 +1641,32 @@ test "assertions average per file; a signature may run over lines; nesting" {
         \\}
     ;
     try std.testing.expectEqual(@as(u32, 1), try count_in(nested, .assertion_density));
+}
+
+test "in a clean file what only answers isn't short of assertions, nothing marked is" {
+    const lines: [6][19]u8 = @splat("    const b = a();\n".*);
+    const body = " {\n" ++ comptime std.mem.sliceAsBytes(&lines) ++ "}\n";
+    const cases = [_]struct { []const u8, u32 }{
+        .{ "fn f(text: []const u8, at: u32) ?u32", 0 }, .{ "fn f(a: Item) bool", 0 },
+        .{ "fn f(\n    a: u8,\n) error{Bad}!u8", 0 },   .{ "fn f(a: u32) u32", 0 },
+        .{ "fn f(a: *const Item) u32", 0 },             .{ "fn f(a: u32) void", 1 },
+        .{ "fn f(a: u32) !void", 1 },                   .{ "fn f(a: *Item) bool", 1 },
+        .{ "fn f(out: []u8) ?u32", 1 },                 .{ "fn f(alloc: Allocator) !u32", 1 },
+        .{ "fn f() !void", 1 },
+    };
+    for (cases) |case| {
+        const source = try std.mem.concat(std.testing.allocator, u8, &.{ case[0], body });
+        defer std.testing.allocator.free(source);
+        const breaks = try check_zig("src/text/a.zig", source, std.testing.allocator);
+        defer std.testing.allocator.free(breaks);
+        try std.testing.expectEqual(case[1], @as(u32, @intCast(breaks.len)));
+        try std.testing.expectEqual(@as(u32, 1), try count_in(source, .assertion_density));
+    }
+    const marked = "// Assertions: it can't.\nfn f(a: *Item) u32" ++ body;
+    const breaks = try check_zig("src/text/a.zig", marked, std.testing.allocator);
+    defer std.testing.allocator.free(breaks);
+    try std.testing.expectEqual(@as(usize, 1), breaks.len);
+    try std.testing.expectEqual(Rule.comment_in_code, breaks[0].rule);
 }
 
 test "a call to invariants() asserts; its definition isn't one" {

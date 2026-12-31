@@ -25,72 +25,8 @@ const letters = @import("letters.zig");
 const png = @import("../gfx/png.zig");
 const book_picture = @import("book_picture.zig");
 
-/// Which drawing made a saved cover: raised whenever a cover would come out otherwise
-/// (how a PDF's page is drawn, how a picture is decoded or fitted), so the library
-/// makes each saved cover again once (library/builder.zig `cover_saved`), as a saved
-/// cover's own size and the book's file don't change with the drawing.
-/// 1: the first saved with it: masks drawn as masks, not black boxes; text drawn by the
-///    one rasterizer, its outline whole; a bare CFF font's codes found by its encoding's
-///    glyph names, its em by its matrix and its accented glyphs drawn, and a TrueType
-///    font's codes found through all its maps (render/glyphs.zig); a Type 3 font's
-///    glyphs drawn by their descriptions, not the stand-in face (pdf/walk.zig); shadings
-///    and shading patterns drawn, separation, DeviceN and Lab colours made gray through
-///    their own functions (render/shading.zig, render/color.zig), and a form clipped to
-///    its box; text a composite font sets down drawn down (pdf/text_state.zig); optional
-///    content the document doesn't show left out (pdf/optional.zig); a picture or a
-///    stencil drawn smaller than its samples each pixel their mean (render/picture.zig);
-///    tiling patterns drawn by their cells (render/tile.zig); a Type 1 font's glyphs drawn
-///    from its own program (gfx/type1.zig), not left out; soft masks, blend modes and
-///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
-///    2000 pictures, CCITT fax pictures and JBIG2 pictures decoded and drawn
-///    (gfx/jpx.zig, pdf/ccitt.zig, pdf/jbig2.zig), not passed over; an EPUB's SVG cover
-///    drawn (render/svg.zig), and its WebP cover decoded (gfx/webp.zig), not left without
-///    one; a PNG cover's transparent parts over white, not the colour they hold
-///    (gfx/png.zig); a composite font's codes split by the predefined CJK CMap it names
-///    (pdf/cjk_tables.zig), not read as the identity, so its glyphs are the ones it
-///    selects.
-/// 2: every curve cut into lines within the device's flatness tolerance
-///    (gfx/flatten.zig), a glyph's as a path's, so a PDF cover's curves and letters, and
-///    an SVG cover's curves, come out otherwise; and every picture scaled to a cover, and
-///    every PDF picture drawn on one, each pixel the box mean of the samples under it,
-///    each by the share covered, rounded to the nearest (gfx/box_mean.zig), where whole
-///    samples were averaged and rounded down. Both in one raise, as neither shipped.
-///    Also in 2, as it didn't ship either: a PDF cover's text in a stroking mode
-///    stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
-///    was filled. And a Flate picture charged the page's time its own inflater takes
-///    (render/picture.zig `inflated_byte_work`), so a first page that ran out of time
-///    before its last pictures draws them on its cover. Also in 2, from the review
-///    before it shipped: each shape painted in a tiling pattern given a tile for its
-///    own reach (render/page.zig `ink_ready`), where those after the first lost the
-///    pattern; a shape or text whose pattern cell is refused drawn once, not twice
-///    (pdf/walk.zig); an outlined glyph's contours stroked closed (render/text_draw.zig);
-///    a stroke's reach its device reach (render/path.zig `Stroke.reach`); an inline
-///    picture's /I space read as Indexed, and its in-place space read for it alone
-///    (render/color.zig); content marked by an optional content group the document
-///    doesn't hold shown (pdf/optional.zig); and curves cut and filter chains charged to
-///    the page's time (render/path.zig, pdf/document.zig), so a page of them stops.
-/// 3: a PDF page's content walk charged to the page's time, each operator and glyph it
-///    reads and each byte of content (pdf/walk.zig `turn_work`, `byte_work`), and
-///    ended once it's spent: so a first page of more operators than its time pays for
-///    stops there on its cover, where it read on to its end.
-/// 4: a code an embedded font has no glyph for drawing the font's own `.notdef`, and
-///    MacRomanEncoding's currency sign told from a Mac map's euro (render/glyphs.zig,
-///    pdf/encodings.zig), where neither was drawn; and each kind of drawing charged the
-///    time it takes on the device (gfx/work_budget.zig), so a first page of pictures or
-///    of clipped fills is drawn whole where it stopped, and one of gradients stops
-///    where it ran on past its time. A page of more tiling patterns of a size than its
-///    memory for tiles held, or of one whose box starts inside the page, painted in
-///    them, not in the pattern gray (render/tile.zig). And Wingdings and Webdings a
-///    file doesn't carry drawn as their own signs (pdf/encodings.zig), where they were
-///    letters; and what blends on bare paper laid as itself (render/transparency.zig
-///    `paper_told`), where it was blended with white. And an SVG's shapes
-///    and text painted with a `pattern` drawn in it (render/svg_pattern.zig), where they
-///    were left bare.
-/// 5: an SVG's words in a `tspan` that gives no place stand where the text round it says,
-/// and a place in per cent or `em` is of the viewport and the font's size
-/// (render/svg_text.zig), where they stood at the corner; the words of a link in
-/// a text, and the last of one in many `tspan`s, are drawn; and a style sheet of its own
-/// for print isn't read, and its rules for elements in others or children of them are.
+/// Which drawing made a saved cover, raised when a cover would come out otherwise; what
+/// each version changed is in docs/SAVED_DATA.md.
 pub const drawn_by: u32 = 5;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

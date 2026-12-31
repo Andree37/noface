@@ -19,10 +19,12 @@ the reader is left with a device that doesn't answer.
 in any file, fails the check, which lists each one by file and line. Code follows every
 rule from its first line.
 
-The few genuine exceptions are marked in the code, at the exact spot, with the reason.
-The check accepts these five markers and nothing else, and a marker with nothing to
-excuse is itself a break, so none outlives its reason. A reviewer finds them all with
-`grep -rn "// usize:\|// Assertions:\|// Unbounded:\|// Ignored:\|// Not a size:" src tools build.zig`.
+Files listed in `tools/check/comments.zig` have no exceptions: nothing in them may mark a
+break as allowed ([Comments](#comments-and-commits)). The others still hold markers from
+before that rule, which go as each folder is cleared, and no new one is added. Until then
+the check accepts these six and nothing else, and a marker with nothing to excuse is
+itself a break. A reviewer finds them all with
+`grep -rn "// usize:\|// Assertions:\|// Unbounded:\|// Ignored:\|// Not a size:\|// System memory:" src tools build.zig`.
 
 | Marker | Where | Allowed only for |
 |---|---|---|
@@ -31,6 +33,7 @@ excuse is itself a break, so none outlives its reason. A reviewer finds them all
 | `// usize: <why>` | on the line, or just above it | a `usize` the language, C or the kernel's ABI requires: a syscall's signature, C's `size_t`, the panic handler's or `std.mem.Allocator`'s interface |
 | `// Assertions: <why>` | just above the function (with its doc comment) | a function that can't honestly make two assertions, when its file's average needs it: it only reads outside data, or is a one-line call to C or lipc, or reads or sets fields every value of which is valid |
 | `// Not a size: <why>` | on the line, or just above it | a number in the screens' code that the size check takes for a length on the screen but isn't one: a step of a setting, a row's place, a test page's own size |
+| `// System memory: <why>` | on the line, or just above it | memory taken outside the budgets of `src/base/memory.zig` |
 
 An `// Assertions:` function is left out of its file's average, its assertions with
 it. Never pad a function with assertions that check nothing to avoid one; never assert
@@ -50,21 +53,22 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 - **A limit on everything.** Every loop and every queue has a fixed upper bound.
   `while (true)` is counted **[checked]**: write the bound in the loop
   (`for (0..attempts_max)`, asserting what running out means). A loop that by design
-  never ends (the reader's event loop) says so in a comment just above it, starting
-  `// Unbounded: ` and saying why; the check accepts that and nothing else.
+  never ends (the reader's event loop) names the condition it ends on, as noface leaving.
 
 - **Explicitly sized types** (`u32`, `u64`, `i32`). `usize` is a break **[checked]**:
   slice indexes and lengths are usize without being written, so convert at that edge.
-  Where a signature must say `usize` (a Linux syscall, C's `size_t`, the panic handler,
-  `std.mem.Allocator`'s interface), mark it `// usize: <why>`. A position in a book, a count of pages, a size on disk: `u32` or `u64`,
+  A signature Linux, C or Zig sets (a syscall, the panic handler, `std.mem.Allocator`'s
+  interface) stands in one of the files `system_signatures` lists (`tools/check/style.zig`).
+  A position in a book, a count of pages, a size on disk: `u32` or `u64`,
   chosen by the largest value it can hold, which the code asserts.
 
 - **Assertions.** At least **two per function on average [checked]**, counted per
   file, as Tiger Style has it. A file short of that fails with each of its functions
-  below two listed, as the places to add them; one that can't honestly have two is
-  marked `// Assertions: <why>` (above). A function of at most five lines of body is
-  left out of the average, as a marked one is: it does one thing, and an assertion
-  there mostly repeats its line. Never pad a function to meet the average; an
+  below two listed, as the places to add them. In a file clear of comments, only functions
+  that change something count: one that's given nothing to write to, gives back an answer
+  and uses the result of every call it makes is shown right by tests, and may assert too.
+  A function of at most five lines of body is left out of the average, as a marked one is:
+  it does one thing, and an assertion there mostly repeats its line. Never pad a function to meet the average; an
   assertion states something that would be a bug if false. Counted as assertions: `assert`, `check.that`,
   `check.thatf`, `@compileError`, and a call to `invariants()`, a struct's method that
   asserts what holds of it between calls. In `src/scenarios.zig` and `src/scenarios/`, `expect` too: the
@@ -137,11 +141,11 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 - **Every error is handled [checked: `catch {}`, `catch unreachable` and
   `else |_| {}`].** An error
-  that can't happen is asserted with the reason. One that may be ignored (a cover that
-  won't decode means no picture, nothing worse) says so on that line, in a comment
-  starting `// Ignored: ` with the reason; the check accepts that and nothing else.
+  that can't happen is asserted. One whose only effect is something missing (a cover that
+  won't decode means no picture, nothing worse) is answered with what's missing, or logged.
 
-- **Always say why.** In comments, in commit messages, in this file.
+- **Always say why.** In names, assertions and tests, in commit messages, in this file:
+  not in comments.
 
 ## Performance
 
@@ -174,8 +178,26 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 ### Comments and commits
 
-- Comments are sentences: a capital letter, a full stop **[checked: the space after `//`
-  and the capital]**. A comment after code may be a phrase.
+- **No comments in or beside code [checked: `tools/check/comments.zig`, in the files it
+  lists].** Tiger Style asks for comments that say why; here they had become the place
+  where a special case is excused rather than mended. What a comment would say goes where
+  it can be checked:
+
+  | The comment says | Instead |
+  |---|---|
+  | what a value or a step is | its name: a constant, a field, a function |
+  | what always holds, or why a loop ends | an assertion, a type, a bound in the loop |
+  | what happens to some input | a test whose name says it |
+  | why one case differs | find the assumption it breaks, so one path takes every input |
+  | why an error may be let go | return it, log it, or answer with what is then missing |
+  | how parts work together | `docs/ARCHITECTURE.md` |
+
+  Two things are left. **The bare citation of a spec**, `// CSS 2.1, 5.5`: its name and
+  sections and no other word. **A description** above a file, 4 lines at most, or a
+  declaration, 2 at most, which says what it is; words that tell of a case apart or give
+  a reason (`except`, `unless`, `because`, `otherwise`, …) are breaks, outside backticks.
+- In files not listed yet, comments are sentences: a capital letter, a full stop
+  **[checked: the space after `//` and the capital]**.
 - Commit messages say what changed and why, in a line a reader can scan in `git log`.
 
 ### By the numbers

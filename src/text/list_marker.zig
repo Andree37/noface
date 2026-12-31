@@ -3,10 +3,9 @@
 //! 6). Kept as the style and the number, and written when it's drawn.
 const std = @import("std");
 const assert = std.debug.assert;
+const line = @import("line.zig");
 
-/// A numbering style, or a bullet. The disc, circle and square of nested lists are one
-/// bullet here, as reading faces draw only the first: how far in an item is set tells
-/// how deep its list is.
+/// A numbering style, or the one bullet of a list of any depth.
 pub const Style = enum {
     bullet,
     decimal,
@@ -44,24 +43,22 @@ const roman_parts = [_]struct { worth: u32, letters: []const u8 }{
 /// The largest number written in roman numerals (the same section's `range`).
 const roman_max = 3999;
 
-/// The longest marker, in bytes: 3888 in roman numerals ("MMMDCCCLXXXVIII"), then its
-/// full stop. A decimal's sign and digits, and an alphabet's letters, are fewer.
+/// The longest marker, in bytes: 3888 in roman numerals and its full stop.
 pub const bytes_max = "MMMDCCCLXXXVIII.".len;
 
 comptime {
     assert(std.fmt.count("{d}.", .{std.math.minInt(i32)}) <= bytes_max);
-    // The largest number in Greek letters, two bytes each
-    assert(letters_count(std.math.maxInt(i32), greek_letters.len) * 2 + 1 <= bytes_max);
+    const greek_most = letters_count(std.math.maxInt(i32), greek_letters.len);
+    assert(greek_most * greek_letters[0].len + ".".len <= bytes_max);
 }
 
-/// `marker` as it's shown, in `buffer`: the bullet, or its number and a full stop. A
-/// number its style has no way to write (0 in letters, 4000 in roman numerals) is
-/// written in digits, those styles' own `fallback`.
+/// `marker` as it's shown, in `buffer`: the bullet, or its number and a full stop, in
+/// digits past what its style can write (CSS Counter Styles 3, 3.7).
 pub fn write(marker: Marker, buffer: *[bytes_max]u8) []const u8 {
-    if (marker.style == .bullet) return bullet;
     const number = marker.number;
-    var used = if (number <= 0) digits(number, buffer) else switch (marker.style) {
-        .bullet => unreachable, // Returned above
+    const numbered = marker.style != .bullet;
+    var used = if (numbered and number <= 0) digits(number, buffer) else switch (marker.style) {
+        .bullet => return bullet,
         .decimal => digits(number, buffer),
         .lower_alpha, .upper_alpha, .lower_greek => letters(@intCast(number), marker.style, buffer),
         .lower_roman, .upper_roman => if (number <= roman_max)
@@ -78,8 +75,7 @@ pub fn write(marker: Marker, buffer: *[bytes_max]u8) []const u8 {
 
 /// `number` in digits, at the start of `buffer`; how many bytes they take.
 fn digits(number: i32, buffer: *[bytes_max]u8) u32 {
-    // Ignored: `bytes_max` holds any
-    const made = std.fmt.bufPrint(buffer, "{d}", .{number}) catch unreachable;
+    const made = line.of(buffer, "{d}", .{number});
     assert(made.len > 0);
     assert(made.len < bytes_max);
     return @intCast(made.len);
@@ -92,7 +88,6 @@ fn letters_count(number: u32, base: u32) u32 {
     assert(base > 1);
     var left = number;
     var count: u32 = 0;
-    // Each turn makes `left` smaller, being divided by the base
     while (left > 0) : (count += 1) left = (left - 1) / base;
     assert(count > 0);
     return count;
@@ -108,7 +103,6 @@ fn letters(number: u32, style: Style, buffer: *[bytes_max]u8) u32 {
     assert(used < bytes_max);
     var left = number;
     var at = used;
-    // From the last letter to the first
     while (left > 0) : (left = (left - 1) / base) {
         const index = (left - 1) % base;
         at -= letter_bytes;
@@ -146,6 +140,7 @@ fn roman(number: u32, upper: bool, buffer: *[bytes_max]u8) u32 {
 test "a list's markers are written in every style, and in digits past what it can write" {
     const cases = [_]struct { Style, i32, []const u8 }{
         .{ .bullet, 3, "\u{2022}" },
+        .{ .bullet, 0, "\u{2022}" },
         .{ .decimal, 1, "1." },
         .{ .decimal, -7, "-7." },
         .{ .decimal, std.math.minInt(i32), "-2147483648." },

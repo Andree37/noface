@@ -25,73 +25,8 @@ const hyphen = @import("../../layout/hyphen.zig");
 const Words = @import("words.zig").Words;
 const saved_file = @import("../../base/saved_file.zig");
 
-/// Raised by hand when the layout breaks pages differently, so saved breaks are laid
-/// out again; the scenario that checks the recorded page breaks says when
-/// (src/testdata/recorded/<model>/breaks.txt).
-/// 4: a note's mark is told by its letters in any script (model/notes.zig `is_mark`),
-/// so a book with marks in Cyrillic or Japanese flows otherwise.
-/// 5: a word holding a byte that isn't UTF-8 has its width (it had none); a tag that
-/// closes itself (`<i/>`) styles nothing after it; a note set smaller opens with its
-/// mark run into its text; and a link a picture or line break cuts still marks its
-/// note. Pages saved by 0.2.0 would skip lines.
-/// 6: each of the book's sections (a title page, a chapter's file) starts a page.
-/// 7: and so does its top heading (an <h1>, a KFX heading of level 1), a title.
-/// 8: a title only after running text, what leads into it kept with it
-/// (model/book.zig `PageStarts`); a blank line alone on a page is no page to break after.
-/// 9: running text is a sentence's end, in any script; a title's page starts at what
-/// leads into it; a blank line carried onto a page takes no room, nor keeps a picture
-/// off it.
-/// 10: the words before each paragraph are saved after the breaks, the files before
-/// holding none.
-/// 11: a file keeps several sets of breaks, the book's words once after them, and a
-/// hash of all of it.
-/// 12: kept under the book's print (formats.zig `print`), its content's as well as its
-/// size, no longer its size alone, so another edition of the same size, read back the
-/// same, isn't given this one's breaks and words; every book laid out and its words
-/// counted once again.
-/// 13: the file starts with the head every saved file does, the version in it; every
-/// book laid out and its words counted once again, its breaks where they were.
-/// 14: its header and each set's written as structs (`FileHeader`, `SetHeader`), each
-/// padded with zeros to a whole 8 bytes, where 13 packed them; every book laid out once
-/// again, its breaks where they were. Raised, not folded into 13, which never shipped
-/// either (0.5.0 wrote 12): a file 13 wrote reads as another version's, never misread.
-/// 15: a picture its own decoder turns down (a PNG whose first chunk isn't its header,
-/// a JPEG it can't read) leaves the layout, and one with bytes between its segments
-/// joins it (epub/picture.zig, through gfx/picture_header.zig). Raised, not folded into
-/// 14, which never shipped either: what a reader at 0.5.0 (12) has is laid out once
-/// again all the same, and a device that ran 14 has its stale breaks made again.
-/// 16: a book's picture is sized in whole pixels by rows.fitted (layout/text.zig
-/// `image_size`), where float rounding could leave it a pixel short and its page break
-/// elsewhere. Raised, not folded into 15, which never shipped either: a device that ran
-/// 15 has its breaks made again, and 0.5.0's (12) are still laid out once.
-/// 17: an EPUB's spine item or picture noface can't read is read by its manifest
-/// fallbacks, a picture in the spine is a page, and a picture the manifest doesn't list
-/// isn't drawn (epub/epub.zig `spine_content`, epub/pictures.zig); and a data URL's
-/// JPEG or PNG is drawn (epub/data_url.zig). An SVG is a picture laid out at its root's
-/// size, a file in the spine or named by `img`, or written into a chapter, which is one
-/// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`). A
-/// WebP is a picture laid out at its canvas's size (gfx/webp.zig), not left out.
-/// 18: a JPEG 2000 picture is laid out at its size (gfx/picture_header.zig), not left
-/// out, as it was drawn all along but never sized.
-/// 19: a line ends where Unicode's line breaking algorithm allows (text/line_break.zig,
-/// UAX #14), not only at spaces: after a hyphen or a slash, between ideographs, never
-/// before closing punctuation, so lines and the pages they make fall otherwise. And
-/// an EPUB's preformatted text (`<pre>`) keeps its lines and indents, a size smaller
-/// (epub/draft.zig `add_preformatted`).
-/// 20: raised and lowered text (`sup`, `sub`, a formula's powers, a note's mark) is
-/// measured as it's drawn, a step smaller, and a word styled in part as each part is
-/// (layout/text.zig `Pieces`). An EPUB's lists are set in, with their items' markers;
-/// its quotations have their marks; and text it hides takes no room. The words in its
-/// SVGs count among the book's (render/svg_words.zig). And it's set as its style sheets
-/// say (epub/styles.zig): sizes, alignment, margins, small capitals and what's hidden.
-/// 21: a style sheet's sizes and margins are read however many digits they're written in,
-/// a sheet for screens among others is read, and a form feed in one is white space
-/// (epub/styles.zig), its rules for elements in others, children of them or with an
-/// attribute and those in a `@media` for screens applied, a `<style>` in a chapter's body
-/// read, and linked sheets style the SVGs written into a chapter; and the words of
-/// an SVG's text are placed as its `tspan`s and the text round them say, a link's and the
-/// last of them no longer lost (render/svg_text.zig), so its lines count their words
-/// otherwise.
+/// Raised when the layout breaks pages otherwise or the file is written otherwise; what
+/// each version changed is in docs/SAVED_DATA.md.
 const layout_version: u32 = 21;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

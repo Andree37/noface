@@ -20,10 +20,10 @@ const angled_in: Pair = .{ .open = "\u{bb}", .close = "\u{ab}" };
 const corner: Pair = .{ .open = "\u{300c}", .close = "\u{300d}" };
 const white_corner: Pair = .{ .open = "\u{300e}", .close = "\u{300f}" };
 
-/// English's, and any language's not listed here, or not told.
+/// English's marks, and those of any language not listed.
 const default: Marks = .{ .outer = double_high, .inner = single_high };
 
-/// The languages that quote otherwise, by the subtag their tags start with.
+/// The languages with marks of their own, by the subtag their tags start with.
 const languages = [_]struct { language: []const u8, marks: Marks }{
     .{ .language = "bg", .marks = .{ .outer = double_low_high, .inner = double_low_high } },
     .{ .language = "ca", .marks = .{ .outer = angled, .inner = double_high } },
@@ -61,11 +61,11 @@ pub fn of(tag: []const u8, depth: u32) Pair {
     return pair;
 }
 
-test "a quotation's marks are its language's, turn about as they nest" {
+test "a quotation's marks are its language's, or English's, turn about as they nest" {
     try std.testing.expectEqualStrings("\u{201c}", of("", 0).open);
     try std.testing.expectEqualStrings("\u{2019}", of("en-GB", 1).close);
     try std.testing.expectEqualStrings("\u{201c}", of("en", 2).open);
     try std.testing.expectEqualStrings("\u{ab}", of("FR-ca", 0).open);
     try std.testing.expectEqualStrings("\u{201a}", of("de", 1).open);
-    try std.testing.expectEqualStrings("\u{201c}", of("tlh", 0).open); // Not listed
+    try std.testing.expectEqualStrings("\u{201c}", of("tlh", 0).open);
 }

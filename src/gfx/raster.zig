@@ -417,7 +417,9 @@ pub const Shape = struct {
         const upper = if (down) from else to;
         const lower = if (down) to else from;
         const page_start = most_of(upper.y, 0);
-        const across_per_row = (lower.x - upper.x) / (lower.y - upper.y);
+        const slope_most = std.math.floatMax(f32);
+        const slope = (lower.x - upper.x) / (lower.y - upper.y);
+        const across_per_row = most_of(-slope_most, least_of(slope_most, slope));
         const x_page = upper.x + (page_start - upper.y) * across_per_row;
         const page_first = floor_whole(page_start);
         const first = @max(page_first, shape.window.top);
@@ -430,15 +432,15 @@ pub const Shape = struct {
             }
             break :x stepped;
         };
-        const stands = std.math.isNan(x);
+        assert(std.math.isFinite(x));
         const top: f32 = @floatFromInt(shape.window.top);
         const y_end = least_of(lower.y, @floatFromInt(shape.window.bottom));
         const last: u32 = ceil_whole(y_end);
         assert(first < last);
         assert(last <= shape.window.bottom);
         const edge: Edge = .{
-            .x = if (stands) @floatFromInt(shape.width) else x,
-            .across_per_row = if (stands) 0 else across_per_row,
+            .x = x,
+            .across_per_row = across_per_row,
             .y_start = most_of(upper.y, top),
             .y_end = y_end,
             .winding = if (down) 1 else -1,
@@ -1547,15 +1549,19 @@ test "a shape's pixels are work as they're put: blended each, stored a run at on
     try std.testing.expectEqual(pixels * (blended_work - stored_work), blended - stored);
 }
 
-test "an edge whose slope no number gives stands at the page's right edge" {
+test "an edge of a sliver of rise starts at its upper end, its slope a number" {
     const alloc = std.testing.allocator;
     var budget: Budget = .unlimited;
     var shape = try test_shape(alloc, 40, 30, &budget);
     defer shape.edges.deinit(alloc);
-    shape.line(.{ .x = 0, .y = 0 }, .{ .x = 100, .y = std.math.floatTrueMin(f32) });
-    const edge = shape.edges.items[0];
-    try std.testing.expectEqual(@as(f32, 40), edge.x);
-    try std.testing.expectEqual(@as(f32, 0), edge.across_per_row);
+    const sliver = std.math.floatTrueMin(f32);
+    shape.line(.{ .x = 3, .y = 0 }, .{ .x = 100, .y = sliver });
+    shape.line(.{ .x = 100, .y = -sliver }, .{ .x = 3, .y = sliver });
+    const from_its_end, const across_the_top = shape.edges.items[0..2].*;
+    try std.testing.expectEqual(@as(f32, 3), from_its_end.x);
+    try std.testing.expectEqual(std.math.floatMax(f32), from_its_end.across_per_row);
+    try std.testing.expect(across_the_top.x >= 3);
+    try std.testing.expect(across_the_top.x <= 100);
 }
 
 test "a row of more edges than a shape holds, drawn in batches, is drawn as in one" {

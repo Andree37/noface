@@ -49,7 +49,7 @@ const block_exponents_max = 12;
 const marker_bytes = 2;
 const sot_length = 10;
 const tile_part_least = marker_bytes + sot_length + marker_bytes;
-/// A tile-part's header and data, and a tile's, are found among at most this many.
+/// The most tiles a grid has: a tile-part names its own in 16 bits (A.4.2, Isot).
 const tiles_max = 65535;
 
 comptime {
@@ -222,8 +222,11 @@ pub const Params = struct {
     changes: Changes,
 };
 
-/// Where a tile-part is: its tile, its header's marker segments, and its data.
-const TilePart = struct { tile: u16, header: Span, data: Span };
+/// A tile-part as its SOT gives it (A.4.2): the tile it names, which the grid may not have,
+/// and its bytes past SOT, to Psot's end.
+const TilePart = struct { tile: u16, rest: Span };
+/// A tile-part of a tile's opened: its header's marker segments, and its data past SOD.
+const Opened = struct { header: Span, data: Span };
 pub const Span = struct { first: u32, end: u32 };
 
 /// The main header read: the grid, what every tile starts from, the packed packet
@@ -338,7 +341,7 @@ pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
         .size = size,
         .params = params,
         .packed_headers = try packed_main(work, codestream, siz.end, at, ppm_bytes),
-        .tile_parts = try find_tile_parts(work, codestream, at, &size),
+        .tile_parts = try find_tile_parts(work, codestream, at),
     };
     assert(main.size.components.len == count);
     return main;
@@ -596,23 +599,21 @@ fn packed_main(
     return joined;
 }
 
-/// Every tile-part from the first SOT at `first` (A.4.2): its tile's, its header before SOD
-/// and its data to Psot's end. A damaged one ends the list: the tiles before it are decoded.
+/// Every tile-part from the first SOT at `first` (A.4.2), each starting at the end of the one
+/// before: to EOC, the codestream's end, or an SOT that doesn't say where its own ends.
 fn find_tile_parts(
     work: Allocator,
     codestream: []const u8,
     first: u32,
-    size: *const Size,
 ) Error![]const TilePart {
-    const tiles = size.tiles_across() * size.tiles_down();
-    assert(tiles > 0);
+    assert(first <= codestream.len);
     const parts = try work.alloc(TilePart, codestream.len / tile_part_least + 1);
     var count: u32 = 0;
     var at = first;
     for (parts) |*part| {
-        part.* = tile_part_at(codestream, at, tiles) catch break;
+        part.* = tile_part_at(codestream, at) catch break;
         count += 1;
-        at = part.data.end;
+        at = part.rest.end;
         if (at + 2 > codestream.len) break;
     }
     assert(count <= parts.len);
@@ -620,7 +621,7 @@ fn find_tile_parts(
 }
 
 /// The tile-part whose SOT is at `at`.
-fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
+fn tile_part_at(codestream: []const u8, at: u32) Error!TilePart {
     var reader: Reader = .{ .bytes = codestream, .at = at };
     if (try reader.int(u16) != marker.sot) return error.BadJpx;
     if (try reader.int(u16) != sot_length) return error.BadJpx;
@@ -628,13 +629,22 @@ fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
     const length = try reader.int(u32);
     const place_among_parts_bytes = 2;
     try reader.pass(place_among_parts_bytes);
-    if (tile >= tiles) return error.BadJpx;
     const to_the_end = length == 0;
+    if (!to_the_end and length < tile_part_least) return error.BadJpx;
     const end: u32 = if (to_the_end)
         @intCast(codestream.len)
     else
         @intCast(@min(@as(u64, at) + length, codestream.len));
-    var segment_first = reader.at;
+    assert(reader.at <= end);
+    return .{ .tile = tile, .rest = .{ .first = reader.at, .end = end } };
+}
+
+/// Tile-part `part` opened: refused for one whose marker segments don't run to its SOD.
+fn opened(codestream: []const u8, part: *const TilePart) Error!Opened {
+    const end = part.rest.end;
+    assert(part.rest.first <= end);
+    assert(end <= codestream.len);
+    var segment_first = part.rest.first;
     for (0..codestream.len) |_| {
         if (segment_first >= end) return error.BadJpx;
         const segment = try segment_at(codestream, segment_first);
@@ -643,13 +653,32 @@ fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
     } else unreachable;
     const data_first = segment_first + 2;
     if (data_first > end) return error.BadJpx;
-    const part: TilePart = .{
-        .tile = tile,
-        .header = .{ .first = reader.at, .end = segment_first },
+    assert(segment_first >= part.rest.first);
+    return .{
+        .header = .{ .first = part.rest.first, .end = segment_first },
         .data = .{ .first = data_first, .end = end },
     };
-    assert(part.data.first <= part.data.end);
-    return part;
+}
+
+/// Tile `tile`'s tile-parts opened in `work`, in their order, up to one that can't be.
+fn opened_of(
+    work: Allocator,
+    codestream: []const u8,
+    main: *const Main,
+    tile: u16,
+) Error![]const Opened {
+    assert(tile < main.size.tiles_across() * main.size.tiles_down());
+    var most: u32 = 0;
+    for (main.tile_parts) |part| most += @intFromBool(part.tile == tile);
+    const parts = try work.alloc(Opened, most);
+    var count: u32 = 0;
+    for (main.tile_parts) |*part| {
+        if (part.tile != tile) continue;
+        parts[count] = opened(codestream, part) catch break;
+        count += 1;
+    }
+    assert(count <= most);
+    return parts[0..count];
 }
 
 /// A tile as its tile-parts give it: what it's coded with, its data, and its packed
@@ -666,7 +695,7 @@ pub const Tile = struct {
 };
 
 /// Tile `tile` read from its tile-parts, what it needs joined in `work`: null for one
-/// without any.
+/// without any that can be opened.
 pub fn read_tile(
     work: Allocator,
     codestream: []const u8,
@@ -674,15 +703,15 @@ pub fn read_tile(
     tile: u16,
 ) Error!?Tile {
     const count: u32 = @intCast(main.size.components.len);
-    const data = try tile_data(work, codestream, main, tile) orelse return null;
+    const parts = try opened_of(work, codestream, main, tile);
+    if (parts.len == 0) return null;
     var params = main.params;
     params.codings = try work.dupe(Coding, main.params.codings);
     params.coc_set = try work.alloc(bool, count);
     @memset(params.coc_set, false);
     params.qcc_set = @splat(false);
     var ppt_bytes: u64 = 0;
-    for (main.tile_parts) |part| {
-        if (part.tile != tile) continue;
+    for (parts) |part| {
         var at = part.header.first;
         for (0..codestream.len) |_| {
             if (at >= part.header.end) break;
@@ -692,47 +721,34 @@ pub fn read_tile(
             at = segment.end;
         }
     }
-    assert(data.len <= codestream.len or main.tile_parts.len > 1);
     const read: Tile = .{
         .params = params,
-        .data = data,
+        .data = try tile_data(work, codestream, parts),
         .packed_headers = if (main.packed_headers.len > 0)
             try packed_main_tile(work, main, tile)
         else
-            try packed_tile(work, codestream, main, tile, ppt_bytes),
+            try packed_tile(work, codestream, parts, ppt_bytes),
     };
     assert(read.params.codings.len == count);
     return read;
 }
 
-/// The tile's data, its tile-parts' joined in `work` when it has more than one: null for
-/// a tile with none.
-fn tile_data(
-    work: Allocator,
-    codestream: []const u8,
-    main: *const Main,
-    tile: u16,
-) Error!?[]const u8 {
-    var parts: u32 = 0;
+/// The tile's data: its only tile-part's as it lies, or those of `parts` joined in `work`.
+fn tile_data(work: Allocator, codestream: []const u8, parts: []const Opened) Error![]const u8 {
+    assert(parts.len > 0);
+    for (parts) |part| assert(part.data.end <= codestream.len);
+    if (parts.len == 1) return codestream[parts[0].data.first..parts[0].data.end];
     var total: u64 = 0;
-    var only: []const u8 = &.{};
-    for (main.tile_parts) |part| {
-        if (part.tile != tile) continue;
-        parts += 1;
-        total += part.data.end - part.data.first;
-        only = codestream[part.data.first..part.data.end];
-    }
-    if (parts <= 1) return if (parts == 1) only else null;
+    for (parts) |part| total += part.data.end - part.data.first;
+    assert(total <= codestream.len);
     const joined = try work.alloc(u8, @intCast(total));
     var filled: u32 = 0;
-    for (main.tile_parts) |part| {
-        if (part.tile != tile) continue;
+    for (parts) |part| {
         const piece = codestream[part.data.first..part.data.end];
         @memcpy(joined[filled..][0..piece.len], piece);
         filled += @intCast(piece.len);
     }
     assert(filled == total);
-    assert(parts > 1);
     return joined;
 }
 
@@ -764,21 +780,19 @@ fn packed_main_tile(work: Allocator, main: *const Main, tile: u16) Error![]const
     return joined;
 }
 
-/// PPT's packed packet headers of tile `tile` (A.7.5), joined in its tile-parts' order:
-/// null for a tile without them.
+/// PPT's packed packet headers of a tile (A.7.5), those of its tile-parts `parts` joined in
+/// their order: null for a tile without them.
 fn packed_tile(
     work: Allocator,
     codestream: []const u8,
-    main: *const Main,
-    tile: u16,
+    parts: []const Opened,
     bytes: u64,
 ) Error!?[]const u8 {
     assert(bytes <= codestream.len);
     if (bytes == 0) return null;
     const joined = try work.alloc(u8, @intCast(bytes));
     var filled: u32 = 0;
-    for (main.tile_parts) |part| {
-        if (part.tile != tile) continue;
+    for (parts) |part| {
         var at = part.header.first;
         for (0..codestream.len) |_| {
             if (at >= part.header.end) break;

@@ -1255,6 +1255,33 @@ test "a header of many progression order changes takes no memory for each, the l
     try std.testing.expectEqual(codestream.Order.rpcl, change.order);
 }
 
+test "a tile-part that can't be read costs its own tile alone, the tiles after it decoded" {
+    const original = @embedFile("../testdata/pictures/fuzz/s33x65_tiles_rpcl.j2k");
+    const whole, const size = try test_decode(original, .whole);
+    defer std.testing.allocator.free(whole);
+    var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
+    defer work.reset();
+    const main = try codestream.read_main(work.allocator(), original);
+    const first = main.tile_parts[0];
+    const lost = main.size.tile(first.tile);
+    // T.800, A.4.2
+    const tile_number_at = first.rest.first - 8;
+    const after_sot = first.rest.first;
+    for ([_]u32{ tile_number_at, after_sot }) |damaged_at| {
+        var picture: [original.len]u8 = original.*;
+        @memset(picture[damaged_at..][0..2], 0xff);
+        const drawn, _ = try test_decode(&picture, .whole);
+        defer std.testing.allocator.free(drawn);
+        for (drawn, whole, 0..) |gray, before, at| {
+            const x = main.size.x0 + at % size.width;
+            const y = main.size.y0 + at / size.width;
+            const in_the_lost = x >= lost.x0 and x < lost.x1 and y >= lost.y0 and y < lost.y1;
+            const expected = if (in_the_lost) decoded.placeholder_gray else before;
+            try std.testing.expectEqual(expected, gray);
+        }
+    }
+}
+
 test "a tile of more samples than 32 bits count, kept whole, is past the workspace's limit" {
     const soc = [_]u8{ 0xff, 0x4f };
     const side_65536 = [_]u8{ 0x00, 0x01, 0x00, 0x00 };

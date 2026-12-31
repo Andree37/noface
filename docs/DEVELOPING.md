@@ -96,8 +96,9 @@ tap it, `panelshot` to render one of noface's screens without opening the app, o
 - Never tap a place that isn't known: `touchsim` and `xtap` tap wherever they're told,
   and a tap on a page or a list can lose the reader's place. `tools/e2e` taps controls
   by name, on test books of its own.
-- Leave noface running. `tools/e2e` starts a noface of its own and stops it after;
-  whoever stopped the reader's starts it again.
+- Leave noface running. `tools/e2e` starts a noface of its own and stops it after,
+  one that never got ready too, so none is left on the test folder for the reader's to
+  start beside; whoever stopped the reader's starts it again.
 - Keep large output out of `/tmp`, a small RAM disk the Kindle needs for itself, and
   delete a capture once it's copied.
 - Never poll the Kindle's annotation database: reading it over and over has kept the
@@ -155,24 +156,26 @@ own books switches them back on.
 `tools/e2e` plays a script of touches against it and checks what noface logs and how
 soon it draws. Each script in `tools/e2e/` covers one part of noface, with time budgets
 for each step: `reader.e2e` every gesture the reader has, `library.e2e` every control
-the library has, `running.e2e` running mode, `sheets.e2e` what opens over a book and
-the library, `goto.e2e` paging Go To's list, `notes.e2e` a footnote's panel and a
-picture shown whole, and `web.e2e` the web: a blog followed from its site's name, its
-posts waiting under Articles till they're got, one deleted, the lists checked again,
-the list on the Sources page, checked, shown alone and no longer followed, and an article saved
+the library has, `running.e2e` running mode, `sheets.e2e` what opens over a book and the
+library, `goto.e2e` paging Go To's list, `notes.e2e` a footnote's panel and a picture
+shown whole, and `web.e2e` the web: a blog followed from its site's name, its posts
+waiting under Articles till they're got, one deleted, the lists checked again, the list
+on the Sources page, checked, shown alone and no longer followed, and an article saved
 from its address; and `catalog.e2e` a book catalog: Project Gutenberg opened from
 Sources, searched, a section, a book's page of its editions and an edition saved from
-its row's Download, another's editions, its card and Download, saved in Catalogs and shown in the library once the catalog is closed. Both need Wi-Fi and the sites up. `web.e2e` needs Wi-Fi and the blog it follows
-up: its `online` step waits as long as noface gives Wi-Fi to connect (a script before
-may have had it off for reading), then passes over the rest of the script, the script
-passing, when the Kindle still isn't connected, and its `log_within` steps wait longer than `log` does, as long
-as a fetch may take. Every control is tapped by its name (`screens/places.zig`); what
-moves with the text, a footnote's mark, a picture, a highlight's Delete bubble, is
-tapped where noface's log says it drew it (`tap placed note`, `screens/placed.zig`);
-only words on a page are tapped where they are. So the scripts follow the layout.
-`tour.e2e` plays the README's tour, on a test folder of its own, outside `e2e all`
-([How the tour was recorded](#how-the-tour-was-recorded)). What a script may say is in
-[Scripts of touches](#scripts-of-touches).
+its row's Download, another's editions, its card and Download, saved in Catalogs and
+shown in the library once the catalog is closed. Both need Wi-Fi and the sites up.
+`web.e2e` needs Wi-Fi and the blog it follows up: its `online` step waits as long as
+noface gives Wi-Fi to connect (a script before may have had it off for reading), then
+passes over the rest of the script, the script passing, when the Kindle still isn't
+connected, and its `log_within` steps wait longer than `log` does, as long as a fetch
+may take. Every control is tapped by its name (`screens/places.zig`); what moves with
+the text, a footnote's mark, a picture, a highlight's Delete bubble, is tapped where
+noface's log says it drew it (`tap placed note`, `screens/placed.zig`); only words on a
+page are tapped where they are. So the scripts follow the layout. `tour.e2e` plays the
+README's tour, on a test folder of its own, outside `e2e all` ([How the tour was
+recorded](#how-the-tour-was-recorded)). What a script may say is in [Scripts of
+touches](#scripts-of-touches).
 
 `e2e all <folder>` plays every script, built into the tool, each on the test folder it
 needs, which it makes in `<folder>` with the test books built in too
@@ -286,7 +289,9 @@ downloaded. The test files' licences are their own, so they stay in the cache.
   first pages drawn again at a fixed width and compared, block by block, with
   CoreGraphics' drawing: one that differs much looks wrong.
 - A picture of PngSuite's must decode to CoreGraphics' grays within a step or two, over
-  white where it's transparent; one whose name starts with `x` must be refused.
+  white where it's transparent; one whose name starts with `x` must be refused. The
+  reference takes the samples as the file holds them, before any colour management, 16 bits
+  by their high byte, as noface does: a picture CoreGraphics draws is colour managed.
 
 Some rules in the code rest on pdf.js files rather than on a spec. A change to one is
 checked against its files:
@@ -343,8 +348,9 @@ damage every format takes; damage of a format's own shape is its module's:
   `fuzz-pdf-memory-<entry>.bin`, and the run goes on.
 
 An input's time is the processor's, so a busy computer doesn't count, and the limit is
-the device's time for a page, on a computer faster than any device: it finds hangs and
-gross slowness, never an input slow only on the device.
+the device's time for a page, or for the few pages of a `pdf` input that are drawn, on a
+computer faster than any device: it finds hangs and gross slowness, never an input slow only
+on the device.
 
 A format's own files (`src/testdata/fuzz.zig`) are small, and each damaged from there. The
 pictures in `src/testdata/pictures/fuzz/` were made for this, of shapes and noise, and are

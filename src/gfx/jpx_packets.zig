@@ -1,14 +1,7 @@
-//! A JPEG 2000 tile's packets read (ITU-T T.800 | ISO/IEC 15444-1, Annex B): the tile's
-//! components divided into resolutions, subbands, precincts and code-blocks (B.2 to
-//! B.7), its packets visited in their progression order (B.12) with its changes
-//! (A.6.6), and each packet's header read (B.10): code-block inclusion and zero
-//! bit-planes from tag trees (B.10.2), coding passes, and the lengths of their codeword
-//! segments, the data after it found and kept with its code-block (B.9).
-//!
-//! Every packet is read, so the bytes of the next are found, but only the code-blocks
-//! the gray is made from keep their data: the kept components' resolutions up to the
-//! one decoded. Data that runs out ends the tile's packets where it does: what came is
-//! decoded, as a truncated codestream is meant to be (B.10.8's quality layers).
+//! A JPEG 2000 tile's packets read (ITU-T T.800, annex B): the tile's components divided
+//! down to code-blocks (B.2 to B.7), its packets visited in their progression order (B.12),
+//! and each one's header read (B.10), the data after it kept with its code-block (B.9) where
+//! the gray is made from it. Data that runs out ends the tile's packets: what came is decoded.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -23,8 +16,7 @@ const lblock_max = 32;
 /// Lblock's first value (B.10.7.1).
 const lblock_first = 3;
 /// How many visits a tile's progression may make for each byte of its headers and each
-/// precinct: a packet takes at least a byte, so only changes that repeat packets
-/// already read visit more; past it the tile's packets end.
+/// precinct: a packet takes at least a byte, so only changes that repeat packets make more.
 pub const visits_per_unit = 16;
 /// No piece: the end of a block's list.
 pub const none = std.math.maxInt(u32);
@@ -152,9 +144,7 @@ fn component_rect(rect: Rect, component: codestream.Component) Rect {
 }
 
 /// Resolution `r` of a tile-component `rect` coded as `coding` (B.5, B-14), its precincts
-/// (B.6) and subbands (B.5, B-15, as halves of the resolution's samples) with their
-/// code-blocks (B.7); its slots and blocks counted from `slots_first` and
-/// `blocks_first`.
+/// (B.6) and subbands (B.5, B-15), its slots and blocks counted from the firsts given.
 fn resolution_of(
     rect: Rect,
     coding: *const codestream.Coding,
@@ -204,9 +194,8 @@ fn grid_count(first: u32, end: u32, exponent: u32) u32 {
     return count;
 }
 
-/// Subband `index` of resolution `r`: LL alone at the lowest, else HL, LH and HH, each
-/// half of the resolution's samples across or down, low-pass rounded up and high-pass
-/// down (B.5), placed in the plane right of and below the level below.
+/// Subband `index` of resolution `r` (B.5): LL alone at the lowest, else HL, LH and HH, each
+/// half its samples across or down, placed right of and below the level below.
 fn band_of(
     resolution: *const Resolution,
     coding: *const codestream.Coding,
@@ -229,8 +218,8 @@ fn band_of(
         .x1 = half(area.x1, high_x),
         .y1 = half(area.y1, high_y),
     };
-    // A precinct halves into each subband past the lowest resolution (B.7)
-    const inside: u32 = if (r == 0) 0 else 1;
+    const halves_into_subbands = r > 0;
+    const inside: u32 = if (halves_into_subbands) 1 else 0;
     const block_x: u5 = @intCast(@min(coding.block_x, resolution.precinct_x - inside));
     const block_y: u5 = @intCast(@min(coding.block_y, resolution.precinct_y - inside));
     var band: Band = .{
@@ -301,16 +290,17 @@ fn tree_nodes(across: u32, down: u32) u32 {
     var nodes: u64 = 0;
     var w: u64 = across;
     var h: u64 = down;
-    // Each level halves both sides: 64 of them reach one node from any size
-    for (0..64) |_| {
+    const halvings_to_one = @bitSizeOf(u64);
+    for (0..halvings_to_one) |_| {
         nodes += w * h;
         if (w == 1 and h == 1) break;
         w = (w + 1) / 2;
         h = (h + 1) / 2;
     } else unreachable;
     assert(nodes >= @as(u64, across) * down);
-    // Each level above the leaves a quarter of the one below, and a row and a column
-    assert(nodes <= 2 * @as(u64, across) * down + 2 * (@as(u64, across) + down) + 64);
+    const leaves = @as(u64, across) * down;
+    const a_row_and_column_a_level = 2 * (@as(u64, across) + down) + halvings_to_one;
+    assert(nodes <= 2 * leaves + a_row_and_column_a_level);
     return @intCast(nodes);
 }
 
@@ -339,9 +329,8 @@ pub const Shape = struct {
     }
 };
 
-/// How much of each a tile of `rect` takes, kept as `shape` says. The counts grow with
-/// the tile's precincts and blocks: past `units_max` of them in all, it's refused before
-/// any's counted further.
+/// How much of each a tile of `rect` takes, kept as `shape` says: refused as soon as its
+/// precincts and blocks pass `units_max`.
 pub fn measure(
     rect: Rect,
     size: *const codestream.Size,
@@ -489,8 +478,6 @@ fn make_slots(
     assert(made.slots <= geometry.slots.len);
 }
 
-// Packet headers (B.10).
-
 /// A packet header's bits (B.10.1): from each byte's most significant, seven of the byte
 /// after 0xff, whose first is a stuffed 0.
 const Bits = struct {
@@ -517,6 +504,7 @@ const Bits = struct {
         assert(count_bits <= 32);
         var value: u64 = 0;
         for (0..count_bits) |_| value = value << 1 | try bits.bit();
+        assert(value < @as(u64, 1) << @intCast(count_bits));
         return @intCast(value);
     }
 
@@ -535,8 +523,7 @@ const Bits = struct {
 const Leaf = struct { across: u32, down: u32, x: u32, y: u32 };
 
 /// Decodes a tag tree's leaf, its nodes from `nodes`, as far as `threshold` (B.10.2):
-/// whether its value is below it, each node's least value raised from its parent's
-/// down the path.
+/// whether its value is below it.
 fn tag_tree(bits: *Bits, nodes: []Node, leaf: *const Leaf, threshold: u32) error{Truncated}!bool {
     const across = leaf.across;
     const down = leaf.down;
@@ -544,9 +531,9 @@ fn tag_tree(bits: *Bits, nodes: []Node, leaf: *const Leaf, threshold: u32) error
     const y = leaf.y;
     assert(x < across);
     assert(y < down);
-    // Each level's first node and width, leaves first
-    var firsts: [33]u32 = undefined;
-    var widths: [33]u32 = undefined;
+    const halvings_to_one = @bitSizeOf(u32);
+    var firsts: [halvings_to_one + 1]u32 = undefined;
+    var widths: [halvings_to_one + 1]u32 = undefined;
     var levels: u32 = 0;
     var w = across;
     var h = down;
@@ -559,7 +546,7 @@ fn tag_tree(bits: *Bits, nodes: []Node, leaf: *const Leaf, threshold: u32) error
         if (w == 1 and h == 1) break;
         w = (w + 1) / 2;
         h = (h + 1) / 2;
-    } else unreachable; // A side of 2^32 halves to one in 32 levels
+    } else unreachable;
     var low: u16 = 0;
     var level = levels;
     while (level > 0) {
@@ -573,11 +560,11 @@ fn tag_tree(bits: *Bits, nodes: []Node, leaf: *const Leaf, threshold: u32) error
         low = node.low;
     }
     const found = nodes[y * across + x];
+    assert(found.known or found.low >= threshold);
     return found.known and found.low < threshold;
 }
 
 /// The number of coding passes (B.10.6, table B.4).
-// Assertions: it only reads the file's own bits
 fn read_passes(bits: *Bits) error{Truncated}!u32 {
     if (try bits.bit() == 0) return 1;
     if (try bits.bit() == 0) return 2;
@@ -653,9 +640,8 @@ pub const Packets = struct {
         }
     }
 
-    /// The packets of a volume in a position order (RPCL, PCRL or CPRL): its precincts
-    /// sorted by where they are on the reference grid (B.12.1.3), each one's layers in
-    /// turn.
+    /// The packets of a volume in a position order (RPCL, PCRL or CPRL): its precincts sorted
+    /// by where they are on the reference grid (B.12.1.3), each one's layers in turn.
     fn position_volume(
         packets: *Packets,
         volume: *const Volume,
@@ -688,10 +674,10 @@ pub const Packets = struct {
         const headers = packets.packed_headers orelse packets.data;
         const start = if (packets.packed_headers == null) packets.body_at else packets.header_at;
         var bits: Bits = .{ .bytes = headers, .at = start };
-        const first_piece = packets.pieces_count;
+        const pieces_before = packets.pieces_count;
         var body_bytes: u64 = 0;
         packets.read_header(slot, &bits, &body_bytes) catch |err| {
-            packets.pieces_count = first_piece; // A header cut short adds no piece
+            packets.pieces_count = pieces_before;
             return err;
         };
         const end = bits.finish();
@@ -700,7 +686,7 @@ pub const Packets = struct {
             const stream: Stream = if (packets.packed_headers == null) .body else .header;
             packets.pass_marker(codestream.marker.eph, 2, stream);
         }
-        try packets.place_pieces(first_piece, body_bytes);
+        try packets.place_pieces(pieces_before, body_bytes);
         assert(packets.body_at <= packets.data.len);
     }
 
@@ -713,8 +699,8 @@ pub const Packets = struct {
         body_bytes: *u64,
     ) error{ Truncated, Damaged }!void {
         assert(slot.component < packets.geometry.components.len);
-        // A packet of no code-blocks is its first bit's 0 alone (B.10.3)
-        if (try bits.bit() == 0) return;
+        const no_blocks = try bits.bit() == 0;
+        if (no_blocks) return;
         const tc = &packets.geometry.components[slot.component];
         const resolution = &tc.resolutions[slot.resolution];
         var nodes = slot.nodes_first;
@@ -733,10 +719,8 @@ pub const Packets = struct {
         assert(nodes <= packets.geometry.nodes.len);
     }
 
-    /// The pieces this packet added put at their place in its body, after its header,
-    /// held to the data there is, and each put at the end of its block's list; and the
-    /// body passed. Only a packet whose header was read whole gets here: one cut short
-    /// leaves its pieces out of every list, as the count of them goes back.
+    /// The pieces this packet added, its header read whole, put at their place in its body,
+    /// held to the data there is, and at the end of their blocks' lists; and the body passed.
     fn place_pieces(packets: *Packets, first_piece: u32, body_bytes: u64) error{Truncated}!void {
         assert(first_piece <= packets.pieces_count);
         const body = packets.body_at;
@@ -749,6 +733,7 @@ pub const Packets = struct {
             if (state.last_piece == none) {
                 state.first_piece = @intCast(at);
             } else {
+                assert(state.last_piece < at);
                 packets.pieces[state.last_piece].next = @intCast(at);
             }
             state.last_piece = @intCast(at);
@@ -759,23 +744,24 @@ pub const Packets = struct {
             return error.Truncated;
         }
         packets.body_at = @intCast(after);
+        assert(packets.body_at >= body);
     }
 
     /// Passes a marker of `length` bytes at the stream's place when it's there (SOP's
     /// before a packet, B.10.8 and A.8.1; EPH's after its header, A.8.2).
     fn pass_marker(packets: *Packets, code: u16, length: u32, stream: Stream) void {
-        assert(length >= 2); // A marker's own two bytes at least
+        const marker_bytes = 2;
+        assert(length >= marker_bytes);
         const bytes = if (stream == .body) packets.data else packets.packed_headers.?;
         const at = if (stream == .body) &packets.body_at else &packets.header_at;
         if (@as(u64, at.*) + length > bytes.len) return;
-        if (std.mem.readInt(u16, bytes[at.*..][0..2], .big) != code) return;
+        if (std.mem.readInt(u16, bytes[at.*..][0..marker_bytes], .big) != code) return;
         at.* += length;
         assert(at.* <= bytes.len);
     }
 
-    /// A band's code-blocks in the precinct, in raster order (B.10): each one's
-    /// inclusion, zero bit-planes when first included, passes, Lblock and segment
-    /// lengths; the bytes its data takes in the body.
+    /// A band's code-blocks in the precinct, in raster order (B.10): each one's inclusion,
+    /// zero bit-planes when first included, and passes; the bytes its data takes in the body.
     fn read_band(
         packets: *Packets,
         bits: *Bits,
@@ -805,7 +791,6 @@ pub const Packets = struct {
                     try tag_tree(bits, trees.inclusion, &leaf, @as(u32, layer) + 1);
                 if (!included) continue;
                 if (!state.included) {
-                    // Its zero bit-planes, known in full: never more than a block has
                     const zero_known = try tag_tree(bits, trees.zero, &leaf, blocks.planes_max + 1);
                     if (!zero_known) return error.Damaged;
                     state.zero_planes = @intCast(trees.zero[leaf_y * across + leaf_x].low);
@@ -837,8 +822,8 @@ pub const Packets = struct {
         const style = block.style;
         var pass: u32 = state.passes;
         const end = pass + passes;
-        // Each segment takes at least one of the passes
-        for (0..passes) |_| {
+        const segments_most = passes;
+        for (0..segments_most) |_| {
             if (pass >= end) break;
             const segment_end = @min(blocks.segment_end(style, pass), end);
             const in_segment = segment_end - pass;
@@ -851,13 +836,13 @@ pub const Packets = struct {
             body_bytes.* += length;
             pass = segment_end;
         }
+        assert(pass == end);
         state.passes = @intCast(end);
         assert(state.included);
     }
 
-    /// Block `block`'s piece: `length` bytes of segment `segment` at `offset` in the
-    /// packet's body, put in its list once the packet's header is read whole
-    /// (`place_pieces`).
+    /// Block `block`'s piece: `length` bytes of segment `segment` at `offset` in the packet's
+    /// body, put in its list once the packet's header is read whole (`place_pieces`).
     fn add_piece(
         packets: *Packets,
         block: u32,
@@ -890,8 +875,6 @@ const Trees = struct { inclusion: []Node, zero: []Node, rect: Rect };
 /// What a packet's blocks share: their component's code-block style, and whether their
 /// data is kept.
 const Block = struct { style: blocks.Style, kept: bool };
-
-// The progression (B.12).
 
 /// Every packet of the tile, in its progression order or its changes' (A.6.6), until
 /// its data ends; `order` room for the precincts' order, as many as its slots.
@@ -964,7 +947,7 @@ fn segment_of(style: blocks.Style, pass: u32) u32 {
         if (pass < end) break;
         segment += 1;
         end = blocks.segment_end(style, end);
-    } else unreachable; // Each segment ends after its first pass
+    } else unreachable;
     assert(segment <= pass);
     return segment;
 }
@@ -986,9 +969,8 @@ const Sorting = struct {
         return false;
     }
 
-    /// The precinct's place in the order: RPCL's resolution, row, column, component;
-    /// PCRL's row, column, component, resolution; CPRL's component, row, column,
-    /// resolution.
+    /// The precinct's place in the order's own order of resolution, row, column and
+    /// component (B.12.1.3).
     fn key(sorting: *const Sorting, index: u32) [4]u64 {
         assert(index < sorting.geometry.slots.len);
         const slot = &sorting.geometry.slots[index];
@@ -997,14 +979,13 @@ const Sorting = struct {
             .rpcl => .{ slot.resolution, at[1], at[0], slot.component },
             .pcrl => .{ at[1], at[0], slot.component, slot.resolution },
             .cprl => .{ slot.component, at[1], at[0], slot.resolution },
-            .lrcp, .rlcp => unreachable, // Layer orders read precincts in place
+            .lrcp, .rlcp => unreachable,
         };
     }
 };
 
-/// Where a precinct is first met by B.12.1.3's walk of the reference grid: its corner,
-/// its resolution's samples scaled up by the levels above it and the component's
-/// sampling, or the tile's corner for one starting before it.
+/// Where a precinct is first met by B.12.1.3's walk of the reference grid: its corner scaled
+/// up to it, or the tile's corner for one starting before it.
 fn met_at(geometry: *const Geometry, slot: *const Slot) [2]u64 {
     assert(slot.component < geometry.components.len);
     const tc = &geometry.components[slot.component];

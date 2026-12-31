@@ -1,13 +1,7 @@
-//! Type 1 fonts, as a PDF embeds one in `/FontFile` (ISO 32000-1, 9.9), read by Adobe's
-//! "Adobe Type 1 Font Format" (1990) and its "Type 1 Font Format Supplement" (1994):
-//! the program's clear text and its eexec-encrypted part (7.2), whole, in PFB segments
-//! or with its encrypted part in hex; its Private dictionary's subroutines and its
-//! charstrings (5.3 and 5.4), and its own encoding (5.2); and each glyph's charstring
-//! (chapter 6) run into the outline a CFF glyph's is (cff.zig `Context`), so it goes
-//! through the one rasterizer. Hints are ignored, as CFF's are: flex is drawn as its
-//! two curves and hint replacement only calls its subroutine, as OtherSubrs 0 to 3
-//! mean (8.3, 8.1). Every read stays inside the program: a damaged font is refused, or
-//! draws blank glyphs, never reads past its end.
+//! Type 1 fonts, as a PDF embeds one in `/FontFile` (ISO 32000-1, 9.9), read by the "Adobe
+//! Type 1 Font Format": the program, whole, in PFB segments or in hex, and each glyph's
+//! charstring run into the outline a CFF glyph's is (cff.zig `Context`), its hints ignored.
+//! A damaged font is refused, or draws blank glyphs.
 const std = @import("std");
 const assert = std.debug.assert;
 const postscript = @import("../base/postscript.zig");
@@ -32,7 +26,8 @@ const len_iv_plain = -1;
 const pfb_marker = 0x80;
 const pfb_header_bytes = 6;
 const pfb_end = 3;
-/// The BuildChar operand stack's most, and how deep subroutines may call (appendix 1).
+/// The BuildChar operand stack's most, and how deep subroutines may call (Type 1, appendix
+/// 1).
 const stack_max = 24;
 const subr_depth_max = 10;
 /// The most operators one glyph may run, subroutines and all: more is a damaged font
@@ -87,7 +82,7 @@ const other = struct {
 };
 
 comptime {
-    assert(stack_max == 24); // As appendix 1 limits it
+    assert(stack_max == 24);
     assert(subr_depth_max == 10);
     assert(command.numbers_from > command.hvcurveto);
     assert(len_iv_plain < 0);
@@ -109,11 +104,8 @@ pub const Span = struct {
 /// bytes.
 pub const Glyph = struct { name: Span, charstring: Span };
 
-/// What a Type 1 font's glyphs are drawn from: its program's clear text, then its
-/// encrypted part decrypted, each charstring and subroutine decrypted in place; and
-/// where each subroutine and each glyph's charstring is in it. A glyph's number is its
-/// place in `glyphs`, `.notdef` first, 0, as CFF numbers it (5176, 13) and as a PDF's
-/// glyphs take 0 for none drawn.
+/// What a Type 1 font's glyphs are drawn from: its program, decrypted in place, and where
+/// each subroutine and glyph is in it, a glyph's number its place, `.notdef` first (CFF, 13).
 pub const Font = struct {
     data: []const u8,
     clear_len: u32,
@@ -132,7 +124,8 @@ pub fn init(alloc: Allocator, program: []const u8) error{OutOfMemory}!?Font {
     const clear_len = clear_text_len(file) orelse return null;
     const data = try decrypted(alloc, file, clear_len) orelse return null;
     var private = try read_private(alloc, data, clear_len + eexec_random_bytes);
-    if (private.len_iv < len_iv_plain) return null; // No count of bytes: damaged
+    const len_iv_is_a_count = private.len_iv >= len_iv_plain;
+    if (!len_iv_is_a_count) return null;
     if (private.glyphs.items.len == 0) return null;
     try notdef_first(alloc, &private.glyphs, data);
     for (private.subrs.items) |*span| span.* = charstring_decrypted(data, span.*, private.len_iv);
@@ -155,7 +148,8 @@ pub fn init(alloc: Allocator, program: []const u8) error{OutOfMemory}!?Font {
 /// nameless one of no charstring put there.
 fn notdef_first(alloc: Allocator, glyphs: *std.ArrayList(Glyph), data: []const u8) !void {
     assert(glyphs.items.len > 0);
-    assert(glyphs.items.len < cff.glyphs_max); // Room for one more
+    const has_room_for_one_more = glyphs.items.len < cff.glyphs_max;
+    assert(has_room_for_one_more);
     for (glyphs.items, 0..) |glyph, place| {
         if (std.mem.eql(u8, glyph.name.of(data), ".notdef")) {
             std.mem.swap(Glyph, &glyphs.items[0], &glyphs.items[place]);
@@ -182,7 +176,8 @@ pub fn copied(font: *const Font, alloc: Allocator) error{OutOfMemory}!Font {
 
 /// How many glyphs the font has, `.notdef`'s 0 among them: those past them have none.
 pub fn glyph_count(font: *const Font) u32 {
-    assert(font.glyphs.len > 0); // `.notdef`'s at least
+    const has_notdef = font.glyphs.len > 0;
+    assert(has_notdef);
     assert(font.glyphs.len <= cff.glyphs_max);
     return @intCast(font.glyphs.len);
 }
@@ -191,7 +186,8 @@ pub fn glyph_count(font: *const Font) u32 {
 pub fn glyph_name(font: *const Font, glyph: u32) []const u8 {
     assert(glyph < glyph_count(font));
     const name = font.glyphs[glyph].name.of(font.data);
-    assert(glyph == 0 or name.len > 0); // A literal name's
+    const is_notdef = glyph == 0;
+    assert(is_notdef or name.len > 0);
     return name;
 }
 
@@ -210,7 +206,6 @@ fn font_matrix(clear_text: []const u8) ?[6]f32 {
     assert(clear_text.len <= std.math.maxInt(u32));
     var scanner: Scanner = .{ .text = clear_text };
     var before: Span = .{};
-    // Each turn reads a token, at least a byte
     for (0..clear_text.len) |_| {
         const token = scanner.next() orelse break;
         if (scanner.is(before, "/FontMatrix")) {
@@ -233,7 +228,6 @@ fn font_matrix(clear_text: []const u8) ?[6]f32 {
 pub fn encoding(font: *const Font, names: *[codes][]const u8) void {
     assert(font.clear_len < font.data.len);
     var scanner: Scanner = .{ .text = font.data[0..font.clear_len] };
-    // Up to the token after `/Encoding`, at least a byte a turn
     var given: ?Span = null;
     var before: Span = .{};
     for (0..font.clear_len) |_| {
@@ -260,9 +254,7 @@ fn standard_names(names: *[codes][]const u8) void {
 /// An encoding array's names, `dup code /name put` each, up to the `def` that ends it.
 fn own_names(scanner: *Scanner, names: *[codes][]const u8) void {
     assert(scanner.cursor <= scanner.text.len);
-    // The three tokens before this one, the last first
-    var recent: [3]Span = @splat(.{});
-    // Each turn reads a token, at least a byte
+    var recent: Recent = @splat(.{});
     for (0..scanner.text.len) |_| {
         const token = scanner.next() orelse break;
         if (scanner.is(token, "def")) break;
@@ -272,21 +264,31 @@ fn own_names(scanner: *Scanner, names: *[codes][]const u8) void {
             const code = scanner.int_of(recent[1]) orelse 0;
             if (code >= 0 and code < codes) names[@intCast(code)] = name[1..];
         }
-        const shifted: [3]Span = .{ token, recent[0], recent[1] }; // Read before it's written
-        recent = shifted;
+        remember(&recent, token);
     }
     assert(scanner.cursor <= scanner.text.len);
+}
+
+/// The three tokens before the one read, the last first.
+const Recent = [3]Span;
+
+/// `token`, read, put first of the tokens before the next.
+fn remember(recent: *Recent, token: Span) void {
+    recent[2] = recent[1];
+    recent[1] = recent[0];
+    recent[0] = token;
 }
 
 /// A program given in PFB segments, joined into the file they make in `alloc`; one
 /// given whole, as it is. A segment cut short is joined as far as it goes.
 fn joined(alloc: Allocator, program: []const u8) error{OutOfMemory}![]const u8 {
     if (program.len == 0 or program[0] != pfb_marker) return program;
-    const file = try alloc.alloc(u8, program.len); // Never more than the segments hold
+    const more_than_segments_hold = program.len;
+    const file = try alloc.alloc(u8, more_than_segments_hold);
     var at: u32 = 0;
     var len: u32 = 0;
-    // Each turn reads a segment's header, at least
-    for (0..program.len / pfb_header_bytes) |_| {
+    const segments_most = program.len / pfb_header_bytes;
+    for (0..segments_most) |_| {
         if (program.len - at < pfb_header_bytes) break;
         const header = program[at..][0..pfb_header_bytes];
         if (header[0] != pfb_marker or header[1] == pfb_end) break;
@@ -312,9 +314,8 @@ fn clear_text_len(file: []const u8) ?u32 {
     return len;
 }
 
-/// The clear text, then the encrypted part after it decrypted, in `alloc`: given in
-/// binary or, when its first four bytes are hex digits, in hex (7.2), past the white
-/// space after `eexec`. Null for one too short to hold its random bytes.
+/// The clear text, then the encrypted part after `eexec` and white space decrypted, given in
+/// binary or, its first four bytes hex digits, in hex (7.2). Null for one too short.
 fn decrypted(alloc: Allocator, file: []const u8, clear_len: u32) error{OutOfMemory}!?[]u8 {
     assert(clear_len <= file.len);
     var at = clear_len;
@@ -403,9 +404,8 @@ fn charstring_decrypted(data: []u8, span: Span, len_iv: i32) Span {
     return .{ .start = span.start + skipped, .len = span.len - skipped };
 }
 
-/// What the encrypted part's Private dictionary and `/CharStrings` give (5.3, 5.4):
-/// lenIV, each subroutine by its number and each glyph by its place, their charstrings
-/// still encrypted.
+/// What the encrypted part's Private dictionary and `/CharStrings` give (5.3, 5.4): lenIV,
+/// each subroutine by its number and each glyph by its place, still encrypted.
 const Private = struct {
     len_iv: i32 = len_iv_default,
     subrs: std.ArrayList(Span) = .empty,
@@ -414,23 +414,18 @@ const Private = struct {
     subrs_count: u32 = 0,
     section: Section = .before,
 
-    /// Where the text read is. A font's subroutines are its first `/Subrs` array's: a
-    /// font giving two, the second for printers past 635 dpi (the `hires` test Adobe's
-    /// tools write), keeps the first at a screen's resolution, as its own PostScript
-    /// does, which `restore`s the second away.
+    /// Where the text read is: the subroutines are the first `/Subrs` array's, a second one
+    /// being for printers past 635 dpi (the `hires` test Adobe's tools write).
     const Section = enum { before, subrs, past_subrs, charstrings };
 };
 
-/// The Private dictionary and the charstrings of `data`'s decrypted part, from `from`:
-/// read a token at a time, each binary string taken whole after its `RD` (or `-|`),
-/// to the part's `closefile` or a string that runs past it.
+/// The Private dictionary and the charstrings of `data`'s decrypted part, from `from`, a
+/// token at a time, to the part's `closefile` or a string that runs past it.
 fn read_private(alloc: Allocator, data: []const u8, from: u32) error{OutOfMemory}!Private {
     assert(from <= data.len);
     var scanner: Scanner = .{ .text = data, .cursor = from };
     var private: Private = .{};
-    // The three tokens before this one, the last first
-    var recent: [3]Span = @splat(.{});
-    // Each turn reads a token, at least a byte
+    var recent: Recent = @splat(.{});
     for (0..data.len) |_| {
         const token = scanner.next() orelse break;
         if (scanner.is(token, "closefile")) break;
@@ -452,28 +447,27 @@ fn read_private(alloc: Allocator, data: []const u8, from: u32) error{OutOfMemory
             .charstrings => .charstrings,
         };
         if (scanner.is(token, "/CharStrings")) private.section = .charstrings;
-        const shifted: [3]Span = .{ token, recent[0], recent[1] }; // Read before it's written
-        recent = shifted;
+        remember(&recent, token);
     }
     assert(private.glyphs.items.len < cff.glyphs_max);
     return private;
 }
 
-/// Binary string `string`, taken after `recent`: a glyph's charstring after its
-/// `/name` in `/CharStrings`, else a subroutine's after `dup` and its number, in
-/// `/Subrs`; else nothing of the font's.
+/// Binary string `string`, taken after `recent`: a glyph's charstring after its `/name` in
+/// `/CharStrings`, or a subroutine's after `dup` and its number in `/Subrs`.
 fn took(
     alloc: Allocator,
     scanner: *const Scanner,
     private: *Private,
     string: Span,
-    recent: [3]Span,
+    recent: Recent,
 ) error{OutOfMemory}!void {
     assert(string.start + string.len <= scanner.text.len);
     const name = recent[1];
     if (private.section == .charstrings) {
         if (name.len < 2 or scanner.text[name.start] != '/') return;
-        if (private.glyphs.items.len == cff.glyphs_max - 1) return; // Numbered in 16 bits
+        const every_number_taken = private.glyphs.items.len == cff.glyphs_max - 1;
+        if (every_number_taken) return;
         const named: Span = .{ .start = name.start + 1, .len = name.len - 1 };
         return private.glyphs.append(alloc, .{ .name = named, .charstring = string });
     }
@@ -493,9 +487,7 @@ fn took(
 }
 
 /// A font's text read a token at a time, as PostScript reads it (PostScript Language
-/// Reference, 3.2): names, numbers and operators, literal names with their slash,
-/// strings and dictionary brackets whole, and the others a character each; white space
-/// and comments passed over.
+/// Reference, 3.2), white space and comments passed over.
 const Scanner = struct {
     text: []const u8,
     cursor: u32 = 0,
@@ -552,9 +544,8 @@ const Scanner = struct {
         assert(scanner.cursor <= text.len);
     }
 
-    /// The binary string after the `RD` just read, as long as `count` says, past the one
-    /// space that ends the `RD` (5.4); null for a count that's none, or runs past the
-    /// text.
+    /// The binary string after the `RD` just read and its one space, as long as `count` says
+    /// (5.4); null for a count that's none, or runs past the text.
     fn binary(scanner: *Scanner, count: Span) ?Span {
         assert(scanner.cursor <= scanner.text.len);
         const len = scanner.int_of(count) orelse return null;
@@ -596,9 +587,8 @@ const Flex = struct {
     count: u32 = 0,
 };
 
-/// The interpreter's state (6.1): the operand stack, where it's reading, the origin
-/// its points are placed from (an accent's moved by `seac`), the side bearing its
-/// `hsbw` gave, a flex being read, and what the last OtherSubr left for `pop`.
+/// The interpreter's state (6.1): the operand stack, where it's reading, the origin its
+/// points are placed from, a flex being read, and what the last OtherSubr left for `pop`.
 const Machine = struct {
     stack: [stack_max]f32 = undefined,
     count: u32 = 0,
@@ -633,13 +623,18 @@ const Machine = struct {
 /// What one command did: carry on (clearing the stack or not), end the glyph, or fail
 /// (a damaged charstring, drawn as nothing).
 const Step = enum { clear, keep, done, failed };
+const ignored_hint: Step = .clear;
+const reserved: Step = .failed;
+/// `closepath` leaves the point where it is (6.4): the shape is closed as the next starts,
+/// or the glyph ends.
+const closed_by_the_next_shape: Step = .clear;
 
 /// How a charstring ended: drawn, drawn as an accented glyph still to be drawn, or
 /// damaged.
 const Ending = union(enum) { done, accented: Accent, failed };
 
-/// Runs glyph `glyph`'s charstring into `context`, and for an accented glyph its base
-/// and accent glyphs'. False for a damaged one.
+/// Runs glyph `glyph`'s charstring into `context`, and for an accented glyph its base and
+/// accent glyphs', each as its own outline alone. False for a damaged one.
 pub fn run(font: *const Font, glyph: u32, context: *cff.Context) bool {
     assert(glyph < glyph_count(font));
     const accented = switch (run_charstring(font, glyph, .{ 0, 0 }, context)) {
@@ -647,11 +642,10 @@ pub fn run(font: *const Font, glyph: u32, context: *cff.Context) bool {
         .failed => return false,
         .accented => |accent| accent,
     };
-    // Its parts are found by name: each code's in StandardEncoding
     const base = glyph_named(font, standard_strings[cff.standard_encoding[accented.base]]);
     const accent = glyph_named(font, standard_strings[cff.standard_encoding[accented.accent]]);
-    if (base == 0 or accent == 0) return false; // Parts the font hasn't: a damaged glyph
-    // A part that's accented itself is drawn as its own outline only: parts are plain
+    const has_both_parts = base != 0 and accent != 0;
+    if (!has_both_parts) return false;
     if (run_charstring(font, base, .{ 0, 0 }, context) == .failed) return false;
     return run_charstring(font, accent, .{ accented.dx, accented.dy }, context) != .failed;
 }
@@ -662,8 +656,9 @@ fn run_charstring(font: *const Font, glyph: u32, origin: [2]f32, context: *cff.C
     const charstring = font.glyphs[glyph].charstring.of(font.data);
     var machine: Machine = .{ .charstring = .{ .data = charstring }, .origin = origin };
     for (0..operators_max) |_| {
-        // Read to its end with no `endchar`: damaged
-        if (machine.charstring.cursor >= machine.charstring.data.len) return .failed;
+        const ended_without_endchar =
+            machine.charstring.cursor >= machine.charstring.data.len;
+        if (ended_without_endchar) return .failed;
         switch (run_command(font, context, &machine)) {
             .clear => machine.count = 0,
             .keep => {},
@@ -681,15 +676,14 @@ fn run_command(font: *const Font, context: *cff.Context, machine: *Machine) Step
     const code = machine.charstring.get8();
     if (code >= command.numbers_from) return push_number(machine, code);
     return switch (code) {
-        command.hstem, command.vstem => .clear, // Hints, ignored
+        command.hstem, command.vstem => ignored_hint,
         command.rmoveto, command.hmoveto, command.vmoveto => move_command(context, machine, code),
         command.rlineto, command.hlineto, command.vlineto => line_command(context, machine, code),
         command.rrcurveto,
         command.vhcurveto,
         command.hvcurveto,
         => curve_command(context, machine, code),
-        // Closed as the next shape starts, or the glyph ends: the point stays (6.4)
-        command.closepath => .clear,
+        command.closepath => closed_by_the_next_shape,
         command.callsubr => call_subr(font, machine),
         command.@"return" => {
             if (machine.depth == 0) return .failed;
@@ -708,7 +702,7 @@ fn run_command(font: *const Font, context: *cff.Context, machine: *Machine) Step
             return .done;
         },
         command.escape => escaped_command(context, machine),
-        else => .failed, // Reserved
+        else => reserved,
     };
 }
 
@@ -786,7 +780,8 @@ fn call_subr(font: *const Font, machine: *Machine) Step {
     if (machine.depth == subr_depth_max) return .failed;
     if (number < 0 or number >= font.subrs.len) return .failed;
     const subr = font.subrs[@intCast(number)].of(font.data);
-    if (subr.len == 0) return .failed; // One `/Subrs` never gave
+    const given = subr.len > 0;
+    if (!given) return .failed;
     machine.returns[machine.depth] = machine.charstring;
     machine.depth += 1;
     machine.charstring = .{ .data = subr };
@@ -799,7 +794,7 @@ fn escaped_command(context: *cff.Context, machine: *Machine) Step {
     const code = machine.charstring.get8();
     assert(machine.count <= stack_max);
     switch (code) {
-        escaped.dotsection, escaped.vstem3, escaped.hstem3 => return .clear, // Hints
+        escaped.dotsection, escaped.vstem3, escaped.hstem3 => return ignored_hint,
         escaped.seac => return seac(machine),
         escaped.sbw => {
             const operands = machine.top(4) orelse return .failed;
@@ -825,13 +820,12 @@ fn escaped_command(context: *cff.Context, machine: *Machine) Step {
             context.put_point(machine.origin[0] + at[0], machine.origin[1] + at[1]);
             return .clear;
         },
-        else => return .failed, // Reserved
+        else => return reserved,
     }
 }
 
-/// `seac` (6.4): the accented glyph asked for, its accent placed from the base's origin
-/// as Adobe's own rasterizers place it, by `adx` less the accent's side bearing `asb`
-/// from this glyph's left side bearing point.
+/// `seac` (6.4): the accented glyph asked for, its accent placed from the base's origin by
+/// `adx` less its side bearing `asb`, as Adobe's own rasterizers place it.
 fn seac(machine: *Machine) Step {
     assert(machine.count <= stack_max);
     const operands = machine.top(5) orelse return .failed;
@@ -848,11 +842,8 @@ fn seac(machine: *Machine) Step {
     return .done;
 }
 
-/// `callothersubr` (6.5): `othersubr#` run on its `n` arguments, for its meaning, as the
-/// font's own PostScript would. Flex's (8.3): 1 starts it, 2 records its point, 0 draws
-/// its two curves and leaves its end for `pop pop setcurrentpoint`. Any other leaves
-/// its arguments as they were given, as hint replacement's, 3, leaves the number of the
-/// subroutine `pop callsubr` then runs (8.1).
+/// `callothersubr` (6.5): `othersubr#` run on its `n` arguments for its meaning (8.3), or its
+/// arguments left for `pop`, as hint replacement's leaves its subroutine's number (8.1).
 fn call_other(context: *cff.Context, machine: *Machine) Step {
     const header = machine.top(2) orelse return .failed;
     const number = cff.to_int(header[1]);
@@ -876,7 +867,8 @@ fn call_other(context: *cff.Context, machine: *Machine) Step {
             if (flex.count != flex_points or arguments.len != 3) return .failed;
             flex_drawn(context, &flex);
             machine.flex = null;
-            @memcpy(machine.results[0..2], arguments[1..3]);
+            const end = arguments[1..3];
+            @memcpy(machine.results[0..2], end);
             machine.results_count = 2;
         },
         else => {
@@ -907,9 +899,8 @@ fn flex_drawn(context: *cff.Context, flex: *const Flex) void {
     assert(context.vertex_count == before + 2);
 }
 
-/// Charstring `text`, numbers and commands by their names as the spec writes them
-/// (`50 600 hsbw`), encoded (6.2) and encrypted after `len_iv_default` random bytes, as a
-/// font's maker writes one, for programs made to test the reader.
+/// Charstring `text`, numbers and commands by their names as the spec writes them (`50 600
+/// hsbw`), encoded (6.2) and encrypted after `len_iv_default` random bytes.
 fn test_charstring(alloc: Allocator, text: []const u8) ![]u8 {
     var bytes: std.ArrayList(u8) = .empty;
     try bytes.appendNTimes(alloc, 0, len_iv_default);
@@ -955,7 +946,8 @@ fn test_command(alloc: Allocator, bytes: *std.ArrayList(u8), name: []const u8) !
             try bytes.appendSlice(alloc, &.{ command.escape, @field(escaped, decl) });
         }
     }
-    assert(bytes.items.len > before); // A command's name
+    const is_a_command = bytes.items.len > before;
+    assert(is_a_command);
     assert(bytes.items.len <= before + 2);
 }
 
@@ -1001,15 +993,15 @@ fn test_entry(
 /// encrypted part, in binary or hex.
 fn test_program(alloc: Allocator, hex: bool) ![]u8 {
     var private: std.ArrayList(u8) = .empty;
-    // The random bytes eexec's text starts with, chosen so it reads as binary (7.2)
-    try private.appendSlice(alloc, "\x10\x20\x30\x40");
+    const random_that_reads_as_binary = "\x10\x20\x30\x40";
+    try private.appendSlice(alloc, random_that_reads_as_binary);
     try private.appendSlice(alloc, "dup /Private 8 dict dup begin\n/lenIV 4 def\n/Subrs 4 array\n");
     for (test_subrs, 0..) |text, number| {
         const head = try std.fmt.allocPrint(alloc, "dup {d}", .{number});
         try test_entry(alloc, &private, head, try test_charstring(alloc, text), "NP");
     }
-    // A second array, for printers past 635 dpi, which a screen's reading drops
-    try private.appendSlice(alloc, "/Subrs 4 array\n");
+    const for_printers_past_635_dpi = "/Subrs 4 array\n";
+    try private.appendSlice(alloc, for_printers_past_635_dpi);
     for (0..test_subrs.len) |number| {
         const head = try std.fmt.allocPrint(alloc, "dup {d}", .{number});
         try test_entry(alloc, &private, head, try test_charstring(alloc, "return"), "NP");
@@ -1050,8 +1042,7 @@ fn test_at(vertex: Vertex) [2]i16 {
     return .{ vertex.x, vertex.y };
 }
 
-test "a Type 1 program's glyphs are read and drawn: lines, flex, hint replacement, seac" {
-    // Flex drawn as its two curves shows the first `/Subrs` read, not the second
+test "a Type 1 program's glyphs are named, encoded and drawn" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1069,12 +1060,17 @@ test "a Type 1 program's glyphs are read and drawn: lines, flex, hint replacemen
     try std.testing.expectEqualStrings("A", names['A']);
     try std.testing.expectEqualStrings("B", names['B']);
     try std.testing.expectEqualStrings("", names['C']);
-    // A square, closed back to its start
     const square = try test_outline(alloc, &font, 1);
     const corners = [_][2]i16{ .{ 50, 0 }, .{ 550, 0 }, .{ 550, 700 }, .{ 50, 700 }, .{ 50, 0 } };
     try std.testing.expectEqual(corners.len, square.len);
     for (square, corners) |vertex, corner| try std.testing.expectEqual(corner, test_at(vertex));
-    // A flex's two curves through its recorded points, then on from its end
+}
+
+test "a flex is drawn as its two curves, by the first subroutines given, then on from its end" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const font = (try init(alloc, try test_program(alloc, false))).?;
     const flex = try test_outline(alloc, &font, 2);
     try std.testing.expectEqual(5, flex.len);
     try std.testing.expectEqual(Vertex.Kind.cubic, flex[1].kind);
@@ -1083,7 +1079,14 @@ test "a Type 1 program's glyphs are read and drawn: lines, flex, hint replacemen
     try std.testing.expectEqual([2]i16{ 300, 0 }, test_at(flex[2]));
     try std.testing.expectEqual([2]i16{ 250, 0 }, [2]i16{ flex[2].cx1, flex[2].cy1 });
     try std.testing.expectEqual([2]i16{ 300, 300 }, test_at(flex[3]));
-    // The base, then the accent, its side bearing point `adx` from the composite's
+}
+
+test "an accented glyph is its base, then its accent placed by its side bearing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const font = (try init(alloc, try test_program(alloc, false))).?;
+    const square = try test_outline(alloc, &font, 1);
     const accented = try test_outline(alloc, &font, 4);
     try std.testing.expectEqual(square.len + 4, accented.len);
     try std.testing.expectEqual(Vertex.Kind.move, accented[5].kind);
@@ -1097,10 +1100,12 @@ test "a Type 1 program in hex or in PFB segments reads as the same font" {
     const binary = try test_program(alloc, false);
     const plain = (try init(alloc, binary)).?;
     const hex = (try init(alloc, try test_program(alloc, true))).?;
-    // PFB: the clear text in one segment, the rest in a second, then its end
     const split = clear_text_len(binary).? + 1;
+    const clear = binary[0..split];
+    const encrypted = binary[split..];
+    const text_and_binary_kinds = [_]u8{ 1, 2 };
     var pfb: std.ArrayList(u8) = .empty;
-    for ([_][]const u8{ binary[0..split], binary[split..] }, [_]u8{ 1, 2 }) |part, kind| {
+    for ([_][]const u8{ clear, encrypted }, text_and_binary_kinds) |part, kind| {
         const len: u32 = @intCast(part.len);
         try pfb.appendSlice(alloc, &.{ pfb_marker, kind });
         try pfb.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToLittle(u32, len)));
@@ -1129,7 +1134,9 @@ test "a damaged Type 1 program is refused or drawn in part, never read past its 
         defer memory.deinit();
         const alloc = memory.allocator();
         const damaged = try alloc.dupe(u8, whole[0 .. whole.len - turn % whole.len]);
-        for (0..1 + turn % 3) |_| damaged[random.uintLessThan(usize, damaged.len)] = random.int(u8);
+        for (0..1 + turn % 3) |_| {
+            damaged[random.uintLessThan(u32, @intCast(damaged.len))] = random.int(u8);
+        }
         const font = try init(alloc, damaged) orelse continue;
         var names: [codes][]const u8 = undefined;
         encoding(&font, &names);

@@ -1,12 +1,7 @@
-//! A JPEG 2000 codestream's headers (ITU-T T.800 | ISO/IEC 15444-1, Annex A): the main
-//! header's marker segments read into what every tile starts from, its tile-parts found
-//! (A.4.2), and each tile's own coding and quantization over those, by A.6's order of
-//! precedence: a tile-part's COC over its COD over the main header's COC over its COD,
-//! and the same for QCC and QCD.
-//!
-//! Every length and count is checked against the bytes it's in and the limits below:
-//! a segment that doesn't fit, or says what Part 1 doesn't allow, refuses the picture,
-//! never reads past it.
+//! A JPEG 2000 codestream's headers (ITU-T T.800, annex A): the main header's marker
+//! segments, its tile-parts found (A.4.2), and each tile's own coding and quantization, a
+//! tile-part's COC over its COD over the main header's (A.6). A segment that doesn't fit, or
+//! says what Part 1 doesn't allow, refuses the picture.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -50,9 +45,10 @@ const precinct_exponent_max = 15;
 /// The largest code-block exponents, and their sum, past A.6.1's offset of 2 (table A.18).
 const block_exponent_max = 10;
 const block_exponents_max = 12;
-/// SOT's length (A.4.2), and the bytes it and SOD take at least.
+/// A marker's bytes, SOT's length (A.4.2), and the bytes it and SOD take at least.
+const marker_bytes = 2;
 const sot_length = 10;
-const tile_part_least = 2 + sot_length + 2;
+const tile_part_least = marker_bytes + sot_length + marker_bytes;
 /// A tile-part's header and data, and a tile's, are found among at most this many.
 const tiles_max = 65535;
 
@@ -158,9 +154,8 @@ pub const Change = struct {
     order: Order,
 };
 
-/// A POC segment's progression order changes (A.6.6, table A.32), read from its body
-/// as they're taken, each checked when the segment is read (`read_changes`): none
-/// takes memory of its own, however many segments a header or a tile's parts hold.
+/// A POC segment's progression order changes (A.6.6, table A.32), read from its body as
+/// they're taken, each checked when the segment is read (`read_changes`).
 pub const Changes = struct {
     body: []const u8 = &.{},
     /// Whether a component's number takes two bytes, as more than 256 components need.
@@ -176,9 +171,14 @@ pub const Changes = struct {
         return changes.read(index).?;
     }
 
+    /// The bytes a component's number takes, CSpoc's and CEpoc's.
+    fn component_bytes(changes: Changes) u32 {
+        return if (changes.wide) 2 else 1;
+    }
+
     /// The bytes each change takes (table A.32).
     fn size(changes: Changes) u32 {
-        return if (changes.wide) 9 else 7;
+        return 5 + 2 * changes.component_bytes();
     }
 
     /// Change `index` from the body (table A.32): null for an order Part 1 doesn't have.
@@ -186,8 +186,7 @@ pub const Changes = struct {
         assert(index < changes.count());
         const each = changes.size();
         const bytes = changes.body[index * each ..][0..each];
-        // The bytes a component's number takes, CSpoc's and CEpoc's
-        const wide: u32 = if (changes.wide) 2 else 1;
+        const wide = changes.component_bytes();
         const order = bytes[each - 1];
         if (order > @backingInt(Order.cprl)) return null;
         const end = std.mem.readVarInt(u32, bytes[4 + wide ..][0..wide], .big);
@@ -256,6 +255,12 @@ pub const Reader = struct {
         return value;
     }
 
+    /// Passes `count` bytes no decoder needs.
+    fn pass(reader: *Reader, count: u32) Error!void {
+        if (reader.left() < count) return error.BadJpx;
+        reader.at += count;
+    }
+
     pub fn left(reader: *const Reader) u32 {
         return @intCast(reader.bytes.len - @min(reader.bytes.len, reader.at));
     }
@@ -281,7 +286,6 @@ fn segment_at(bytes: []const u8, at: u32) Error!Segment {
 }
 
 /// The image's size from SIZ alone, for choosing what to decode it at.
-// Assertions: it only reads the file's own header
 pub fn image_size(codestream: []const u8) ?struct { width: u32, height: u32 } {
     if (codestream.len < 4) return null;
     if (std.mem.readInt(u16, codestream[0..2], .big) != marker.soc) return null;
@@ -319,8 +323,8 @@ pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
     for (&params.quantizations) |*quantization| quantization.* = default_quantization;
     var at = siz.end;
     var ppm_bytes: u64 = 0;
-    // Each segment takes at least its marker's two bytes
-    for (0..codestream.len) |_| {
+    const segments_most = codestream.len / marker_bytes;
+    for (0..segments_most + 1) |_| {
         if (at >= codestream.len) break;
         const segment = try segment_at(codestream, at);
         if (segment.code == marker.sot) break;
@@ -375,9 +379,9 @@ const default_quantization: Quantization = .{
 };
 
 /// The image and tile grid (A.5.1, table A.9), and B.3's conditions on it.
-// Assertions: it only reads the file's own segment
 fn read_grid(reader: *Reader) Error!Size {
-    _ = try reader.int(u16); // Rsiz: the profile, nothing a decoder needs
+    const profile_bytes = 2;
+    try reader.pass(profile_bytes);
     const size: Size = .{
         .x1 = try reader.int(u32),
         .y1 = try reader.int(u32),
@@ -400,7 +404,6 @@ fn read_grid(reader: *Reader) Error!Size {
 }
 
 /// SIZ (A.5.1): the grid and each component.
-// Assertions: it only reads the file's own segment
 fn read_size(work: Allocator, body: []const u8) Error!Size {
     var reader: Reader = .{ .bytes = body };
     var size = try read_grid(&reader);
@@ -423,9 +426,8 @@ fn read_size(work: Allocator, body: []const u8) Error!Size {
     return size;
 }
 
-/// A marker segment of the main header or a tile-part's applied to `params`: COD, COC,
-/// QCD, QCC and RGN; POC, PPM and PPT are read where they're gathered, and anything
-/// else is passed over (A.3).
+/// A marker segment of the main header or a tile-part's applied to `params`: COD, COC, QCD,
+/// QCC, RGN and POC; any other is read elsewhere or passed over (A.3).
 fn apply(params: *Params, segment: Segment, count: u32) Error!void {
     assert(count == params.codings.len);
     assert(count > 0);
@@ -455,7 +457,8 @@ fn apply(params: *Params, segment: Segment, count: u32) Error!void {
         },
         marker.rgn => {
             const index = try component_index(&reader, count);
-            if (try reader.byte() != 0) return error.BadJpx; // Only the maximum shift (A.6.3)
+            const maximum_shift = try reader.byte() == 0;
+            if (!maximum_shift) return error.BadJpx;
             const shift = try reader.byte();
             if (index < kept_max) params.shifts[index] = shift;
         },
@@ -475,7 +478,8 @@ fn read_cod(params: *Params, reader: *Reader) Error!void {
     params.layers = try reader.int(u16);
     if (params.layers == 0) return error.BadJpx;
     const transform = try reader.byte();
-    if (transform > 1) return error.BadJpx; // Part 2's own transforms
+    const transform_of_part_2 = transform > 1;
+    if (transform_of_part_2) return error.BadJpx;
     params.transform = transform == 1;
     params.sop = scod & 2 != 0;
     params.eph = scod & 4 != 0;
@@ -496,7 +500,6 @@ fn component_index(reader: *Reader, count: u32) Error!u32 {
 
 /// SPcod or SPcoc (A.6.1, table A.15): levels, code-block size and style, the filter,
 /// and each resolution's precinct size when given.
-// Assertions: it only reads the file's own segment
 fn read_coding(reader: *Reader, precincts_given: bool) Error!Coding {
     var coding = default_coding;
     coding.levels = try reader.byte();
@@ -508,7 +511,8 @@ fn read_coding(reader: *Reader, precincts_given: bool) Error!Coding {
     coding.block_x = @intCast(block_x);
     coding.block_y = @intCast(block_y);
     coding.style = @bitCast(try reader.byte());
-    if (coding.style.above != 0) return error.BadJpx; // Part 2's high throughput blocks
+    const blocks_of_part_15 = coding.style.above != 0;
+    if (blocks_of_part_15) return error.BadJpx;
     const filter = try reader.byte();
     if (filter > 1) return error.BadJpx;
     coding.reversible = filter == 1;
@@ -516,8 +520,9 @@ fn read_coding(reader: *Reader, precincts_given: bool) Error!Coding {
         for (coding.precincts[0 .. @as(u32, coding.levels) + 1], 0..) |*precinct, r| {
             const sizes = try reader.byte();
             precinct.* = .{ .x = @intCast(sizes & 0xf), .y = @intCast(sizes >> 4) };
-            // Past the lowest resolution a precinct halves into each subband (B.6)
-            if (r > 0 and (precinct.x == 0 or precinct.y == 0)) return error.BadJpx;
+            const halves_into_subbands = r > 0;
+            const no_half = precinct.x == 0 or precinct.y == 0;
+            if (halves_into_subbands and no_half) return error.BadJpx;
         }
     }
     assert(coding.levels <= levels_max);
@@ -525,7 +530,6 @@ fn read_coding(reader: *Reader, precincts_given: bool) Error!Coding {
 }
 
 /// SQcd or SQcc and its steps (A.6.4, tables A.28 to A.30).
-// Assertions: it only reads the file's own segment
 fn read_quantization(reader: *Reader) Error!Quantization {
     const sqcd = try reader.byte();
     const style = sqcd & 0x1f;
@@ -556,8 +560,8 @@ fn read_quantization(reader: *Reader) Error!Quantization {
 fn read_changes(body: []const u8, count: u32) Error!Changes {
     assert(count > 0);
     var changes: Changes = .{ .body = body, .wide = count >= 257 };
-    // Bytes past the last whole change are passed over
-    changes.body = body[0 .. body.len - body.len % changes.size()];
+    const whole_changes = body.len / changes.size();
+    changes.body = body[0 .. whole_changes * changes.size()];
     for (0..changes.count()) |index| {
         _ = changes.read(@intCast(index)) orelse return error.BadJpx;
     }
@@ -592,9 +596,8 @@ fn packed_main(
     return joined;
 }
 
-/// Every tile-part from the first SOT at `first` (A.4.2): each its tile's, its header
-/// before SOD and its data to Psot's end, or the codestream's for a Psot of 0. One
-/// that's damaged ends the list: the tiles before it are decoded.
+/// Every tile-part from the first SOT at `first` (A.4.2): its tile's, its header before SOD
+/// and its data to Psot's end. A damaged one ends the list: the tiles before it are decoded.
 fn find_tile_parts(
     work: Allocator,
     codestream: []const u8,
@@ -617,16 +620,17 @@ fn find_tile_parts(
 }
 
 /// The tile-part whose SOT is at `at`.
-// Assertions: it only reads the file's own tile-part
 fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
     var reader: Reader = .{ .bytes = codestream, .at = at };
     if (try reader.int(u16) != marker.sot) return error.BadJpx;
     if (try reader.int(u16) != sot_length) return error.BadJpx;
     const tile = try reader.int(u16);
     const length = try reader.int(u32);
-    _ = try reader.int(u16); // TPsot and TNsot: tile-parts come in their order anyway
+    const place_among_parts_bytes = 2;
+    try reader.pass(place_among_parts_bytes);
     if (tile >= tiles) return error.BadJpx;
-    const end: u32 = if (length == 0)
+    const to_the_end = length == 0;
+    const end: u32 = if (to_the_end)
         @intCast(codestream.len)
     else
         @intCast(@min(@as(u64, at) + length, codestream.len));
@@ -636,7 +640,7 @@ fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
         const segment = try segment_at(codestream, segment_first);
         if (segment.code == marker.sod) break;
         segment_first = segment.end;
-    } else unreachable; // Each segment takes at least two bytes
+    } else unreachable;
     const data_first = segment_first + 2;
     if (data_first > end) return error.BadJpx;
     const part: TilePart = .{

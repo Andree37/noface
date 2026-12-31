@@ -6,27 +6,29 @@ const line_of = @import("../text/line.zig").of;
 const device = @import("device.zig");
 const check = @import("../base/check.zig");
 
-/// The device's typefaces, by name (device.zig `typeface_names`). Its family's
-/// system fonts have their files, in the same order (src/font_files.zig).
+/// The device's typefaces, by name; its family's system fonts have their files, in the same
+/// order (src/font_files.zig).
 pub const builtin_families = device.typeface_names(device.target)[0..builtin_count].*;
 const builtin_count = device.typeface_names(device.target).len;
-/// The typefaces offered: the device's, then the reader's own from the device's fonts
-/// folder, as many as are there, found at start (src/font_files.zig).
+/// The typefaces offered: the device's, then the reader's own, as many as its fonts folder
+/// has at start (src/font_files.zig).
 pub const Families = struct {
     names: []const []const u8 = &builtin_families,
 
-    /// Offers `all`: the device's typefaces, then the reader's own, each name once.
-    /// `all` must stay as long as it's offered.
+    /// Offers `all`, borrowed for as long as it's offered: the device's typefaces, then the
+    /// reader's own, each name once, so a name picks one typeface.
     pub fn offer(all: []const []const u8) Families {
         assert(all.len >= builtin_families.len);
         for (builtin_families, all[0..builtin_families.len]) |builtin, name| {
             assert(std.mem.eql(u8, builtin, name));
         }
         const f: Families = .{ .names = all };
-        // Each name fits a setting, so whichever is chosen is kept whole
-        for (all) |name| assert(name.len <= family_bytes_max);
-        // Each name once, so a name picks one typeface
-        for (all, 0..) |name, i| assert(f.named(name).? == i);
+        for (all, 0..) |name, i| {
+            const fits_a_setting = name.len <= family_bytes_max;
+            assert(fits_a_setting);
+            const named_once = f.named(name).? == i;
+            assert(named_once);
+        }
         return f;
     }
 
@@ -66,9 +68,8 @@ fn in_pixels(comptime T: type, comptime points: anytype) [points.len]T {
     return result;
 }
 
-/// Settings that don't move where pages break. Every other one does: the saved page
-/// breaks are keyed by all the rest (screens/reader/page_store.zig), so a new setting
-/// counts unless it's added here.
+/// Settings that don't move where pages break. The saved page breaks are keyed by all the
+/// rest (screens/reader/page_store.zig), so a new setting counts until it's added here.
 pub const not_layout = [_][]const u8{
     "clock",
     "refresh",
@@ -87,15 +88,15 @@ pub fn moves_breaks(comptime field: []const u8) bool {
     return true;
 }
 
-/// The longest typeface name a font file's name can give: 255 characters of up to
-/// three bytes each, as a FAT folder holds them.
+/// The longest typeface name a font file's name can give, as a FAT folder holds them: 255
+/// characters of up to three bytes each.
 pub const family_bytes_max = 255 * 3;
 
-/// A typeface, by its name: the setting keeps the name, so it means the same typeface
-/// whatever fonts are found at a start, and one whose file is gone for a while is
-/// chosen again when it's back.
+/// A typeface, by its name, which means the same typeface whatever fonts are found at a
+/// start: one whose file is gone for a while is chosen again when it's back.
 pub const Family = struct {
-    bytes: [family_bytes_max]u8 = @splat(0), // Past `len`, zeros: equal names, equal families
+    /// Zeros past `len`, so equal names are equal families.
+    bytes: [family_bytes_max]u8 = @splat(0),
     len: u16 = 0,
 
     /// `text` as a family; null when it's longer than any font file's name gives.
@@ -108,7 +109,7 @@ pub const Family = struct {
     }
 
     pub fn name(f: *const Family) []const u8 {
-        assert(f.len > 0); // Every family is made by `of`, from a name
+        assert(f.len > 0);
         return f.bytes[0..f.len];
     }
 
@@ -133,14 +134,16 @@ pub const Settings = struct {
     bold: bool = false,
     left_align: bool = false,
     clock: bool = true,
-    refresh: bool = false, // A clean refresh every `clean_every_pages` pages
+    /// A clean refresh every `clean_every_pages` pages.
+    refresh: bool = false,
     time_left: bool = true,
     /// Open noface when the device starts: the launcher reads it (launcher/boot_guard.zig).
     autostart: bool = false,
-    bold_starts: bool = false, // The first half of each word's letters in bold
+    /// The first half of each word's letters in bold.
+    bold_starts: bool = false,
     /// Ask to download a missing dictionary; "Not now" stops it.
     offer_dictionary: bool = true,
-    /// The reader's own picture when locked, instead of the book's cover.
+    /// The reader's own picture when locked, in place of the book's cover.
     lock_picture: bool = false,
 
     pub fn px(s: *const Settings) f32 {
@@ -151,8 +154,8 @@ pub const Settings = struct {
     pub fn line_height(s: *const Settings) i32 {
         s.check_steps();
         const height: i32 = @intFromFloat(sizes[s.size] * spacings[s.spacing]);
-        // Every spacing is more than single: a line is taller than its text.
-        assert(height >= @as(i32, @intFromFloat(sizes[s.size])));
+        const taller_than_text = height >= @as(i32, @intFromFloat(sizes[s.size]));
+        assert(taller_than_text);
         return height;
     }
 
@@ -170,11 +173,10 @@ pub const Settings = struct {
     }
 };
 
-/// The settings file: one "name value" per line, for example "font Bookerly" or
-/// "bold off". Lines it doesn't know are skipped, and every value is checked.
-/// How each setting is written in the settings file, in the file's order. `inverted`
-/// keeps a name from before the setting's meaning flipped ("justify" is !left_align).
+/// How a setting is written in the settings file, one "name value" a line ("bold off").
+/// `inverted` keeps a name whose setting's meaning flipped ("justify" is !left_align).
 const Saved = struct { name: []const u8, field: []const u8, inverted: bool = false };
+/// Every setting, in the file's order.
 const saved = [_]Saved{
     .{ .name = "size", .field = "size" },
     .{ .name = "spacing", .field = "spacing" },
@@ -192,17 +194,18 @@ const saved = [_]Saved{
 };
 
 comptime {
-    // The defaults are steps on offer.
     const defaults: Settings = .{};
     assert(defaults.size < sizes.len);
     assert(defaults.spacing < spacings.len);
     assert(defaults.margin < margins.len);
     assert(std.mem.eql(u8, defaults.font.name(), builtin_families[0]));
-    for (spacings) |spacing| assert(spacing > 1);
+    for (spacings) |spacing| {
+        const more_than_single = spacing > 1;
+        assert(more_than_single);
+    }
 }
 
 comptime {
-    // Every setting is saved, so a new one can't be forgotten here
     for (@typeInfo(Settings).@"struct".field_names) |field| {
         for (saved) |f| {
             if (std.mem.eql(u8, f.field, field)) break;
@@ -218,6 +221,8 @@ fn steps_of(comptime field: []const u8) u32 {
     @compileError("settings: how many steps has " ++ field);
 }
 
+/// The settings of a settings file. A line it doesn't know is passed over, and a value it
+/// can't have is left as it was.
 pub fn parse(content: []const u8) Settings {
     var s = Settings{};
     var lines = std.mem.tokenizeScalar(u8, content, '\n');
@@ -229,8 +234,8 @@ pub fn parse(content: []const u8) Settings {
             if (std.mem.eql(u8, name, f.name)) {
                 const now = &@field(s, f.field);
                 if (comptime std.mem.eql(u8, f.field, "font")) {
-                    // A name can have spaces ("Open Sans"): the rest of the line
-                    const rest = std.mem.trim(u8, line[value.ptr - line.ptr ..], " ");
+                    const rest_with_spaces = line[value.ptr - line.ptr ..];
+                    const rest = std.mem.trim(u8, rest_with_spaces, " ");
                     now.* = Family.of(rest) orelse now.*;
                 } else switch (@TypeOf(now.*)) {
                     bool => now.* = is_on(value, now.* != f.inverted) != f.inverted,
@@ -240,16 +245,11 @@ pub fn parse(content: []const u8) Settings {
             }
         }
     }
-    // Every value read is checked, so all are steps on offer (see `check_steps`).
-    assert(s.size < sizes.len);
-    assert(s.spacing < spacings.len);
-    assert(s.margin < margins.len);
-    assert(s.font.len > 0);
+    s.check_steps();
     return s;
 }
 
-/// The longest the settings' file can be: every setting at its longest, a name of a
-/// typeface of the most a family's name holds.
+/// The longest the settings' file can be: every setting at its longest.
 pub const file_bytes_max = longest: {
     var total = 0;
     for (saved) |f| {
@@ -266,10 +266,10 @@ pub const file_bytes_max = longest: {
     break :longest total;
 };
 
-/// Writes every saved setting, one a line, into `buf`: sized for the longest, so whole.
+/// Writes every saved setting, one a line, into `buf`.
 pub fn format(buf: *[file_bytes_max]u8, s: *const Settings) []const u8 {
     assert(s.font.len > 0);
-    var w: std.Io.Writer = .fixed(buf);
+    var len: u32 = 0;
     inline for (saved) |f| {
         const value = @field(s, f.field);
         var number: [std.fmt.count("{d}", .{std.math.maxInt(u32)})]u8 = undefined;
@@ -280,11 +280,13 @@ pub fn format(buf: *[file_bytes_max]u8, s: *const Settings) []const u8 {
             u32 => line_of(&number, "{d}", .{value}),
             else => @compileError("settings: how is " ++ f.field ++ " written"),
         };
-        // Ignored: the buffer holds the longest settings there can be (`file_bytes_max`)
-        w.print(f.name ++ " {s}\n", .{text}) catch unreachable;
+        var line_buffer: [f.name.len + " ".len + family_bytes_max + "\n".len]u8 = undefined;
+        const line = line_of(&line_buffer, f.name ++ " {s}\n", .{text});
+        @memcpy(buf[len..][0..line.len], line);
+        len += @intCast(line.len);
     }
-    assert(w.buffered().len > 0);
-    return w.buffered();
+    assert(len > 0);
+    return buf[0..len];
 }
 
 fn step(value: []const u8, count: u32, fallback: u32) u32 {
@@ -306,9 +308,9 @@ fn on_off(on: bool) []const u8 {
 
 test "settings survive being saved" {
     var buf: [file_bytes_max]u8 = undefined;
-    // The device's last typeface: not the default, its first
     const last = builtin_families[builtin_families.len - 1];
-    comptime assert(builtin_families.len > 1);
+    const last_is_not_the_default = builtin_families.len > 1;
+    comptime assert(last_is_not_the_default);
     const s = Settings{
         .size = 4,
         .spacing = 3,
@@ -330,17 +332,18 @@ test "settings survive being saved" {
     try std.testing.expect(std.mem.indexOf(u8, format(&buf, &s), line) != null);
 }
 
-test "bad or unknown lines change nothing; a typeface not on offer is kept by name" {
+test "bad or unknown lines change nothing" {
     const s = parse("size 99\nbold maybe\ncolour red\nspacing 2\n");
     try std.testing.expectEqual(Settings{ .spacing = 2 }, s);
+}
+
+test "a typeface not on offer is kept by name, the first drawn meanwhile" {
     const comic = parse("font Comic\n");
     try std.testing.expectEqualStrings("Comic", comic.font.name());
-    // The first, meanwhile
     try std.testing.expectEqual(@as(u32, 0), comic.family_index(.{}));
 }
 
-test "defaults match the original reader" {
-    // 11 point text, lines 1.35 times its size apart, on whichever screen
+test "defaults match the original reader: 11 point text, lines 1.35 times its size apart" {
     const s = Settings{};
     try std.testing.expectEqual(in_pixels(f32, .{11})[0], s.px());
     try std.testing.expectEqual(@as(i32, @intFromFloat(s.px() * 1.35)), s.line_height());
@@ -352,7 +355,6 @@ test "the reader's own typefaces are offered after the device's, by name" {
         try std.testing.expectEqual(@as(?u32, @intCast(i)), builtin.named(name));
     }
     try std.testing.expect(builtin.named("Open Sans") == null);
-    // Many more than the two there once was room for
     var all: [builtin_families.len + 40][]const u8 = undefined;
     var names: [40][8]u8 = undefined;
     @memcpy(all[0..builtin_families.len], &builtin_families);
@@ -367,7 +369,12 @@ test "the reader's own typefaces are offered after the device's, by name" {
     try std.testing.expectEqual(s.font, parse(format(&buf, &s)).font);
     const own_7 = parse("font Own 7\n").family_index(offered);
     try std.testing.expectEqual(builtin_families.len + 7, own_7);
-    // Its file gone since: the first typeface, and its name kept for when it's back
+}
+
+test "a typeface whose file is gone is drawn as the first, its name kept for when it's back" {
+    const s = parse("font Open Sans\n");
+    const builtin: Families = .{};
+    var buf: [file_bytes_max]u8 = undefined;
     try std.testing.expectEqual(@as(u32, 0), s.family_index(builtin));
     try std.testing.expectEqualStrings("Open Sans", parse(format(&buf, &s)).font.name());
 }

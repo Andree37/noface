@@ -1,8 +1,7 @@
-//! What the device family the build is for offers beyond what every device has: its
-//! own features, by name, and the words the screens say of the device. src/platform.zig
-//! makes the one value of it, at compile time, from the family's declaration
-//! (src/<family>/family.zig); the screens pass it to the ui tables, which show only
-//! what's offered. A model file, so ui/ can name it, and nothing here knows a family.
+//! What the device family the build is for offers beyond what every device has: its own
+//! features, by name, and the words the screens say of the device. src/platform.zig makes the
+//! one value of it at compile time; the screens pass it to the ui tables, which show only
+//! what's offered. Nothing here knows a family.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -57,9 +56,8 @@ pub const Offers = struct {
     }
 };
 
-/// The words a label names the device by: written in a ui table as `{device}` and
-/// `{home}`, they're put in by `worded`, so a table says what it means once for every
-/// family.
+/// The words a ui table names the device by, the same for every family: `worded` puts the
+/// family's in.
 const words = [_][]const u8{ "{device}", "{home}" };
 
 /// `text` with the family's words in it: `{device}` its `device_word`, `{home}` its
@@ -76,7 +74,8 @@ pub fn worded(comptime o: Offers, comptime text: []const u8) []const u8 {
             const frozen = buffer;
             out = &frozen;
         }
-        assert(std.mem.indexOfAny(u8, out, "{}") == null); // Every word put in
+        const every_word_put_in = std.mem.indexOfAny(u8, out, "{}") == null;
+        assert(every_word_put_in);
         return out;
     }
 }

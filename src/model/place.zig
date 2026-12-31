@@ -1,10 +1,7 @@
-//! A reading place kept outside noface, by the device's own software: where its reader,
-//! or another device it syncs with, last had a book. Each device family finds and keeps
-//! these its own way (src/platform.zig picks which); the reader only sees what's here,
-//! in its own numbering. The device's place is asked once as a book opens: taken when
-//! this device's own reader made it later than noface's save, and offered on a card
-//! when another device did. noface's own is kept as the book closes or the device
-//! locks, stamped with its save's time, so it never reads back as a later one.
+//! A reading place kept outside noface, by the device's own software: where its reader, or
+//! another device it syncs with, last had a book, in noface's own numbering. Each family
+//! finds and keeps these its own way (src/platform.zig). It's asked for once as a book opens
+//! and noface's kept as it closes; docs/ARCHITECTURE.md, "What each family provides".
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("book.zig");
@@ -57,8 +54,8 @@ pub const Answer = union(enum) {
     found: Outside,
     /// None: the device keeps no place for the book, or none that lands in its text.
     none,
-    /// The device couldn't say (busy, unreadable, too slow). Nothing is known of what
-    /// it keeps, so this opening writes nothing over it.
+    /// The device couldn't say (busy, unreadable, too slow): this opening writes nothing
+    /// over whatever it keeps.
     unknown,
 };
 

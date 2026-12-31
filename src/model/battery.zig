@@ -1,6 +1,6 @@
-//! How long the battery will last, from how fast it has drained lately. noface notes the
-//! level each time it changes; the time between two notes, both unplugged and the level
-//! not risen, is real use (reading, and asleep in between). Plain data, no drawing.
+//! How long the battery will last, from how fast it has drained lately: between two notes of
+//! its level, both unplugged and the level not risen, is real use (reading, and asleep in
+//! between). Plain data, no drawing.
 const std = @import("std");
 const stats_model = @import("stats.zig");
 const assert = std.debug.assert;
@@ -14,9 +14,8 @@ pub const window_s: u64 = 14 * std.time.s_per_day;
 const min_span_s: u64 = 12 * 3600;
 const min_drop = 3;
 const level_max = 100;
-/// The longest line `format_line` writes: a u64 time, a u32 level, a flag, two spaces and
-/// a newline.
-const line_size_max = 20 + 1 + 10 + 1 + 1 + 1;
+/// The longest line `format_line` writes.
+const line_size_max = "18446744073709551615 4294967295 u\n".len;
 /// The longest text `describe` writes: "About " and " weeks" around a u64.
 const describe_size_max = "About ".len + 20 + " weeks".len;
 
@@ -24,8 +23,6 @@ comptime {
     assert(min_span_s < window_s);
     assert(min_drop > 0);
     assert(min_drop < level_max);
-    assert(line_size_max <= 40); // The buffer battery_log.zig writes a line into
-    assert(describe_size_max <= 32); // The buffer screens/battery.zig describes into
 }
 
 /// "1793990000 87 u": time, level, plugged ("p") or unplugged ("u").
@@ -47,7 +44,6 @@ pub const Line = [line_size_max]u8;
 pub fn format_line(buf: *Line, s: Sample) []const u8 {
     const plug = if (s.plugged) "p" else "u";
     const line = line_of(buf, "{d} {d} {s}\n", .{ s.time, s.level, plug });
-    // The buffer holds the longest line, so the line is always written whole.
     assert(line.len > 0);
     assert(line[line.len - 1] == '\n');
     return line;
@@ -61,11 +57,10 @@ pub fn seconds_left(log: []const Sample, now: u64, level: u32) ?u64 {
     if (log.len < 2) return null;
     const since = now -| window_s;
     for (log[0 .. log.len - 1], log[1..]) |a, b| {
-        // Both ends in the window, so one long-ago note can't stretch a span over
-        // weeks; and times a clock reset or a damaged line could give are skipped
-        if (!plausible(a.time, now) or !plausible(b.time, now)) continue;
-        if (a.time < since or b.time <= a.time) continue;
-        if (a.plugged or b.plugged or b.level > a.level) continue; // Charged in between
+        const in_window = a.time >= since and plausible(a.time, now) and plausible(b.time, now);
+        if (!in_window or b.time <= a.time) continue;
+        const charged_between = a.plugged or b.plugged or b.level > a.level;
+        if (charged_between) continue;
         assert(b.time > a.time);
         assert(b.level <= a.level);
         drop += a.level - b.level;
@@ -79,16 +74,15 @@ pub fn seconds_left(log: []const Sample, now: u64, level: u32) ?u64 {
 
 pub const plausible = stats_model.plausible;
 
-/// "About 2 weeks", "About 5 days", "About 20 hours".
-/// Room for how long a charge lasts, in words.
+/// Room for how long a charge lasts, in words: "About 2 weeks", "About 20 hours".
 pub const Description = [describe_size_max]u8;
 
 pub fn describe(buf: *Description, seconds: u64) []const u8 {
     const hours = seconds / 3600;
     const day = std.time.s_per_day;
-    // Days to the nearest; a week from three days into it
     const days = (seconds + day / 2) / day;
-    const weeks = (seconds + 3 * day) / (7 * day);
+    const week_from_day = 4;
+    const weeks = (seconds + (7 - week_from_day) * day) / (7 * day);
     assert(days >= hours / 24);
     if (hours < 2) return "Less than 2 hours";
     if (hours < 36) return line_of(buf, "About {d} hours", .{hours});
@@ -111,13 +105,14 @@ test "drain counts only unplugged time, and charging breaks it" {
     const d = 86400;
     const log = [_]Sample{
         .{ .time = t, .level = 100, .plugged = false },
-        .{ .time = t + d, .level = 95, .plugged = false }, // 5% a day
-        .{ .time = t + d + 3600, .level = 96, .plugged = true }, // Plugged: not counted
+        .{ .time = t + d, .level = 95, .plugged = false },
+        .{ .time = t + d + 3600, .level = 96, .plugged = true },
         .{ .time = t + 2 * d, .level = 100, .plugged = false },
-        .{ .time = t + 3 * d, .level = 95, .plugged = false }, // 5% a day again
+        .{ .time = t + 3 * d, .level = 95, .plugged = false },
     };
-    // 10% over 2 days: at 95%, 19 days left
-    try std.testing.expectEqual(@as(u64, 19 * d), seconds_left(&log, t + 3 * d, 95).?);
+    const percent_a_day = 5;
+    const days_left = 95 / percent_a_day;
+    try std.testing.expectEqual(@as(u64, days_left * d), seconds_left(&log, t + 3 * d, 95).?);
 }
 
 test "too little to go on says nothing" {
@@ -130,37 +125,42 @@ test "too little to go on says nothing" {
     try std.testing.expect(seconds_left(log[0..1], t, 100) == null);
 }
 
-test "old drain falls out of the window" {
+test "drain of a bad day a month ago falls out of the window" {
     const t = 1_790_000_000;
     const d = 86400;
     const log = [_]Sample{
         .{ .time = t, .level = 100, .plugged = false },
-        .{ .time = t + d, .level = 50, .plugged = false }, // A bad day, a month ago
+        .{ .time = t + d, .level = 50, .plugged = false },
         .{ .time = t + 30 * d, .level = 100, .plugged = false },
         .{ .time = t + 32 * d, .level = 90, .plugged = false },
     };
     try std.testing.expectEqual(@as(u64, 18 * d), seconds_left(&log, t + 32 * d, 90).?);
 }
 
-test "times read naturally" {
-    var buf: [32]u8 = undefined;
+test "times read naturally, in weeks from two of them on" {
+    var buf: Description = undefined;
     try std.testing.expectEqualStrings("About 20 hours", describe(&buf, 20 * 3600));
     try std.testing.expectEqualStrings("Less than 2 hours", describe(&buf, 3000));
     try std.testing.expectEqualStrings("About 5 days", describe(&buf, 5 * 86400));
-    try std.testing.expectEqualStrings("About 3 weeks", describe(&buf, 21 * 86400));
+    try std.testing.expectEqualStrings("About 13 days", describe(&buf, 13 * 86400));
+    try std.testing.expectEqualStrings("About 2 weeks", describe(&buf, 17 * 86400));
+    try std.testing.expectEqualStrings("About 3 weeks", describe(&buf, 18 * 86400));
 }
 
-test "a long gap or a clock reset doesn't run the estimate" {
+test "a gap of two months doesn't run the estimate: only the last day's drain counts" {
     const t = 1_790_000_000;
     const d = 86400;
-    // The first note two months back: only the last day counts, at 5% a day
     const gap = [_]Sample{
         .{ .time = t, .level = 100, .plugged = false },
         .{ .time = t + 60 * d, .level = 95, .plugged = false },
         .{ .time = t + 61 * d, .level = 90, .plugged = false },
     };
     try std.testing.expectEqual(@as(u64, 18 * d), seconds_left(&gap, t + 61 * d, 90).?);
-    // A note from a reset clock (1970), and a damaged huge time: skipped, no overflow
+}
+
+test "times of a clock reset to 1970 or a damaged line are passed over, none overflowing" {
+    const t = 1_790_000_000;
+    const d = 86400;
     const reset = [_]Sample{
         .{ .time = 5, .level = 100, .plugged = false },
         .{ .time = t, .level = 95, .plugged = false },

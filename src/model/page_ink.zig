@@ -1,47 +1,41 @@
-//! Where a page of a book laid out by its file (a PDF) has ink, as the reader crops it:
-//! its middle, apart from a thin band at its top or its foot (a running head or a page
-//! number, perhaps), and the column its text runs in, past numbers and notes hanging
-//! in the margin. Found from counts of ink across the page's rows and columns, whether
-//! the ink was drawn (render/crop.zig) or its text's boxes laid out (pdf/text_ink.zig),
-//! so both are read by the same rules. All as the page is shown (turned as it asks),
-//! top down, in shares of its width and height.
+//! Where a page laid out by its file (a PDF) has ink, for cropping it: its middle, its head
+//! and foot bands, and its column of text. Found from counts of ink across its rows and
+//! columns, by the same rules for ink drawn (render/crop.zig) and for its text's boxes
+//! (pdf/text_ink.zig). All as the page is shown, top down, in shares of its width and height.
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// A row or column at the ink's edge holding fewer inked cells than this is a speck
-/// (dust, a scan's shadow), not the page's ink: a millimetre or so on a page measured
-/// at a quarter of a Kindle's screen, or in points.
+/// A row or column at the ink's edge holding fewer inked cells is a speck (dust, a scan's
+/// shadow): a millimetre or so, on a page at a quarter of a Kindle's screen or in points.
 pub const speck_max = 3;
-/// A head or foot band is a line of small type: no more than this share of the page
-/// high. A heading or a figure is taller.
+/// A head or foot band is a line of small type, no more than this share of the page high: a
+/// heading or a figure is taller.
 const band_parts = 40;
-/// ...lying within this share of the page from its edge, where running heads and page
-/// numbers are set.
+/// Running heads and page numbers are set within this share of the page from its edge.
 const band_within_parts = 10;
-/// ...and set apart from the rest by a gap of at least this share of the page: more
-/// than the space between lines of text, so a page's first line is never taken for
-/// one.
+/// The least gap between a band and the rest, as a share of the page: more than there is
+/// between lines of text, so a page's first line is no band.
 const band_gap_parts = 50;
-/// A column of the middle holds the text's column when ink covers at least a share of
-/// the middle's inked rows in it: every line of a column has ink there, a number or a
-/// note hanging in the margin beside a few lines hasn't. How large a share depends on
-/// how the ink was counted (`Counted`).
+/// The least share of the middle's inked rows that a column of text covers, at its edge too:
+/// a number or a note hanging in the margin beside a few lines covers fewer.
 const column_rows_parts = std.enums.EnumArray(Counted, u32).init(.{
-    // A letter drawn inks a few of its rows at its edge: a column's edge has ink on
-    // about 1 in 20 of the rows, a hanging number's far fewer
     .drawn = 20,
-    // A letter's box fills its line's height: a column's edge is covered on most rows,
-    // a number or note beside a heading or two well under a quarter
     .boxes = 4,
 });
 
-/// How a page's ink was counted: pixels drawn, or its letters' boxes laid out.
-pub const Counted = enum { drawn, boxes };
+/// How a page's ink was counted.
+pub const Counted = enum {
+    /// Pixels drawn: a letter inks few of its rows at its edge.
+    drawn,
+    /// Letters' boxes laid out: each fills its line's height.
+    boxes,
+};
 
 comptime {
-    // A band within the edge's share has room for its gap and the rest of the page
-    assert(band_parts > band_within_parts);
-    assert(band_gap_parts > band_within_parts);
+    const band_fits_near_edge = band_parts > band_within_parts;
+    const gap_fits_near_edge = band_gap_parts > band_within_parts;
+    assert(band_fits_near_edge);
+    assert(gap_fits_near_edge);
 }
 
 /// A part of the page, in shares of it: from `x0` to `x1` across, `y0` to `y1` down.
@@ -87,10 +81,8 @@ pub const Shape = struct {
         return box;
     }
 
-    /// Whether it's a shape `shape_of` makes: every share within the page, the middle
-    /// some ink across and down, a head over it and a foot under it, each past its gap,
-    /// and the column in order. What's read back from a file is checked by this before
-    /// anything takes it for a page's ink.
+    /// Whether it's a shape `shape_of` makes: what's read back from a file is held to this
+    /// before anything takes it for a page's ink.
     pub fn well_made(s: Shape) bool {
         const m = s.middle;
         if (!(share(m.x0) and share(m.x1) and share(m.y0) and share(m.y1))) return false;
@@ -136,8 +128,8 @@ pub const Rows = struct {
     }
 };
 
-/// A band's rows, from `start` to one past `end`, and the first row of the rest of the
-/// ink: the first under a head, one past the last over a foot.
+/// A band's rows, from `start` to one past `end`, and `rest`: the first row of the other ink
+/// under a head, one past its last over a foot.
 pub const Span = struct { start: u32, end: u32, rest: u32 };
 
 pub const Part = enum { head, middle, foot };
@@ -156,22 +148,29 @@ pub fn rows_of(counts: []const u32) ?Rows {
     assert(counts.len > 0);
     const count: u32 = @intCast(counts.len);
     const first = next_inked(counts, 0) orelse return null;
-    var rows: Rows = .{ .count = count, .head = null, .foot = null };
-    // The first band and the gap under it
-    const head_end = next_blank(counts, first);
-    if (next_inked(counts, head_end)) |rest| {
-        const head: Span = .{ .start = first, .end = head_end, .rest = rest };
-        if (thin(head, head_end, rest - head_end, count)) rows.head = head;
-    }
-    // The last band and the gap over it, among the rows under a head
-    const top = if (rows.head) |h| h.rest else first;
+    const head = head_of(counts, first);
+    const top = if (head) |h| h.rest else first;
+    const foot = foot_of(counts, top);
+    assert(foot == null or foot.?.start > top);
+    return .{ .count = count, .head = head, .foot = foot };
+}
+
+/// The first band of ink, from row `first`, when it's a head.
+fn head_of(counts: []const u32, first: u32) ?Span {
+    const end = next_blank(counts, first);
+    const rest = next_inked(counts, end) orelse return null;
+    const head: Span = .{ .start = first, .end = end, .rest = rest };
+    return if (thin(head, end, rest - end, @intCast(counts.len))) head else null;
+}
+
+/// The last band of ink, among the rows from `top`, one with ink, when it's a foot.
+fn foot_of(counts: []const u32, top: u32) ?Span {
+    const count: u32 = @intCast(counts.len);
     const last = last_inked(counts, top, count).?;
-    const foot_start = last_blank(counts, top, last) orelse return rows;
-    const rest = last_inked(counts, top, foot_start).?;
-    const foot: Span = .{ .start = foot_start, .end = last + 1, .rest = rest + 1 };
-    if (thin(foot, count - foot_start, foot_start - rest - 1, count)) rows.foot = foot;
-    assert(rows.foot == null or rows.foot.?.start > top);
-    return rows;
+    const start = last_blank(counts, top, last) orelse return null;
+    const rest_last = last_inked(counts, top, start).?;
+    const foot: Span = .{ .start = start, .end = last + 1, .rest = rest_last + 1 };
+    return if (thin(foot, count - start, start - rest_last - 1, count)) foot else null;
 }
 
 /// Whether band `b`, reaching `reach` rows from its edge of the page's `count` with a
@@ -216,17 +215,17 @@ pub fn shape_of(rows: Rows, row_counts: []const u32, columns: Columns) ?Shape {
             @as(f32, @floatFromInt(dense[1])) / width,
         },
     };
-    assert(made.well_made()); // As a file read back is held to
+    assert(made.well_made());
     return made;
 }
 
-/// Band `span` as shares of a page `width` by `height`, across where `counts` say it
-/// has ink.
+/// Band `span` as shares of a page `width` by `height`, across where `counts` say it has
+/// ink; null where they, counted over fewer rows, say it has none.
 fn band(span: ?Span, counts: []const u32, width: f32, height: f32) ?Band {
     const s = span orelse return null;
     assert(s.start < s.end);
     assert(counts.len > 0);
-    const across = inked(counts) orelse return null; // Read to its rows, it has ink
+    const across = inked(counts) orelse return null;
     return .{
         .box = .{
             .x0 = @as(f32, @floatFromInt(across[0])) / width,
@@ -255,9 +254,8 @@ fn column(counts: []const u32, rows: u32) ?[2]u32 {
     return .{ from, end };
 }
 
-/// The first and one past the last of `counts` that's more than a speck, the specks
-/// at each end passed over; null when there's no ink at all. A page of specks alone
-/// keeps them.
+/// The first and one past the last of `counts` that's more than a speck, or the specks'
+/// when there's nothing else; null when there's no ink at all.
 pub fn inked(counts: []const u32) ?[2]u32 {
     assert(counts.len > 0);
     const all = any_ink(counts) orelse return null;
@@ -266,7 +264,7 @@ pub fn inked(counts: []const u32) ?[2]u32 {
     var end = all[1];
     while (end > first and counts[end - 1] < speck_max) end -= 1;
     if (first < end) return .{ first, end };
-    return all; // Only specks: all the ink there is
+    return all;
 }
 
 /// The first and one past the last of `counts` with any ink, specks and all; null when
@@ -274,7 +272,7 @@ pub fn inked(counts: []const u32) ?[2]u32 {
 pub fn any_ink(counts: []const u32) ?[2]u32 {
     assert(counts.len <= std.math.maxInt(u32));
     const first = next_inked(counts, 0) orelse return null;
-    const last = last_inked(counts, first, @intCast(counts.len)).?; // At least `first`
+    const last = last_inked(counts, first, @intCast(counts.len)).?;
     assert(first <= last);
     return .{ first, last + 1 };
 }
@@ -302,40 +300,50 @@ fn last_inked(counts: []const u32, from: u32, end: u32) ?u32 {
     return null;
 }
 
-/// The row after the last row with no ink from `from` to `last`: where the band
-/// ending at `last` starts, when ink lies over its gap; null when none does.
+/// Where the band ending at row `last` starts, past the blank rows over it; null when no
+/// ink from `from` on lies over those.
 fn last_blank(counts: []const u32, from: u32, last: u32) ?u32 {
     assert(from <= last);
     assert(counts[last] > 0);
     var y = last;
-    while (y > from) : (y -= 1) if (counts[y - 1] == 0) break;
-    if (y == from) return null; // One band from `from`: no foot apart from the rest
-    return if (last_inked(counts, from, y) != null) y else null;
+    while (y > from and counts[y - 1] > 0) y -= 1;
+    const ink_over_gap = last_inked(counts, from, y) != null;
+    return if (ink_over_gap) y else null;
 }
 
-test "a thin band at the top, apart from the rest, is a head; the page's first line isn't" {
-    // 400 rows: a head of 6 rows at 16, a gap of 12, then lines 8 high with gaps of 3
+/// The rows of a page of 400: lines of text 8 high with gaps of 3, from row 34 on.
+fn test_lines() [400]u32 {
     var counts: [400]u32 = @splat(0);
-    for (16..22) |y| counts[y] = 50;
     var y: u32 = 34;
     while (y + 8 < 360) : (y += 11) {
         for (y..y + 8) |r| counts[r] = 200;
     }
+    return counts;
+}
+
+test "a thin band at the top, apart from the rest, is a head" {
+    var counts = test_lines();
+    for (16..22) |y| counts[y] = 50;
     const rows = rows_of(&counts).?;
     try std.testing.expectEqual(Span{ .start = 16, .end = 22, .rest = 34 }, rows.head.?);
-    try std.testing.expect(rows.foot == null); // Its last line no further apart than any
     try std.testing.expectEqual(Part.head, rows.part(20));
     try std.testing.expectEqual(Part.middle, rows.part(22));
-    // Without the head: the first line is too close to the next to be one
-    for (16..22) |r| counts[r] = 0;
-    try std.testing.expect(rows_of(&counts).?.head == null);
+}
+
+test "a page's first and last lines, no further apart than any, are no head and no foot" {
+    const rows = rows_of(&test_lines()).?;
+    try std.testing.expect(rows.head == null);
+    try std.testing.expect(rows.foot == null);
 }
 
 test "a page number apart at the foot is a foot; a tall heading is not a head" {
     var counts: [400]u32 = @splat(0);
-    for (20..60) |y| counts[y] = 90; // A chapter heading, too tall for a running head
-    for (80..340) |y| counts[y] = 200;
-    for (380..386) |y| counts[y] = 9;
+    const tall_heading = 90;
+    const text = 200;
+    const page_number = 9;
+    for (20..60) |y| counts[y] = tall_heading;
+    for (80..340) |y| counts[y] = text;
+    for (380..386) |y| counts[y] = page_number;
     const rows = rows_of(&counts).?;
     try std.testing.expect(rows.head == null);
     try std.testing.expectEqual(Span{ .start = 380, .end = 386, .rest = 340 }, rows.foot.?);
@@ -343,10 +351,11 @@ test "a page number apart at the foot is a foot; a tall heading is not a head" {
 }
 
 test "the column is where most rows have ink, past a number hanging beside it" {
-    // 100 columns: text from 20 to 80 on 200 inked rows, a number at 5..12 on 6 of them
     var middle: [100]u32 = @splat(0);
-    for (20..80) |x| middle[x] = 150;
-    for (5..12) |x| middle[x] = 6;
+    const rows_of_text = 150;
+    const rows_of_number = 6;
+    for (20..80) |x| middle[x] = rows_of_text;
+    for (5..12) |x| middle[x] = rows_of_number;
     var rows: [400]u32 = @splat(0);
     for (100..300) |y| rows[y] = 60;
     const r = rows_of(&rows).?;

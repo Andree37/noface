@@ -1,19 +1,12 @@
 //! Books hidden from the library, shown only among the hidden books, behind their PIN
-//! (model/hidden_pin.zig): one a line, each by its name (`name_of`). A book the
-//! device's store knows is named "<key>\t<kind>", as the device's own software names it
-//! (a sample and the book bought have one key, but not one kind), the same whether it's
-//! in the cloud or on the device, so it stays hidden through a download and the
-//! download's removal; any other book (an EPUB or PDF copied over the cable) by its
-//! whole path, as its state is kept by it. Hidden here only: a store's book stays in the
-//! reader's store library, and on their other devices. The file's lines written before
-//! books on the device could be hidden name store books alone, and read the same.
+//! (model/hidden_pin.zig): one a line, each by its name (`name_of`). Hidden here only: a
+//! store's book stays in the reader's store library, and on their other devices.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
 const catalog = @import("catalog.zig");
 
-/// The hidden books' file in the data folder `state_dir`. Its name is said only here,
-/// so the card that writes it and the library build that reads it never part ways.
+/// The hidden books' file in the data folder `state_dir`.
 pub fn file_path(buffer: []u8, state_dir: []const u8) ![:0]u8 {
     assert(state_dir.len > 0);
     const p = try path_in(buffer, state_dir, "hidden");
@@ -21,16 +14,14 @@ pub fn file_path(buffer: []u8, state_dir: []const u8) ![:0]u8 {
     return p;
 }
 
-/// The longest name kept: a key and a kind, each as long as the catalog's ids go, or a
-/// path as long as `path_bytes_max`, the longest a book's path is read.
+/// The longest name kept: a key and a kind, each as long as the catalog's ids go, or a path
+/// as long as `path_bytes_max`.
 pub fn name_bytes_max(comptime path_bytes_max: u32) u32 {
     return @max(2 * catalog.id_bytes_max + 1, path_bytes_max);
 }
 
-/// Book `e`'s name, the line that hides it without its end, into `buffer`: by its
-/// store's key and kind when the store knows it, else by its whole path. Null for a
-/// book no line can hold (`holds`, `catalog.line_path`): never hidden, as it can't be
-/// named.
+/// Book `e`'s name, the line that hides it without its end, into `buffer`: its store's key
+/// and kind, or its whole path. Null for a book no line can hold.
 pub fn name_of(buffer: []u8, e: *const catalog.Entry) ?[]const u8 {
     if (!e.in_store()) {
         const path = catalog.line_path(e.path) orelse return null;
@@ -66,7 +57,7 @@ pub fn named(line: []const u8) ?[]const u8 {
     const by_path = trimmed[0] == '/';
     if (!by_path and std.mem.indexOfScalar(u8, trimmed, '\t') == null) return null;
     assert(trimmed.len <= line.len);
-    assert(std.mem.indexOfScalar(u8, trimmed, '\n') == null); // A line, as split
+    assert(std.mem.indexOfScalar(u8, trimmed, '\n') == null);
     return trimmed;
 }
 
@@ -83,9 +74,25 @@ test "a store's book is named by key and kind, any other by its whole path" {
     e.key = "B0ABC";
     e.kind = "EBOK";
     try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
-    // In the cloud, or on the device: one name
+    try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
+}
+
+test "a store's book has one name in the cloud and on the device, its sample another" {
+    var buffer: [64]u8 = undefined;
+    var e: catalog.Entry = .{
+        .path = "/mnt/us/documents/A Book.kfx",
+        .title = "A Book",
+        .author = "",
+        .percent = 0,
+        .last = 0,
+        .key = "B0ABC",
+        .kind = "EBOK",
+    };
+    try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
     e.availability = .cloud;
     try std.testing.expectEqualStrings("B0ABC\tEBOK", name_of(&buffer, &e).?);
+    e.kind = "EBSP";
+    try std.testing.expectEqualStrings("B0ABC\tEBSP", name_of(&buffer, &e).?);
     e.kind = "EB OK";
     try std.testing.expect(name_of(&buffer, &e) == null);
 }

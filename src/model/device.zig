@@ -1,10 +1,6 @@
-//! The devices noface knows, and for each the facts every layout is worked out from:
-//! its screen's size and how densely its pixels sit, its memory, its lights and its
-//! own typefaces. What drives a screen (its display driver and refresh modes) is its
-//! family's to know; these are plain facts any folder may read. The interface's sizes
-//! are pixels at 300 to the inch, the density of every device noface lays out for
-//! (style.zig, which checks it); turning millimetres and points into a screen's pixels
-//! is here for when a device of another density joins them.
+//! The devices noface knows, and for each the plain facts every layout is worked out from,
+//! any folder may read: its screen's size and how densely its pixels sit, its memory, its
+//! lights and its own typefaces. What drives a screen is its family's to know.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Which device this build is laid out for (`zig build -Dlayout=<model>`).
@@ -14,9 +10,8 @@ const models = @import("models.zig");
 /// The devices noface knows the screens of, declared where build.zig reads them too.
 pub const Model = models.Model;
 
-/// The device this build is laid out for, and so the one it runs on: the Paperwhite,
-/// unless the build asks for another. The others are known so `zig build layouts` can
-/// lay every screen out for each and check it fits.
+/// The device this build is laid out for, and so the one it runs on: the Paperwhite, or the
+/// one the build asks for (`zig build layouts` lays out each).
 pub const target: Model = std.meta.stringToEnum(Model, layout.model) orelse
     @compileError("-Dlayout names no model in device.Model");
 
@@ -53,7 +48,6 @@ pub fn short_name(model: Model) []const u8 {
         .pretend_reader => "Pretend",
     };
     assert(result.len > 0);
-    // The start of its whole name
     assert(std.mem.startsWith(u8, name(model), result));
     return result;
 }
@@ -75,44 +69,37 @@ pub fn name(model: Model) []const u8 {
 /// A model's screen, as its maker built it.
 pub fn screen(model: Model) Screen {
     const s: Screen = switch (model) {
-        // About 7.1 inches across its diagonal at 300 pixels to the inch
         .paperwhite_12 => .{ .width_px = 1272, .height_px = 1696, .dpi = 300 },
-        // About 6 inches at 300 to the inch
         .basic_11 => .{ .width_px = 1072, .height_px = 1448, .dpi = 300 },
-        // About 10.2 inches at 300 to the inch
         .scribe => .{ .width_px = 1860, .height_px = 2480, .dpi = 300 },
-        // About 6 inches at 167 to the inch
         .basic_10 => .{ .width_px = 600, .height_px = 800, .dpi = 167 },
-        // About 6.4 inches at 300 to the inch: a size no e-reader is known to have, so
-        // the tests' second family is told by it and never stands in the way of a real one
         .pretend_reader => .{ .width_px = 1152, .height_px = 1536, .dpi = 300 },
     };
-    assert(s.width_px < s.height_px); // Held upright
+    assert(s.width_px < s.height_px);
     assert(s.dpi > 0);
     return s;
 }
+
+/// What each Kindle has free beside Amazon's services, about 480 MB.
+const kindle_bytes_free: u64 = 480 << 20;
 
 /// The most memory noface may take on a model: what it has free beside the device's own
 /// software. Every region noface uses at once fits in it (setup.zig).
 pub fn bytes_free_max(model: Model) u64 {
     const bytes: u64 = switch (model) {
-        // About 480 MB free beside Amazon's services, on each Kindle
-        .paperwhite_12, .basic_11, .scribe, .basic_10 => 480 << 20,
-        // As much as a Kindle, so the tests' second family runs within a device's
-        .pretend_reader => 480 << 20,
+        .paperwhite_12, .basic_11, .scribe, .basic_10 => kindle_bytes_free,
+        .pretend_reader => kindle_bytes_free,
     };
     assert(bytes > 0);
-    assert(bytes < 1 << 32); // A 32-bit device's, every one noface knows
+    const address_space_32_bit = 1 << 32;
+    assert(bytes < address_space_32_bit);
     return bytes;
 }
 
-/// How many cores a model's processor has: past one, work is done beside the event
-/// loop on another (sys/worker.zig). A model not read yet is taken to have one, so its
-/// work is done in turn, as on any single-core device; the pretend reader too, so the
-/// tests' second family runs that way.
+/// How many cores a model's processor has, as read off one (/proc/cpuinfo): past one, work is
+/// done beside the event loop on another (sys/worker.zig). One for a model not read yet.
 pub fn cores(model: Model) u32 {
     const result: u32 = switch (model) {
-        // Read off one (/proc/cpuinfo, /sys/devices/system/cpu/online): two
         .paperwhite_12 => 2,
         .basic_11, .scribe, .basic_10, .pretend_reader => 1,
     };
@@ -124,9 +111,8 @@ pub fn cores(model: Model) u32 {
 /// The most cores a model is said to have.
 const cores_max = 8;
 
-/// The longest a model may take to draw one page of a PDF: past it the rest of the
-/// page is passed over (render/page_work.zig `page_work_max`), so a page made to be slow
-/// shows what it drew by then instead of holding the reader.
+/// The longest a model may take to draw one page of a PDF, the rest of which is then passed
+/// over (render/page_work.zig `page_work_max`).
 pub fn page_draw_ms_max(model: Model) u32 {
     const ms: u32 = switch (model) {
         .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => 2000,
@@ -139,17 +125,19 @@ pub fn page_draw_ms_max(model: Model) u32 {
 /// longest a full one takes.
 pub const Refreshes = struct { quickest_ms: u32, full_ms_max: u32 };
 
-/// A model's refresh times, measured on the Paperwhite (12th generation) with the
-/// panel's own waveforms (docs/TIGER_STYLE.md, "Sketch first"): the quickest, A2 on a
-/// text box, about 100 ms; a full refresh, GC16 with its flash, about 450 ms at room
-/// temperature, taken at twice that, as the driver picks longer waveforms in the cold.
-/// Every Kindle noface knows has an e-ink panel of that class; the pretend reader, which
-/// never ships, is taken as one.
+/// The Paperwhite's (12th generation) refresh times, measured with the panel's own
+/// waveforms: A2 on a text box, and GC16 with its flash at room temperature.
+const paperwhite_12_a2_ms = 100;
+const paperwhite_12_gc16_ms = 450;
+/// How many times longer a full refresh may take in the cold, whose waveforms are longer.
+const cold_longer = 2;
+
+/// A model's refresh times: the Paperwhite's for every one, their panels being of its class.
 pub fn refreshes(model: Model) Refreshes {
     const result: Refreshes = switch (model) {
         .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
-            .quickest_ms = 100,
-            .full_ms_max = 900,
+            .quickest_ms = paperwhite_12_a2_ms,
+            .full_ms_max = cold_longer * paperwhite_12_gc16_ms,
         },
     };
     assert(result.quickest_ms > 0);
@@ -157,11 +145,8 @@ pub fn refreshes(model: Model) Refreshes {
     return result;
 }
 
-/// The work a model's processor does drawing a page in a millisecond, in the pieces a
-/// page's budget counts (gfx/work_budget.zig `Budget`): a piece is a nanosecond of the
-/// Paperwhite's (12th generation), on which every kind of work is priced. Every Kindle
-/// noface knows has a processor of that class; the pretend reader, which never ships, is
-/// taken as one.
+/// The work a model's processor does drawing a page in a millisecond, in pieces of a
+/// nanosecond of the Paperwhite's (12th generation), the class of every one's processor.
 pub fn draw_work_per_ms(model: Model) u32 {
     const work: u32 = switch (model) {
         .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => std.time.ns_per_ms,
@@ -170,45 +155,37 @@ pub fn draw_work_per_ms(model: Model) u32 {
     return work;
 }
 
-/// The most work one page of a PDF may take, drawn or its text read: the longest a page
-/// may take (`page_draw_ms_max`) at the work the processor does in a millisecond
-/// (`draw_work_per_ms`). Each walks the page's content through one walk, which charges
-/// what it reads to it (pdf/walk.zig), and drawing charges what it draws besides
-/// (render/page_work.zig `page_work_max`): past it, the rest of the page is passed over.
+/// The most work one page of a PDF may take, drawn or its text read (gfx/work_budget.zig
+/// `Budget`), past which the rest of it is passed over.
 pub fn page_work_max(model: Model) u64 {
     const work = @as(u64, page_draw_ms_max(model)) * draw_work_per_ms(model);
     assert(work >= page_draw_ms_max(model));
     return work;
 }
 
-/// A model's touch panel and power button, as files, for when looking for them by
-/// what they report finds none.
+/// A model's touch panel and power button, as files, for when what they report finds none:
+/// the Paperwhite's (12th generation) for every one, never needed yet.
 pub const InputFallback = struct { touch: [:0]const u8, power: [:0]const u8 };
 
 pub fn input_fallback(model: Model) InputFallback {
     const fallback: InputFallback = switch (model) {
-        // The Paperwhite 12th gen's: no Kindle has needed them yet
         .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
             .touch = "/dev/input/event1",
             .power = "/dev/input/event0",
         },
     };
-    assert(!std.mem.eql(u8, fallback.touch, fallback.power)); // Two devices
-    assert(fallback.touch[0] == '/'); // A device's own file, never relative
+    assert(!std.mem.eql(u8, fallback.touch, fallback.power));
+    assert(fallback.touch[0] == '/');
     return fallback;
 }
 
-/// How a model's touch panel lies against its screen held upright: whether the panel's
-/// axes are the screen's swapped (its x along the screen's height), and whether each of
-/// the screen's axes, once swapped, runs the panel's other way. A panel's events are
-/// turned into screen pixels by it (input/gestures.zig `screen_point`).
+/// How a model's touch panel lies against its screen held upright: whether its axes are the
+/// screen's swapped, and whether each of the screen's, once swapped, runs the other way.
 pub const TouchAxes = struct { swap_xy: bool, mirror_x: bool, mirror_y: bool };
 
-// Assertions: a model's fact, each of whose values is a way a panel may lie
+/// Each model's panel as it lies: a Kindle's as its screen does.
 pub fn touch_axes(model: Model) TouchAxes {
     const axes: TouchAxes = switch (model) {
-        // Every Kindle's panel lies as its screen does; the pretend reader's as a
-        // Kindle's (each other way is tested in input/gestures.zig)
         .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
             .swap_xy = false,
             .mirror_x = false,
@@ -218,8 +195,8 @@ pub fn touch_axes(model: Model) TouchAxes {
     return axes;
 }
 
-/// The highest level each of a model's lights is set to: a warmth of 0 for a model
-/// with no warm light, whose warmth row isn't shown.
+/// The highest level each of a model's lights is set to: a warmth of 0 for a model with no
+/// warm light, as the pretend reader, whose warmth row isn't shown.
 pub const LightLevels = struct { brightness_max: u32, warmth_max: u32 };
 
 pub fn light_levels(model: Model) LightLevels {
@@ -228,7 +205,6 @@ pub fn light_levels(model: Model) LightLevels {
             .brightness_max = 24,
             .warmth_max = 24,
         },
-        // No warm light, so a model without one is laid out and tested
         .pretend_reader => .{ .brightness_max = 24, .warmth_max = 0 },
     };
     assert(levels.brightness_max > 0);
@@ -236,12 +212,11 @@ pub fn light_levels(model: Model) LightLevels {
     return levels;
 }
 
-/// The typefaces a model has of its own, by name, in the order its family's fonts list
-/// their files: the reader chooses among them, then among their own.
+/// The typefaces a model has of its own, by name, in the order its family's fonts list their
+/// files: a count of their own for the pretend reader, for the tests to lay out.
 pub fn typeface_names(model: Model) []const []const u8 {
     const names: []const []const u8 = switch (model) {
         .paperwhite_12, .basic_11, .scribe, .basic_10 => &kindle_typefaces,
-        // Three, so the typeface grid is laid out and tested for a count not a Kindle's
         .pretend_reader => &.{ "Go", "Go Cubic", "Go Kern" },
     };
     assert(names.len > 0);
@@ -260,9 +235,34 @@ const name_bytes_max = 64;
 /// null for any other, which this build isn't laid out for and doesn't start on.
 pub fn with_screen(width_px: u32, height_px: u32) ?Model {
     const s = screen(target);
-    assert(s.width_px < s.height_px); // Asked of a screen held upright
+    assert(s.width_px < s.height_px);
     if (s.width_px == width_px and s.height_px == height_px) return target;
     return null;
+}
+
+test "each screen's diagonal is its device's, in inches" {
+    const inches = std.enums.EnumArray(Model, f32).init(.{
+        .paperwhite_12 = 7.1,
+        .basic_11 = 6.0,
+        .scribe = 10.3,
+        .basic_10 = 6.0,
+        .pretend_reader = 6.4,
+    });
+    for (std.enums.values(Model)) |model| {
+        const s = screen(model);
+        const width: f32 = @floatFromInt(s.width_px);
+        const height: f32 = @floatFromInt(s.height_px);
+        const diagonal = std.math.hypot(width, height) / @as(f32, @floatFromInt(s.dpi));
+        try std.testing.expectApproxEqAbs(inches.get(model), diagonal, 0.05);
+    }
+}
+
+test "the pretend reader's screen is no other model's, so it stands in no real one's way" {
+    const pretend = screen(.pretend_reader);
+    for (std.enums.values(Model)) |model| {
+        if (model == .pretend_reader) continue;
+        try std.testing.expect(!std.meta.eql(pretend, screen(model)));
+    }
 }
 
 test "the screen this build is laid out for is told by its size, and no other" {
@@ -274,14 +274,17 @@ test "the screen this build is laid out for is told by its size, and no other" {
         const found = with_screen(other.width_px, other.height_px);
         try std.testing.expectEqual(@as(?Model, null), found);
     }
-    try std.testing.expectEqual(@as(?Model, null), with_screen(1696, 1272)); // On its side
+    const on_its_side = with_screen(s.height_px, s.width_px);
+    try std.testing.expectEqual(@as(?Model, null), on_its_side);
 }
 
 test "physical sizes turn into a screen's pixels by its density" {
     const s = screen(.paperwhite_12);
-    try std.testing.expectEqual(@as(u32, 300), s.px_from_mm(25.4)); // An inch
-    try std.testing.expectEqual(@as(u32, 300), s.px_from_pt(72));
+    const inch_mm = 25.4;
+    const inch_pt = 72;
+    try std.testing.expectEqual(s.dpi, s.px_from_mm(inch_mm));
+    try std.testing.expectEqual(s.dpi, s.px_from_pt(inch_pt));
     try std.testing.expectEqual(@as(u32, 0), s.px_from_mm(0));
-    // A fingertip, about 8.5 mm: a hundred pixels on the Paperwhite
-    try std.testing.expectEqual(@as(u32, 100), s.px_from_mm(8.5));
+    const fingertip_mm = 8.5;
+    try std.testing.expectEqual(@as(u32, 100), s.px_from_mm(fingertip_mm));
 }

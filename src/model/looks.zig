@@ -1,14 +1,14 @@
-//! Looking at something of the device's every so often, for a while: at once, then as
-//! often as the caller says, the last look at the end of the while. Wi-Fi waited for
-//! (wifi_pause.zig `WifiWait`) and downloads watched (screens/online.zig
-//! `watch_downloads`) are both looked at so, by the screen loop. Touches nothing of the
-//! device's: the loop asks `due`, looks, then says so with `next`, or ends it.
+//! Looking at something of the device's every so often, for a while: at once, then as often
+//! as the caller says, the last look at the end of the while. Touches nothing of the
+//! device's: the event loop asks `due`, looks, then says so with `next`, or ends it.
 const std = @import("std");
 const assert = std.debug.assert;
 
 pub const Looks = struct {
-    until_us: ?u64 = null, // The last look is then, on the monotonic clock; null for none
-    at_us: u64 = 0, // When the next look is
+    /// When the last look is, on the monotonic clock; null for none.
+    until_us: ?u64 = null,
+    /// When the next look is.
+    at_us: u64 = 0,
 
     /// Looks from `now_us`, the first at once, for `for_us`; those already going on, for
     /// as long again.
@@ -22,7 +22,7 @@ pub const Looks = struct {
     /// When the next look is; null with none to come.
     pub fn next_look_us(l: *const Looks) ?u64 {
         const until = l.until_us orelse return null;
-        assert(l.at_us <= until); // The last is at the end
+        assert(l.at_us <= until);
         return l.at_us;
     }
 
@@ -48,12 +48,13 @@ pub const Looks = struct {
     }
 };
 
-/// Looking at something for as long as someone's there to see it, spaced out while
-/// nothing changes: each look that finds nothing new twice as long after as the one
-/// before, up to a longest; back to the shortest once something is.
+/// Looking at something for as long as someone's there to see it, each look that finds
+/// nothing new twice as long after as the one before, up to a longest.
 pub const Spaced = struct {
-    at_us: u64 = 0, // When the next look is: the first at once
-    every_us: u64 = 0, // How long after the last it was set, 0 before any
+    /// When the next look is: the first at once.
+    at_us: u64 = 0,
+    /// How long after the last it was set, 0 before any.
+    every_us: u64 = 0,
 
     pub fn due(s: *const Spaced, now_us: u64) bool {
         return now_us >= s.at_us;
@@ -93,10 +94,16 @@ test "looks are made at once, then every so often, and the last at the end" {
     l.next(10, 3);
     try std.testing.expect(!l.due(12));
     try std.testing.expectEqual(@as(?u64, 13), l.next_look_us());
-    l.next(13, 3); // Cut short at the end
+    l.next(13, 3);
     try std.testing.expectEqual(@as(u64, 15), l.at_us);
     try std.testing.expect(l.last(15));
-    // Started again while going on: never a shorter while
+}
+
+test "looks started again while going on last as long as they would have, or longer" {
+    var l: Looks = .{};
+    l.start(10, 5);
     l.start(14, 1);
     try std.testing.expectEqual(@as(?u64, 15), l.until_us);
+    l.start(14, 5);
+    try std.testing.expectEqual(@as(?u64, 19), l.until_us);
 }

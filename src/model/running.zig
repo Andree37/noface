@@ -1,17 +1,15 @@
-//! Running mode's arithmetic: the reader's running pace, how it learns from their taps,
-//! and where a tap lands. Reading on a treadmill is slower than reading in the hand,
-//! and taps are rare, so the pace is its own, learned only from the reader going on
-//! early (faster) or going back (slower). How long each phrase stays is
-//! model/phrases.zig's.
+//! Running mode's arithmetic: the reader's running pace, and where a tap lands. Reading on a
+//! treadmill is slower than in the hand, and taps are rare, so the pace is its own, learned
+//! only from the reader going on early (faster) or going back (slower).
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
 const stats = @import("stats.zig");
 const device = @import("device.zig");
 
-/// The first pace: this share of the reader's speed in the hand, when it's known...
+/// The first pace, as a share of the reader's speed in the hand, when that's known.
 const first_share = 0.75;
-/// ...else this, a slow reader's pace.
+/// The first pace of a reader whose speed isn't known: a slow one's.
 const first_wpm_unknown = 150;
 /// How far one tap moves the pace: a few taps one way settle it.
 const step_share = 0.08;
@@ -27,7 +25,8 @@ comptime {
     assert(pace_wpm_min < first_wpm_unknown);
     assert(first_wpm_unknown < pace_wpm_max);
     assert(first_share > 0);
-    assert(first_share < 1); // Slower than in the hand
+    const slower_than_in_the_hand = first_share < 1;
+    assert(slower_than_in_the_hand);
     assert(step_share > 0);
     assert(step_share < 0.5);
 }
@@ -38,8 +37,8 @@ pub fn first_pace(speed: stats.Speed) f64 {
     return clamp_pace(wpm);
 }
 
+/// `wpm`, a number above zero as `stats` keeps speeds, within the paces there are.
 fn clamp_pace(wpm: f64) f64 {
-    // Speeds come from `stats`, which keeps them numbers above zero
     assert(std.math.isFinite(wpm));
     assert(wpm > 0);
     return std.math.clamp(wpm, pace_wpm_min, pace_wpm_max);
@@ -59,9 +58,8 @@ pub fn slower(wpm: f64) f64 {
     return next;
 }
 
-/// Where a tap lands while running: the top band opens the card (text settings, stop),
-/// and below it three columns, each the screen's height, so a hand mid-stride finds
-/// them: the left goes back a phrase, the middle pauses or carries on, the right goes on.
+/// Where a tap lands: the top band opens the card, and of three columns below it the left
+/// goes back a phrase, the middle pauses or carries on, and the right goes on.
 pub const Zone = enum { card, back, toggle, next };
 
 pub fn zone(x: i32, y: i32, width: u32, top_band: u32) Zone {
@@ -77,8 +75,7 @@ pub fn zone(x: i32, y: i32, width: u32, top_band: u32) Zone {
 /// The running pace's line in the speed file, after the reader's speed's.
 const pace_tag = "running";
 
-/// The saved running pace, from the speed file; null when there's none, or it isn't
-/// one the pace could be (the file sits on the USB drive).
+/// The saved running pace, from the speed file; null when there's none, or it's no pace.
 pub fn parse_pace(content: []const u8) ?f64 {
     var lines = std.mem.tokenizeScalar(u8, content, '\n');
     while (lines.next()) |line| {
@@ -86,8 +83,8 @@ pub fn parse_pace(content: []const u8) ?f64 {
         const tag = words.next() orelse continue;
         if (!std.mem.eql(u8, tag, pace_tag)) continue;
         const wpm = std.fmt.parseFloat(f64, words.next() orelse return null) catch return null;
-        // Each test is also false for NaN
-        if (!(wpm >= pace_wpm_min and wpm <= pace_wpm_max)) return null;
+        const is_a_pace = wpm >= pace_wpm_min and wpm <= pace_wpm_max;
+        if (!is_a_pace) return null;
         return wpm;
     }
     return null;
@@ -102,13 +99,17 @@ pub fn format_pace(buf: *PaceLine, wpm: f64) []const u8 {
     return line_of(buf, pace_tag ++ " {d:.1}\n", .{wpm});
 }
 
-test "the first pace is slower than in the hand, and taps move it each way within bounds" {
+test "the first pace is slower than in the hand, and no faster than a pace can be" {
     try std.testing.expectEqual(@as(f64, first_wpm_unknown), first_pace(.{}));
     var known: stats.Speed = .{ .pages = 10, .words = 3000, .seconds = 600 };
     try std.testing.expect(known.known());
     try std.testing.expectApproxEqAbs(@as(f64, 300 * first_share), first_pace(known), 1e-6);
-    known.words = 30_000; // 3000 a minute, past any pace
+    known.words = 30_000;
+    try std.testing.expect(known.wpm() > pace_wpm_max);
     try std.testing.expectEqual(@as(f64, pace_wpm_max), first_pace(known));
+}
+
+test "taps move the pace each way, within bounds" {
     const pace: f64 = 200;
     try std.testing.expect(faster(pace) > pace);
     try std.testing.expect(slower(pace) < pace);
@@ -124,11 +125,12 @@ test "taps land in the card's band, or in one of three columns below it" {
     const s = device.screen(device.target);
     const w: i32 = @intCast(s.width_px);
     const h: i32 = @intCast(s.height_px);
-    const band = s.width_px / 8; // A band of any depth
+    const band = s.width_px / 8;
     const band_y: i32 = @intCast(band);
-    // The first pixel of the middle third, and of the last
-    const toggle_x = @divFloor(w + 2, 3);
-    const next_x = @divFloor(2 * w + 2, 3);
+    const third_rounded_up = @divFloor(w + 2, 3);
+    const two_thirds_rounded_up = @divFloor(2 * w + 2, 3);
+    const toggle_x = third_rounded_up;
+    const next_x = two_thirds_rounded_up;
     const mid_y = @divTrunc(h, 2);
     try std.testing.expectEqual(Zone.card, zone(next_x, @divTrunc(band_y, 4), s.width_px, band));
     try std.testing.expectEqual(Zone.back, zone(0, mid_y, s.width_px, band));

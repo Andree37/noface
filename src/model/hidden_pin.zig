@@ -1,9 +1,7 @@
-//! The PIN the hidden books are kept behind (screens/pin.zig): four digits, kept as a
-//! salted SHA-256 hash, one line of a small file in the data folder (sys/paths.zig
-//! `data.hidden_pin`). A privacy curtain, not encryption: the hidden books' list stays
-//! as it is (model/hidden.zig), and four digits are few enough to try every one against
-//! the hash. Deleting the file resets it: the books stay hidden, and the next visit to
-//! them asks for a new PIN. A file that doesn't read back as one counts as none.
+//! The PIN the hidden books are kept behind (screens/pin.zig): four digits, kept as a salted
+//! SHA-256 hash in a file of the data folder (sys/paths.zig `data.hidden_pin`). A privacy
+//! curtain, not encryption: four digits are few enough to try every one against the hash, and
+//! deleting the file resets it, the books still hidden.
 const std = @import("std");
 const assert = std.debug.assert;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -16,8 +14,8 @@ const hash_bytes = Sha256.digest_length;
 
 /// What the file's line starts with: what it is, and the version of how it's written.
 const head = "noface-pin 1 ";
-/// The file's whole text: its head, the salt and the hash in hexadecimal, a space
-/// between them, and the line's end.
+/// The file's whole text: its head, the salt and the hash in hexadecimal, a space between
+/// them, and the line's end.
 pub const text_bytes = head.len + 2 * salt_bytes + 1 + 2 * hash_bytes + 1;
 
 /// A PIN as typed: its digits, as characters.
@@ -27,9 +25,10 @@ pub const Pin = [digits_count]u8;
 pub const tries_before_wait = 5;
 pub const wait_us = 30 * std.time.us_per_s;
 
+const pins_count = std.math.pow(u32, 10, digits_count);
+
 comptime {
-    // Every try at a PIN can be waited for: as few as there are PINs, at most
-    assert(tries_before_wait < std.math.pow(u32, 10, digits_count));
+    assert(tries_before_wait < pins_count);
     assert(wait_us > 0);
 }
 
@@ -64,7 +63,6 @@ pub const Kept = struct {
     pub fn text(k: *const Kept, buffer: *[text_bytes]u8) []const u8 {
         const salt = std.fmt.bytesToHex(k.salt, .lower);
         const hash = std.fmt.bytesToHex(k.hash, .lower);
-        // Each part in its place, the buffer sized for exactly them
         const gap_at = head.len + salt.len;
         @memcpy(buffer[0..head.len], head);
         @memcpy(buffer[head.len..gap_at], &salt);
@@ -76,8 +74,7 @@ pub const Kept = struct {
         return buffer;
     }
 
-    /// The PIN kept in the file's text `data`, or null for any text that isn't one
-    /// written as `text` writes it: outside data, never asserted.
+    /// The PIN kept in the file's text `data`, or null for any text not as `text` writes it.
     pub fn read(data: []const u8) ?Kept {
         const line = std.mem.trimEnd(u8, data, "\r\n");
         if (line.len != text_bytes - 1) return null;
@@ -107,16 +104,15 @@ fn hashed(pin: *const Pin, salt: *const [salt_bytes]u8) [hash_bytes]u8 {
     return result;
 }
 
-/// Wrong PINs typed in a row, and once there have been `tries_before_wait` of them, when
-/// the next may be typed: a pause on guessing that loses nothing, as nothing is ever
-/// locked for good. On noface's monotonic clock; kept while noface runs.
+/// Wrong PINs typed in a row, and once there have been `tries_before_wait` of them, when the
+/// next may be typed, on noface's monotonic clock: never locked for good.
 pub const Tries = struct {
     wrong: u32 = 0,
     wait_until_us: u64 = 0,
 
     /// A wrong PIN typed at `now_us`: the next waits once there have been enough.
     pub fn wrong_at(t: *Tries, now_us: u64) void {
-        assert(t.wait_left_us(now_us) == 0); // Typed only once it may be
+        assert(t.wait_left_us(now_us) == 0);
         t.wrong += 1;
         if (t.wrong % tries_before_wait == 0) t.wait_until_us = now_us + wait_us;
         assert(t.wrong > 0);
@@ -145,7 +141,10 @@ test "a PIN kept matches itself alone, and reads back from its text" {
     const back = Kept.read(written).?;
     try std.testing.expect(back.matches("1234"));
     try std.testing.expect(!back.matches("4321"));
-    // Another salt, another hash: the same PIN never reads the same
+}
+
+test "the same PIN kept with another salt has another hash" {
+    const kept = Kept.made("1234", &@as([salt_bytes]u8, @splat(7)));
     const other = Kept.made("1234", &@as([salt_bytes]u8, @splat(8)));
     try std.testing.expect(!std.mem.eql(u8, &kept.hash, &other.hash));
 }

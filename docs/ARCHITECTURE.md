@@ -302,12 +302,12 @@ that named it: till it ends, the device's transfer service is started again, or 
 newer ones need the room. How it's doing is said only while that's fresh. A network
 failure counts only for a transfer tried on a network. Downloads are stuck when one
 fails with its next try further off than the device leaves one at first, which one line
-tells, or when two fail apart enough to be two tries, with none lost between: one moment
-without Wi-Fi is neither. A sync that failed before the one noface asked is said only if
-that one ends in nothing in its 3 minutes, which are its own: a watch that goes on for a
-book coming down doesn't have a later sync, the device's own, taken for it.
-`Health.problem` is settled each time all of it is read; noface's log says when it
-changes.
+tells (how many tries it has had tells nothing: a turn given up to others counts), or
+when two fail apart enough to be two tries, with none lost between: one moment without
+Wi-Fi is neither. A sync that failed before the one noface asked is said only if that
+one ends in nothing in its 3 minutes, which are its own: a watch that goes on for a book
+coming down doesn't have a later sync, the device's own, taken for it. `Health.problem`
+is settled each time all of it is read; noface's log says when it changes.
 
 The services behind them can stop getting anything through once they've run for days,
 the network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't

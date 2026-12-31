@@ -5,13 +5,12 @@ const assert = std.debug.assert;
 const book_model = @import("book.zig");
 const unicode = @import("../text/unicode.zig");
 
-/// A match: its paragraph, where in it it starts, and how many of its bytes it takes,
-/// which may differ from the query's, as accents fold away.
+/// A match: its paragraph, where it starts there, and how many of its bytes it takes, which
+/// may differ from the query's, as accents fold away.
 pub const Match = struct { para: u32, byte: u32, len: u32 };
 
-/// The most bytes typed into a search: a web address's worth, which the library's
-/// search takes too (web/url.zig `typed_address`), each a character at most, so
-/// `contains` holds any query typed.
+/// The most bytes typed into a search, a web address's worth (web/url.zig `typed_address`),
+/// and so the most characters `contains` holds.
 pub const query_bytes_max = 256;
 
 /// What's typed into a search box.
@@ -41,7 +40,6 @@ pub const Query = struct {
     pub fn pop(q: *Query) bool {
         assert(q.len <= q.buf.len);
         if (q.len == 0) return false;
-        // Back over all of a character written in more than a byte
         q.len = unicode.start_at_or_before(q.buf[0..q.len], q.len - 1);
         assert(q.len < q.buf.len);
         return true;
@@ -64,17 +62,23 @@ test "plain quotes typed find the curly ones books are set with" {
 test "what's typed is added and taken back a whole character at a time" {
     var q: Query = .{};
     try std.testing.expect(q.push('A'));
-    try std.testing.expect(q.push(0xe7)); // ç, two bytes
-    try std.testing.expect(q.push(0x20ac)); // €, three
+    const two_bytes = '\u{e7}';
+    const three_bytes = '\u{20ac}';
+    try std.testing.expect(q.push(two_bytes));
+    try std.testing.expect(q.push(three_bytes));
     try std.testing.expectEqualStrings("A\u{e7}\u{20ac}", q.slice());
     try std.testing.expect(q.pop());
     try std.testing.expectEqualStrings("A\u{e7}", q.slice());
     try std.testing.expect(q.pop());
     try std.testing.expect(q.pop());
-    try std.testing.expect(!q.pop()); // Nothing left
-    // Full: a character that doesn't fit whole isn't added in part
+    try std.testing.expect(!q.pop());
+}
+
+test "a character that doesn't fit whole isn't added in part" {
+    var q: Query = .{};
     while (q.len < q.buf.len - 1) try std.testing.expect(q.push('x'));
-    try std.testing.expect(!q.push(0xe7));
+    const two_bytes = '\u{e7}';
+    try std.testing.expect(!q.push(two_bytes));
     try std.testing.expectEqual(@as(u32, q.buf.len - 1), q.len);
 }
 
@@ -88,9 +92,8 @@ pub fn words_of(typed: []const u8) []const u8 {
 /// A character as it's matched: the letters it folds to, and the bytes it takes.
 const Folded = struct { letters: unicode.Folded, len: u32 };
 
-/// The character at `i`, as words are matched (`unicode.fold`): a byte that starts no
-/// character is the replacement character, which nothing typed is, so it matches
-/// nothing (a stray 0xE6 isn't æ).
+/// The character at `i` as it's matched. A byte that starts none is the replacement
+/// character, which nobody types, so it matches nothing (a stray 0xE6 isn't æ).
 fn fold_at(s: []const u8, i: u32) Folded {
     assert(i < s.len);
     const c = unicode.character_or_replacement(s, i);
@@ -121,8 +124,8 @@ pub fn find(
         try wanted.appendSlice(alloc, f.letters.slice());
         q += f.len;
     }
-    // A character takes a byte at least, a ligature's letters no more than its bytes
-    assert(wanted.items.len <= query.len);
+    const no_longer_than_typed = wanted.items.len <= query.len;
+    assert(no_longer_than_typed);
     var out: std.ArrayList(Match) = .empty;
     if (wanted.items.len == 0) return out.toOwnedSlice(alloc);
     for (paragraphs, 0..) |p, para| {
@@ -174,10 +177,8 @@ test "contains ignores case and accents" {
     try std.testing.expect(!contains("ab", "abc"));
 }
 
-/// How many bytes of `s` a match of `wanted` starting in the character at `start` takes:
-/// from any of its folded letters, as "ind" is in "ﬁnd", the first that matches. A
-/// match takes each character it touches whole, so its place is a character's, as a
-/// ligature's glyph is one. Null for no match.
+/// How many bytes of `s` a match of `wanted` starting in the character at `start` takes, each
+/// character it touches whole: "ind" takes all of "ﬁnd" with its ligature. Null for none.
 fn match_at(s: []const u8, start: u32, wanted: []const u21) ?u32 {
     assert(start < s.len);
     assert(wanted.len > 0);
@@ -189,27 +190,26 @@ fn match_at(s: []const u8, start: u32, wanted: []const u21) ?u32 {
     return null;
 }
 
-/// How many bytes of `s` from `start` match `wanted`, folded, from letter `from` of
-/// the character there: null for no match.
+/// How many bytes of `s` from `start` match `wanted`, folded, from letter `from` of the
+/// character there; the last, ended inside, is taken whole. Null for no match.
 fn matched_len(s: []const u8, start: u32, from: u32, wanted: []const u21) ?u32 {
     assert(start < s.len);
     assert(wanted.len > 0);
     var i = start;
-    var skip = from; // The letters of the first character before the match
+    var letters_before_match = from;
     var matched: u32 = 0;
-    // Each turn matches a letter of `wanted` at least, as a character folds to one
     for (0..wanted.len) |_| {
         if (matched == wanted.len) break;
         if (i >= s.len) return null;
         const f = fold_at(s, i);
         const letters = f.letters.slice();
-        assert(skip < letters.len);
-        for (letters[skip..]) |letter| {
-            if (matched == wanted.len) break; // Ends inside it: it's taken whole
+        assert(letters_before_match < letters.len);
+        for (letters[letters_before_match..]) |letter| {
+            if (matched == wanted.len) break;
             if (letter != wanted[matched]) return null;
             matched += 1;
         }
-        skip = 0;
+        letters_before_match = 0;
         i += f.len;
     }
     assert(matched == wanted.len);
@@ -220,9 +220,10 @@ fn matched_len(s: []const u8, start: u32, from: u32, wanted: []const u21) ?u32 {
 /// How far a line around a match starts before it, at most (`snippet`).
 pub const snippet_lead = 48;
 
-/// A line of text around a match, starting at a word a little before it.
+/// A line of text around a match that starts at `byte`, a character's: from a word a little
+/// before it, or in text with no spaces (Chinese, a long address), from a character.
 pub fn snippet(s: []const u8, byte: u32, max: u32) []const u8 {
-    assert(byte <= s.len); // A match `find` made in this text
+    assert(byte <= s.len);
     const lead = snippet_lead;
     var start: u32 = if (byte > lead) byte - lead else 0;
     if (start > 0) {
@@ -230,11 +231,7 @@ pub fn snippet(s: []const u8, byte: u32, max: u32) []const u8 {
             if (space < byte) start = @intCast(space + 1);
         }
     }
-    // With no space before the match (Chinese, Japanese, a long address), the lead
-    // may land inside a character, and a line that starts there draws as nothing.
-    // The match starts on a character, so this stops there at the latest.
     start = unicode.start_at_or_after(s[0..byte], start);
-    // Never inside a character: the one `end` is in starts at `start` at the earliest
     const end = unicode.start_at_or_before(s, @intCast(@min(s.len, start + max)));
     assert(start <= end);
     assert(end <= s.len);
@@ -257,7 +254,8 @@ test "matching ignores case and accents" {
     try std.testing.expectEqual(@as(u32, 3), found.len);
     try std.testing.expectEqual(@as(u32, 0), found[0].para);
     try std.testing.expectEqual(@as(u32, 2), found[0].byte);
-    try std.testing.expectEqual(@as(u32, "Ação".len), found[0].len); // Its own bytes, accented
+    const accented_bytes: u32 = "Ação".len;
+    try std.testing.expectEqual(accented_bytes, found[0].len);
     try std.testing.expectEqual(@as(u32, "acao".len), found[1].len);
     try std.testing.expectEqual(@as(u32, 2), found[1].para);
     const capitals = try find(arena.allocator(), &paras, "COMEÇA", 10);
@@ -265,27 +263,32 @@ test "matching ignores case and accents" {
     try std.testing.expectEqual(@as(u32, 0), (try find(arena.allocator(), &paras, "", 10)).len);
 }
 
-test "a word typed finds it set with a ligature, the match the ligature's character whole" {
-    // A PDF's text keeps a ligature's glyph as one character (U+FB01 ﬁ, U+FB03 ﬃ), so
-    // a match's bytes are its glyphs': a match starting or ending inside one takes it
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    const paras = [_]book_model.Paragraph{ sample("to \u{FB01}nd"), sample("o\u{FB03}ce") };
-    const found = try find(alloc, &paras, "find", 10);
+/// "find" and "office" as a PDF's text has them, set with a ligature's one character.
+const test_ligatures = [_]book_model.Paragraph{
+    .{ .text = "to \u{FB01}nd" },
+    .{ .text = "o\u{FB03}ce" },
+};
+
+/// The one match of `query` in `test_ligatures`.
+fn test_ligature_match(query: []const u8) !Match {
+    const found = try find(std.testing.allocator, &test_ligatures, query, 10);
+    defer std.testing.allocator.free(found);
     try std.testing.expectEqual(1, found.len);
-    try std.testing.expectEqual(3, found[0].byte); // At the ligature
-    try std.testing.expectEqual("\u{FB01}nd".len, found[0].len);
-    const office = try find(alloc, &paras, "Office", 10);
-    try std.testing.expectEqual(1, office.len);
-    try std.testing.expectEqual("o\u{FB03}ce".len, office[0].len);
-    const inside = try find(alloc, &paras, "ffi", 10); // The ligature's letters alone
-    try std.testing.expectEqual(1, inside.len);
-    try std.testing.expectEqual(1, inside[0].byte);
-    try std.testing.expectEqual("\u{FB03}".len, inside[0].len);
-    const from_inside = try find(alloc, &paras, "ind", 10); // Starting in it: from it
-    try std.testing.expectEqual(1, from_inside.len);
-    try std.testing.expectEqual(3, from_inside[0].byte);
+    return found[0];
+}
+
+test "a word typed finds it set with a ligature" {
+    const find_match: Match = .{ .para = 0, .byte = 3, .len = "\u{FB01}nd".len };
+    try std.testing.expectEqual(find_match, try test_ligature_match("find"));
+    const office_match: Match = .{ .para = 1, .byte = 0, .len = "o\u{FB03}ce".len };
+    try std.testing.expectEqual(office_match, try test_ligature_match("Office"));
+}
+
+test "a match starting or ending inside a ligature takes its character whole" {
+    const ligature_alone: Match = .{ .para = 1, .byte = 1, .len = "\u{FB03}".len };
+    try std.testing.expectEqual(ligature_alone, try test_ligature_match("ffi"));
+    const from_inside: Match = .{ .para = 0, .byte = 3, .len = "\u{FB01}nd".len };
+    try std.testing.expectEqual(from_inside, try test_ligature_match("ind"));
     try std.testing.expect(contains("o\u{FB03}ce", "fic"));
     try std.testing.expect(!contains("o\u{FB03}ce", "fl"));
 }
@@ -311,11 +314,11 @@ test "snippets start at a word before the match" {
 }
 
 test "snippets of text without spaces start on a whole character" {
-    // Three-byte characters, then one ASCII digit, so 48 bytes back lands mid-character
-    const sentence = "日本語の文章です。";
-    const s = sentence ++ sentence ++ sentence ++ sentence ++ "1探す言葉";
+    const wide = "日本語の文章です。";
+    const four_sentences = wide ++ wide ++ wide ++ wide;
+    const s = four_sentences ++ "1探す言葉";
     const at = std.mem.indexOf(u8, s, "探す").?;
-    try std.testing.expect(unicode.inside_character(s[at - 48]));
+    try std.testing.expect(unicode.inside_character(s[at - snippet_lead]));
     const line = snippet(s, @intCast(at), 120);
     try std.testing.expect(unicode.is_utf8(line));
     try std.testing.expect(std.mem.indexOf(u8, line, "探す") != null);

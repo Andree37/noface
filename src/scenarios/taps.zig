@@ -45,7 +45,7 @@ pub fn tap_on(p: style.Point) Step {
 pub fn tool(h: toolbar.Hit) Step {
     return tap_on(toolbar.place(h).?);
 }
-pub const highlight_button = tap_on(definition_ui.place(.highlight)); // On the definition sheet
+pub const highlight_button = tap_on(definition_ui.place(.highlight));
 pub const above_sheet = tap_on(card.place_above());
 /// A tap on the Aa sheet's text size slider, on step `step`; the Font tab's open.
 pub fn size_step(comptime step: u32) Step {
@@ -54,7 +54,6 @@ pub fn size_step(comptime step: u32) Step {
 pub const largest_size = size_step(aa.size_row.steps - 1);
 
 pub fn tap(x: i32, y: i32) Step {
-    // A tap the script makes lands on the screen
     assert(x >= 0);
     assert(x < width);
     assert(y >= 0);
@@ -62,7 +61,6 @@ pub fn tap(x: i32, y: i32) Step {
     return .{ .act = .{ .tap = .{ .x = x, .y = y, .us = 0 } } };
 }
 pub fn hold(x: i32, y: i32) Step {
-    // A hold the script makes lands on the screen
     assert(x >= 0);
     assert(x < width);
     assert(y >= 0);
@@ -78,7 +76,7 @@ pub fn finger(slot: u8, how: @FieldType(input_mod.Finger, "how"), p: style.Point
 /// The finger leaving the glass, as it does after a hold.
 pub const lift: Step = .{ .act = .drag_end };
 pub fn swipe(direction: i32) Step {
-    assert(direction != 0); // Forward or back, never neither
+    assert(direction != 0);
     assert(direction >= -1);
     assert(direction <= 1);
     return .{ .act = .{ .swipe = .{ .direction = direction, .us = 0, .held_us = 0 } } };
@@ -86,19 +84,18 @@ pub fn swipe(direction: i32) Step {
 /// `step`'s touch made at the same moment as the one before: waiting on the panel while
 /// noface was still answering that one.
 pub fn queued(step: Step) Step {
-    assert(step == .act); // A touch, not a wait
+    assert(step == .act);
     return .{ .act_queued = step.act };
 }
+const wait_ms_max = std.time.ms_per_hour;
 pub fn wait(ms: u64) Step {
     assert(ms > 0);
-    assert(ms <= 3_600_000); // A scenario spans minutes, not hours
+    assert(ms <= wait_ms_max);
     return .{ .wait_ms = ms };
 }
 
-/// How long a scenario waits after a touch for what it set going to end: a full
-/// refresh (under half a second on any panel), the screen's work after it's shown
-/// (screens/screen.zig `after_shown_us`) and the pages either side drawn ahead, with
-/// room to spare, so a check never reads a screen still on its way.
+/// How long a scenario waits after a touch for what it set going to end: a full refresh, the
+/// screen's work after it's shown and the pages either side drawn ahead, with room to spare.
 pub const settle_ms = 2_000;
 pub const settle = wait(settle_ms);
 
@@ -112,9 +109,8 @@ const lock_repaints_ms = platform.Input.lock_repaints.count *
 /// A minute: reading time counted, a page looked at that long.
 pub const a_minute = wait(std.time.ms_per_min);
 
-/// Past when noface pauses Wi-Fi in a book (`wifi_pause.after_us`), at the book's next
-/// look at it, the device's answer to its ask looked at (`wifi_saver.check_us`), and the
-/// screen settled.
+/// Past when noface pauses Wi-Fi in a book, at the book's next look at it, the device's
+/// answer to its ask looked at, and the screen settled.
 pub const past_wifi_pause = wait(past_wifi_pause_ms);
 pub const past_wifi_pause_ms = wifi_pause_ms + book_look_ms + wifi_answer_ms + settle_ms;
 /// The longest till a book next looks at the pause (screens/reader.zig `clock_check_us`).
@@ -123,10 +119,8 @@ const book_look_ms = reader.clock_check_us / std.time.us_per_ms;
 pub const quick_look = wait(wifi_pause_ms / 2);
 pub const wifi_pause_ms = wifi_pause.after_us / std.time.us_per_ms;
 const wifi_answer_ms = platform.wifi_saver.check_us / std.time.us_per_ms;
-/// Past when noface pauses Wi-Fi again in a book after a sync asked on waking: the time
-/// its downloads are given (`wifi_pause.download_watch_us`), a pause's retry
-/// (`wifi_pause.retry_us`), the book's next look, the device's answer looked at, and the
-/// screen settled.
+/// Past when noface pauses Wi-Fi again in a book after a sync asked on waking: its downloads'
+/// time, a pause's retry, the book's next look, the device's answer, and the screen settled.
 pub const past_sync_downloads = wait(past_sync_downloads_ms);
 pub const past_sync_downloads_ms = sync_downloads_ms + retry_ms + book_look_ms +
     wifi_answer_ms + settle_ms;
@@ -134,8 +128,8 @@ const sync_downloads_ms = wifi_pause.download_watch_us / std.time.us_per_ms;
 const retry_ms = wifi_pause.retry_us / std.time.us_per_ms;
 
 comptime {
-    assert(lock_repaints_ms < std.time.ms_per_min); // A lock screen's paints are seconds
-    assert(settle_ms < wifi_pause_ms / 2); // A quick look still settles the book
+    assert(lock_repaints_ms < std.time.ms_per_min);
+    assert(settle_ms < wifi_pause_ms / 2);
 }
 pub const lock_it: Step = .{ .act = .lock };
 
@@ -154,9 +148,8 @@ pub const wake: Step = .{ .act = .unlock };
 /// The device woken, heard in the same read as the lock just played: a lock and its
 /// wake told at once, as one whose lock went unheard is (kindle/events.zig `power_told`).
 pub const woken_at_once: Step = .{ .act_queued = .unlock };
-/// The longest a wake may take to be shown where nothing of the device's own was drawn
-/// over noface's screen: less than its longest full refresh, which a wait for the
-/// driver takes (harness.zig `panel_driver_us`), so no such wait comes before it.
+/// The longest a wake may take to be shown where nothing of the device's own was drawn over
+/// noface's screen, and no wait for the driver comes before it (harness.zig `panel_driver_us`).
 pub const woke_shown_ms_max = device.refreshes(device.target).full_ms_max;
 /// The quick panel pulled down from the top, and its way out to the device's own
 /// screens, which leaves noface: only where the family offers one (`.home`).
@@ -174,10 +167,9 @@ pub const open_sources = [_]Step{
 };
 /// The Sources page's first list's row.
 pub const sources_first = tap_on(goto_ui.lines.place(.{ .row = 0 }));
-/// Series… on a book's card, held in the library: the row over its last, Hide, after
-/// Mark as read (and Remove, for a store's book, above it). Then the series lists'
-/// second row, "Not in a series", and "Library" along their top.
+/// Series… on a book's card, held in the library: the row over its last, Hide.
 pub const book_series = card_row(3, 1);
+/// The series lists' second row, "Not in a series", and "Library" along their top.
 pub const not_in_a_series = tap_on(goto_ui.lines.place(.{ .row = 1 }));
 pub const list_back_to_library = tap_on(goto_ui.lines.place(.close));
 /// Between the arrows of the library's pager, where a finger does nothing.
@@ -194,14 +186,13 @@ pub const page_middle = tap_on(places.page.middle);
 pub const away_from_word = page_middle;
 /// The middle column while running, which pauses and carries on.
 pub const running_middle = tap_on(places.running_mode.middle);
-/// Running mode on, from the page: the toolbar, its Aa sheet, the Themes tab, and the
-/// Running button under its tiles. Then, while running, a tap in the pause band and the
-/// pause card's rows.
 pub const text_settings_button = tool(.text);
 pub const themes_tab = tap_on(aa.place(offers, .themes, .{ .tab = .themes }));
 pub const font_tab = tap_on(aa.place(offers, .themes, .{ .tab = .font }));
 pub const running_button = tap_on(aa.place(offers, .themes, .running));
+/// Running mode on, from the page: the Running button under the Themes tab's tiles.
 pub const start_running = [_]Step{ top, text_settings_button, themes_tab, running_button };
+/// While running, a tap in the pause band, which opens the pause card.
 pub const pause_tap = tap_on(places.running_mode.top);
 /// The pause button, at the left of running's footer (screens/reader/run.zig).
 pub const pause_button = tap_on(run_view.pause_place(height));
@@ -259,25 +250,19 @@ pub fn hold_in(r: library_ui.Rect) Step {
 }
 
 comptime {
-    // A tap on the left third of a page goes back, the rest forward
     assert(back.act.tap.x < width / 3);
     assert(forward.act.tap.x >= width / 3);
-    // `top` opens the toolbar; the middle of the page is outside it, and closes it
     assert(top.act.tap.y < toolbar.top_height);
     assert(page_middle.act.tap.y > toolbar.top_height);
     assert(page_middle.act.tap.y < toolbar.bottom_top);
-    // A tap above a card of up to two rows closes it
     assert(above_sheet.act.tap.y < card.top(2));
-    // The panel's way out, where there is one, is where the scenarios tap it
     if (panel_home) |home| {
         assert(menu_ui.hit(panel.over_book, home.act.tap.x, home.act.tap.y) == .home);
     }
-    // The series lists' rows and their way back are where the scenarios tap them
     const none = not_in_a_series.act.tap;
     assert(goto_ui.lines.hit(none.x, none.y, 0, 2).row == 1);
     const back_to_library = list_back_to_library.act.tap;
     assert(goto_ui.lines.hit(back_to_library.x, back_to_library.y, 0, 2) == .close);
-    // Aa's Themes tab, and the Running button on it
     const text = text_settings_button.act.tap;
     assert(toolbar.hit(text.x, text.y, null) == .text);
     const tab = themes_tab.act.tap;
@@ -288,7 +273,6 @@ comptime {
     assert(std.meta.eql(on_font, aa.Hit{ .tab = .font }));
     const run = running_button.act.tap;
     assert(aa.hit(offers, .themes, .{}, run.x, run.y, false) == .running);
-    // While running, taps in the top band pause, as `forward` and `back` turn
     assert(pause_tap.act.tap.y < run_mode.pause_band_px);
     assert(forward.act.tap.y >= run_mode.pause_band_px);
 }

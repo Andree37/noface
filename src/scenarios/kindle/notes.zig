@@ -23,15 +23,13 @@ pub const all = [_]Scenario{
             "own file on a Kindle that keeps none",
         .run = struct {
             fn run() !void {
-                // A dictionary there, so holding a word opens its sheet straight away
                 const kept: World = .{ .books = &sent, .book = .device_own, .dictionary = true };
                 var none = kept;
                 none.device.notes.absent = true;
-                // Held once the book has opened, as a sent book takes a moment longer
-                const opened = settle;
-                const a_word = try word_held(kept, &.{opened});
+                const sent_book_opened = settle;
+                const a_word = try word_held(kept, &.{sent_book_opened});
                 const highlight = [_]taps.Step{
-                    opened, a_word, lift, highlight_button, away_from_word,
+                    sent_book_opened, a_word, lift, highlight_button, away_from_word,
                 };
                 const plain = try play_on(kept, &.{});
                 const on_kindle = try play_on(kept, &highlight);

@@ -1,8 +1,7 @@
-//! What a family's fake device has for the harness (scenarios/harness.zig): it answers
-//! every program noface starts in a scenario, in its family's place (`process.fake`),
-//! starts as the scenario's world says (`start`), and tells what it saw (`seen`, its
-//! transcript `calls`, whether it's held awake). Checked with `conforms` for the family
-//! built, in scenarios/family.zig, so a fake missing one fails the build.
+//! What a family's fake device has for the harness (scenarios/harness.zig): it answers every
+//! program noface starts in a scenario, in its family's place (`process.fake`), and tells what
+//! it saw. The one built is checked with `conforms` in scenarios/family.zig, so a fake missing
+//! a part fails the build.
 const std = @import("std");
 const assert = std.debug.assert;
 const world = @import("../testing/world.zig");
@@ -10,13 +9,12 @@ const harness = @import("harness.zig");
 
 pub fn FakeDevice(comptime F: type) type {
     comptime assert(@typeInfo(F) == .@"struct");
-    comptime assert(@typeInfo(F).@"struct".field_names.len > 0); // It keeps what it saw
+    comptime assert(@typeInfo(F).@"struct".field_names.len > 0);
     return struct {
         /// A healthy device, nothing asked of it yet.
         pub const init = fn (std.mem.Allocator) error{OutOfMemory}!F;
-        /// As the scenario's world says, its device and the web its fetches reach (each
-        /// answered at once by `world.Web.ran`), the scenario's folder written `$RUN` in
-        /// its transcript, as it differs every run.
+        /// As the scenario's world says, its device and the web its fetches reach, with the
+        /// scenario's folder, which differs every run, written `$RUN` in its transcript.
         pub const start = fn (
             *F,
             *const world.Device,
@@ -38,12 +36,11 @@ pub fn FakeDevice(comptime F: type) type {
 /// Why the device's own books couldn't be listed for the self-test.
 pub const ListError = error{ OutOfMemory, OpenFailed, SeekFailed, MmapFailed };
 
-/// What a family's self-test has for `noface selftest` (src/scenarios.zig): the
-/// device's own books, beside the EPUBs every device has, each opened on its fake
-/// with what the device keeps of it. `kind` names them in the report.
+/// What a family has for `noface selftest` (src/scenarios.zig): the device's own books,
+/// opened on its fake as the EPUBs every device has are. `kind` names them in the report.
 pub fn SelfTest(comptime S: type) type {
     comptime assert(@typeInfo(S) == .@"struct");
-    comptime assert(@typeInfo(S).@"struct".decl_names.len >= 2); // Its kind and its books
+    comptime assert(@typeInfo(S).@"struct".decl_names.len >= 2);
     return struct {
         pub const kind = []const u8;
         /// Up to `harness.selftest_books_tried_max` of them, the caller's arena owning
@@ -55,12 +52,11 @@ pub fn SelfTest(comptime S: type) type {
     };
 }
 
-/// A book of the device's own for the scenarios: its bytes, in its family's format, the
-/// caller's allocator owning them unless they're the test data's; and how its own
-/// software names it, as its catalog would list it.
+/// A book of the device's own for the scenarios: its bytes, in its family's format, and how
+/// its own software names it in its catalog. The bytes are the caller's or the test data's.
 pub fn DeviceBook(comptime B: type) type {
     comptime assert(@typeInfo(B) == .@"struct");
-    comptime assert(B.key.len > 0); // Named by the device, as no book noface finds is
+    comptime assert(B.key.len > 0);
     comptime assert(B.kind.len > 0);
     return struct {
         pub const bytes = fn (std.mem.Allocator) anyerror![]const u8;

@@ -1,20 +1,6 @@
-//! The files each format's fuzzing starts from (tools/fuzz.zig) unless given a corpus
-//! folder, each damaged from there: small
-//! pictures of every kind the decoders read, archives of the kinds books come in, and
-//! PDFs. A format's inputs that once broke a reader are kept with its fuzzing instead
-//! (tools/fuzz/<format>_regressions.zig), made there.
-//! The pictures in pictures/fuzz/ were made for this, of shapes and noise: named for
-//! their size, then how they're kept: b (baseline) or p (progressive) with their chroma
-//! sampling, gray, rgb, cmyk, Adobe's marker late, restarts every MCU (rst1) or in a
-//! progressive file (prst), optimized tables (optrst), several scans (seq3), custom
-//! progression (pcustom), and PNG's gray (L), palette (P), colour and colour with alpha;
-//! and JPEG 2000 codestreams (.j2k) and JP2 files (.jp2) of gray, RGB and RGB with
-//! alpha, reversible or lossy (with a region of interest), in tiles and precincts,
-//! every code-block style at once (modes), packets with SOP and EPH, components
-//! subsampled, and progression changes over tile-parts (poc); and WebP files: lossy
-//! with the normal and the simple filter (simple), segments, alpha raw and coded, 4
-//! token partitions (libvpx's), lossless with and without alpha, a colour table
-//! (palette), and an animation whose first frame lies inside its canvas.
+//! The files each format's fuzzing starts from (tools/fuzz.zig) when given no corpus folder.
+//! How the pictures in pictures/fuzz/ were made and named is in docs/DEVELOPING.md; inputs
+//! that once broke a reader are kept in tools/fuzz/<format>_regressions.zig.
 
 pub const jpegs = [_][]const u8{
     @embedFile("pictures/adobe_first.jpg"),
@@ -97,13 +83,11 @@ pub const pngs = [_][]const u8{
 /// 32000-1, table 11): negative for G4, 0 for G3, positive for G3 2-D.
 pub const Ccitt = struct { data: []const u8, columns: u16, k: i8 };
 
-/// CCITT fax data libtiff wrote (pdf/testdata/ccitt/): pictures of noise, of runs past
-/// 2560 in both colours, and of text, each as G4, G3 and G3 2-D, G3's with an EOL
-/// before each row, filled to end on a byte or not.
+/// CCITT fax data libtiff wrote (pdf/testdata/ccitt/): pictures of noise, of runs past 2560
+/// in both colours, and of text, each as G4, G3 and G3 2-D (its rows filled to a byte: fill).
 pub const ccitts = ccitt_pictures("noise", 37) ++ ccitt_pictures("wide", 2700) ++
     ccitt_pictures("text", 155);
 
-// Assertions: it lists files, each of which the compiler finds or fails on.
 fn ccitt_pictures(comptime name: []const u8, comptime columns: u16) [5]Ccitt {
     const folder = "../pdf/testdata/ccitt/";
     return .{
@@ -134,8 +118,7 @@ pub const webps = [_][]const u8{
 pub const Jbig2 = struct { globals: []const u8, data: []const u8 };
 
 /// The codings jbig2enc made of a page of made-up block glyphs (pdf/testdata/jbig2/): a
-/// generic region, the same with typical prediction, and a symbol dictionary in the
-/// globals with a text region of its symbols.
+/// generic region, one with typical prediction, and a text region of the globals' symbols.
 pub const jbig2s = [_]Jbig2{
     .{ .globals = "", .data = @embedFile("../pdf/testdata/jbig2/blocks.generic") },
     .{ .globals = "", .data = @embedFile("../pdf/testdata/jbig2/blocks.tpgd") },
@@ -145,9 +128,8 @@ pub const jbig2s = [_]Jbig2{
     },
 };
 
-/// ITU-T T.88 H.1's datastream, a file of a global symbol dictionary and three pages
-/// using most of what JBIG2 codes (Huffman and MMR, arithmetic, refinement and
-/// aggregation, halftones), which the fuzzer takes apart into its pages' streams.
+/// ITU-T T.88 H.1's datastream, a file of a global symbol dictionary and three pages using
+/// most of what JBIG2 codes, which the fuzzer takes apart into its pages' streams.
 pub const jbig2_datastream = @embedFile("../pdf/testdata/jbig2/t88_h1.jb2");
 
 /// Zip archives: EPUBs, a plain zip, and one as Go's archive/zip writes it (its sizes
@@ -169,10 +151,8 @@ pub const pdfs = [_][]const u8{
     @embedFile("locked.pdf"),
 };
 
-/// SVG pictures, noface's own (svg/): every shape and path command, strokes, styles
-/// and their sheet; gradients, clips, groups, `use` of itself, symbols and viewports;
-/// text and pictures, the one these name (`svg_part`) given them as a book would; and
-/// patterns, in each other and in themselves.
+/// SVG pictures, noface's own (svg/): shapes and strokes; paint, clips, groups and symbols;
+/// text and the picture `svg_part`; and patterns, in each other and in themselves.
 pub const svgs = [_][]const u8{
     @embedFile("svg/shapes.svg"),
     @embedFile("svg/paint.svg"),

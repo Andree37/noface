@@ -19,7 +19,6 @@ const own_paths = @import("../../sys/paths.zig");
 const file = @import("../../sys/file.zig");
 const test_paths = @import("../../sys/test_paths.zig");
 const os = @import("../../sys/os.zig");
-const linux = @import("../../sys/calls.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -34,6 +33,9 @@ const wifi_state_connecting = "CONNECTING";
 const bluetooth_key = "com.lab126.btfd BTstate";
 const awake_key = "com.lab126.powerd preventScreenSaver";
 const sync_call = "com.lab126.quickactions syncAndCheck 1";
+/// What it says of a sync's state, always: one asked for shows as under way in noface till
+/// the panel gives it up.
+const sync_state_idle = "0";
 /// The code curl gives for an HTTP error, as for an address with no page (curl's manual,
 /// "EXIT CODES").
 const curl_http_error: u32 = 22;
@@ -45,10 +47,8 @@ const marked_read = "kppMAR = \"actionRead\"";
 /// The program that writes the book list out (kindle/catalog.zig `refresh`).
 const launcher = std.fs.path.basename(paths.launcher);
 
-/// What `date` prints as a scenario starts, the same every run so tests see the same
-/// screen: its clock then moves on a minute for each the test clock runs, as a Kindle's
-/// does (`date_now`), so a strip read under a minute in shows it still; the day as it
-/// began, which the status strip doesn't show.
+/// What `date` prints as a scenario starts, the same every run for every screen to be: its
+/// clock then moves on with the test clock, as a Kindle's does (`date_now`).
 const date_start = "12:00";
 const date_start_minute = 12 * minutes_per_hour;
 const date_after_clock = " - 01 Jan 2026 +0000";
@@ -77,7 +77,7 @@ pub const FakeKindle = struct {
     connect_lag_us: u64 = world.connect_lag_us,
     radio_on_us: ?u64 = null,
     /// The annotation database's answers for the book opened, as "id|start|end" lines
-    /// (annotation_db.read_lines): none unless a test gives some.
+    /// (annotation_db.read_lines).
     highlights: []const u8 = "",
     bookmarks: []const u8 = "",
     /// The notes database locked: every read of it fails, as sqlite3 does then.
@@ -117,8 +117,8 @@ pub const FakeKindle = struct {
     tmd_stopped: bool = false,
     todo_stopped: bool = false,
     tmd_started_us: ?u64 = null,
-    /// Its services being restarted, from the first of them asked for to the last; and
-    /// whether a book was asked of the store meanwhile, which may lose it.
+    /// Its services being restarted, from the first of them asked for to the last, or to the
+    /// sync asked for once they are; and whether a book was asked of the store meanwhile.
     mid_restart: bool = false,
     download_mid_restart: bool = false,
     /// Books asked of the store to download (kindle/store.zig `download`).
@@ -142,30 +142,26 @@ pub const FakeKindle = struct {
     /// A Kindle awake, on Wi-Fi, Bluetooth off, not in airplane mode.
     pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!FakeKindle {
         var k = FakeKindle{ .alloc = alloc };
-        // What the status bar reads, as status.zig's own table says a healthy Kindle answers
         for (status.readings) |r| {
             var buf: [96]u8 = undefined;
             const key = r.key(&buf);
             if (key.len > 0) try k.put(key, r.healthy);
         }
-        // And what's asked on its own, elsewhere
         const others = [_][2][]const u8{
             .{ "com.lab126.powerd state", "active" },
             .{ "com.lab126.volumd useUsbForNetwork", "0" },
-            // Never under way: a sync asked for shows as such until the panel gives up
-            .{ "com.lab126.quickactions getSyncState", "0" },
+            .{ "com.lab126.quickactions getSyncState", sync_state_idle },
         };
         for (others) |d| try k.put(d[0], d[1]);
-        // Each key once: a later put of the same key replaces it
         assert(k.props.items.len >= others.len);
         assert(k.props.items.len <= status.readings.len + others.len);
-        assert(k.sets.items.len == 0); // Nothing set yet
+        assert(k.sets.items.len == 0);
         return k;
     }
 
     pub fn put(k: *FakeKindle, key: []const u8, value: []const u8) error{OutOfMemory}!void {
         assert(key.len > 0);
-        assert(std.mem.indexOfScalar(u8, key, ' ') != null); // "service prop"
+        assert(std.mem.indexOfScalar(u8, key, ' ') != null);
         for (k.props.items) |*p| {
             if (std.mem.eql(u8, p.key, key)) {
                 p.value = try k.alloc.dupe(u8, value);
@@ -180,7 +176,7 @@ pub const FakeKindle = struct {
 
     pub fn get(k: *const FakeKindle, key: []const u8) []const u8 {
         assert(key.len > 0);
-        assert(std.mem.indexOfScalar(u8, key, ' ') != null); // "service prop"
+        assert(std.mem.indexOfScalar(u8, key, ' ') != null);
         for (k.props.items) |p| {
             if (std.mem.eql(u8, p.key, key)) return p.value;
         }
@@ -190,7 +186,7 @@ pub const FakeKindle = struct {
     /// Whether anything set matched "service prop value" exactly.
     pub fn was_set(k: *const FakeKindle, call: []const u8) bool {
         assert(call.len > 0);
-        assert(std.mem.count(u8, call, " ") >= 2); // "service prop value"
+        assert(std.mem.count(u8, call, " ") >= 2);
         for (k.sets.items) |s| {
             if (std.mem.eql(u8, s, call)) return true;
         }
@@ -199,7 +195,7 @@ pub const FakeKindle = struct {
 
     pub fn did_run(k: *const FakeKindle, program: []const u8) bool {
         assert(program.len > 0);
-        assert(std.mem.indexOfScalar(u8, program, '/') == null); // By name, as `ran` keeps them
+        assert(std.mem.indexOfScalar(u8, program, '/') == null);
         for (k.ran.items) |r| {
             if (std.mem.eql(u8, r, program)) return true;
         }
@@ -226,7 +222,6 @@ pub const FakeKindle = struct {
 
     /// Whether Wi-Fi has joined its network, the radio on: as `connects` says, since the
     /// radio was turned back on; on since the start, joined all along.
-    // Assertions: it reads the test clock against what the scenario's world set.
     fn joined(k: *const FakeKindle) bool {
         const on_us = k.radio_on_us orelse return k.connects != .never;
         return switch (k.connects) {
@@ -251,8 +246,7 @@ pub const FakeKindle = struct {
         return std.mem.eql(u8, k.get(awake_key), "1");
     }
 
-    /// Starts as the scenario's world says: its radio, Bluetooth, sync job, its book
-    /// list written into `run_dir`, and the database's places and notes; `run_dir`
+    /// Starts as the scenario's world says, its book list written into `run_dir`, which is
     /// written `$RUN` in the transcript.
     pub fn start(
         k: *FakeKindle,
@@ -260,7 +254,7 @@ pub const FakeKindle = struct {
         web: world.Web,
         run_dir: []const u8,
     ) world.StartError!void {
-        assert(k.sets.items.len == 0); // Nothing asked of it yet
+        assert(k.sets.items.len == 0);
         assert(!k.busy);
         if (device.radio.off) try k.start_in_airplane_mode();
         if (device.bluetooth.on) try k.start_with_bluetooth();
@@ -273,9 +267,9 @@ pub const FakeKindle = struct {
         k.dpmd_stopped = device.cloud_sync.base_stopped;
         k.archive_start_refused = device.cloud_sync.start_refused;
         k.sync_answers_us = device.cloud_sync.answers_us;
-        // Upstart stops archive with dpmd, and only a stopped job's start is refused here
         assert(k.archive_stopped or !(k.dpmd_stopped or k.archive_start_refused));
         k.said = device.sync_health.said;
+        for (k.said, 0..) |s, i| assert(i == 0 or s.after_sync_us >= k.said[i - 1].after_sync_us);
         k.services = device.sync_services;
         k.todo_stopped = device.sync_services.asker_stopped;
         k.listed_later = device.catalog.later;
@@ -291,7 +285,7 @@ pub const FakeKindle = struct {
     }
 
     /// The device's `books` as the export writes them for the library: library.tsv in
-    /// `run_dir`, a line each in the columns kindle/catalog.zig reads.
+    /// `run_dir`, a line each in the columns kindle/catalog.zig reads, or a blank one for none.
     fn write_list(
         k: *const FakeKindle,
         books: []const catalog.Entry,
@@ -300,11 +294,10 @@ pub const FakeKindle = struct {
         assert(run_dir.len > 0);
         var rows: std.ArrayList(u8) = .empty;
         for (books) |*b| try list_row(k.alloc, &rows, b, run_dir);
-        if (rows.items.len == 0) try rows.append(k.alloc, '\n'); // None: the folder's alone
-        assert(rows.items.len > 0); // Never an empty file, which isn't written
+        if (rows.items.len == 0) try rows.append(k.alloc, '\n');
+        assert(rows.items.len > 0);
         const name = own_paths.data.library;
         var path_buffer: [file.path_bytes_max]u8 = undefined;
-        // A folder too deep to name the list in is one it can't be written to
         const path = path_in(&path_buffer, run_dir, name) catch return error.CantWrite;
         if (!file.write_small(path, rows.items)) return error.CantWrite;
     }
@@ -356,14 +349,14 @@ pub const FakeKindle = struct {
             .{ radio_key ++ " 1", .radio_on },
             .{ sync_call, .sync },
         };
-        assert(asked.len == std.enums.values(WifiStep).len); // Each step, by its call
+        assert(asked.len == std.enums.values(WifiStep).len);
         var steps: std.ArrayList(WifiStep) = .empty;
         for (sets) |set| {
             for (asked) |call| {
                 if (std.mem.eql(u8, set, call[0])) try steps.append(alloc, call[1]);
             }
         }
-        assert(steps.items.len <= sets.len); // One a set at most
+        assert(steps.items.len <= sets.len);
         return steps.items;
     }
 
@@ -382,13 +375,13 @@ pub const FakeKindle = struct {
             if (!std.mem.eql(u8, words.next() orelse continue, level)) continue;
             try values.append(alloc, try std.fmt.parseInt(u32, words.next().?, 10));
         }
-        assert(values.items.len <= sets.len); // One a set at most
+        assert(values.items.len <= sets.len);
         return values.items;
     }
 
     /// Routes every program noface starts to this Kindle, until `release`.
     pub fn install(k: *FakeKindle) void {
-        assert(process.fake == null); // One pretend Kindle at a time
+        assert(process.fake == null);
         process.fake = .{
             .ctx = k,
             .answer = answer,
@@ -401,7 +394,7 @@ pub const FakeKindle = struct {
     }
 
     pub fn release(_: *FakeKindle) void {
-        assert(process.fake != null); // Released once, after install
+        assert(process.fake != null);
         process.fake = null;
     }
 
@@ -415,7 +408,6 @@ pub const FakeKindle = struct {
         for (argv, 0..) |argument, i| {
             if (i > 0) k.record_bytes(" ");
             var rest = argument;
-            // Bounded: each pass takes at least the folder's length, or ends
             for (0..argument.len + 1) |_| {
                 const at = if (k.run_dir.len > 0) std.mem.indexOf(u8, rest, k.run_dir) else null;
                 const found = at orelse break;
@@ -439,7 +431,6 @@ pub const FakeKindle = struct {
             k.record_bytes("\\n");
             k.record_bytes(line);
         }
-        // Each byte kept, a line break as two: never fewer than were given
         assert(k.calls_overflow or k.transcript.items.len >= before + bytes.len);
         const kept = k.transcript.items[before..];
         if (!k.calls_overflow) assert(std.mem.indexOfScalar(u8, kept, '\n') == null);
@@ -458,7 +449,6 @@ pub const FakeKindle = struct {
         assert(k.calls_overflow or k.transcript.items.len <= calls_bytes_max);
     }
 
-    // Assertions: it answers whatever command noface runs, and each answer checks its own
     fn answer(ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         if (argv.len == 0) return null;
@@ -478,9 +468,8 @@ pub const FakeKindle = struct {
         }
         if (std.mem.eql(u8, program, "initctl") and args.len == 2) return k.answer_job(args, out);
         if (std.mem.eql(u8, program, "lipc-probe") and args.len == 1) {
-            // A service there lists its properties; the archive's, while it runs
-            const listed = std.mem.eql(u8, args[0], "com.lab126.archive") and !k.archive_stopped;
-            if (!listed) return 0; // Not there: nothing printed
+            const there = std.mem.eql(u8, args[0], "com.lab126.archive") and !k.archive_stopped;
+            if (!there) return 0;
             if (k.restarts > 0 and k.services.restart == .unanswered) return 0;
             return answer_copy("\tw\tStr\thandleToDoItem\n", out);
         }
@@ -508,7 +497,7 @@ pub const FakeKindle = struct {
     /// books than it started with.
     fn export_list(k: *FakeKindle) world.StartError!void {
         const later = k.listed_later orelse return;
-        assert(k.run_dir.len > 0); // Started, its first list written
+        assert(k.run_dir.len > 0);
         const asked_us = k.sync_asked_us orelse return;
         if (os.now_us() < asked_us + later.after_sync_us) return;
         k.listed_later = null;
@@ -516,9 +505,8 @@ pub const FakeKindle = struct {
         assert(k.listed_later == null);
     }
 
-    /// `initctl status|start|restart <job>`, as upstart answers: every job running but those
-    /// stopped; a start starts one stopped, unless it's archive's and refused; and a restart
-    /// of one running goes as the scenario says.
+    /// `initctl status|start|restart <job>`, as upstart answers for the job as the scenario
+    /// has it. What it refuses, it says on stderr, so nothing here.
     fn answer_job(k: *FakeKindle, args: []const []const u8, out: []u8) ?u32 {
         assert(args.len == 2);
         const asked = std.meta.stringToEnum(enum { status, start, restart }, args[0]).?;
@@ -529,18 +517,19 @@ pub const FakeKindle = struct {
             .status => {},
             .start => {
                 const s = stopped orelse return 0;
-                if (!s.*) return 0; // "Job is already running", on stderr
-                if (archive and k.archive_start_refused) return 0; // "Job failed to start"
+                if (!s.*) return 0;
+                if (archive and k.archive_start_refused) return 0;
                 s.* = false;
                 if (archive) k.archive_started = true;
                 if (tmd) k.tmd_started_us = os.now_us();
             },
             .restart => {
-                if (tmd) k.restarts += 1; // The first of them
+                if (tmd) k.restarts += 1;
                 if (archive) k.whole_restarts += 1;
-                k.mid_restart = !archive; // And the last
+                const last_of_them = archive;
+                k.mid_restart = !last_of_them;
                 const s = stopped orelse return 0;
-                if (s.*) return 0; // "Unknown instance", on stderr
+                if (s.*) return 0;
                 switch (k.services.restart) {
                     .works, .unanswered => if (tmd) {
                         k.tmd_started_us = os.now_us();
@@ -549,7 +538,7 @@ pub const FakeKindle = struct {
                     .unfinished => return null,
                     .left_stopped => {
                         s.* = true;
-                        return 0; // "Job failed to start"
+                        return 0;
                     },
                 }
             },
@@ -583,16 +572,15 @@ pub const FakeKindle = struct {
         assert(args.len >= 2);
         var key_buf: [128]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ args[0], args[1] }) catch return null;
-        assert(key.len == args[0].len + 1 + args[1].len); // "service prop"
+        assert(key.len == args[0].len + 1 + args[1].len);
         if (k.busy) {
             if (k.busy_after_set) |b| {
                 if (std.mem.eql(u8, b, key)) {
-                    k.busy = false; // Answers again next time
+                    k.busy = false;
                     return null;
                 }
             }
         }
-        // The radio down, nothing is connected, whatever wifid said before, as on a Kindle
         if (std.mem.eql(u8, key, wifi_state_key) and k.radio_off()) {
             return answer_copy(wifi_state_radio_off, out);
         }
@@ -600,7 +588,7 @@ pub const FakeKindle = struct {
             return answer_copy(wifi_state_connecting, out);
         }
         const value = k.get(key);
-        if (value.len == 0) return null; // An unknown property: lipc fails
+        if (value.len == 0) return null;
         return answer_copy(value, out);
     }
 
@@ -609,7 +597,7 @@ pub const FakeKindle = struct {
         assert(args.len >= 3);
         var key_buf: [128]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ args[0], args[1] }) catch return null;
-        assert(key.len == args[0].len + 1 + args[1].len); // "service prop"
+        assert(key.len == args[0].len + 1 + args[1].len);
         k.put(key, args[2]) catch return null;
         if (std.mem.eql(u8, key, radio_key) and std.mem.eql(u8, args[2], "1")) {
             k.radio_on_us = os.now_us();
@@ -623,7 +611,7 @@ pub const FakeKindle = struct {
         if (std.mem.eql(u8, call, sync_call)) {
             k.sync_asked_us = k.sync_asked_us orelse os.now_us();
             if (k.sync_answers_us > 0) os.fake_us.? += k.sync_answers_us;
-            k.mid_restart = false; // Asked only once one is over
+            k.mid_restart = false;
         }
         assert(k.sets.items.len == sets_before + 1);
         return 0;
@@ -632,10 +620,10 @@ pub const FakeKindle = struct {
     /// A read of the annotation database: the notes of the dataset it asks for. Null
     /// for any other command.
     fn answer_notes(k: *const FakeKindle, command: []const u8, out: []u8) ?u32 {
-        assert(out.len > 0); // Room for an answer, as every command's
+        assert(out.len > 0);
         if (std.mem.indexOf(u8, command, "sqlite3") == null) return null;
-        if (std.mem.indexOf(u8, command, "select ") == null) return null; // A write
-        // No database: the read says so, as its shell does finding none
+        const reads = std.mem.indexOf(u8, command, "select ") != null;
+        if (!reads) return null;
         const says_none = "echo " ++ annotation_db.none_mark;
         if (k.notes_absent and std.mem.indexOf(u8, command, says_none) != null) {
             return answer_parts(&.{annotation_db.none_mark ++ "\n"}, out);
@@ -648,12 +636,9 @@ pub const FakeKindle = struct {
                     .highlight => k.highlights,
                     .bookmark => k.bookmarks,
                 };
-                // Locked: sqlite3 fails, and the mark after its success never comes
                 if (k.notes_unreadable) return 0;
-                // Whole lines, as the database prints them
                 if (lines.len > 0) assert(lines[lines.len - 1] == '\n');
                 const page = if (lines.len == 0) "" else rows_asked(lines, command);
-                // Then the end mark, when the command asks for one, as the shell says it
                 const mark = annotation_db.end_mark ++ "\n";
                 const said = "echo " ++ annotation_db.end_mark;
                 const asks = std.mem.indexOf(u8, command, said) != null;
@@ -668,7 +653,7 @@ pub const FakeKindle = struct {
     fn answer_places(k: *const FakeKindle, command: []const u8, out: []u8) ?u32 {
         if (std.mem.indexOf(u8, command, "sqlite3") == null) return null;
         if (std.mem.indexOf(u8, command, "dataset in (4, 9)") == null) return null;
-        if (k.places.len > 0) assert(k.places[k.places.len - 1] == '\n'); // Whole lines
+        if (k.places.len > 0) assert(k.places[k.places.len - 1] == '\n');
         const said = "echo " ++ annotation_db.end_mark;
         const asks = std.mem.indexOf(u8, command, said) != null;
         const mark = annotation_db.end_mark ++ "\n";
@@ -677,12 +662,8 @@ pub const FakeKindle = struct {
         return n;
     }
 
-    /// Whether the transcript keeps a command: what changes the Kindle (a setting set,
-    /// a job started or stopped, a store action, a database written, noface started),
-    /// and every read of the annotation database, which the Kindle's own reader shares:
-    /// read too often, its saves fail with "database is locked". Not what only reads
-    /// the Kindle's state (a property, the time, a job's status, a service listed),
-    /// which a run asks over and over as it waits.
+    /// Whether the transcript keeps a command: what changes the Kindle, and each read of the
+    /// annotation database, as too many make the stock reader's saves fail ("database is locked").
     fn kept_in_transcript(argv: []const []const u8) bool {
         assert(argv.len > 0);
         const program = std.fs.path.basename(argv[0]);
@@ -693,16 +674,12 @@ pub const FakeKindle = struct {
         if (std.mem.eql(u8, program, "initctl") and argv.len > 1) {
             return !std.mem.eql(u8, argv[1], "status");
         }
-        if (std.mem.eql(u8, program, "sh") and argv.len > 2) {
-            assert(argv[2].len > 0); // A shell is given something to run
-            return true;
-        }
+        if (std.mem.eql(u8, program, "sh") and argv.len > 2) assert(argv[2].len > 0);
         return true;
     }
 
-    /// A program noface would have started: kept in the transcript, as noface's asking
-    /// for it is; a fetch ends at once from the scenario's web, an address with no page
-    /// as curl's HTTP error (22, kindle/downloads.zig `failure_of`).
+    /// A program noface would have started, kept in the transcript: a fetch ends at once from
+    /// the scenario's web, an address with no page as curl's HTTP error.
     fn spawned(ctx: *anyopaque, argv: []const []const u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(argv.len > 0);
@@ -717,36 +694,34 @@ pub const FakeKindle = struct {
         return std.mem.indexOf(u8, command, "sqlite3 -bail") != null;
     }
 
-    /// The rows of `lines` a command's "annotation_id > '<id>' ... limit N" asks for,
-    /// as sqlite gives them: all of them when it asks for none in particular.
+    /// The rows of `lines` a command's "annotation_id > '<id>' ... limit N" asks for, as
+    /// sqlite gives them, in the order of their ids: all when it asks for none in particular.
     fn rows_asked(lines: []const u8, command: []const u8) []const u8 {
         assert(lines.len > 0);
         const limit = number_after(command, " limit ") orelse return lines;
-        assert(limit > 0); // A page holds a row at least
-        // The rows past the id the page starts after, as sqlite orders ids: `lines` in
-        // that order, as the database answers them
+        assert(limit > 0);
         const opening = "annotation_id > '";
         const at = (std.mem.indexOf(u8, command, opening) orelse return lines) + opening.len;
         const after = command[at .. at + (std.mem.indexOfScalar(u8, command[at..], '\'') orelse 0)];
-        var first: ?usize = null; // usize: an index into `lines`, as `for` counts them
-        var line_start: usize = 0; // usize: as `first`
+        var first: ?u32 = null;
+        var line_start: u32 = 0;
         var taken: u64 = 0;
-        // A row a line, each passed once
         for (lines, 0..) |c, i| {
             if (c != '\n') continue;
-            const line = lines[line_start..i];
+            const line_end: u32 = @intCast(i);
+            const line = lines[line_start..line_end];
             const id = line[0 .. std.mem.indexOfScalar(u8, line, '|') orelse line.len];
             if (first == null and std.mem.lessThan(u8, after, id)) first = line_start;
             if (first != null) taken += 1;
-            line_start = i + 1;
-            if (taken == limit) return lines[first.? .. i + 1];
+            line_start = line_end + 1;
+            if (taken == limit) return lines[first.?..line_start];
         }
         return lines[first orelse lines.len ..];
     }
 
     fn number_after(text: []const u8, word: []const u8) ?u64 {
         assert(word.len > 0);
-        assert(std.mem.endsWith(u8, word, " ")); // The number right after its word
+        assert(std.mem.endsWith(u8, word, " "));
         const at = std.mem.indexOf(u8, text, word) orelse return null;
         const rest = text[at + word.len ..];
         var end: u32 = 0;
@@ -760,14 +735,13 @@ pub const FakeKindle = struct {
 
     fn list_dir(_: *anyopaque, dir: []const u8) []const []const u8 {
         assert(dir.len > 0);
-        assert(dir[0] == '/'); // sysfs.zig asks for no relative folder
+        assert(dir[0] == '/');
         if (!std.mem.eql(u8, dir, supplies_dir)) return &.{};
         return &supplies;
     }
 
-    /// The Kindle's file at `path` as a scenario has it: its system log alone, in the
-    /// scenario's folder, with what its services have said since a sync was asked for,
-    /// each written as it falls due.
+    /// The Kindle's own file at `path`: its system log alone, in the scenario's folder, with
+    /// what its services have said by now since a sync was asked for.
     fn device_file(ctx: *anyopaque, path: []const u8) ?[:0]const u8 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(path.len > 0);
@@ -775,10 +749,10 @@ pub const FakeKindle = struct {
         const asked_us = k.sync_asked_us orelse return null;
         assert(k.said_count <= k.said.len);
         for (k.said[k.said_count..]) |said| {
-            if (os.now_us() < asked_us + said.after_sync_us) break; // In order
-            if (said.log_afresh) _ = linux.unlink(k.log_path); // Ignored: none is as fresh
+            const due = os.now_us() >= asked_us + said.after_sync_us;
+            if (!due) break;
+            if (said.log_afresh) os.remove(k.log_path);
             file.append_file(k.log_path, said.lines);
-            // Written as they were said, by the test clock, not as they're read
             const ago_us = os.now_us() - asked_us - said.after_sync_us;
             const said_s = os.unix_time() - ago_us / std.time.us_per_s;
             test_paths.date_file(k.log_path, said_s) catch return null;
@@ -791,7 +765,7 @@ pub const FakeKindle = struct {
     /// it's asked about as: as long as the scenario says, or since noface restarted it.
     fn read_proc(k: *const FakeKindle, path: []const u8, out: []u8) ?u32 {
         assert(std.mem.startsWith(u8, path, "/proc/"));
-        const at_start_s = k.services.running_s; // The Kindle up as long as tmd
+        const at_start_s = k.services.running_s;
         const up_s = at_start_s + os.now_us() / std.time.us_per_s;
         var line: [128]u8 = undefined;
         if (std.mem.eql(u8, path, "/proc/uptime")) {
@@ -799,7 +773,7 @@ pub const FakeKindle = struct {
             return answer_copy(uptime, out);
         }
         if (!std.mem.endsWith(u8, path, "/stat")) return null;
-        if (k.tmd_stopped) return null; // No such process
+        if (k.tmd_stopped) return null;
         const started_us = k.tmd_started_us;
         const started_s = if (started_us) |us| at_start_s + us / std.time.us_per_s else 0;
         const before = "812 (tmd) S 1 812 812 0 -1 0 0 0 0 0 0 0 0 0 20 0 9 0 ";
@@ -809,13 +783,12 @@ pub const FakeKindle = struct {
         return answer_copy(stat, out);
     }
 
-    /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the
-    /// USB port online as powerd's usbState says, as the two agree on a Kindle; or the
-    /// kernel's own (`read_proc`).
+    /// A power supply's file as a Kindle's reads, the battery's level and the USB port as
+    /// powerd has them, or the kernel's own (`read_proc`).
     fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(path.len > 0);
-        assert(path[0] == '/'); // sysfs.zig reads no relative path
+        assert(path[0] == '/');
         if (std.mem.startsWith(u8, path, "/proc/")) return k.read_proc(path, out);
         const name = std.fs.path.basename(path);
         const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
@@ -833,7 +806,6 @@ pub const FakeKindle = struct {
         return null;
     }
 
-    /// Copies an answer into `out`, cut short when it doesn't fit, as a pipe would be.
     /// Copies `parts` one after another into `out`, cut short when they don't fit, as a
     /// pipe would be.
     fn answer_parts(parts: []const []const u8, out: []u8) u32 {
@@ -848,12 +820,11 @@ pub const FakeKindle = struct {
         return n;
     }
 
-    /// What `date` prints now, into `printed`: `date_start` as the scenario started, on
-    /// by each whole minute the test clock has run since, so every run prints the same
-    /// at each step.
+    /// What `date` prints now, into `printed`: `date_start`, on by each whole minute the test
+    /// clock has run since the scenario started.
     fn date_now(k: *const FakeKindle, printed: *[date_bytes]u8) []const u8 {
         const now = os.unix_time();
-        assert(now >= k.started_unix); // Started first, on a test clock that goes on
+        assert(now >= k.started_unix);
         const ran_minutes = (now - k.started_unix) / std.time.s_per_min;
         const minutes = (date_start_minute + ran_minutes) % minutes_per_day;
         const hour: u8 = @intCast(minutes / minutes_per_hour);
@@ -872,7 +843,7 @@ pub const FakeKindle = struct {
     }
 
     fn answer_copy(value: []const u8, out: []u8) u32 {
-        assert(value.len > 0); // An empty answer is a failure, said with null
+        assert(value.len > 0);
         const n = @min(value.len, out.len);
         @memcpy(out[0..n], value[0..n]);
         assert(n <= out.len);
@@ -880,10 +851,8 @@ pub const FakeKindle = struct {
     }
 };
 
-/// Book `b` as a line of the export's list (src/kindle/catalog_export.zig): its file,
-/// title, author, percent, last opened, the Kindle's read mark, cover, when added,
-/// where it is (here 0, in the cloud 1, coming down 2), its ids, whether it was copied
-/// on, and Amazon's latest place, its position and time in ms (empty for none).
+/// Book `b` as a line of the export's list, its columns in the order of
+/// src/kindle/catalog_export.zig.
 fn list_row(
     alloc: std.mem.Allocator,
     rows: *std.ArrayList(u8),
@@ -892,8 +861,6 @@ fn list_row(
 ) error{OutOfMemory}!void {
     assert(b.percent <= 100);
     assert(run_dir.len > 0);
-    // A book in the scenario's own folder, whose name differs every run, is given as
-    // `run_book` and its name: written where it is
     const in_run = std.mem.startsWith(u8, b.path, FakeKindle.run_book);
     if (in_run) try rows.appendSlice(alloc, run_dir);
     const path = if (in_run) b.path[FakeKindle.run_book.len - 1 ..] else b.path;
@@ -946,12 +913,11 @@ test "the fake Kindle's date starts at its fixed time and moves on a minute a mi
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var k = try FakeKindle.init(arena.allocator());
-    k.started_unix = os.unix_time(); // As `start` sets it
+    k.started_unix = os.unix_time();
     var out: [date_bytes]u8 = undefined;
     const date = [_][]const u8{"/bin/date"};
     const n = FakeKindle.answer(&k, &date, &out).?;
     try std.testing.expectEqualStrings("12:00 - 01 Jan 2026 +0000", out[0..n]);
-    // The same minute till a whole one has run, then the next
     os.fake_us.? += (std.time.s_per_min - 1) * std.time.us_per_s;
     try std.testing.expectEqual(n, FakeKindle.answer(&k, &date, &out).?);
     try std.testing.expectEqualStrings("12:00", out[0..date_start.len]);
@@ -976,7 +942,7 @@ test "the fake Kindle answers the annotation database's reads with the notes giv
     try std.testing.expectEqual(0, FakeKindle.answer(&k, &.{ "/bin/sh", "-c", bookmarks }, &out));
     const write = "sqlite3 -bail db < /tmp/noface-annotation.sql";
     _ = FakeKindle.answer(&k, &.{ "/bin/sh", "-c", write }, &out);
-    try std.testing.expect(k.did_run("sh")); // A write is only noted
+    try std.testing.expect(k.did_run("sh"));
 }
 
 test "a book's notes are read a page at a time, however many there are" {
@@ -984,8 +950,8 @@ test "a book's notes are read a page at a time, however many there are" {
     defer arena.deinit();
     const alloc = arena.allocator();
     var k = try FakeKindle.init(alloc);
-    // Two full pages and a few over: more than one page's room ever held
-    const count = 2 * annotation_db.page_rows + 3;
+    const pages = 2;
+    const count = pages * annotation_db.page_rows + 3;
     var lines: std.ArrayList(u8) = .empty;
     for (0..count) |i| try lines.print(alloc, "kindle.h-{d:0>8}|{d}|{d}\n", .{ i, i, i + 1 });
     k.highlights = lines.items;
@@ -993,11 +959,19 @@ test "a book's notes are read a page at a time, however many there are" {
     defer k.release();
     const notes = (try annotation_db.read_notes(alloc, "B000TEST01", .highlight)).?;
     try std.testing.expectEqual(@as(usize, count), notes.len);
-    try std.testing.expectEqual(@as(u32, count - 1), notes[count - 1].start); // The last
-    // None is none, read whole: never taken for unreadable
+    try std.testing.expectEqual(@as(u32, count - 1), notes[count - 1].start);
+}
+
+test "a book with no notes has none, read whole, and a locked database's can't be read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var k = try FakeKindle.init(alloc);
+    k.highlights = "kindle.highlight-101|101|104\n";
+    k.install();
+    defer k.release();
     const bookmarks = (try annotation_db.read_notes(alloc, "B000TEST01", .bookmark)).?;
     try std.testing.expectEqual(@as(usize, 0), bookmarks.len);
-    // Locked, the database gives no whole answer: unreadable, never none
     k.notes_unreadable = true;
     try std.testing.expect(try annotation_db.read_notes(alloc, "B000TEST01", .highlight) == null);
 }
@@ -1008,7 +982,7 @@ fn restarted(k: *FakeKindle, what: sync_repair.What, every_us: u64) !sync_repair
     defer k.release();
     var restart: sync_services.Restart = .{};
     try std.testing.expect(restart.begin(what));
-    const looks_max = 1000; // Far past every step's time
+    const looks_max = 1000;
     return for (0..looks_max) |_| {
         os.fake_us.? += every_us;
         if (restart.look()) |ended| break ended;
@@ -1029,8 +1003,8 @@ test "a restart of the sync services goes through them all and ends, however it'
         .{ .{ .restart = .unanswered }, .incomplete },
         .{ .{ .restart = .left_stopped }, .incomplete },
     };
-    // As often as the loop looks, and as after a lock that outlasts every step's time
-    for ([_]u64{ sync_services.look_us, std.time.us_per_hour }) |every_us| {
+    const past_every_step_us = std.time.us_per_hour;
+    for ([_]u64{ sync_services.look_us, past_every_step_us }) |every_us| {
         for (cases) |case| {
             var k = try FakeKindle.init(arena.allocator());
             k.services = case[0];
@@ -1040,7 +1014,13 @@ test "a restart of the sync services goes through them all and ends, however it'
             try std.testing.expect(k.seen().sync_services.all_run);
         }
     }
-    // Without dpmd archive is left as it is, the others restarted
+}
+
+test "without dpmd, archive is left as it is and the other sync services restarted" {
+    defer os.fake_us = null;
+    os.fake_us = std.time.s_per_hour * std.time.us_per_s;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
     var k = try FakeKindle.init(arena.allocator());
     k.dpmd_stopped = true;
     k.archive_stopped = true;
@@ -1057,7 +1037,7 @@ test "with the downloads alone, tmd is restarted, todo only started if it had st
     for ([_]bool{ false, true }) |asker_stopped| {
         var k = try FakeKindle.init(arena.allocator());
         k.todo_stopped = asker_stopped;
-        k.archive_stopped = true; // Never looked at
+        k.archive_stopped = true;
         try std.testing.expectEqual(.restarted, try restarted(&k, .downloads, 1));
         const seen = k.seen().sync_services;
         try std.testing.expectEqual(@as(u32, 1), seen.restarts);

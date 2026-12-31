@@ -59,25 +59,20 @@ pub const all = [_]Scenario{
                         Snapshot.@"aa-themes",
                         &[_]Step{ forward, top, text_settings_button, themes_tab },
                     },
-                    // A size no theme has: the note under the tiles says so
                     .{
                         Snapshot.@"aa-own-settings",
                         &[_]Step{
-                            forward,      top,  text_settings_button, font_tab,
-                            size_step(3), lift, themes_tab,
+                            forward,           top,  text_settings_button, font_tab,
+                            size_no_theme_has, lift, themes_tab,
                         },
                     },
-                    // From running's pause card: the button stops it
                     .{
                         Snapshot.@"aa-running",
                         &(start_running ++ [_]Step{ pause_tap, pause_text_settings }),
                     },
-                    // Over a page, its status read from the fake device
                     .{ Snapshot.panel, &[_]Step{ forward, pull_down, settle } },
                     .{ Snapshot.definition, &[_]Step{ forward, a_word, lift } },
-                    // A book without a cover: its title on white
                     .{ Snapshot.lock, &[_]Step{ forward, lock_it, lock_shown } },
-                    // A phrase partway, the dial swept part of the way round
                     .{ Snapshot.running, &(start_running ++ [_]Step{phrase_partway}) },
                     .{ Snapshot.search, &(.{ top, tool(.search) } ++ typed("garden") ++ .{
                         tap_on(keyboard.place(.enter)),
@@ -87,9 +82,6 @@ pub const all = [_]Scenario{
                     const r = try play_on(.{ .dictionary = true, .snapshot = shot[0] }, shot[1]);
                     try expect(r.looks_right, @tagName(shot[0]) ++ " looks different");
                 }
-                // Shelf enough for the grid's whole first row and part of its second, so
-                // its columns are seen as well as the hero, read a while: when it was last
-                // read, and at 300 words a minute, 1 h 40 min left
                 const shelf: World = .{
                     .library = true,
                     .books = &shelf_books,
@@ -112,9 +104,12 @@ pub const all = [_]Scenario{
     },
 };
 
+/// A text size of none of the themes', which the note under their tiles then says.
+const size_no_theme_has = size_step(3);
+
 /// A shelf for the library's look: more books than one row of its grid takes.
 const shelf_books = [_][]const u8{ "a.epub", "b.epub", "c.epub", "d.epub", "e.epub", "f.epub" };
 
 comptime {
-    assert(shelf_books.len == harness.shelf_books); // The harness has room for them
+    assert(shelf_books.len == harness.shelf_books);
 }

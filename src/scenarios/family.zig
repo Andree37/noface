@@ -1,8 +1,6 @@
-//! The scenarios of the family this build is for: what only its devices do (the
-//! Kindle's quick panel and its services, Amazon's places; the pretend reader's
-//! stand-ins), beside those every device shares, the fake device they run on, what it
-//! is recorded asking of that device, and the self-test's books of the device's own.
-//! The one switch on a family the scenarios have: each family's own are in
+//! The one switch on a family the scenarios have: what only its devices do, beside the
+//! scenarios every device shares, the fake device they run on, what it's recorded asking of
+//! that device, and the self-test's books of the device's own. Each family's own are in
 //! scenarios/<family>/, its fake device and what only its fake uses in testing/<family>/.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -61,13 +59,12 @@ pub const device_book = switch (family) {
     .pretend => pretend_device_book,
 };
 
-/// Every command the scenarios ask of the family's fake device that changes it, and
-/// every program they start, as recorded (src/testdata/recorded/<family>/calls.txt):
-/// carried only by noface-scenarios, which compares them (harness.zig).
+/// What the scenarios ask of the family's fake device, as recorded, carried only by
+/// noface-scenarios, which compares them (harness.zig `calls_end`).
 pub const calls_file = @embedFile("../testdata/recorded/" ++ @tagName(family) ++ "/calls.txt");
 
 comptime {
-    assert(all.len > 0); // A family's own devices have something of their own to test
+    assert(all.len > 0);
     conforms(Fake, fake_device.FakeDevice(Fake));
     conforms(selftest, fake_device.SelfTest(selftest));
     conforms(device_book, fake_device.DeviceBook(device_book));

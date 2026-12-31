@@ -243,6 +243,23 @@ wrong, and saves it as `fuzz-<format>-<why>.bin`. A seed makes the same run agai
 inputs that once broke a reader run first, every time. How each format's inputs are
 made and checked is at the top of `tools/fuzz.zig` and of its module in `tools/fuzz/`.
 
+A format's own files (`src/testdata/fuzz.zig`) are small, and each damaged from there. The
+pictures in `src/testdata/pictures/fuzz/` were made for this, of shapes and noise, and are
+named for their size and how they're kept:
+
+- JPEG: `b` (baseline) or `p` (progressive) with the chroma sampling, `gray`, `rgb`,
+  `cmyk`, Adobe's marker late (`late_app14`), restarts at every MCU (`rst1`) or in a
+  progressive file (`prst`), optimized tables (`optrst`), several scans (`seq3`) and a
+  custom progression (`pcustom`).
+- PNG: gray (`L`), palette (`P`), colour, and colour with alpha (`RGBA`).
+- JPEG 2000, codestreams (`.j2k`) and files (`.jp2`): gray, RGB and RGB with alpha,
+  reversible or `lossy` (with a region of interest), in `tiles` and precincts, every
+  code-block style at once (`modes`), packets with SOP and EPH, components `subsampled`,
+  and progression changes over tile-parts (`poc`).
+- WebP: `lossy` with the normal and the simple filter (`simple`), `segments`, alpha raw
+  and coded, 4 token `partitions` (libvpx's), `lossless` with and without alpha, a colour
+  table (`palette`), and an `animation` whose first frame lies inside its canvas.
+
 ## Which devices
 
 The devices noface supports are listed in [DEVICES.md](DEVICES.md), the one list of

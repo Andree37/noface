@@ -89,7 +89,6 @@ pub const all = [_]Scenario{
     .{
         .name = "the library lists a PDF by the title it gives itself, and opens it",
         .run = struct {
-            // Assertions: one thing to know, whether the PDF found by its title opened
             fn run() !void {
                 var world = pdf_world;
                 world.library = true;

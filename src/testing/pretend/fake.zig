@@ -36,7 +36,7 @@ pub const FakePretend = struct {
 
     /// Routes every program noface starts to this reader, until `release`.
     pub fn install(p: *FakePretend) void {
-        assert(process.fake == null); // One pretend device at a time
+        assert(process.fake == null);
         process.fake = .{
             .ctx = p,
             .answer = answer,
@@ -49,7 +49,7 @@ pub const FakePretend = struct {
     }
 
     pub fn release(p: *FakePretend) void {
-        assert(process.fake != null); // Released once, after install
+        assert(process.fake != null);
         assert(process.fake.?.ctx == @as(*anyopaque, p));
         process.fake = null;
     }
@@ -62,7 +62,7 @@ pub const FakePretend = struct {
         web: world.Web,
         run_dir: []const u8,
     ) world.StartError!void {
-        assert(p.transcript.items.len == 0); // Nothing asked of it yet
+        assert(p.transcript.items.len == 0);
         assert(run_dir.len > 0);
         _ = device;
         p.run_dir = run_dir;
@@ -104,7 +104,8 @@ pub const FakePretend = struct {
         assert(argv.len > 0);
         assert(p.transcript.items.len <= calls_bytes_max);
         if (p.calls_overflow) return;
-        var bytes: u64 = 1; // The line's end
+        const line_end = "\n";
+        var bytes: u64 = line_end.len;
         for (argv) |argument| bytes += argument.len + 1;
         if (p.transcript.items.len + bytes > calls_bytes_max) {
             p.calls_overflow = true;
@@ -114,7 +115,7 @@ pub const FakePretend = struct {
             if (i > 0) p.append(" ");
             p.append_argument(argument);
         }
-        p.append("\n");
+        p.append(line_end);
     }
 
     /// `argument`, the scenario's folder in it written `$RUN`: never longer than given,
@@ -123,7 +124,6 @@ pub const FakePretend = struct {
         assert(p.run_dir.len == 0 or p.run_dir.len > run_mark.len);
         const before = p.transcript.items.len;
         var rest = argument;
-        // Bounded: each pass takes at least the folder's length, or ends
         for (0..argument.len + 1) |_| {
             const at = if (p.run_dir.len > 0) std.mem.indexOf(u8, rest, p.run_dir) else null;
             const found = at orelse break;
@@ -179,9 +179,8 @@ pub const FakePretend = struct {
         return &.{};
     }
 
-    /// A program `spawn` would have started: recorded, and none starts; a fetch ends at
-    /// once from the scenario's web, an address with no page as nothing fetched (1,
-    /// pretend/downloads.zig `failure_of`).
+    /// A program `spawn` would have started, only recorded: a fetch ends at once from the
+    /// scenario's web, an address with no page as nothing fetched (pretend/downloads.zig).
     fn spawned(ctx: *anyopaque, argv: []const []const u8) ?u32 {
         const p: *FakePretend = @ptrCast(@alignCast(ctx));
         assert(argv.len > 0);

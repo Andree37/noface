@@ -10,8 +10,9 @@ pub const kind: []const u8 = "listed";
 
 /// None: it has no books of its own to open.
 pub fn refused(err: anyerror) bool {
-    std.debug.assert(@errorName(err).len > 0); // Whichever it is, a failure here
-    return false;
+    return switch (err) {
+        else => false,
+    };
 }
 
 pub fn books(alloc: std.mem.Allocator) fake_device.ListError![]const harness.RealBook {

@@ -1,8 +1,6 @@
-//! Where the reader shows a PDF's page on the screen (render/view.zig `Area`): the
-//! screen's rows above the footer, the narrowest of a book's margins kept as paper at a
-//! page's sides and foot, and room for the clock over it. A pure function of the
-//! screen's size and the settings, so the reader's view (pdf_view.zig), the PDF
-//! benchmark, the conformance tool and the PDF fuzzer show pages in the one area.
+//! Where the reader shows a PDF's page on the screen (render/view.zig `Area`): above the
+//! footer, with a book's narrowest margins at its sides and foot, and room for the clock
+//! over it. The reader's view and the PDF tools show pages in this one area.
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../../model/device.zig");
@@ -25,9 +23,8 @@ pub fn area(width: u32, height: u32) view.Area {
     };
 }
 
-/// The area a page is shown in on the screen of the device the build is laid out for:
-/// the tools' (the benchmark, the conformance tool, the fuzzer), which draw with no
-/// display to ask.
+/// The area a page is shown in on the screen of the device the build is laid out for, for
+/// the tools, which draw with no display to ask.
 pub fn device_area() view.Area {
     const screen = device.screen(device.target);
     const shown = area(screen.width_px, screen.height_px);

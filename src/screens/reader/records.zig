@@ -7,9 +7,8 @@ const notes = @import("../../model/notes.zig");
 const highlights = @import("../../model/highlights.zig");
 const sess = @import("session.zig");
 
-/// The book's own position for a place in the text. Null for paragraphs it doesn't number,
-/// and for a place past the largest position a record can hold, which only a damaged
-/// book has: such a place can't be saved.
+/// The book's own position for a place in the text, to save it by. Null for paragraphs it
+/// doesn't number, and past the largest position a record can hold.
 pub fn point_for(s: *sess.Session, para: u32, byte: u32) ?notes.Point {
     assert(para < s.paragraphs.len);
     assert(byte <= s.paragraphs[para].text.len);
@@ -20,7 +19,7 @@ fn point_in(p: *const book_model.Paragraph, byte: u32) ?notes.Point {
     assert(byte <= p.text.len);
     const short = highlights.short_at(p, byte) orelse return null;
     const chars = p.characters_before(byte);
-    assert(short >= chars); // The paragraph's own position comes first
+    assert(short >= chars);
     return .{ .element = p.element, .offset = chars, .short = short };
 }
 
@@ -33,6 +32,6 @@ test "a place past the largest position can't be saved, and never overflows" {
     p.position = max - 5;
     try std.testing.expectEqual(@as(u32, max), point_in(&p, 5).?.short);
     try std.testing.expectEqual(@as(?notes.Point, null), point_in(&p, 6));
-    p.position = null; // Not numbered at all
+    p.position = null;
     try std.testing.expectEqual(@as(?notes.Point, null), point_in(&p, 0));
 }

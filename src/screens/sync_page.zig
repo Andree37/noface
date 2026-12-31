@@ -1,14 +1,7 @@
-//! The Sync & downloads page, opened by holding the quick panel's Sync tile, over the
-//! library or a book: what's known of the device's last sync, of its sync services'
-//! last restart and of the books coming (ui/sync_page.zig), and a sync, its downloads
-//! retried or its services restarted, asked for (online.zig `reader_sync`,
-//! `reader_restart`). They go on by themselves when it closes.
-//!
-//! It keeps nothing: what it says is read from what the App knows, its books' titles from
-//! the library's index, each time that has moved on, looked at as it ticks. It reads on in
-//! what the device says too, for as long as it's open (`online.look_unasked`), as nobody
-//! else does once a sync's time is over: less often while nothing changes, and the device's
-//! own lock ends it. Never while a finger is on the glass.
+//! The Sync & downloads page, opened by holding the quick panel's Sync tile: what's known of the
+//! device's last sync, its sync services' last restart and the books coming (ui/sync_page.zig), and
+//! a sync, its downloads retried or its services restarted, asked for. It says what the App and the
+//! index know, read again as that moves on, and looks at what the device says while it's open.
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../app.zig");
@@ -45,7 +38,7 @@ const look_us_max: u64 = sync_health.quiet_s_max * std.time.us_per_s / 3;
 pub fn make(a: *app.App, back: []const u8) SyncPage {
     assert(back.len > 0);
     var p: SyncPage = .{ .a = a, .back = back };
-    p.look(os.now_us()); // What was said since anyone last did, before the first drawing
+    p.look(os.now_us());
     p.read();
     assert(p.pages.page == 0);
     return p;
@@ -57,13 +50,13 @@ const Known = struct {
     restarting: bool,
     last_restart: ?sync_repair.Repairs.Last,
     problem: sync_health.Problem,
-    books: u64, // A print of every book's download (`Downloads.print`)
+    /// A print of every book's download (`Downloads.print`).
+    books: u64,
     /// The minute since 1970, as times go by: a next try passes, and a day.
     minute: u64,
 
     fn now(a: *const app.App) Known {
         const now_s = os.boot_s();
-        // Under way, a restart is the last
         if (a.restart_look_us != null) assert(a.repairs.last.?.ended == null);
         return .{
             .sync = syncing(a, now_s),
@@ -79,17 +72,19 @@ const Known = struct {
 /// Where the device's sync has got to at `now_s`: for the page, and for the quick panel's
 /// tile while it shows one under way (panel.zig).
 pub fn syncing(a: *const app.App, now_s: u64) ui.Syncing {
-    assert(online.syncs); // The page and the tile are offered only with one
+    assert(online.syncs);
     if (a.restart_look_us != null) return .after_restart;
     if (a.sync_wait.looks.next_look_us() != null) return .waiting;
     return .{ .last = a.downloads.sync_of(&a.health, now_s) };
 }
 
-/// What says which books there are to name, and which of them the page shows: the same, the
-/// books needn't be read again, as reading them goes through every book listed.
+/// What says which books there are to name, and which of them the page shows: with the
+/// same, reading them again, which goes through every book listed, is spared.
 const BooksRead = struct {
-    print: u64, // `Known.books`
-    minute: u64, // As a download's time runs out; 0 with none to
+    /// `Known.books`.
+    print: u64,
+    /// The minute a download's time may run out in; 0 with none coming.
+    minute: u64,
     on_page: ui.Range,
 };
 
@@ -102,12 +97,12 @@ const Book = struct {
     transfer: book_downloads.Transfer = .here,
 
     fn set(b: *Book, id: u32, title: []const u8, transfer: book_downloads.Transfer) void {
-        assert(title.len <= b.title.len); // As every text of the index
+        assert(title.len <= b.title.len);
         @memcpy(b.title[0..title.len], title);
         b.id = id;
         b.title_len = @intCast(title.len);
         b.transfer = transfer;
-        assert(transfer != .here); // Neither coming nor failed
+        assert(transfer != .here);
     }
 };
 
@@ -117,22 +112,28 @@ pub const Did = struct {
     sync: bool = false,
     /// A book hidden, marked or asked for on its card: the library is to be read again.
     changed: bool = false,
-    downloading: bool = false, // Asked for, among those: watched for
+    /// A download asked for, among those, to be watched for.
+    downloading: bool = false,
 };
 
 pub const SyncPage = struct {
     pub const Result = void;
     a: *app.App,
-    back: []const u8, // The way back's name: the screen under it
+    /// The way back's name: the screen under it.
+    back: []const u8,
     pages: goto.Pages(ui.list) = .{},
-    known: Known = undefined, // What it was last read from
+    /// What it was last read from.
+    known: Known = undefined,
     state: ui.State = ui.idle,
-    shown: [rows]Book = @splat(.{}), // The books on the page shown
+    /// The books on the page shown.
+    shown: [rows]Book = @splat(.{}),
     filled: u32 = 0,
-    generation: u64 = 0, // The build of the index their ids are of
-    /// What the books were last read by: null for to be read again.
+    /// The build of the index their ids are of.
+    generation: u64 = 0,
+    /// What the books were last read by, or null to read them again: a book hidden from
+    /// here doesn't change it.
     books_read: ?BooksRead = null,
-    /// Why what was last tapped wasn't done, if it wasn't.
+    /// Why what was last tapped wasn't done, said till the page next changes.
     refused: ?sync_repair.Refusal = null,
     /// The page's own looks at what the device says, over as it closes.
     looks: looks.Spaced = .{},
@@ -159,7 +160,7 @@ pub const SyncPage = struct {
     /// the next look of its own, or the next minute.
     fn until_due(p: *const SyncPage) u64 {
         const soon = screen.after_shown_us;
-        comptime assert(soon < std.time.us_per_s); // The least left of a minute
+        comptime assert(soon < std.time.us_per_s);
         if (p.moved_on()) return soon;
         const left_s = std.time.s_per_min - os.unix_time() % std.time.s_per_min;
         const minute_us = left_s * std.time.us_per_s;
@@ -168,8 +169,8 @@ pub const SyncPage = struct {
         return result;
     }
 
-    /// Whether what's known has moved on since the page was read: not while more of what the
-    /// device said is still to be read, as that may say otherwise.
+    /// Whether what's known has moved on since the page was read, once all the device said
+    /// is read: more of it may say something else.
     fn moved_on(p: *const SyncPage) bool {
         p.invariants();
         if (p.a.health.unsettled) return false;
@@ -212,7 +213,7 @@ pub const SyncPage = struct {
 
     fn read_page(p: *SyncPage) void {
         const a = p.a;
-        const was = p.state; // Its books kept, if they're the same
+        const was = p.state;
         p.known = .now(a);
         const last = p.known.last_restart;
         p.state = .{
@@ -253,13 +254,10 @@ pub const SyncPage = struct {
     }
 
     /// The books listed that are coming, or couldn't come, counted, and those of the page
-    /// shown kept; then the files of no book listed, a hidden one's among them, as the
-    /// index gives only the books listed, and one hidden from here since it was built is
-    /// told by the hidden books' file. Without an index that reads, every file is.
+    /// shown kept; then the files that are no listed book's, a hidden one's among them.
     fn read_books(p: *SyncPage, on_page: ui.Range) void {
         const a = p.a;
         const started_us = os.now_us();
-        // Said when it keeps a touch waiting: it goes through every book listed
         defer if (screen.chore_took_long(started_us)) |ms| {
             log.info("slow chore: sync page's books read, {d} ms", .{ms});
         };
@@ -323,16 +321,15 @@ pub const SyncPage = struct {
         }
     }
 
-    /// A look of its own, if it's due; and the page read and drawn again if what's known
-    /// has moved on, only where it then looks different.
+    /// A look of its own, if it's due, and the page read and drawn again where it looks
+    /// different. Nothing is drawn under a finger just down: its lift asks for the next tick.
     pub fn on_tick(p: *SyncPage) !screen.Step(void) {
         const now = os.now_us();
         p.invariants();
-        // One just down, read in the wait this tick ended: the next is asked for as it lifts
         if (p.a.input.panel.finger_down()) return .stay;
         if (p.looks.due(now)) p.look(now);
         if (!p.moved_on()) return .stay;
-        p.refused = null; // Said till the page next changes: it may be true no more
+        p.refused = null;
         p.read();
         try p.compose();
         p.invariants();
@@ -345,7 +342,7 @@ pub const SyncPage = struct {
         return switch (p.pages.tap(t.x, t.y, p.state.rows())) {
             .none, .tab => .stay,
             .row => |row| p.open_card(p.state.book_at(row) orelse return .stay),
-            .close => .close, // The way back along the top
+            .close => .close,
             .turned => turned: {
                 p.refused = null;
                 p.read();
@@ -358,13 +355,13 @@ pub const SyncPage = struct {
     /// Anything held is a tap; a finger followed after a hold, as after the one that opened
     /// the page, does nothing.
     pub fn on_action(p: *SyncPage, action: input_mod.Action) !screen.Step(void) {
-        assert(action != .tap); // `on_tap`'s
+        assert(action != .tap);
         if (action != .hold) return .stay;
         return p.on_tap(.{ .x = action.hold.x, .y = action.hold.y, .us = 0 });
     }
 
     fn pressed(p: *SyncPage, button: ui.Button) screen.Step(void) {
-        assert(p.state.restarting == null or button == .sync); // Else not offered
+        assert(p.state.restarting == null or button == .sync);
         const now = os.now_us();
         assert(now > 0);
         p.invariants();
@@ -389,13 +386,12 @@ pub const SyncPage = struct {
         return .{ .push = screen.open(&p.asking, &p.asking_ending) };
     }
 
-    /// The card of book `i` of those counted, on the page shown: what its cover's opens,
-    /// saying how its download is getting on. The row drawn may be out of date (the book
-    /// landed since, as a finger rested on it): then the page is only read again.
+    /// The card of book `i` of those counted, on the page shown, saying how its download is
+    /// getting on; or, for a book that landed since its row was drawn, the page read again.
     fn open_card(p: *SyncPage, i: u32) screen.Step(void) {
         const first = p.state.books_on(p.pages.page).first;
         assert(i >= first);
-        assert(i - first < p.filled); // A row drawn
+        assert(i - first < p.filled);
         if (!p.pick(&p.shown[i - first])) {
             p.read();
             return .{ .redraw = .changing };
@@ -413,7 +409,8 @@ pub const SyncPage = struct {
         var buffer: [files.path_bytes_max]u8 = undefined;
         var ix = books.index_apart(&buffer, p.a.state_dir) catch return false;
         defer ix.close();
-        if (ix.header.generation() != p.generation) return false; // Its id may be another's
+        const ids_are_anothers = ix.header.generation() != p.generation;
+        if (ids_are_anothers) return false;
         ix.read(b.id, &p.picked);
         const e = &p.picked.entry;
         if (coming(p.a, e, os.boot_s()) == null) return false;
@@ -431,8 +428,8 @@ pub const SyncPage = struct {
         };
     }
 
-    /// A book's card ended, what it changed told to the library once it's back
-    /// (`Did`); what the page says of it read again.
+    /// A book's card ended, what it changed told to the library once it's back (`Did`). Its
+    /// book is listed and not here: showing it again and deleting it are never offered.
     fn card_ended(p: *SyncPage) !screen.Step(void) {
         assert(p.over == .sheet);
         assert(p.picked.holds());
@@ -441,7 +438,7 @@ pub const SyncPage = struct {
             .closed, .interrupted => .none,
         };
         p.refused = null;
-        p.books_read = null; // Hidden, it's not in the print
+        p.books_read = null;
         switch (change) {
             .none, .redraw => {},
             .downloading => {
@@ -451,7 +448,7 @@ pub const SyncPage = struct {
             .other, .reload => p.did.changed = true,
             .not_marked => try p.say(book_actions.not_marked_notice),
             .not_hidden => try p.say(book_actions.not_hidden_notice),
-            .not_unhidden, .not_deleted => unreachable, // Neither offered for one listed, not here
+            .not_unhidden, .not_deleted => unreachable,
         }
         p.read();
         p.invariants();
@@ -474,7 +471,7 @@ pub const SyncPage = struct {
         switch (card_screen.picked(ui.Ask.Choice, p.asking_ending.?, &ui.Ask.choices) orelse
             .cancel) {
             .agree => p.answered(online.reader_restart(p.a, what, os.now_us())),
-            .cancel => p.read(), // What's known went on under the card
+            .cancel => p.read(),
         }
         return .{ .redraw = .all };
     }

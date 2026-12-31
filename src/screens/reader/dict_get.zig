@@ -1,6 +1,6 @@
-//! Getting a dictionary that isn't on the device: asked the first time a word is held
-//! in a book whose dictionary is missing, or from "Get dictionary" on the sheet. It
-//! downloads over Wi-Fi, showing how far it's got, and can be cancelled.
+//! Getting a dictionary that isn't on the device: asked the first time a word is held in a
+//! book whose dictionary is missing, or from "Get dictionary" on the sheet. It downloads
+//! over Wi-Fi, showing how far it's got, and can be cancelled.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -22,9 +22,7 @@ const screen = @import("../screen.zig");
 const wifi_saver = platform.wifi_saver;
 
 comptime {
-    // The card shows how far it's got every second, many times before the deadline
     assert(Progress.tick_us == std.time.us_per_s);
-    // The card shows the wait at least once before giving up
     assert(Progress.tick_us < wifi_pause.connect_us_max);
 }
 
@@ -44,7 +42,6 @@ pub fn language_of(lang: hyphen.Lang) dict_download.Language {
             .size_mb = 38,
         },
     };
-    // Compressed for the download, so smaller than on the device
     assert(language.download_mb > 0);
     assert(language.download_mb < language.size_mb);
     return language;
@@ -52,8 +49,8 @@ pub fn language_of(lang: hyphen.Lang) dict_download.Language {
 
 pub const Answer = enum { download, not_now, dismissed };
 
-/// The first time, the card asking whether to download it, to open over `background`
-/// (`screen.open`), its text in `ask`. Once it has ended, `asked` says the answer.
+/// The card asking whether to download the dictionary, to open over `background`, its text
+/// in `asking`. Once it has ended, `asked` says the answer.
 pub fn ask(
     a: *app.App,
     background: display.Backdrop,
@@ -75,8 +72,8 @@ pub fn ask(
     return card_screen.over(a, background, title, subtitle, &card.download_rows, .{});
 }
 
-/// The answer to the card from `ask`, which has ended. "Not now" stops the asking; the
-/// sheet still offers it.
+/// The answer to the card from `ask`, which has ended. "Not now" itself, not a tap beside
+/// the card or the lock, stops the asking; the sheet still offers it.
 pub fn asked(a: *app.App, background: display.Backdrop, ending: screen.Ending(u32)) !Answer {
     assert(background.holds(&a.display));
     try card_screen.closed(a, background);
@@ -86,7 +83,6 @@ pub fn asked(a: *app.App, background: display.Backdrop, ending: screen.Ending(u3
     };
     assert(picked < card.download_rows.len);
     if (picked == 0) return .download;
-    // Only "Not now" itself stops the asking; a tap beside the card, or locking, doesn't
     a.user.settings.offer_dictionary = false;
     a.user.save_settings();
     return .not_now;
@@ -98,10 +94,8 @@ pub const Asking = struct {
     subtitle_buffer: [128]u8 = undefined,
 };
 
-/// Starts getting the dictionary for `lang` in `g`, where it stays while it's open
-/// (`screen.open`), over `background`: a card saying how far it's got, connecting and
-/// then downloading, which Cancel stops, and a card saying what went wrong if it did.
-/// Done with true when the dictionary is in place and ready to use.
+/// Starts getting the dictionary for `lang` in `g`, where it stays while it's open, over
+/// `background`. Done with true when the dictionary is in place and ready to use.
 pub fn begin(g: *Getting, a: *app.App, background: display.Backdrop, lang: hyphen.Lang) void {
     assert(background.holds(&a.display));
     g.* = .{ .a = a, .background = background, .lang = lang, .l = language_of(lang) };
@@ -110,7 +104,8 @@ pub fn begin(g: *Getting, a: *app.App, background: display.Backdrop, lang: hyphe
 }
 
 pub const Getting = struct {
-    pub const Result = bool; // In place and ready
+    /// In place and ready.
+    pub const Result = bool;
     /// Never in front, nor drawn: its cards are (screen.zig `host`).
     pub const host = true;
     a: *app.App,
@@ -118,21 +113,20 @@ pub const Getting = struct {
     lang: hyphen.Lang,
     l: dict_download.Language,
     phase: enum { starting, waiting, telling } = .starting,
-    /// Whether it lifted noface's own Wi-Fi pause to download, to pause again as it
-    /// ends; null until it starts.
+    /// Whether it lifted noface's own Wi-Fi pause to download, to pause again as it ends;
+    /// null until it starts.
     wifi_lifted: ?bool = null,
     progress: Progress = undefined,
     progress_ending: ?screen.Ending(Waited) = null,
     told: card_screen.Card = undefined,
     told_ending: ?screen.Ending(u32) = null,
 
-    /// Up to half a minute to connect, then the download, each shown on the card.
+    /// Lifts noface's own Wi-Fi pause, but not the reader's airplane mode, and shows the
+    /// wait on a card. The device is held awake till `finish`, as a lock ends the download.
     pub fn on_open(g: *Getting) !screen.Step(bool) {
         const a = g.a;
         assert(g.phase == .starting);
         assert(g.background.holds(&a.display));
-        // The reader's own airplane mode is theirs to turn off. Unknown: tried, and the
-        // connection's wait says if Wi-Fi came
         switch (wifi_saver.airplane(&a.wifi_note)) {
             .reader => return g.tell(
                 "Airplane mode is on",
@@ -140,13 +134,9 @@ pub const Getting = struct {
             ),
             .noface, .off, .unknown => {},
         }
-        // The pause noface made, known by its note whatever the device answered, is undone
         const paused = wifi_saver.marked(&a.wifi_note);
         if (paused) wifi_saver.restore(&a.wifi_note);
         g.wifi_lifted = paused;
-        // Held awake while it comes down, which can take longer than the device waits
-        // untouched before it locks, and a lock would end it. Running mode, the one other
-        // holder, never looks a word up, so the two never overlap
         platform.power.hold_awake(true);
         g.phase = .waiting;
         var title_buffer: [64]u8 = undefined;
@@ -160,21 +150,20 @@ pub const Getting = struct {
             .title_size = @intCast(title.len),
             .connect_until = os.now_us() + wifi_pause.connect_us_max,
         };
-        // No answer: not yet, and the card asks again each second
-        if (platform.status.wifi_connected() orelse false) {
+        const connected = platform.status.wifi_connected() orelse false;
+        if (connected) {
             if (!g.progress.start()) return g.cant_start();
         }
         return .{ .push = screen.open(&g.progress, &g.progress_ending) };
     }
 
     pub fn on_resume(g: *Getting) !screen.Step(bool) {
-        assert(g.background.holds(&g.a.display)); // What its cards sit over
+        assert(g.background.holds(&g.a.display));
         switch (g.phase) {
-            .starting => unreachable, // Nothing is open before it starts
+            .starting => unreachable,
             .waiting => {
                 const waited: Waited = switch (g.progress_ending.?) {
                     .done => |waited| waited,
-                    // Locked, or leaving: stopped, as Cancel does
                     .closed, .interrupted => .cancelled,
                 };
                 if (waited == .cancelled) g.progress.cancel();
@@ -190,7 +179,7 @@ pub const Getting = struct {
 
     fn after_waiting(g: *Getting, w: Waited) screen.Step(bool) {
         assert(g.phase == .waiting);
-        assert(g.wifi_lifted != null); // Waiting has Wi-Fi on for it
+        assert(g.wifi_lifted != null);
         return switch (w) {
             .finished => {
                 g.a.languages.forget_dictionary(g.lang);
@@ -226,13 +215,13 @@ pub const Getting = struct {
         return .{ .push = screen.open(&g.told, &g.told_ending) };
     }
 
-    /// Done: noface's Wi-Fi pause put back, if it lifted it, and the device let sleep
-    /// again, if it was held awake for the download.
+    /// Ends it: the Wi-Fi pause it lifted made again by the book's timer, and the device
+    /// let sleep again if it was held awake.
     fn finish(g: *Getting, ready: bool) screen.Step(bool) {
-        assert(g.phase != .starting); // Something it opened has ended
+        assert(g.phase != .starting);
         assert(g.background.holds(&g.a.display));
-        if (g.wifi_lifted != null) platform.power.hold_awake(false); // Held as it started waiting
-        // Off again for reading, by the book's timer, which tries again until it can
+        const held_awake = g.wifi_lifted != null;
+        if (held_awake) platform.power.hold_awake(false);
         if (g.wifi_lifted orelse false) g.a.wifi_pause.resume_soon(os.now_us());
         return .{ .done = ready };
     }
@@ -244,10 +233,8 @@ const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
 /// How waiting for a download ended.
 const Waited = enum { finished, failed, cancelled, too_long, no_wifi, cant_start };
 
-/// The download's card, how far it's got in its subtitle: connecting, then the
-/// megabytes downloaded, looked at again every second. Cancel is its only row. It
-/// ends when the download does, when Wi-Fi doesn't connect in time, or when the
-/// download runs past `download_s_max`, when it's stopped.
+/// The download's card: connecting, then the megabytes downloaded, looked at every second.
+/// It ends when the download does, or Wi-Fi or the download takes too long.
 const Progress = struct {
     pub const Result = Waited;
     pub const touches = input_modes.Modes.sheet;
@@ -276,7 +263,7 @@ const Progress = struct {
         const r = p.running orelse return "Connecting to Wi-Fi\u{2026}";
         const d = r.download;
         assert(d.pid > 0);
-        assert(r.deadline_us > 0); // Set as it started
+        assert(r.deadline_us > 0);
         return line_of(
             &p.subtitle_buffer,
             "{d} MB of about {d}",
@@ -296,10 +283,10 @@ const Progress = struct {
     pub fn on_tick(p: *Progress) !screen.Step(Waited) {
         const now = os.now_us();
         assert(p.connect_until > 0);
-        assert(p.background.holds(&p.a.display)); // What its card is drawn over
+        assert(p.background.holds(&p.a.display));
         const r = p.running orelse {
-            // No answer: not yet, asked again next second until `connect_until`
-            if (platform.status.wifi_connected() orelse false) {
+            const connected = platform.status.wifi_connected() orelse false;
+            if (connected) {
                 if (!p.start()) return .{ .done = .cant_start };
             } else if (now >= p.connect_until) {
                 return .{ .done = .no_wifi };
@@ -329,7 +316,7 @@ const Progress = struct {
     fn cancel(p: *const Progress) void {
         const r = p.running orelse return;
         assert(r.download.pid > 0);
-        assert(r.deadline_us > 0); // Set as it started
+        assert(r.deadline_us > 0);
         r.download.cancel();
     }
 };

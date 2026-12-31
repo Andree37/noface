@@ -35,7 +35,6 @@ const input_modes = @import("../input/modes.zig");
 const sheet_rounds_max = 2;
 
 comptime {
-    // The card's small cover is half the grid's, so it's never empty
     assert(style.cover.width / 2 > 0);
     assert(style.cover.height / 2 > 0);
 }
@@ -44,14 +43,8 @@ comptime {
 /// the library, the book's place file, opened as a book opening would open it.
 pub const Place = union(enum) { closed, open: *sess.Session };
 
-/// Marks a book read or unread, from its sheet here or the reader's menu. The device's
-/// store keeps this for the books it keeps the mark of; any other's is kept with its
-/// place. Marked unread, it starts again from the beginning, to be read again, and
-/// stays unread until it's marked read or turned on past its last page (`Progress`
-/// `finished`). Whether it was marked: not when its place, needed for it,
-/// can't be saved, and then nothing changes, its journal neither. `progress` is the
-/// book's, which it changes. Only for a book offered the mark, which something keeps
-/// (ui/book_actions.zig `is_offered`).
+/// Marks a book read or unread, in its `progress` too: unread, it starts again from the
+/// beginning. False, with nothing changed, when the place its mark needs can't be saved.
 pub fn mark_read(
     a: *app.App,
     e: *const catalog.Entry,
@@ -61,9 +54,9 @@ pub fn mark_read(
 ) bool {
     const mark: book_actions.Option = if (done) .mark_read else .mark_unread;
     assert(book_actions.is_offered(mark, e, platform.offers));
-    const counted = progress.finished; // The journal counts a book while it's finished
-    // Read, a mark the store keeps is the store's alone; anything else needs its place
-    if (!platform.store.keeps_mark(e) or (!done and e.is_local())) {
+    const counted_in_journal = progress.finished;
+    const mark_needs_its_place = !platform.store.keeps_mark(e) or (!done and e.is_local());
+    if (mark_needs_its_place) {
         save_marked(a, e, done, place) catch |err| {
             log.info("mark not saved with its place: {s}", .{@errorName(err)});
             return false;
@@ -73,11 +66,11 @@ pub fn mark_read(
     progress.finished = done;
     if (!done) {
         progress.percent = 0;
-        progress.words_left = null; // Counted from the old place: known again once read
+        progress.words_left = null;
     }
     assert(progress.is_read() == done);
     assert(progress.percent <= 100);
-    if (done != counted) {
+    if (done != counted_in_journal) {
         if (done) a.user.journal.finish(a.today()) else a.user.journal.unfinish(a.today());
         a.user.save_journal();
     }
@@ -88,10 +81,10 @@ pub fn mark_read(
 /// What the library and the reader say when `mark_read` didn't mark a book.
 pub const not_marked_notice = "Couldn't mark it: its place couldn't be saved.";
 
-/// Saves whether the book is finished with its place, in one write, through whoever
-/// owns the place: never written while it's unreadable, or while 0.2.0's isn't settled.
+/// Saves whether the book is finished with its place, in one write, through whoever owns it.
+/// Unread, its place outside noface starts over too: the newer, it would win at the next opening.
 fn save_marked(a: *app.App, e: *const catalog.Entry, done: bool, place: Place) !void {
-    assert(e.origin == .walked or e.is_local()); // A file of its own to keep its place by
+    assert(e.origin == .walked or e.is_local());
     const marked_at: u64 = switch (place) {
         .open => |s| at: {
             if (!s.save_marked(done, e.device_last)) return error.PlaceNotSaved;
@@ -106,18 +99,15 @@ fn save_marked(a: *app.App, e: *const catalog.Entry, done: bool, place: Place) !
             break :at own.saved.opened;
         },
     };
-    // Unread, the book starts over wherever its place is kept: the device's old place,
-    // later than the mark, would otherwise win as the book next opens
     if (done) return;
-    assert(marked_at > 0); // `state.mark` dates a book marked unread
+    assert(marked_at > 0);
     if (!outside_place.start_over(e, marked_at)) {
         log.info("marked unread: its place outside noface not started over", .{});
     }
 }
 
-/// What a book's actions changed, which decides what the library does next: `reload`
-/// re-reads the library (a series set by hand), `redraw` only repaints it (a screen of
-/// its own was shown and nothing changed), `not_marked` says a mark didn't land.
+/// What a book's actions changed, which decides what the library does next: `reload` reads
+/// the library again, `redraw` only repaints it, `not_marked` says a mark didn't land.
 pub const Change = enum {
     none,
     downloading,
@@ -133,31 +123,28 @@ pub const Change = enum {
 /// Asks the store for book `e`, not here: what its sheet's Download does, and the
 /// Download of the card a tap on it opens (`download_ask`).
 pub fn download(a: *app.App, e: *const catalog.Entry) Change {
-    assert(!e.is_local()); // Only a book not here is offered it
-    // Paired with the catalog's reading, which lists no book in the cloud without its key
+    assert(!e.is_local());
     assert(e.in_store());
     online.ask_download(a, e, os.now_us());
     log.info("download requested: {s}", .{e.title});
     return .downloading;
 }
 
-/// The card a tap on book `e`, in the cloud, opens over `background` (`screen.open`),
-/// asking whether to download it: Download, then Not now. Once it has ended,
-/// `download_answered` does what it was answered.
+/// The card a tap on book `e`, in the cloud, opens over `background`, asking whether to
+/// download it. Once it has ended, `download_answered` does what it was answered.
 pub fn download_ask(
     a: *app.App,
     background: display.Backdrop,
     e: *const catalog.Entry,
 ) card_screen.Card {
     assert(background.holds(&a.display));
-    assert(e.availability == .cloud); // Only a book in the cloud is asked of
+    assert(e.availability == .cloud);
     const note = book_actions.download_note(platform.offers);
     return card_screen.over(a, background, e.title, note, &card.download_rows, .{});
 }
 
-/// The card from `download_ask` for `e` ended: Download asks the store for it, put
-/// back quietly as the library draws its page again; Not now, a tap above it or the
-/// device locking leaves it in the cloud, what was under the card shown again.
+/// The card from `download_ask` for `e` ended: Download asks the store for it, the library drawing
+/// its page again; anything else leaves it in the cloud, what was under the card shown again.
 pub fn download_answered(
     a: *app.App,
     background: display.Backdrop,
@@ -165,7 +152,7 @@ pub fn download_answered(
     ending: screen.Ending(u32),
 ) !Change {
     assert(background.holds(&a.display));
-    assert(e.availability == .cloud); // Unchanged while the card was over the library
+    assert(e.availability == .cloud);
     const row: ?u32 = switch (ending) {
         .done => |row| row,
         .closed, .interrupted => null,
@@ -186,12 +173,10 @@ pub const not_unhidden_notice = "This book couldn't be shown again.";
 /// Said when an article couldn't be deleted: likewise.
 pub const not_deleted_notice = "This article couldn't be deleted.";
 
-/// Hides book `e`, wherever it is, from the library: its name added to the hidden
-/// books' file (model/hidden.zig), which the next library build reads. Whether it
-/// landed: not for a book no line can name (outside data: a key or a path that can't
-/// be written as one), nothing written then.
+/// Hides book `e`, wherever it is: its name added to the hidden books' file, which the next
+/// library build reads. False, and nothing written, for a book no line can name.
 fn hide(a: *const app.App, e: *const catalog.Entry) bool {
-    assert(!e.hidden); // Only a book shown is offered it
+    assert(!e.hidden);
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
@@ -200,28 +185,25 @@ fn hide(a: *const app.App, e: *const catalog.Entry) bool {
     return file.append_line(path, book);
 }
 
-/// Article `e` deleted: its file, then every file noface keeps of it beside its state
-/// (its place, notes, cover and pages, `state.Kind`), and its line among the hidden
-/// books, so an article saved later under its name starts afresh. Whether its file
-/// went: what's kept of it is let go of only once it has.
-fn delete_article(a: *const app.App, e: *const catalog.Entry) bool {
+/// Deletes article `e`, a cover being made from its file finished first, then all noface keeps
+/// of it, so one saved later under its name starts afresh. False when its file is still there.
+fn delete_article(a: *const app.App, lib: *books.Library, e: *const catalog.Entry) bool {
     assert(a.state_dir.len > 0);
     if (e.hidden and !unhide(a, e)) return false;
+    lib.settle_cover();
     if (os.failed(calls.unlink(e.path.ptr))) return false;
     const key = state.key_for(e.path);
     for (std.enums.values(state.Kind)) |kind| {
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const path = state.file_path(&path_buffer, a.state_dir, kind, key) catch continue;
-        _ = calls.unlink(path); // Ignored: not there, a kind it never had
+        files.remove(path);
     }
     assert(key == state.key_for(e.path));
     return true;
 }
 
-/// Whether the hidden books' file names book `e` as it is now, which the library's index
-/// says only once it's built again: for a screen naming a book apart from the library
-/// (screens/sync_page.zig). One that's there and can't be read hides it: never named by
-/// mistake.
+/// Whether the hidden books' file, which the index only follows once built again, names
+/// book `e` now. One that's there and can't be read hides it: never named by mistake.
 pub fn is_hidden(a: *const app.App, e: *const catalog.Entry) bool {
     assert(a.state_dir.len > 0);
     if (e.hidden) return true;
@@ -229,7 +211,7 @@ pub fn is_hidden(a: *const app.App, e: *const catalog.Entry) bool {
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
     if (file.presence(path) == .absent) return false;
     var name_buffer: [name_bytes_max]u8 = undefined;
-    const book = hidden.name_of(&name_buffer, e) orelse return false; // Never hidden
+    const book = hidden.name_of(&name_buffer, e) orelse return false;
     assert(book.len > 0);
     var read_buffer: [line_buffer_bytes]u8 = undefined;
     const reader = files.Reader.open(path, &read_buffer) catch return true;
@@ -246,13 +228,10 @@ pub fn is_hidden(a: *const app.App, e: *const catalog.Entry) bool {
 /// The longest name a book's line holds: a path as long as the library reads.
 const name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
-/// Shows book `e`, hidden, in the library again: the hidden books' file written afresh
-/// without its line, beside the old and renamed over it, or removed once none is left
-/// (an empty one is never written). Read and written a line at a time, so any number
-/// of books hidden takes the same memory. Whether it landed: the old file stays as it
-/// was otherwise, and so does the library.
+/// Shows book `e`, hidden, in the library again: the hidden books' file written afresh without its
+/// line, or removed once none is left. False when it couldn't be, and the file is as it was.
 fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
-    assert(e.hidden); // Only a hidden book is offered it
+    assert(e.hidden);
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
@@ -265,7 +244,7 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
     var write_buffer: [line_buffer_bytes]u8 = undefined;
     var out: file.Beside = undefined;
     out.create(path, &write_buffer) catch return false;
-    defer out.abandon(); // Left beside, unless put in place
+    defer out.abandon();
     const kept = copy_others(&lines, &out.writer, book) catch return false;
     _ = out.finish() catch return false;
     if (kept == 0) return !os.failed(calls.unlink(path));
@@ -283,7 +262,7 @@ fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
     var kept: u32 = 0;
     for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
-        const named = hidden.named(line) orelse continue; // A line naming none: let go
+        const named = hidden.named(line) orelse continue;
         if (std.mem.eql(u8, named, book)) continue;
         w.write(named);
         w.write("\n");
@@ -293,11 +272,8 @@ fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
     return kept;
 }
 
-/// Starts a book's actions in `s`, where they stay while open (`screen.open`): a card
-/// of them over `background`, then for a removal the question whether to remove it,
-/// or the series lists. Ends with what they changed. `lib` is the library open under it,
-/// which only what's offered for a book here asks anything of: null over a screen that
-/// has none to lend, for a book not here (screens/sync_page.zig).
+/// Starts a book's actions in `s`, where they stay while open: a card of them over `background`.
+/// `lib` is the library open under it, or null for a book not here, whose actions ask none.
 pub fn begin_sheet(
     s: *Sheet,
     a: *app.App,
@@ -321,10 +297,13 @@ pub const Sheet = struct {
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     e: *const catalog.Entry,
-    lib: ?*books.Library, // Null for a book not here, opened over no library
+    /// The library open under it, or null for a book not here, opened over none.
+    lib: ?*books.Library,
     background: display.Backdrop,
-    round: u32 = 0, // Its actions, then for a removal or hiding the question
-    asking: ?book_actions.Question = null, // The question, on its round
+    /// Its actions, then for a removal or hiding the question whether to.
+    round: u32 = 0,
+    /// The question, on its round.
+    asking: ?book_actions.Question = null,
     phase: enum { card, series } = .card,
     list_buffer: [4]book_actions.Option = undefined,
     row_buffer: [4]card.Row = undefined,
@@ -344,12 +323,10 @@ pub const Sheet = struct {
     /// The card for this round: the book's actions, or the question.
     fn show_round(s: *Sheet) screen.Step(Change) {
         assert(s.round < sheet_rounds_max);
-        assert((s.round == 1) == (s.asking != null)); // Asked on the second round only
+        assert((s.round == 1) == (s.asking != null));
         const e = s.e;
         const documents = s.a.documents;
         const offers = platform.offers;
-        // How its download is getting on, as the card opens: for one coming down that's
-        // all there is, nothing to pick, and a tap above it closes it
         const transfer = s.a.downloads.of(&s.a.health, e, os.boot_s());
         s.list = book_actions.options(e, transfer, s.asking, offers, documents, &s.list_buffer);
         assert(s.list.len <= s.list_buffer.len);
@@ -372,7 +349,7 @@ pub const Sheet = struct {
     }
 
     pub fn on_resume(s: *Sheet) !screen.Step(Change) {
-        assert(s.background.holds(&s.a.display)); // What its cards sit over
+        assert(s.background.holds(&s.a.display));
         switch (s.phase) {
             .card => {
                 const ending = s.card_ending.?;
@@ -380,8 +357,6 @@ pub const Sheet = struct {
                     try card_screen.closed(s.a, s.background);
                     return .{ .done = .none };
                 };
-                // Shown again only when nothing else is drawn after: every other choice
-                // opens a card or a screen, or has the library drawn afresh
                 if (option == .cancel) {
                     try card_screen.closed(s.a, s.background);
                 } else {
@@ -400,21 +375,20 @@ pub const Sheet = struct {
         }
     }
 
-    /// The books on this device beside the book's, listed or hidden as it is, their ids
-    /// in the library's scratch, where the series lists are made too, all emptied when
-    /// they end: null, the log saying so, when there's no room there for them all.
+    /// The books on this device beside the book's, listed or hidden as it is, their ids in the
+    /// library's scratch: null, the log saying so, when there's no room there for them all.
     fn local_books(s: *Sheet) ?books.LocalBooks {
         const scratch = &s.a.regions.library_scratch_budget;
-        assert(scratch.live == 0); // The library is read in it only between screens
+        assert(scratch.live == 0);
         scratch.restart();
-        assert(s.a.regions.book.empty()); // Never beside an open book, as setup.zig counts
-        const lib = s.lib.?; // Series are offered for a book here alone
+        assert(s.a.regions.book.empty());
+        const lib = s.lib.?;
         const listed = lib.local_books(scratch.allocator(), s.e) catch |err| {
             log.info("series: books not listed ({s})", .{@errorName(err)});
             scratch.reset(.give_back);
             return null;
         };
-        assert(listed.count() > 0); // The book's own among them
+        assert(listed.count() > 0);
         assert(listed.count() <= lib.local_count());
         return listed;
     }
@@ -439,10 +413,8 @@ pub const Sheet = struct {
             .delete => return s.ask(.delete),
             .confirm_delete => {
                 assert(s.asking == .delete);
-                assert(catalog.is_article(e.path, a.documents)); // Offered articles alone
-                // A cover being made of it finished first, never reading a file gone
-                s.lib.?.settle_cover(); // An article is here, so it has one
-                if (!delete_article(a, e)) return .{ .done = .not_deleted };
+                assert(catalog.is_article(e.path, a.documents));
+                if (!delete_article(a, s.lib.?, e)) return .{ .done = .not_deleted };
                 log.info("deleted: {s}", .{e.title});
                 return .{ .done = .reload };
             },
@@ -466,15 +438,14 @@ pub const Sheet = struct {
             },
             .confirm_remove => {
                 assert(s.asking == .remove);
-                assert(e.in_store()); // Only a store's own book is offered it
+                assert(e.in_store());
                 platform.store.remove_download(e);
-                a.downloads.over(&a.health, e); // It came, whatever was heard of it
+                a.downloads.over(&a.health, e);
                 log.info("removed download: {s}", .{e.title});
                 return .{ .done = .other };
             },
             .download => return .{ .done = download(a, e) },
             .mark_read, .mark_unread => |choice| {
-                // The library's copy: read again from the index, merged, as the sheet ends
                 var progress: catalog.Progress = .of(e.*);
                 const was_marked = mark_read(a, e, &progress, choice == .mark_read, .closed);
                 return .{ .done = if (was_marked) .other else .not_marked };
@@ -483,19 +454,15 @@ pub const Sheet = struct {
     }
 };
 
-/// The card offering `next`, the next of a series just finished, to read now, over
-/// the screen as it is (the page just left); null when it isn't on the device. Its
-/// small cover is let go of with `up_next_closed`.
+/// The card offering `next`, the next of a series just finished, to read now, over the page
+/// just left; null when it isn't on the device. `up_next_closed` lets go of its small cover.
 pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.Frame {
     if (next.availability != .local) return null;
-    // The next of a series (`next_in_series`), so always in one
     const label = catalog.series_label(&offer.label_buffer, next.*).?;
     offer.subtitle = std.fmt.bufPrint(&offer.subtitle_buffer, "Up next in {s}", .{label}) catch
         "Up next";
     log.info("up next: {s}", .{next.title});
-    // Over the page just left, kept apart from the screen for the card's dimming
     offer.under = a.display.keep_screen();
-    // Its cover beside the title, half the grid's size, when it has one
     const cover_width = style.cover.width / 2;
     const cover_height = style.cover.height / 2;
     offer.small = null;
@@ -514,8 +481,8 @@ pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.
     return screen.open(&offer.card, &offer.ending);
 }
 
-/// Once the up-next card has ended: whether to read the book now. Either way the
-/// screen is drawn afresh after (the book, or the library), so nothing's shown here.
+/// Once the up-next card has ended: whether to read the book now. The screen isn't put
+/// back: the book, or the library, is drawn next.
 pub fn up_next_closed(a: *app.App, offer: *UpNext) bool {
     if (offer.small) |pixels| a.alloc.free(pixels);
     offer.small = null;
@@ -536,8 +503,10 @@ pub const UpNext = struct {
     label_buffer: [160]u8 = undefined,
     subtitle_buffer: [200]u8 = undefined,
     subtitle: []const u8 = "",
-    small: ?[]u8 = null, // Its cover, half the grid's size
-    under: display.Backdrop = undefined, // The page just left, kept as the card opens
+    /// Its cover, half the size the grid shows it at.
+    small: ?[]u8 = null,
+    /// The page just left, kept as the card opens.
+    under: display.Backdrop = undefined,
     card: card_screen.Card = undefined,
     ending: ?screen.Ending(u32) = null,
 };

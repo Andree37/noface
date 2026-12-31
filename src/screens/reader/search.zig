@@ -1,5 +1,5 @@
-//! Search: type a word, see where it appears, and jump there. Returns the page to
-//! go to, if any. The last query stays for the next search in this book.
+//! Search: type a word, see where it appears, and jump there. The last query stays for the
+//! next search in this book.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -20,28 +20,25 @@ const screen = @import("../screen.zig");
 const typing = @import("../typing.zig");
 const input_mod = @import("../../input/action.zig");
 
+/// The most results a search lists.
 const results_max = 500;
+/// A result's line, which holds its match past its lead in and a character cut at its end.
 const snippet_bytes = 160;
 
 comptime {
-    // A result's line holds its match's start, its lead in, past a character's bytes,
-    // which its end may be cut back by (`search.snippet`)
     assert(snippet_bytes > search.snippet_lead + unicode.character_bytes_max);
 }
 /// The sheet starts under the reader's status row, so is drawn and hit-tested from there.
 const sheet_top = toolbar.status_row;
 
 comptime {
-    // Top to bottom: the bar, then the keyboard or the count and the list of results
     assert(sheet_top <= search_sheet.top);
     assert(search_sheet.content_top < keyboard.top);
     assert(search_sheet.content_top < goto.list_top);
 }
 
-/// Searching the book, to open over the page (`screen.open`), its results in `alloc`:
-/// typing, starting from `last`, the last search, which the reader keeps while the book
-/// is open, then the results, a page of them at a time. Done with the page of the
-/// result tapped; closed when cancelled.
+/// Searching the book, to open over the page, its results in `alloc`: typing, from the
+/// search `last` on, then the results. Done with the page of the result tapped.
 pub fn make(
     a: *app.App,
     s: *sess.Session,
@@ -58,16 +55,16 @@ pub const Search = struct {
     pub const touches = typing.touches;
     a: *app.App,
     s: *sess.Session,
-    /// The reader's last search, written only when Enter searches, so a search left
-    /// some other way (Cancel, a tap above, the device locking) keeps the one before.
+    /// The reader's last search, written only when Enter searches, so a search given up
+    /// keeps the one before.
     last: *search.Query,
     /// What's typed in the bar, from the last search on.
     typed: search.Query,
     alloc: std.mem.Allocator,
     typist: typing.Typist = .{},
     shown: Shown = .keyboard,
-    /// The last search's results, in `alloc`, let go of when another search replaces
-    /// them: kept here, as the keyboard over them leaves `shown` without them.
+    /// The last search's results, in `alloc`, kept while the keyboard is over them and let
+    /// go of when another search replaces them.
     found: []const goto.Row = &.{},
 
     /// Under the bar: the keyboard, or a search's results, a page of them at a time.
@@ -76,7 +73,8 @@ pub const Search = struct {
         results: struct { rows: []const goto.Row, pages: goto.Pages(goto.lines) = .{} },
     };
 
-    /// The bar always; under it the keyboard or the results when all is drawn.
+    /// The bar always; under it the results, or the keyboard when all is drawn or its keys
+    /// changed.
     pub fn draw(se: *Search, part: screen.Part) !void {
         const a = se.a;
         assert(a.display.screen.height > search_sheet.content_top);
@@ -84,7 +82,6 @@ pub const Search = struct {
         const top = sheet_top;
         const query = se.typed.slice();
         try search_sheet.render_bar(a.ui, page, top, query, "Search this book", .search);
-        // The keys too when they changed: a layer, shift, a letter's accents
         const keys_due = se.shown == .keyboard and se.typist.redraw_keys(part == .all);
         if (part == .all) switch (se.shown) {
             .keyboard => {
@@ -116,7 +113,6 @@ pub const Search = struct {
             const plural = if (n == 1) "" else "s";
             count = line_of(&count_buffer, "{d} result{s}", .{ n, plural });
         }
-        // Centred in its band, over the list
         const baseline = a.ui.caption.centred_baseline(search_sheet.content_top, count_height);
         try a.ui.caption.draw(page, style.margin, baseline, count);
         const empty = "No matches in this book.";
@@ -124,13 +120,15 @@ pub const Search = struct {
         try goto.render_list(a.ui, page, shown, @intCast(rows.len), null, pages.page, empty);
     }
 
+    /// A tap in the bar's field brings the keyboard back over the results.
     pub fn on_tap(se: *Search, t: screen.Tap) !screen.Step(u32) {
         assert(se.s.current < se.s.paging.pages.len);
-        if (t.y < sheet_top) return .close; // Above the sheet
+        const above_the_sheet = t.y < sheet_top;
+        if (above_the_sheet) return .close;
         if (search_sheet.bar_hit(sheet_top, t.x, t.y)) |h| {
             if (h == .cancel) return .close;
             if (se.shown == .keyboard) return .stay;
-            se.shown = .keyboard; // The field: the keyboard back over the results
+            se.shown = .keyboard;
             return .{ .redraw = .all };
         }
         return switch (se.shown) {
@@ -139,9 +137,9 @@ pub const Search = struct {
         };
     }
 
-    /// A key held shows its letter's accents; held anywhere else, it's a tap there.
+    /// A key held shows its letter's accents; held anywhere else, it's a tap there. No
+    /// other action does anything here.
     pub fn on_action(se: *Search, action: input_mod.Action) !screen.Step(u32) {
-        // A finger followed after a hold, and the like, does nothing here
         if (action != .hold) return .stay;
         const h = action.hold;
         if (se.shown == .keyboard and h.y >= keyboard.top) {
@@ -155,7 +153,7 @@ pub const Search = struct {
         return se.keyboard_edit(se.typist.tap(&se.typed, t.x, t.y, typing.anything));
     }
 
-    /// What a key did, as the screen goes on: a search for Enter, else redrawn.
+    /// What a key did, as the screen goes on: Enter searches, any other key is drawn.
     fn keyboard_edit(se: *Search, edit: typing.Edit) !screen.Step(u32) {
         assert(se.shown == .keyboard);
         if (!edit.enter) return if (edit.any()) .{ .redraw = .changing } else .stay;
@@ -172,6 +170,7 @@ pub const Search = struct {
         return .{ .redraw = .all };
     }
 
+    /// A tap under the bar, on the results. None there closes the search.
     fn on_results(
         se: *const Search,
         t: screen.Tap,
@@ -183,28 +182,27 @@ pub const Search = struct {
         return switch (pages.tap(t.x, t.y, @intCast(rows.len))) {
             .row => |i| row: {
                 assert(i < rows.len);
-                assert(rows[i].page < se.s.paging.pages.len); // A page of the book
+                assert(rows[i].page < se.s.paging.pages.len);
                 break :row .{ .done = rows[i].page };
             },
             .turned => .{ .redraw = .all },
-            .close, .none, .tab => .stay, // The sheet's bar is above the list, not a close
+            .close, .none, .tab => .stay,
         };
     }
 };
 
+/// Where `query` is in the book, a row for each match in `alloc`, up to `results_max`.
 fn find(alloc: std.mem.Allocator, s: *const sess.Session, query: []const u8) ![]const goto.Row {
     assert(query.len > 0);
     const matches = try search.find(alloc, s.paragraphs, query, results_max);
-    defer alloc.free(matches); // Only where they are is kept, in the rows
+    defer alloc.free(matches);
     assert(matches.len <= results_max);
     const rows = try alloc.alloc(goto.Row, matches.len);
     for (matches, rows) |m, *r| {
         const text = s.paragraphs[m.para].text;
         const label = search.snippet(text, m.byte, snippet_bytes);
         const start: u32 = @intCast(@intFromPtr(label.ptr) - @intFromPtr(text.ptr));
-        assert(start <= m.byte); // The line starts at or before its match
-        // The match, as much of it as the line holds: some, as the line leads it by less
-        // than its length (`search.snippet`)
+        assert(start <= m.byte);
         const at = m.byte - start;
         const shown_len: u32 = @intCast(@min(m.len, label.len - at));
         assert(shown_len > 0);

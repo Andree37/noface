@@ -1,8 +1,6 @@
-//! An open PDF's page drawn for the reader: shown by its view (render/view.zig), in
-//! what a page takes to draw, the pages budget, which a book laid out by its file never
-//! lays out with, then its words found where they're drawn, for taps and highlights.
-//! The page the book was left on, saved as shown (shown_store.zig), is put back as it
-//! was when the book opens again, not drawn.
+//! An open PDF's page drawn for the reader, by its view (render/view.zig) in the pages
+//! budget, or put back as it was last shown (shown_store.zig), then its words found where
+//! they're drawn, for taps and highlights.
 const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../../pdf/matrix.zig").Box;
@@ -25,10 +23,8 @@ const stand_in_faces = @import("../../render/stand_in.zig");
 const Held = render_view.Held;
 const View = render_view.View;
 
-/// A page drawn by the worker (sys/worker.zig), beside the event loop: what `draw`
-/// takes, lent to it alone until it's taken back. The view, `budget` and the screen's
-/// decoders the view decodes in (gfx/decoder_memory.zig) its own meanwhile, and what it
-/// draws into (`page`, `hits`), its poster leaving them be, and `marks` unchanged.
+/// A page drawn by the worker (sys/worker.zig), beside the event loop: what `draw` takes,
+/// lent to it alone until it's taken back, and `marks`, unchanged meanwhile.
 pub const Job = struct {
     view: *View,
     budget: *memory.Budget,
@@ -51,10 +47,8 @@ pub const Job = struct {
     }
 };
 
-/// Draws page `index` into `page`, the view's area its top rows (pdf_place.zig), in
-/// `budget`, the pages budget, or puts it there as `saved` holds it when that's this
-/// page (shown_store.zig): its words found by where they're drawn into `hits`, those
-/// `marks` highlight underlined as `underline` says, as on a book's own pages.
+/// Draws page `index` into the top rows of `page`, or puts it there as `saved` holds it: its
+/// words into `hits`, those `marks` highlight underlined. Without its words, it still shows.
 pub fn draw(
     view: *View,
     budget: *memory.Budget,
@@ -69,23 +63,20 @@ pub fn draw(
     assert(view.area.height <= page.height);
     hits.clear();
     const placing = put_saved(view, budget, index, page, saved) orelse
-        shown_now(view, budget, index, page) orelse return; // Nothing drawn: no words to hold
+        shown_now(view, budget, index, page) orelse return;
     const work = budget.allocator();
     place_words(view, work, index, placing, page, hits, marks, underline) catch |err| {
-        // Drawn all the same: only its words can't be held or highlighted
         log.info("pdf: page {d} words not found: {s}", .{ index + 1, @errorName(err) });
     };
 }
 
-/// Page `index` drawn into `page` by the view, in `budget`, and where: null when
-/// nothing of it is on the screen.
+/// Page `index` drawn into `page` by the view, in `budget`, as far as it could be, and
+/// where: null when nothing of it is on the screen.
 fn shown_now(view: *View, budget: *memory.Budget, index: u32, page: Page) ?Placing {
     assert(index < view.doc.pages.len);
     const showing = view.show(budget, index, page);
     const held = showing.held orelse return null;
     const drawn = showing.drawn.? catch |err| drawn: {
-        // A page that can't be drawn whole shows as far as it got: the rest of the
-        // book still opens, its words read again
         log.info("pdf: page {d} not drawn whole: {s}", .{ index + 1, @errorName(err) });
         break :drawn null;
     };
@@ -93,9 +84,8 @@ fn shown_now(view: *View, budget: *memory.Budget, index: u32, page: Page) ?Placi
     return .{ .device = showing.device, .held = held, .drawn = drawn };
 }
 
-/// Page `index` put into `page` as `saved` holds it, the view's placing worked out in
-/// `budget` for its words: null when `saved` is none, another page's or doesn't
-/// unpack, or nothing of the page is on the screen, to be drawn instead.
+/// Page `index` put into `page` as `saved` holds it, and where: null when `saved` is none,
+/// or isn't this page as it's placed now, for it to be drawn.
 fn put_saved(
     view: *View,
     budget: *memory.Budget,
@@ -106,23 +96,21 @@ fn put_saved(
     assert(index < view.doc.pages.len);
     const shown = saved orelse return null;
     const placed = shown_store.put(shown, view, budget, index, page) orelse return null;
-    const held = placed.held.?; // As `put` gives it
+    const held = placed.held.?;
     assert(held.x0 < held.x1);
-    return .{ .device = placed.device, .held = held, .drawn = null }; // Its words read again
+    return .{ .device = placed.device, .held = held, .drawn = null };
 }
 
-/// How a page was drawn, for its words: by `device` within `held`, its characters
-/// collected as it was, null when it wasn't drawn whole.
+/// How a page was drawn, for its words: by `device` within `held`, its characters as
+/// collected meanwhile, or null for them to be read again.
 const Placing = struct {
     device: Matrix,
     held: Held,
     drawn: ?[]const pdf_text.Char,
 };
 
-/// Page `index`'s words put into `hits` where `how` drew them, those inside what's
-/// held alone (what's drawn), and those `marks` highlight underlined across their
-/// foot. Its characters as collected while it was drawn, else read again: either way
-/// as `pdf_text.chars` gives them, which a highlight's places count in.
+/// Page `index`'s words put into `hits` where `how` drew them, those within what's held,
+/// and those `marks` highlight underlined across their foot.
 fn place_words(
     view: *View,
     work: std.mem.Allocator,
@@ -149,7 +137,7 @@ fn place_words(
             .para = index,
             .start = found_word.start,
             .end = found_word.end,
-            .box_is_line = false, // Its font's size: a letter's tail may reach past it
+            .box_is_line = false,
         };
         if (layout_text.any_marked(marks, index, word.start, word.end)) {
             underline.draw_in(page, &word);
@@ -159,8 +147,8 @@ fn place_words(
     assert(hits.word_count <= count);
 }
 
-/// The pixels word `word` covers, `device` taking it there, within `held`: null when
-/// none of it is drawn there.
+/// The pixels word `word` covers, `device` taking it there, within `held`: null when it
+/// covers none, or its place isn't a number.
 fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?style.Rect {
     assert(held.x0 < held.x1);
     assert(held.y0 < held.y1);
@@ -175,23 +163,22 @@ fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?style.Rect {
     const y0 = @max(bounds.y0, @as(f32, @floatFromInt(held.y0)));
     const x1 = @min(bounds.x1, @as(f32, @floatFromInt(held.x1)));
     const y1 = @min(bounds.y1, @as(f32, @floatFromInt(held.y1)));
-    // A NaN or a word outside what's drawn: not found by a tap
-    if (!(x0 < x1 and y0 < y1)) return null;
-    // Within what's held, so on the screen: never at a negative place
+    const covers_some = x0 < x1 and y0 < y1;
+    if (!covers_some) return null;
     const left: u32 = @intFromFloat(x0);
     const top: u32 = @intFromFloat(y0);
     const right: u32 = @intFromFloat(x1);
     const bottom: u32 = @intFromFloat(y1);
-    if (right <= left or bottom <= top) return null; // Less than a pixel
+    const less_than_a_pixel = right <= left or bottom <= top;
+    if (less_than_a_pixel) return null;
     return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
 }
 
-/// The area a test's page is shown in: of no device in particular, so every layout's
-/// tests agree.
+/// The area a test's page is shown in, no device's, so every layout's tests agree.
 const test_area: render_view.Area = .{ .width = 300, .height = 400, .side = 8, .top = 24 };
 
-/// What a test's page is drawn by, as the reader draws it: the testing allocator its
-/// decoders' memory, as large a workspace as the app's, and the reading underline.
+/// What a test's page is drawn by, as the reader draws it: decoders with as large a
+/// workspace as the app's, and the reading underline.
 const test_decoders: workspace.Memory = .{
     .parent = std.testing.allocator,
     .limit = workspace.bytes_max,
@@ -210,7 +197,7 @@ test "a page drawn by the worker beside the event loop is the page drawn in turn
     var budget: memory.Budget = .{ .name = "pdf view test", .region = &region, .limit = 8 << 20 };
     const doc = try pdf_document.Document.open(alloc, @embedFile("../../testdata/pages.pdf"), "");
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
-    @memset(ink, null); // None from its text: its box found from its pages drawn
+    @memset(ink, null);
     const faces: stand_in_faces.Faces = .{ .cjk = null };
     var view = try View.open(alloc, test_decoders, doc, faces, ink, null, test_area, &budget);
     var drawn: [2]struct { pixels: []u8, hits: *layout_text.Hits } = undefined;
@@ -240,6 +227,6 @@ test "a page drawn by the worker beside the event loop is the page drawn in turn
         w.finish();
     }
     try std.testing.expectEqualSlices(u8, drawn[1].pixels, drawn[0].pixels);
-    try std.testing.expect(drawn[0].hits.word_count > 0); // Its words found, as in turn
+    try std.testing.expect(drawn[0].hits.word_count > 0);
     try std.testing.expectEqual(drawn[1].hits.word_count, drawn[0].hits.word_count);
 }

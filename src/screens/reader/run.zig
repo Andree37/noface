@@ -1,16 +1,7 @@
-//! Running mode over an open book: reading on a treadmill. A bouncing head loses its
-//! line on a page, so running shows no page: the book a phrase at a time
-//! (model/phrases.zig), a sentence or so, large and bold at one fixed spot, each
-//! changing to the next at the reader's running pace (model/running.zig) in a single
-//! refresh, the text standing still between: e-ink can't move text smoothly, each
-//! frame taking a tenth of a second and more. The end of the phrase before is above
-//! it and the start of the one after below, small, and a small map of the page in the
-//! corner marks where it is on it. Under them, the pause button with the pace beside
-//! it, and a dial filling over the phrase's time beside the minutes left in the
-//! chapter, an arrow in it when the pace has just gone up or down. The reader
-//! (screens/reader.zig) routes taps and ticks here while it's on, and moves its place
-//! along as the phrases do. Here is what running does: the phrases, their timing, going
-//! back, the pace and what a tap means; how it looks is run_view.zig's.
+//! Running mode over an open book, for reading on a treadmill: what running does. A
+//! bouncing head loses its line on a page, so the book is shown a phrase at a time
+//! (model/phrases.zig) at one fixed spot, each changing at the reader's running pace
+//! (model/running.zig). How it looks is run_view.zig's.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -31,16 +22,16 @@ const card_screen = @import("../card.zig");
 const screen = @import("../screen.zig");
 const input_action = @import("../../input/action.zig");
 
-/// A touch while running: when the panel says it came down, and how long it stayed
-/// (null for a hold or a swipe, down long already).
+/// A touch while running: when the panel says it came down, and how long it stayed, null
+/// for a hold or a swipe.
 pub const Touch = input_action.Touch;
 
 /// Earlier phrases kept, for going back to.
 const history_max = 32;
-/// How often the reader ticks while running: often, so each phrase changes on time.
+/// How often the reader ticks while running, for each phrase to change on time.
 pub const tick_us = 100 * std.time.us_per_ms;
-/// The band at the top of the screen whose taps pause: bigger than the toolbar's, as a
-/// hand mid-stride lands less precisely.
+/// The band at the top of the screen whose taps pause: bigger than the toolbar's, as a hand
+/// mid-stride lands less precisely.
 pub const pause_band_px = 3 * style.fingertip;
 
 comptime {
@@ -50,28 +41,32 @@ comptime {
 
 /// Running, over the open book.
 pub const Run = struct {
-    started_us: u64, // When running began, for the time run
-    last_touch_us: u64 = 0, // The last touch that acted, so a bump right after is let go
+    /// When running began.
+    started_us: u64,
+    /// The last touch that acted (`takes_touch`).
+    last_touch_us: u64 = 0,
     /// The phrase on screen; null at the book's end.
     phrase: ?phrases.Phrase = null,
-    /// When the phrase came up with its timer going; null until the next tick shows
-    /// the whole screen again: as running starts, and after the toolbar, the pause card
-    /// or the lock covered it.
+    /// When the phrase came up with its timer going; null while something covered the
+    /// screen, until the next tick shows it whole again.
     shown_us: ?u64 = null,
-    phrase_us: u64 = 0, // How long the phrase on screen stays up
-    /// Stopped on its phrase, its timer this far in, until the button or a tap carries
-    /// on: paused, or at the book's end.
+    /// How long the phrase on screen stays up.
+    phrase_us: u64 = 0,
+    /// How far in its timer stopped, paused or at the book's end; null while the phrases go
+    /// on.
     stopped_at: ?u64 = null,
     /// Where earlier phrases started, the latest last, for going back.
     history: [history_max]book_model.Pos = undefined,
     history_len: u32 = 0,
-    dial_x: i32 = 0, // The dial's centre, which follows the minutes left beside it
-    dial_step: u32 = 0, // How far the dial has swept over the phrase's time
-    /// Which way the reader's tap just moved the pace: shown in the dial while the
-    /// phrase that tap brought up is on screen.
+    /// The dial's centre, which follows the minutes left beside it.
+    dial_x: i32 = 0,
+    /// How far the dial has swept over the phrase's time.
+    dial_step: u32 = 0,
+    /// Which way the reader's tap just moved the pace: shown in the dial while the phrase
+    /// that tap brought up is on screen.
     pace_moved: ?Pace = null,
-    /// Where what's on screen is in the book: the phrase's start, or the last one's at
-    /// the book's end (`set_phrase`). The reader's place follows it.
+    /// Where what's on screen is in the book, which the reader's place follows: the
+    /// phrase's start, or the last one's at the book's end.
     place: ?book_model.Pos = null,
     /// The device held awake, as running last asked (platform.power.hold_awake).
     awake: bool = false,
@@ -79,24 +74,22 @@ pub const Run = struct {
     /// The pace just moved, shown as the dial's arrow.
     pub const Pace = run_icons.Arrow;
 
-    /// What a tap asks of the reader, beyond what running did itself: nothing more,
-    /// the pause card, or the reader's place to follow the phrase it brought up before
-    /// it's shown (`show_moved`).
+    /// What a tap asks of the reader: nothing, the pause card, or for its place to follow
+    /// the phrase brought up, before that's shown (`show_moved`).
     pub const Tapped = union(enum) { nothing, card, moved: book_model.Pos };
 
-    /// What a move did: the place of what's on screen now, to follow and show
-    /// (`show_moved`), or null when nothing moved.
+    /// The place of what a move brought up, to follow and then show (`show_moved`), or null
+    /// when nothing moved.
     pub const Moved = ?book_model.Pos;
 
-    /// Running on, from `now`: at the running pace, the first time one from the
-    /// reader's speed, and the session no longer learning the reader's speed from page
-    /// turns, as running isn't reading.
+    /// Running on, from `now`, at the running pace, the first time one from the reader's
+    /// speed. Turning pages teaches no speed meanwhile.
     pub fn begin(a: *app.App, s: *sess.Session, now: u64) Run {
-        assert(s.pace.learns_speed); // Only running stops it
+        assert(s.pace.learns_speed);
         const user = &a.user;
         if (user.running_pace == null) user.running_pace = running_model.first_pace(user.speed);
         s.pace.learns_speed = false;
-        s.not_fresh(); // The page on screen is read at running's pace from here
+        s.not_fresh();
         log.info("running: on, {d:.0} words a minute", .{user.running_pace.?});
         assert(user.running_pace != null);
         return .{ .started_us = now };
@@ -105,7 +98,7 @@ pub const Run = struct {
     /// Running off: the device free to sleep, the session learning the reader's speed
     /// again, and the pace saved.
     pub fn end(run: *Run, a: *app.App, s: *sess.Session) void {
-        assert(!s.pace.learns_speed); // Stopped as running began
+        assert(!s.pace.learns_speed);
         run.release_awake();
         s.pace.learns_speed = true;
         log.info("running: off", .{});
@@ -113,8 +106,8 @@ pub const Run = struct {
         assert(!run.awake);
     }
 
-    /// The whole screen: the phrase at `from`, or the first after it, the clock above
-    /// and the footer below, cleanly, with a flash.
+    /// The whole screen, with a flash: the phrase at `from`, or the first after it, the clock
+    /// above and the footer below. Where the reader jumped, no phrase is kept to go back to.
     pub fn show_all(
         run: *Run,
         a: *app.App,
@@ -122,12 +115,10 @@ pub const Run = struct {
         from: book_model.Pos,
         now: u64,
     ) !void {
-        assert(from.para < s.paragraphs.len); // The reader's place, inside the book
-        // Put back where it was, it goes on with its phrases; anywhere else (the
-        // reader jumped, from the toolbar), the phrases before it aren't these, nor
-        // is the place they left
+        assert(from.para < s.paragraphs.len);
         if (run.place) |place| {
-            if (place.para != from.para or place.byte != from.byte) {
+            const jumped = !std.meta.eql(place, from);
+            if (jumped) {
                 run.history_len = 0;
                 run.place = null;
             }
@@ -140,9 +131,9 @@ pub const Run = struct {
         log.info("running: phrases from {d}:{d}", .{ from.para, from.byte });
     }
 
-    /// The phrase on screen's timer started, or stopped at the book's end.
+    /// Starts the timer of the phrase on screen, or stops it at the book's end.
     fn start_timer(run: *Run, a: *const app.App, now: u64) void {
-        assert(a.user.running_pace != null); // Set as running began
+        assert(a.user.running_pace != null);
         run.shown_us = now;
         const p = run.phrase orelse {
             run.stopped_at = 0;
@@ -159,12 +150,11 @@ pub const Run = struct {
             return null;
         };
         if (run.stopped_at != null) return null;
-        // A phrase on screen with its timer going has a time to stay
         assert(run.phrase != null);
         assert(run.phrase_us >= phrases.phrase_us_min);
         const elapsed = now -| shown;
         if (elapsed >= run.phrase_us) {
-            run.pace_moved = null; // Moving on by itself: the pace stays
+            run.pace_moved = null;
             return try run.forward(a, s, now);
         }
         const step: u32 = @intCast(elapsed * view.dial_steps / run.phrase_us);
@@ -178,7 +168,7 @@ pub const Run = struct {
 
     /// The next phrase now, the one on screen kept for going back to.
     pub fn forward(run: *Run, a: *app.App, s: *sess.Session, now: u64) !Moved {
-        const p = run.phrase orelse return null; // The book's end: nothing after
+        const p = run.phrase orelse return null;
         run.remember(.{ .para = p.para, .byte = p.start });
         run.stopped_at = null;
         return try run.go_to(a, s, p.after(), now);
@@ -203,10 +193,10 @@ pub const Run = struct {
         return try run.go_to(a, s, before, now);
     }
 
+    /// Keeps `at` to go back to, the oldest let go of when there are `history_max`.
     fn remember(run: *Run, at: book_model.Pos) void {
         assert(run.history_len <= history_max);
         if (run.history_len == history_max) {
-            // The oldest goes: a runner goes back a phrase or two, not thirty
             const kept = run.history[1..];
             std.mem.copyForwards(book_model.Pos, run.history[0 .. history_max - 1], kept);
             run.history_len -= 1;
@@ -216,21 +206,19 @@ pub const Run = struct {
         assert(run.history_len <= history_max);
     }
 
-    /// The phrase at `at`, or the first after it, in place of the one on screen, its
-    /// timer started and its dial empty; shown by `show_moved`, once the reader's place
-    /// has followed it.
+    /// The phrase at `at`, or the first after it, in place of the one on screen, its timer
+    /// started: shown by `show_moved`, once the reader's place has followed it.
     fn go_to(run: *Run, a: *app.App, s: *sess.Session, at: book_model.Pos, now: u64) !Moved {
-        assert(at.para <= s.paragraphs.len); // From a phrase's end, or a phrase kept
+        assert(at.para <= s.paragraphs.len);
         try run.set_phrase(a, s, at);
         run.start_timer(a, now);
+        assert(run.shown_us == now);
         run.dial_step = 0;
         return run.place.?;
     }
 
-    /// The phrase at `at`, or the first after it, and where that is. At the book's end
-    /// there's none, and the place stays at the last phrase shown, on the book's words,
-    /// never past them, where a page laid out from it would be blank; or at `at`, shown
-    /// from where no phrase comes.
+    /// Sets the phrase at `at`, or the first after it, and its place. At the book's end,
+    /// with none, the place stays the last phrase's, on the book's words, or is `at`.
     fn set_phrase(run: *Run, a: *app.App, s: *sess.Session, at: book_model.Pos) !void {
         run.phrase = try view.phrase_at(a, s, at);
         if (run.phrase) |p| {
@@ -248,20 +236,19 @@ pub const Run = struct {
         run.dial_x = try view.show_moved(run, a, s);
     }
 
-    /// Stops the phrase where its timer is, the button showing it'll carry on; or
-    /// carries on from there.
+    /// Stops the phrase where its timer is, the button showing it'll carry on; or carries
+    /// on from there, where there's a phrase to.
     pub fn pause_or_resume(run: *Run, a: *app.App, s: *sess.Session, now: u64) !void {
-        // A tap comes once the screen is shown, its timer started
+        assert(a.user.running_pace != null);
         const shown = run.shown_us.?;
         if (run.stopped_at) |elapsed| {
-            if (run.phrase == null) return; // The book's end: nothing to carry on to
+            if (run.phrase == null) return;
             run.shown_us = now -| elapsed;
             run.stopped_at = null;
         } else {
             run.stopped_at = @min(now -| shown, run.phrase_us);
         }
         run.dial_x = try view.show_footer(run, a, s);
-        // Stopped no further in than its time
         if (run.stopped_at) |elapsed| assert(elapsed <= run.phrase_us);
     }
 
@@ -269,17 +256,20 @@ pub const Run = struct {
         return run.stopped_at != null;
     }
 
-    /// Whether a touch now acts: not when it comes right after one that did, which a
-    /// bump or a drop of sweat makes far more often than a hand does.
-    pub fn takes_touch(run: *Run, now: u64) bool {
-        if (now -| run.last_touch_us < running_model.touch_gap_us) return false;
-        run.last_touch_us = now;
+    /// Whether a finger's touch acts now: a drop of sweat or a brush is too short for one,
+    /// and never holds off the next, and a bump comes right after a touch that acted.
+    fn takes_touch(run: *Run, touch: Touch) bool {
+        if (touch.held_us) |held| if (held < running_model.contact_us_min) {
+            log.info("running: too short a touch, {d} ms", .{held / std.time.us_per_ms});
+            return false;
+        };
+        if (touch.touched_us -| run.last_touch_us < running_model.touch_gap_us) return false;
+        run.last_touch_us = touch.touched_us;
         return true;
     }
 
-    /// The device kept awake while the phrases go on by themselves, and let sleep when
-    /// they stop: paused, or at the book's end. Asked only when that changes, as each
-    /// ask starts a program.
+    /// Keeps the device awake while the phrases go on by themselves, and lets it sleep once
+    /// they stop. Asked only when that changes, as each ask starts a program.
     pub fn sync_awake(run: *Run) void {
         const wanted = !run.stopped();
         if (wanted == run.awake) return;
@@ -294,10 +284,8 @@ pub const Run = struct {
         run.awake = false;
     }
 
-    /// A tap while running, wherever it lands: the top band asks for the card, the left
-    /// column shows the phrase before again, the middle one (and the pause button)
-    /// stops or carries on, and the right one shows the next phrase now. Going on early
-    /// says the pace is slow; going back, that it's fast.
+    /// A tap while running, by where it lands: the card, the phrase before, stopping or
+    /// carrying on, or the next phrase. Going on early quickens the pace, going back slows it.
     pub fn tap(
         run: *Run,
         a: *app.App,
@@ -307,26 +295,15 @@ pub const Run = struct {
         touch: Touch,
         now: u64,
     ) !Tapped {
-        assert(a.user.running_pace != null); // Set as running began
-        // A contact too short for a finger: a drop of sweat, a brush. Let go before it
-        // counts as a touch, so it never holds off the tap that follows. Timed by the
-        // panel, as the finger lifted: noface may read it later
-        if (touch.held_us) |held| if (held < running_model.contact_us_min) {
-            log.info("running: too short a touch, {d} ms", .{held / std.time.us_per_ms});
-            return .nothing;
-        };
-        // Until the screen is shown, there's nothing on it to tap
-        if (run.shown_us == null) return .nothing;
-        // Timed by when it touched, not when it's read, as a slow change may hold it up
-        if (!run.takes_touch(touch.touched_us)) return .nothing;
-        // The button showing whether it's paused takes taps too, in the left column
+        assert(a.user.running_pace != null);
+        const nothing_shown_yet = run.shown_us == null;
+        if (nothing_shown_yet or !run.takes_touch(touch)) return .nothing;
         const zone: running_model.Zone = if (view.on_pause_button(a, x, y))
             .toggle
         else
             running_model.zone(x, y, a.display.screen.width, pause_band_px);
         log.info("running: tap {s}", .{@tagName(zone)});
         const was_stopped = run.stopped();
-        // The dial shows only what this tap does to the pace
         run.pace_moved = null;
         const moved = switch (zone) {
             .card => return .card,
@@ -336,16 +313,14 @@ pub const Run = struct {
                 return .nothing;
             },
             .next => moved: {
-                // Read before its time was up: not from one stopped, read already, nor
-                // at the book's end, where nothing comes next
-                if (!was_stopped and run.can_go_on()) {
+                const going_on_early = !was_stopped and run.can_go_on();
+                if (going_on_early) {
                     a.user.running_pace = running_model.faster(a.user.running_pace.?);
                     run.pace_moved = .up;
                 }
                 break :moved try run.forward(a, s, now);
             },
             .back => moved: {
-                // Only when there's a phrase to go back to
                 if (!was_stopped and run.can_go_back()) {
                     a.user.running_pace = running_model.slower(a.user.running_pace.?);
                     run.pace_moved = .down;
@@ -371,15 +346,14 @@ pub const pause_rows = [_]card.Row{
 };
 pub const Paused = enum { resume_running, text_settings, stop };
 
-/// The pause card's own: its line saying how long the run has been, and the phrase
-/// screen kept under it, made in the book's memory the first time the card opens and
-/// kept while the book is open.
+/// The pause card's own: its line saying how long the run has been, and the phrase screen
+/// kept under it, in the book's memory from the first time the card opens.
 pub const Pause = struct {
     note: [48]u8 = undefined,
     under: []u8 = &.{},
 
-    /// The card over the phrase screen as it is, kept here to show under the card and
-    /// put back after; the run `minutes` long so far.
+    /// The card over the phrase screen as it is, kept here to put back after; the run
+    /// `minutes_run` long so far.
     pub fn open(
         p: *Pause,
         a: *app.App,
@@ -394,28 +368,21 @@ pub const Pause = struct {
         return card_screen.over(a, .{ .pixels = p.under }, "Paused", note, &pause_rows, .{});
     }
 
-    /// The card closed: the phrase screen back as it was, and what was chosen, carrying
-    /// on for a card closed without a choice.
-    /// None when something else took over (the lock): running stays as it was, paused.
-    /// The phrase screen is shown again only when running carries on there: the text
-    /// settings and a stop each draw a whole screen of their own next, so the panel
-    /// refreshes once, for that.
+    /// The card closed, and what was chosen: to carry on, when closed with no choice, or null
+    /// when the lock took over, running left paused.
     pub fn closed(p: *Pause, a: *app.App, ending: screen.Ending(u32)) !?Paused {
-        assert(p.under.len == a.display.screen.pixels.len); // Kept as the card opened
+        assert(p.under.len > 0);
+        assert(p.under.len == a.display.screen.pixels.len);
         const choice: ?Paused = switch (ending) {
             .done => |row| @fromBackingInt(@intCast(row)),
-            // Closed by a tap: on again. Ended by the lock: left paused, so a reader who
-            // paused finds it so after unlocking, not running on by itself
             .closed => .resume_running,
             .interrupted => null,
         };
         const under: display.Backdrop = .{ .pixels = p.under };
-        if (choice) |c| {
-            log.info("running: {s}", .{@tagName(c)});
-            switch (c) {
-                .resume_running => try card_screen.closed(a, under),
-                .text_settings, .stop => card_screen.closed_quietly(a, under),
-            }
+        if (choice) |c| log.info("running: {s}", .{@tagName(c)});
+        const next_drawn_whole = choice == .text_settings or choice == .stop;
+        if (next_drawn_whole) {
+            card_screen.closed_quietly(a, under);
         } else {
             try card_screen.closed(a, under);
         }
@@ -433,5 +400,24 @@ test "going back returns the phrases gone past, the latest first, as far as kept
     try std.testing.expectEqual(@as(u32, history_max), run.history_len);
     const latest = run.history[run.history_len - 1].para;
     try std.testing.expectEqual(@as(u32, history_max + 4), latest);
-    try std.testing.expectEqual(@as(u32, 5), run.history[0].para); // The oldest given up
+    const oldest_kept = run.history[0].para;
+    try std.testing.expectEqual(@as(u32, 5), oldest_kept);
+}
+
+test "a touch too short for a finger never acts, nor holds off the tap that follows" {
+    const now = 10 * running_model.touch_gap_us;
+    var run: Run = .{ .started_us = 0 };
+    const sweat: Touch = .{ .touched_us = now, .held_us = running_model.contact_us_min - 1 };
+    try std.testing.expect(!run.takes_touch(sweat));
+    const finger: Touch = .{ .touched_us = now + 1, .held_us = running_model.contact_us_min };
+    try std.testing.expect(run.takes_touch(finger));
+}
+
+test "a bump right after a touch that acted doesn't act, a touch later does" {
+    const now = 10 * running_model.touch_gap_us;
+    var run: Run = .{ .started_us = 0 };
+    const gap = running_model.touch_gap_us;
+    try std.testing.expect(run.takes_touch(.{ .touched_us = now }));
+    try std.testing.expect(!run.takes_touch(.{ .touched_us = now + gap - 1 }));
+    try std.testing.expect(run.takes_touch(.{ .touched_us = now + gap }));
 }

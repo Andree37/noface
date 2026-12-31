@@ -1,23 +1,7 @@
-//! Browsing an OPDS catalog (OPDS 1.2), opened from the Sources page: one of the
-//! catalog's pages at a time, fetched (article_download.zig `fetch`) and read
-//! (web/feed.zig), its entries a list of rows of two lines (ui/goto.zig `two_lines`),
-//! each its title and who wrote it, with Download at its end where it gives something
-//! to download (feed.zig `Feed.offered`): its file got at once, or its complete entry
-//! fetched beside the page shown and the first file it gives freely got. An entry
-//! leading to another page of the catalog opens it, a section, or a book's page of its
-//! editions, as Project Gutenberg lists its books; the pages the server splits a list
-//! into are rows of their own, Previous page and Next page; the back link goes back up
-//! the pages opened, each fetched again, so only the page shown is ever in memory, in
-//! the book's region, free while the library is in front (`budget`). A fetch that fails
-//! leaves the page shown as it was, saying why on the line under the heading. Any other
-//! entry opens its card, its author and what it's about, with Download when it offers
-//! a book freely: got into the catalog's folder in the Catalogs folder of the documents
-//! (article_download.zig `Book`). A page of a catalog whose line gives its search
-//! (opds_catalogs.zig `Listed`), or saying itself how the catalog is searched, has a
-//! Search row first: the words typed (screens/opds_search.zig) go into the line's
-//! template, else the page's, or into the one its OpenSearch description gives
-//! (web/opensearch.zig), and the results open as a page. Ends with how many books were
-//! saved from it.
+//! Browsing an OPDS catalog (OPDS 1.2), opened from the Sources page: one of its pages at a
+//! time, each a list of its search, the pages beside it and its entries. An entry opens another
+//! page, or a card about its book, which is got into the catalog's folder in the documents.
+//! Only the page shown is in memory, in the book's region, free while the library is in front.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -36,6 +20,7 @@ const input_modes = @import("../input/modes.zig");
 const memory = @import("../base/memory.zig");
 const file = @import("../sys/file.zig");
 const linux = @import("../sys/calls.zig");
+const files = @import("../library/files.zig");
 const os = @import("../sys/os.zig");
 const article_download = @import("../article_download.zig");
 const source_lines = @import("../source_lines.zig");
@@ -56,16 +41,14 @@ const fetch_folder = "opds-new";
 const shown_name = "opds-shown";
 /// The longest a page's fetch may take, once Wi-Fi is on.
 const page_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
-/// How many pages the back link goes back through: a catalog's sections nest a few
-/// deep (its root, a section, a subsection, a page of books, the next pages of it), and
-/// deeper the oldest after the root are let go of, the root kept, as the way out.
+/// How many pages the back link goes back through: past it the oldest after the root are
+/// let go of, the root kept, as the way out.
 pub const trail_max = 8;
 
 comptime {
-    // The screen says it's waiting at least once before a fetch is given up on
     assert(Browsing.tick_us < wifi_pause.connect_us_max);
     assert(Browsing.tick_us < page_us_max);
-    assert(trail_max >= 2); // The root, and a page under it
+    assert(trail_max >= 2);
 }
 
 /// Browsing the catalog `listed`, named `title`, from its first page.
@@ -73,9 +56,8 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
     assert(url.fetchable(listed.address));
     assert(listed.address.len <= url.address_bytes_max);
     assert(listed.search.len <= url.address_bytes_max);
-    // A line's search is one noface searches by, else none (`opds_catalogs.listed`)
     if (listed.search.len > 0) assert(opensearch.searchable(listed.search));
-    assert(a.regions.book.empty()); // No book open beside the library
+    assert(a.regions.book.empty());
     var b: Browsing = .{
         .a = a,
         .budget = .{
@@ -96,8 +78,7 @@ pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsi
 }
 
 /// A browsing ended by a lock or noface leaving, which close it without a word to it:
-/// stopped as the back link at its root would, by the library it was over. How many
-/// books it saved.
+/// stopped by the library it was over. How many books it saved.
 pub fn interrupted(b: *Browsing) u32 {
     assert(b.title_len > 0);
     const saved = b.ended();
@@ -141,7 +122,7 @@ const Trail = struct {
 
     /// Back to the page under the top: the page of its rows it was left on.
     fn pop(t: *Trail) u32 {
-        assert(t.count > 1); // Never the root
+        assert(t.count > 1);
         assert(t.count <= trail_max);
         t.count -= 1;
         return t.left_on[t.count - 1];
@@ -179,6 +160,9 @@ const Shape = struct { search: bool, previous: bool, entries: u32, next: bool };
 /// What row `index` of a page of `shape` is.
 const RowIs = union(enum) { search, previous, entry: u32, next };
 
+/// The rows a page has at most besides its entries.
+const search_previous_and_next = 3;
+
 fn row_count(shape: Shape) u32 {
     const links: u32 = @as(u32, @intFromBool(shape.search)) + @intFromBool(shape.previous) +
         @intFromBool(shape.next);
@@ -199,7 +183,7 @@ fn row_at(shape: Shape, index: u32) RowIs {
         rest -= 1;
     }
     if (rest < shape.entries) return .{ .entry = rest };
-    assert(shape.next); // The one row left
+    assert(shape.next);
     return .next;
 }
 
@@ -215,12 +199,11 @@ const airplane_said = "Airplane mode is on. Turn it off in the light panel.";
 const no_wifi_said = "No Wi-Fi. Connect to a network, then try again.";
 
 comptime {
-    assert(card_rows_count <= card.rows_under_about); // Under the entry's summary
+    assert(card_rows_count <= card.rows_under_about);
 }
 
-/// What a fetch is for, once it's read: a page opened from the one shown, the one shown
-/// given way to its next or previous, the page under it gone back to, or the catalog's
-/// search description, read for the address of a search's results (`described`).
+/// What a fetch is for, once it's read: a page opened from the one shown, its next or previous,
+/// the page under it gone back to, or the catalog's search description (`described`).
 const Wanted = enum { open, replace, back, describe };
 /// What the line under the heading says of a search the catalog can't be asked.
 const search_unusable = "This catalog's search couldn't be used.";
@@ -290,7 +273,7 @@ pub const Browsing = struct {
     /// How the page shown is searched: by the template the catalog's line gives, on
     /// every page, else as the page itself says, if it does.
     fn search_of(b: *const Browsing) ?feed.Search {
-        assert(b.page != null); // A page's search
+        assert(b.page != null);
         assert(b.line_search_len <= b.line_search_buffer.len);
         const line_search = b.line_search_buffer[0..b.line_search_len];
         if (line_search.len > 0) return .{ .template = line_search };
@@ -308,7 +291,7 @@ pub const Browsing = struct {
             .entries = @intCast(page.items.len),
             .next = page.next != null,
         };
-        assert(row_count(s) <= feed.items_max + 3); // Its search, previous and next besides
+        assert(row_count(s) <= feed.items_max + search_previous_and_next);
         return s;
     }
 
@@ -320,14 +303,14 @@ pub const Browsing = struct {
         const name = b.title_buffer[0..b.title_len];
         const titled = if (b.page) |shown| shown.title.len > 0 else false;
         const heading = if (titled) b.page.?.title else name;
-        const back_label = if (b.trail.count > 1) "Back" else "Sources"; // Opened from it
+        const back_label = if (b.trail.count > 1) "Back" else "Sources";
         var about_buffer: [about_bytes_max]u8 = undefined;
         try goto.render_header(a.ui, page, back_label, heading, b.about(&about_buffer));
         const s = b.shape();
         const count = row_count(s);
         const first = @min(b.rows.page * goto.two_lines.rows, count);
         const end = @min(first + goto.two_lines.rows, count);
-        assert(end - first <= goto.two_lines.rows); // Only the page of rows shown is made
+        assert(end - first <= goto.two_lines.rows);
         var rows: [goto.two_lines.rows]goto.Entry = undefined;
         var notes: [goto.two_lines.rows][isbn_note_bytes_max]u8 = undefined;
         var abouts: [goto.two_lines.rows][about_bytes_max]u8 = undefined;
@@ -340,17 +323,15 @@ pub const Browsing = struct {
         try a.display.show_band(0, a.display.screen.height);
     }
 
-    /// Row `row` as it's drawn: its label, and for an entry, its ISBN beside it when the
-    /// catalog gives one, written in `note`, the line under it (`about_of`), written in
-    /// `about_line`, and Download, when it gives something to download
-    /// (`feed.Feed.offered`), or Saved, quiet, once its book is (`saved_already`).
+    /// Row `row` as it's drawn: for an entry, its ISBN in `note` when it has one, the line
+    /// under it in `about_line`, and Download, or Saved once its book is (`saved_already`).
     fn entry_of(
         b: *const Browsing,
         row: RowIs,
         note: *[isbn_note_bytes_max]u8,
         about_line: *[about_bytes_max]u8,
     ) goto.Entry {
-        assert(b.page != null); // Rows are a page's
+        assert(b.page != null);
         const label = b.label_of(row);
         const index = switch (row) {
             .search, .previous, .next => return .{ .label = label },
@@ -402,14 +383,13 @@ pub const Browsing = struct {
     }
 
     /// Whether entry `index`'s book is saved already, noted by its address, and still in
-    /// the Catalogs folder (opds_catalogs.zig `was_saved`): its row says so, never
-    /// Download again.
+    /// the Catalogs folder (opds_catalogs.zig `was_saved`).
     fn saved_already(b: *const Browsing, index: u32) bool {
         assert(b.page != null);
         assert(index < b.page.?.items.len);
         var catalogs_buffer: [file.own_path_bytes_max]u8 = undefined;
         const catalogs = path_in(&catalogs_buffer, b.a.documents, opds_catalogs.folder_name) catch
-            return false; // Never saved in
+            return false;
         const address = b.page.?.items[index].address;
         return opds_catalogs.was_saved(b.a.state_dir, b.catalog_key, address, catalogs);
     }
@@ -424,7 +404,7 @@ pub const Browsing = struct {
 
     /// What row `row` says.
     fn label_of(b: *const Browsing, row: RowIs) []const u8 {
-        assert(b.page != null); // Rows are a page's
+        assert(b.page != null);
         if (row == .entry) assert(row.entry < b.page.?.items.len);
         return switch (row) {
             .search => "Search",
@@ -440,7 +420,7 @@ pub const Browsing = struct {
         const line = switch (b.step) {
             .connecting => "Connecting to Wi-Fi\u{2026}",
             .fetching => "Opening\u{2026}",
-            .downloading => "Downloading\u{2026}", // Under its card
+            .downloading => "Downloading\u{2026}",
             .shown => if (b.about_len > 0) b.about_buffer[0..b.about_len] else counted: {
                 const entries = b.shape().entries;
                 const plural = if (entries == 1) "y" else "ies";
@@ -452,32 +432,31 @@ pub const Browsing = struct {
         return line;
     }
 
+    /// While a book is being got, only its card's Cancel does anything; while another page
+    /// comes, the one shown is only to look at, its rows' pages turned.
     pub fn on_tap(b: *Browsing, t: screen.Tap) !screen.Step(u32) {
         assert(b.title_len > 0);
         if (b.step == .downloading) {
-            // Its card's Cancel; anything else on it, or above it, does nothing
             if (card.hit_with(t.y, cancel_rows.len, .{}) != 0) return .stay;
             if (b.book.job != null) b.book.cancel();
-            if (b.job) |*job| job.cancel(); // Its complete entry's
+            if (b.job) |*job| job.cancel();
             b.job = null;
             return b.said("Not saved.");
         }
         const s = b.shape();
-        assert(b.rows.page < goto.two_lines.page_count(row_count(s))); // A page of rows there is
+        assert(b.rows.page < goto.two_lines.page_count(row_count(s)));
         return switch (b.rows.tap(t.x, t.y, row_count(s))) {
             .none, .tab => .stay,
             .close => b.back(),
             .turned => .{ .redraw = .all },
-            // While another page comes, the one shown is only to look at
             .row => |index| if (b.step == .shown) b.tapped(row_at(s, index), t.x) else .stay,
         };
     }
 
-    /// Row `row` tapped at `x`: its Download, on an entry offering one not saved yet,
-    /// got at once, without its card; else the row chosen, an entry's card offering it
-    /// again.
+    /// Row `row` tapped at `x`: on the Download of an entry offering one not saved yet,
+    /// it's got at once; anywhere else the row is chosen.
     fn tapped(b: *Browsing, row: RowIs, x: i32) screen.Step(u32) {
-        assert(b.page != null); // Rows are a page's
+        assert(b.page != null);
         assert(b.step == .shown);
         switch (row) {
             .search, .previous, .next => {},
@@ -492,33 +471,34 @@ pub const Browsing = struct {
     /// A row held is taken as tapped: nothing is held for.
     pub fn on_action(b: *Browsing, action: input_mod.Action) !screen.Step(u32) {
         assert(b.title_len > 0);
-        if (action != .hold) return .stay; // A finger followed after a hold does nothing
+        if (action != .hold) return .stay;
         return b.on_tap(.{ .x = action.hold.x, .y = action.hold.y, .us = 0 });
     }
 
-    /// The back link: a fetch under way stopped, the page shown kept; else the page
-    /// under it opened again; else, at the root, the catalog left.
+    /// The back link: a fetch under way stopped, or the page under the one shown opened
+    /// again, or, at the root, the catalog left.
     fn back(b: *Browsing) screen.Step(u32) {
         assert(b.title_len > 0);
         assert(b.trail.count <= trail_max);
-        assert(b.step != .downloading); // Its card takes the taps
+        assert(b.step != .downloading);
         if (b.step != .shown) {
             if (b.job) |*job| job.cancel();
             b.job = null;
             b.going.give_back(b.a);
             b.step = .shown;
             b.about_len = 0;
-            if (b.page == null) return .{ .done = b.ended() }; // Nothing shown to go back to
+            if (b.page == null) return .{ .done = b.ended() };
             return .{ .redraw = .all };
         }
         if (b.trail.count > 1) return b.ask(b.trail.parent(), .back);
         return .{ .done = b.ended() };
     }
 
-    /// Row `row` tapped: another page of the catalog opened, or an entry's card.
+    /// Row `row` tapped: another page of the catalog opened, as a section offering no book
+    /// leads to, or an entry's card.
     fn chose(b: *Browsing, row: RowIs) screen.Step(u32) {
-        assert(b.page != null); // Rows are a page's
-        assert(b.step == .shown); // A page's rows are tapped once it's read
+        assert(b.page != null);
+        assert(b.step == .shown);
         const page = b.page.?;
         switch (row) {
             .search => {
@@ -530,7 +510,6 @@ pub const Browsing = struct {
             .next => return b.ask(page.next.?, .replace),
             .entry => |index| {
                 const item = page.items[index];
-                // A section, offering no book: its page; a book, or anything else: its card
                 if (item.file == null) {
                     if (item.catalog) |leads| return b.ask(leads, .open);
                 }
@@ -539,16 +518,13 @@ pub const Browsing = struct {
         }
     }
 
-    /// Entry `index`'s card: its title, its author (or its site), its summary under them,
-    /// then Download, when it offers a book freely, and Cancel.
-    /// Its cover beside its title once it comes (screens/cover_card.zig), where it gives
-    /// one. Its rows' text is the page's, kept in the budget while the card is open.
+    /// Opens entry `index`'s card: its title, its author or site, its summary and its cover
+    /// once it comes, then Download, when it offers a book freely, and Cancel.
     fn open_card(b: *Browsing, index: u32) screen.Step(u32) {
         assert(b.page != null);
         const a = b.a;
         const item = b.page.?.items[index];
         b.entry = index;
-        // Its file, or its complete entry's: one leading to a page opens it (`chose`)
         const offered = b.page.?.offered(index) != .none;
         b.card_rows[0] = if (offered)
             .{ .label = "Download" }
@@ -571,7 +547,7 @@ pub const Browsing = struct {
     /// The screen over it ended: an entry's card, or the words to search for.
     pub fn on_resume(b: *Browsing) !screen.Step(u32) {
         assert(b.step == .shown);
-        assert(b.page != null); // Both open over a page
+        assert(b.page != null);
         return switch (b.over) {
             .card => b.card_ended(),
             .search => b.search_ended(),
@@ -582,7 +558,7 @@ pub const Browsing = struct {
     /// from its template, or once its description says where (`described`).
     fn search_ended(b: *Browsing) screen.Step(u32) {
         assert(b.search_ending != null);
-        const search = b.search_of().?; // Offered only for a page with a search
+        const search = b.search_of().?;
         const query = switch (b.search_ending.?) {
             .done => |query| query,
             .closed, .interrupted => return .{ .redraw = .all },
@@ -602,7 +578,7 @@ pub const Browsing = struct {
     /// The card of an entry ended: its book got, if Download was tapped, else the page
     /// as it was.
     fn card_ended(b: *Browsing) screen.Step(u32) {
-        assert(b.card_ending != null); // Its card ended
+        assert(b.card_ending != null);
         assert(b.step == .shown);
         cover_card.ended(&b.card);
         card_screen.closed_quietly(b.a, b.under);
@@ -619,7 +595,7 @@ pub const Browsing = struct {
         assert(b.step == .shown);
         assert(b.book.job == null);
         const address = switch (b.page.?.offered(index)) {
-            .none => unreachable, // Download is offered only for an entry giving one
+            .none => unreachable,
             .file => |address| set: {
                 b.getting = .file;
                 break :set address;
@@ -629,7 +605,7 @@ pub const Browsing = struct {
                 break :set address;
             },
         };
-        if (address.len > b.getting_buffer.len) return b.not_opened(.other); // Past any fetched
+        if (address.len > b.getting_buffer.len) return b.not_opened(.other);
         @memcpy(b.getting_buffer[0..address.len], address);
         b.getting_len = @intCast(address.len);
         b.entry = index;
@@ -639,9 +615,8 @@ pub const Browsing = struct {
         return b.download_ticked(os.now_us());
     }
 
-    /// The book being got a step on: Wi-Fi asked for, then its complete entry fetched,
-    /// where that's what's got, then its fetch started, then, once it's over,
-    /// what came of it said.
+    /// The book being got a step on: Wi-Fi asked for, its complete entry fetched where
+    /// that's what's got, then the book, and what came of it said.
     fn download_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
         assert(b.page != null);
@@ -661,7 +636,7 @@ pub const Browsing = struct {
             .book => {
                 b.saved += 1;
                 const item = b.page.?.items[b.entry];
-                const folder = b.folder_buffer[0..b.folder_len]; // As `saved_in` names it
+                const folder = b.folder_buffer[0..b.folder_len];
                 const kept_as = b.book.saved_file();
                 opds_catalogs.note_saved(
                     b.a.state_dir,
@@ -681,9 +656,8 @@ pub const Browsing = struct {
         }
     }
 
-    /// Wi-Fi on: the entry's complete entry fetched, as a page's fetch is; or the book
-    /// got fetched into the catalog's folder of the Catalogs folder, named after the
-    /// entry.
+    /// Wi-Fi on: fetches the entry's complete entry, or its book into the catalog's folder,
+    /// named after the entry.
     fn download_started(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
         assert(b.book.job == null);
@@ -728,10 +702,8 @@ pub const Browsing = struct {
         return b.download_started(now);
     }
 
-    /// The file the complete entry fetched carries made what's got: the entry read as a
-    /// feed of its one entry (feed.zig `read`), over the page shown, and let go of
-    /// after, so only it stays. Whether there's one: never another entry's, as what
-    /// came may be a feed of other books.
+    /// Makes the file given by the complete entry fetched what's got, reading it over the
+    /// page shown and letting go of it after. False for a feed of any but one entry.
     fn complete_file(b: *Browsing) bool {
         assert(b.getting == .complete);
         assert(b.job == null);
@@ -742,9 +714,9 @@ pub const Browsing = struct {
         defer b.budget.rewind(mark);
         const complete = b.read_page(paths.fetched, b.getting_buffer[0..b.getting_len]) orelse
             return false;
-        if (complete.items.len != 1) return false; // No one entry
+        if (complete.items.len != 1) return false;
         const given = complete.items[0].file orelse return false;
-        if (given.len > b.getting_buffer.len) return false; // Past any fetched
+        if (given.len > b.getting_buffer.len) return false;
         @memcpy(b.getting_buffer[0..given.len], given);
         b.getting_len = @intCast(given.len);
         return true;
@@ -754,16 +726,17 @@ pub const Browsing = struct {
     fn ask(b: *Browsing, address: []const u8, wanted: Wanted) screen.Step(u32) {
         assert(b.step == .shown);
         assert(url.fetchable(address));
-        if (address.len > b.target_buffer.len) return b.not_opened(.other); // Past any fetched
+        if (address.len > b.target_buffer.len) return b.not_opened(.other);
         b.aim(address, wanted);
         return b.connect(os.now_us());
     }
 
-    /// The page at `address`, for `wanted`, the next fetched.
+    /// Makes the page at `address`, for `wanted`, the next fetched. `address` is copied, as
+    /// it may be in the budget, reset before the page is read.
     fn aim(b: *Browsing, address: []const u8, wanted: Wanted) void {
         assert(address.len <= b.target_buffer.len);
         assert(b.job == null);
-        @memcpy(b.target_buffer[0..address.len], address); // May be in the budget, reset
+        @memcpy(b.target_buffer[0..address.len], address);
         b.target_len = @intCast(address.len);
         b.wanted = wanted;
         b.step = .connecting;
@@ -773,7 +746,6 @@ pub const Browsing = struct {
     /// Every second: Wi-Fi waited for, then the page's fetch.
     pub fn on_tick(b: *Browsing) !screen.Step(u32) {
         assert(b.title_len > 0);
-        // A page's fetch runs while one's fetched, or a complete entry's while a book's got
         if (b.step == .shown or b.step == .connecting) assert(b.job == null);
         const now = os.now_us();
         return switch (b.step) {
@@ -817,13 +789,13 @@ pub const Browsing = struct {
         };
     }
 
-    /// The page fetched read in place of the one shown, and kept as the page shown; one
-    /// that's no catalog's page leaves the one shown, read again.
+    /// The page fetched read in place of the one shown, as only one is ever in memory, and
+    /// kept as the page shown; when it's no catalog's page, the one shown is read again.
     fn arrived(b: *Browsing) screen.Step(u32) {
         assert(b.job == null);
         assert(b.step == .fetching);
         if (b.wanted == .describe) return b.described();
-        b.budget.reset(.give_back); // Only one page in memory
+        b.budget.reset(.give_back);
         b.page = null;
         var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
         var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -835,8 +807,9 @@ pub const Browsing = struct {
             if (b.trail.count > 0) b.page = b.read_page(paths.shown, b.trail.top());
             return b.said("There's no catalog page at that address.");
         }
-        // Ignored: unkept, a page read badly next shows nothing in its place
-        _ = linux.rename(paths.fetched, paths.shown);
+        if (os.failed(linux.rename(paths.fetched, paths.shown))) {
+            log.info("catalog: the page shown isn't kept", .{});
+        }
         b.moved();
         log.info("catalog page: {d} entries", .{b.page.?.items.len});
         b.step = .shown;
@@ -844,9 +817,8 @@ pub const Browsing = struct {
         return .{ .redraw = .all };
     }
 
-    /// The catalog's search description fetched: the address of its results for the
-    /// words typed worked out from it (web/opensearch.zig), and fetched as a page opened.
-    /// Read in the budget over the page shown, which stays till the results come.
+    /// Asks for the catalog's results for the words typed, at the address its search description,
+    /// fetched, gives. The page shown stays in the budget, and on the screen, till they come.
     fn described(b: *Browsing) screen.Step(u32) {
         assert(b.wanted == .describe);
         assert(b.terms.len > 0);
@@ -861,7 +833,7 @@ pub const Browsing = struct {
         const t = read orelse return b.said(search_unusable);
         const results = opensearch.filled(alloc, t, b.terms.slice()) catch null;
         log.info("catalog search: {s}", .{if (results != null) "found" else "unusable"});
-        b.step = .shown; // Asked for anew
+        b.step = .shown;
         return b.ask(results orelse return b.said(search_unusable), .open);
     }
 
@@ -869,9 +841,9 @@ pub const Browsing = struct {
     /// of them it was left on, or their first.
     fn moved(b: *Browsing) void {
         assert(b.page != null);
-        assert(b.wanted != .describe); // Read as a description, never a page (`described`)
+        assert(b.wanted != .describe);
         switch (b.wanted) {
-            .describe => unreachable, // Asserted above
+            .describe => unreachable,
             .open => {
                 b.trail.push(b.target(), b.rows.page);
                 b.rows.page = 0;
@@ -933,7 +905,7 @@ pub const Browsing = struct {
         return .{ .redraw = .all };
     }
 
-    /// The end, however it came: a fetch stopped, the region given back, Wi-Fi and the
+    /// Ends it, however it came: a fetch stopped, the region given back, Wi-Fi and the
     /// device as they were, the pages' files taken out. How many books it saved.
     fn ended(b: *Browsing) u32 {
         assert(b.title_len > 0);
@@ -943,21 +915,25 @@ pub const Browsing = struct {
         b.budget.reset(.give_back);
         b.page = null;
         b.going.give_back(b.a);
-        var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
-        var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
-        if (b.page_paths(&fetched_buffer, &shown_buffer)) |paths| {
-            _ = linux.unlink(paths.fetched); // Ignored: the next fetch empties its folder
-            _ = linux.unlink(paths.shown); // Ignored: written over by the next page shown
-        } else |_| {} // Ignored: never written, with paths too long to make
+        b.remove_pages();
         assert(b.a.regions.book.empty());
         log.info("catalog: {d} saved", .{b.saved});
         return b.saved;
     }
+
+    /// Removes the files of the page fetched and the page shown, if there are any.
+    fn remove_pages(b: *const Browsing) void {
+        assert(b.job == null);
+        var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
+        var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const paths = b.page_paths(&fetched_buffer, &shown_buffer) catch return;
+        files.remove(paths.fetched);
+        files.remove(paths.shown);
+    }
 };
 
-/// The line under an entry's title: who wrote it, else what's said of it (as Project
-/// Gutenberg's lists give a book's author), then what its file's link names the file, as
-/// a book's editions differ by it (feed.zig `Item`), the two written in `out`.
+/// The line under an entry's title, written in `out`: who wrote it, or what's said of it,
+/// then what its file's link names the file, as a book's editions differ by it.
 fn about_of(item: feed.Item, out: *[about_bytes_max]u8) []const u8 {
     const said = if (item.author.len > 0) item.author else item.summary;
     if (item.file_name.len == 0) return said;
@@ -971,8 +947,8 @@ fn about_of(item: feed.Item, out: *[about_bytes_max]u8) []const u8 {
     return out[0..length];
 }
 
-/// The most the line under the heading takes, a failure's words or a title saved, and
-/// the line under an entry's title (`about_of`): past it, cut, as the line is anyway.
+/// The most the line under the heading takes, and the line under an entry's title
+/// (`about_of`), cut past it.
 const about_bytes_max = 160;
 /// Between who wrote an entry and its file's name, as the library writes its bylines.
 const about_between = "  \u{b7}  ";
@@ -990,13 +966,15 @@ test "the trail keeps its root, drops the oldest after it when full, and goes ba
     try std.testing.expectEqual(@as(u32, trail_max), trail.count);
     trail.push("https://c.example/deep", 9);
     try std.testing.expectEqual(@as(u32, trail_max), trail.count);
-    try std.testing.expectEqualStrings("https://c.example/", trail.slot(0)); // The root kept
-    try std.testing.expectEqualStrings("https://c.example/2", trail.slot(1)); // 1 let go of
+    try std.testing.expectEqualStrings("https://c.example/", trail.slot(0));
+    const second_oldest_kept = trail.slot(1);
+    try std.testing.expectEqualStrings("https://c.example/2", second_oldest_kept);
     try std.testing.expectEqualStrings("https://c.example/deep", trail.top());
     trail.replace_top("https://c.example/deep?page=2");
     try std.testing.expectEqualStrings("https://c.example/deep?page=2", trail.top());
     try std.testing.expectEqualStrings("https://c.example/7", trail.parent());
-    try std.testing.expectEqual(@as(u32, 9), trail.pop()); // The rows' page it was left on
+    const rows_page_left_on = trail.pop();
+    try std.testing.expectEqual(@as(u32, 9), rows_page_left_on);
     try std.testing.expectEqualStrings("https://c.example/7", trail.top());
 }
 
@@ -1022,9 +1000,16 @@ test "an entry's line says who wrote it, then its file's name when its link give
     try std.testing.expectEqualStrings("A  \u{b7}  EPUB3", about_of(named, &out));
     named.author = "";
     try std.testing.expectEqualStrings("EPUB3", about_of(named, &out));
-    const many: [about_bytes_max]u8 = @splat('a');
-    var long = plain;
-    long.author = &many;
-    long.file_name = "EPUB3";
-    try std.testing.expectEqual(about_bytes_max, about_of(long, &out).len); // Cut, as shown
+}
+
+test "an entry's line too long for its room is cut to it" {
+    var out: [about_bytes_max]u8 = undefined;
+    const author: [about_bytes_max]u8 = @splat('a');
+    const long: feed.Item = .{
+        .address = "https://c.example/1",
+        .title = "T",
+        .author = &author,
+        .file_name = "EPUB3",
+    };
+    try std.testing.expectEqual(about_bytes_max, about_of(long, &out).len);
 }

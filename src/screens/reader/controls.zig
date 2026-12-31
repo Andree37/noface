@@ -26,8 +26,6 @@ const start_at_boot = platform.start_at_boot;
 const offers = platform.offers;
 
 comptime {
-    // The toolbar's top bar, or the tallest sheet, ends above its bottom bar, and the
-    // page scrubber sits inside that bottom bar
     assert(toolbar.top_height < toolbar.bottom_top);
     assert(aa.max_height < toolbar.bottom_top);
     assert(toolbar.scrub_top > toolbar.bottom_top);
@@ -37,15 +35,14 @@ comptime {
 /// which Aa's Running button says.
 pub const Book = struct { title: []const u8, running: bool };
 
-/// How the toolbar is drawn: with its Aa sheet open or not, and whether the whole
-/// page is shown again or only the bars.
-/// Draws the toolbar over the current page, with the Aa sheet if it's open.
+/// Draws the toolbar over the current page, with the Aa sheet if it's open. Until every
+/// page is laid out it has no count, and both chapter skips are there to use.
 pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool) !void {
     assert(s.current < s.paging.pages.len);
     const page = a.display.compose(try s.lend_current());
-    // No page count until the pages are known
+    const pages_known = !s.layout_pending();
     const at: ?toolbar.Position =
-        if (s.layout_pending()) null else .{ .index = s.current, .total = s.page_count() };
+        if (pages_known) .{ .index = s.current, .total = s.page_count() } else null;
     var fonts = a.ui;
     if (sheet_open and a.aa_kept.tab == .font) {
         fonts.families = a.load_family_samples();
@@ -58,10 +55,8 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool)
         .running = book.running,
         .bookmarked = s.is_bookmarked(s.current),
         .fixed = s.paging.kind == .fixed,
-        // Until the pages are known, nor is each chapter's: a skip lays the rest out
-        // first (view.zig `needs_all_pages`), so both are shown there to be used
-        .chapter_before = at == null or s.chapter_skip(false) != null,
-        .chapter_after = at == null or s.chapter_skip(true) != null,
+        .chapter_before = !pages_known or s.chapter_skip(false) != null,
+        .chapter_after = !pages_known or s.chapter_skip(true) != null,
     };
     const sheet = if (sheet_open) a.aa_kept.tab else null;
     try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);
@@ -69,45 +64,42 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool)
     try show_bars(a, s);
 }
 
+/// Puts the page back where the toolbar was, its clock stamped as it is now, in one
+/// refresh.
 pub fn close_toolbar(a: *app.App, s: *sess.Session) !void {
     assert(s.current < s.paging.pages.len);
     @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
-    // The page's clock, as it is now, shown with the top bar's band it sits in: one
-    // refresh, where a second for the clock alone blinked it
     comptime assert(app.clock_top_px + app.clock_height_px <= toolbar.top_height);
     a.stamp_clock();
-    // The page under the bars is all that changed
     assert(a.display.screen.pixels.len > 0);
     try show_bars(a, s);
 }
 
-/// Shows the screen where the toolbar's bars are, or were, and whatever changed
-/// between them (the page under a sheet closing, a new layout): one refresh from the
-/// top bar to the bottom one, so both show at once, as two at once could collide in
-/// the driver. Where nothing changed between them, the panel leaves it be.
+/// Shows the screen from the toolbar's top bar to its bottom one, in one refresh, as two at
+/// once could collide in the driver. What didn't change is left be by the panel.
 fn show_bars(a: *app.App, s: *const sess.Session) !void {
     assert(toolbar.bottom_top < a.display.screen.height);
-    assert(s.current < s.paging.pages.len); // The page under the bars is the book's
+    assert(s.current < s.paging.pages.len);
     try a.display.show_band(0, a.display.screen.height);
 }
 
-/// What the toolbar's controls opened over the book, kept while it's open: the page
-/// scrubber or an Aa slider following a finger, or a card asking before a switch turns
-/// on. `resumed` finishes what was begun once it has ended. Each is made in place, as
-/// what it opens points into it, and stays until it has ended.
+/// What the toolbar's controls opened over the book, made in place, as what's open points
+/// into it, until `resumed` finishes it.
 pub const Pending = union(enum) {
     none,
     scrub: Scrub,
     setting: Setting,
-    start_at_boot: Ask, // Before starting with the device: its startup file goes in
-    lock_picture: Ask, // Before the lock screen shows the reader's picture: there is one
+    /// Before starting with the device, which puts a startup file in.
+    start_at_boot: Ask,
+    /// Before the lock screen shows the reader's picture, with none there.
+    lock_picture: Ask,
 
     /// The scrubber: the page under the finger.
     const Scrub = struct {
         target: u32,
         page_count: u32,
-        /// Updates sent following the finger, and when the drag began: said in the log
-        /// as it ends, so how closely the knob kept up can be measured on the device.
+        /// Updates sent following the finger, said in the log with how long the drag took,
+        /// to measure on the device how closely the knob keeps up.
         updates: u32 = 0,
         began_us: u64,
         drag: drag.Drag(ScrubFollow) = undefined,
@@ -126,7 +118,8 @@ pub const Pending = union(enum) {
     /// A card asking about turning switch `toggle` on, over the page.
     const Ask = struct {
         toggle: u32,
-        background: display.Backdrop, // The page under the card
+        /// The page under the card.
+        background: display.Backdrop,
         card: card_screen.Card = undefined,
         ending: ?screen.Ending(u32) = null,
     };
@@ -149,25 +142,22 @@ const ScrubFollow = struct {
         f.target.* = next;
         try toolbar.draw_scrub(f.a.ui, stage, to, true);
         f.updates.* += 1;
-        // Only what changed: the knob's stretch of the bar and the label's words
         const parts = try toolbar.scrub_changed(f.a.ui, from, to);
         return parts.knob.joined(parts.label);
     }
 };
 
-/// Starts showing the scrubber's band, following a finger: in flight as the drag
-/// opens, its first move waiting for it (`drag.Drag`).
+/// Starts showing the scrubber's band in pure black and white, following a finger: this
+/// refresh leaves no ghost of the grays, and the quick ones that follow move no gray.
 fn show_scrub(a: *app.App) !void {
     assert(toolbar.scrub_top < a.display.screen.height);
     const band = a.display.screen.height - toolbar.scrub_top;
     const width = a.display.screen.width;
-    // In pure black and white, with a refresh that leaves no ghost of the grays it takes
-    // away: the quick ones that follow the finger then only move black and white
     return a.display.screen.show_region(0, toolbar.scrub_top, width, band, .quick);
 }
 
-/// Follows a finger along the page scrubber, then jumps there: the screen to open
-/// over the book.
+/// Follows a finger along the page scrubber, then jumps there: the screen to open over the
+/// book.
 pub fn drag_scrub(p: *Pending, a: *app.App, s: *sess.Session, first_x: i32) !screen.Frame {
     assert(s.paging.pages.len > 0);
     assert(p.* == .none);
@@ -200,7 +190,6 @@ fn row_value(a: *const app.App, row: aa.Row) u32 {
         .spacing => a.user.settings.spacing,
         .margins => a.user.settings.margin,
     };
-    // Settings are brought inside their steps as they're read
     assert(value < row.steps);
     return value;
 }
@@ -216,6 +205,7 @@ fn row_value_set(a: *app.App, row: aa.Row, value: u32) void {
     assert(row_value(a, row) == value);
 }
 
+/// An Aa slider's row following the finger, its step drawn as it changes.
 const SettingFollow = struct {
     pub const refresh: Refresh = .slide;
     a: *app.App,
@@ -233,8 +223,8 @@ const SettingFollow = struct {
     }
 };
 
-/// Follows a finger along an Aa slider, and applies it when lifted: the screen to open
-/// over the book.
+/// Follows a finger along an Aa slider, and applies it when lifted: the screen to open over
+/// the book. The row is shown in pure black and white first, as in `show_scrub`.
 fn drag_setting(p: *Pending, a: *app.App, row: aa.Row, first_x: i32) !screen.Frame {
     assert(p.* == .none);
     p.* = .{ .setting = .{
@@ -246,18 +236,18 @@ fn drag_setting(p: *Pending, a: *app.App, row: aa.Row, first_x: i32) !screen.Fra
     assert(setting.value < row.steps);
     try aa.draw_row(a.ui, a.display.on_screen(), row, setting.value, true);
     const eink = a.display.screen;
-    // In pure black and white first, as the scrubber's (`show_scrub`)
     try eink.show_region(0, row.top, eink.width, aa.row_height, .quick);
     const follow = SettingFollow{ .a = a, .row = row, .value = &setting.value };
     setting.drag = .{ .a = a, .follow = follow };
     return screen.open(&setting.drag, &setting.ending);
 }
 
-/// What a tap inside the Aa sheet did: all of it already, a slider or a card to open
-/// over the book, or running mode to turn on or off, which the reader does.
+/// What a tap inside the Aa sheet did: all of it already, a slider or a card to open over
+/// the book, or running mode to turn on or off, which the reader does.
 pub const SheetTap = union(enum) { done, opened: screen.Frame, running };
 
-/// Handles a tap inside the Aa sheet.
+/// Handles a tap inside the Aa sheet. Settings are saved once the page is shown with them,
+/// so the drive never delays it.
 pub fn tap_sheet(
     p: *Pending,
     a: *app.App,
@@ -288,7 +278,7 @@ pub fn tap_sheet(
         },
         .family => |family| {
             const families = a.families();
-            assert(family < families.count()); // One the grid shows
+            assert(family < families.count());
             a.user.settings.font = settings_model.Family.of(families.names[family]).?;
         },
         .more_families => {
@@ -309,11 +299,11 @@ pub fn tap_sheet(
     }
     try sess.relayout(a, s);
     try draw_toolbar(a, s, book, true);
-    a.user.save_settings(); // Once it's shown (`sess.relayout`)
+    a.user.save_settings();
     return .done;
 }
 
-/// Turns switch `index` over, and applies it.
+/// Turns switch `index` over, applies it, and saves it once it's shown.
 fn flip(
     a: *app.App,
     s: *sess.Session,
@@ -330,17 +320,17 @@ fn flip(
             try sess.relayout(a, s);
             try draw_toolbar(a, s, book, true);
         },
-        .footer, .nothing => {
-            // The footer is drawn into each page
-            if (switch_hit.effect == .footer) a.display.forget_pages();
+        .footer => {
+            a.display.forget_pages();
             try draw_toolbar(a, s, book, true);
         },
+        .nothing => try draw_toolbar(a, s, book, true),
     }
-    a.user.save_settings(); // Once it's shown: a save on the user drive takes a while
+    a.user.save_settings();
 }
 
-/// Before a switch with this guard turns on: a card asking, or saying what's
-/// missing, to open over the book; null when it may turn on at once.
+/// The card to open over the book before a switch with this guard turns on, asking, or
+/// saying what's missing; null when it may turn on at once.
 fn ask_first(
     p: *Pending,
     a: *app.App,
@@ -354,7 +344,6 @@ fn ask_first(
     const ask: *Pending.Ask = switch (guard) {
         .none => return null,
         .start_at_boot => ask: {
-            // Turning it on needs the startup file in the system folder: ask first
             if (start_at_boot.installed()) return null;
             const background = try s.lend_current();
             p.* = .{ .start_at_boot = .{ .toggle = index, .background = background } };
@@ -368,7 +357,6 @@ fn ask_first(
             break :ask &p.start_at_boot;
         },
         .lock_picture => ask: {
-            // Turning it on needs a picture to show
             if (lock.has_picture(a)) return null;
             const background = try s.lend_current();
             p.* = .{ .lock_picture = .{ .toggle = index, .background = background } };
@@ -385,7 +373,8 @@ fn ask_first(
 const turn_on_rows = [_]card.Row{.{ .label = "Turn on" }};
 const ok_rows = [_]card.Row{.{ .label = "OK" }};
 
-/// What the scrubber, a slider or a card opened over the book does once it has ended.
+/// Finishes what the controls opened over the book, once it has ended. A drag cut short, by
+/// the lock or leaving, changes nothing; one let go of is applied, then cleaned.
 pub fn resumed(
     p: *Pending,
     a: *app.App,
@@ -393,20 +382,16 @@ pub fn resumed(
     book: Book,
     sheet_open: bool,
 ) !void {
-    // It has ended, whatever happens below
     defer p.* = .none;
     switch (p.*) {
-        .none => unreachable, // Only called for something the controls opened
+        .none => unreachable,
         .scrub => |*scrub| {
-            // A drag cut short (the device locking, noface leaving) was never let go
-            // of: the page stays, and so does the place saved on the way out
             const lifted = try drag.ended(&scrub.drag, scrub.ending.?);
             const ms = (now_us() - scrub.began_us) / std.time.us_per_ms;
             log.info("scrub: {d} updates in {d} ms", .{ scrub.updates, ms });
             if (lifted) s.set_page(scrub.target, .jump);
-            assert(scrub.target < s.paging.pages.len); // The pages it was dragged over, unchanged
+            assert(scrub.target < s.paging.pages.len);
             try draw_toolbar(a, s, book, sheet_open);
-            // What locks or leaves covers the toolbar at once: a clean flash is for nothing
             if (lifted) {
                 const scrub_height = a.display.screen.height - toolbar.scrub_top;
                 try a.display.clean_band(toolbar.scrub_top, scrub_height);
@@ -414,14 +399,12 @@ pub fn resumed(
         },
         .setting => |*setting| {
             const lifted = try drag.ended(&setting.drag, setting.ending.?);
-            // Only a slider let go of changes the setting: one cut short is left as it was
             if (lifted and setting.value != setting.started) {
                 row_value_set(a, setting.row, setting.value);
                 try sess.relayout(a, s);
             }
             try draw_toolbar(a, s, book, true);
             if (lifted) try a.display.clean_band(setting.row.top, aa.row_height);
-            // Once it's shown (`sess.relayout`), and only when it changed
             if (lifted and setting.value != setting.started) a.user.save_settings();
         },
         .start_at_boot => |ask| {
@@ -436,7 +419,6 @@ pub fn resumed(
             app.show_notice(a, notice);
         },
         .lock_picture => |ask| {
-            // The card's page and the sheet over it drawn whole, in one refresh
             card_screen.closed_quietly(a, ask.background);
             try draw_toolbar(a, s, book, true);
         },

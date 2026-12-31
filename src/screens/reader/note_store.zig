@@ -1,13 +1,7 @@
-//! Where an open book's highlights and bookmarks are kept, chosen once as it opens:
-//! the device's own, for a book its notes name (src/platform.zig `notes`, which sends
-//! them on), a file of noface's beside the book's state for one they don't, or nowhere
-//! for one they name while device tests switch writes off (sys/dry_run.zig). A file
-//! that's there but can't be read switches notes off for that opening, so it's never
-//! written over.
-//!
-//! The file has a line per note: "<kind> <id> <start> <end>", its kind the word
-//! `notes_model.Kind.file_word` gives ("highlight" or "bookmark"), its id as the
-//! device's notes make one, and its places in the book's own character positions.
+//! Where an open book's highlights and bookmarks are kept, chosen once as it opens: the
+//! device's own, a file of noface's beside the book's state, or nowhere. The file has a
+//! line a note: "<kind> <id> <start> <end>", its places in the book's own character
+//! positions.
 const std = @import("std");
 const assert = std.debug.assert;
 const notes_model = @import("../../model/notes.zig");
@@ -48,12 +42,12 @@ const word_bytes_max = word_max: {
 /// The longest number a place in the file is.
 const place_bytes_max = std.fmt.count("{d}", .{std.math.maxInt(u32)});
 
-/// The longest line the file is written with: a kind's word, an id and two places,
-/// apart by spaces, and its end.
+/// The longest line the file is written with: a kind's word, an id and two places, apart by
+/// spaces, and its end.
 const line_bytes_max = word_bytes_max + id_bytes_max + 2 * place_bytes_max + "   \n".len;
 
 /// Where a book's own files are, and whether 0.2.0's are settled (`state.adopt_by_name`):
-/// not, its own are never written.
+/// while they aren't, no notes file is written.
 pub const Files = struct { state_path: [:0]const u8, settled: bool };
 
 pub const NoteStore = union(enum) {
@@ -61,12 +55,11 @@ pub const NoteStore = union(enum) {
     device: device_notes.Book,
     /// The file noface keeps beside the book's state, at this path.
     own_file: [:0]const u8,
-    /// Nowhere: a book the device's notes name, while device tests switch writes to the
-    /// device's records off (sys/dry_run.zig), and nothing is read.
+    /// Nowhere, and nothing is read: a book the device's notes name, while device tests
+    /// switch writes to its records off (sys/dry_run.zig).
     off,
-    /// The own file is there but couldn't be read (a drive failing a read): the book
-    /// opens without notes, and none is saved or removed, as a file written now would
-    /// lose the notes it holds.
+    /// The notes are there but couldn't be read, or 0.2.0's aren't settled: none is shown,
+    /// saved or removed till the book opens again, so none is lost.
     unreadable,
 
     /// The store for `entry`, whose state file is at `state_path`.
@@ -78,17 +71,15 @@ pub const NoteStore = union(enum) {
         assert(book_files.state_path.len > 0);
         assert(entry.path.len > 0);
         if (device_notes.name(entry)) |book| {
-            // The device's own records: device tests write none (sys/dry_run.zig)
             return if (dry_run.on()) .off else .{ .device = book };
         }
         return own(alloc, book_files);
     }
 
-    /// The own file beside the book's state, noface's: for a book the device's notes
-    /// don't name, or one they would but the device keeps none (`notes_model.ReadError`).
+    /// The own file beside the book's state: for a book the device's notes don't name, or
+    /// one they would but the device keeps none (`notes_model.ReadError`).
     pub fn own(alloc: std.mem.Allocator, book_files: Files) !NoteStore {
         assert(book_files.state_path.len > 0);
-        // 0.2.0's notes not settled: what a file written now would replace is unknown
         if (!book_files.settled) return .unreadable;
         var buffer: [files.path_bytes_max]u8 = undefined;
         const path = try state.sibling(&buffer, book_files.state_path, .notes);
@@ -96,9 +87,8 @@ pub const NoteStore = union(enum) {
         return .{ .own_file = try alloc.dupeSentinel(u8, path, 0) };
     }
 
-    /// The notes of one kind, their ids in `alloc`, however many there are. An own file
-    /// that can't be read makes the store `.unreadable`, with no notes. `NotKept` when
-    /// the device keeps no notes at all: the book's are then noface's own (`own`).
+    /// The notes of one kind, their ids in `alloc`. Notes that can't be read make the store
+    /// `.unreadable`, with none. `NotKept` says the device keeps none (`own`).
     pub fn read(
         store: *NoteStore,
         alloc: std.mem.Allocator,
@@ -113,35 +103,33 @@ pub const NoteStore = union(enum) {
             .own_file => |path| try read_file(alloc, path, kind),
             .off, .unreadable => &.{},
         };
-        // Either store unreadable: off till the book opens again, never taken for none
         const notes = found orelse unreadable: {
             log.info("notes can't be read: off till the book opens again", .{});
             store.* = .unreadable;
             break :unreadable &.{};
         };
-        for (notes) |note| assert(note.id.len > 0); // Both readers keep none without one
-        assert(store.* != .unreadable or notes.len == 0); // Unreadable gives none
+        for (notes) |note| assert(note.id.len > 0);
+        assert(store.* != .unreadable or notes.len == 0);
         return notes;
     }
 
-    /// Renumbers a notes file 0.2.0 wrote, once, as its book opens: its places counted
-    /// without the chapters and pictures 0.2.0 couldn't find (book.zig
-    /// `position_from_0_2`). Written whole and marked, or left as it was if it can't be.
+    /// Renumbers a notes file 0.2.0 wrote, once, as its book opens, its places as now
+    /// (book.zig `position_from_0_2`): written whole and marked, or left as it was.
     pub fn renumber(store: *const NoteStore, paragraphs: []const book_model.Paragraph) void {
-        assert(paragraphs.len > 0); // Parsing refuses a book without any
+        assert(paragraphs.len > 0);
         const path = switch (store.*) {
             .own_file => |p| p,
-            .device, .off, .unreadable => return, // The device's numbers aren't ours
+            .device, .off, .unreadable => return,
         };
-        if (!book_model.numbered_otherwise_by_0_2(paragraphs)) return; // Read the same
+        if (!book_model.numbered_otherwise_by_0_2(paragraphs)) return;
         assert(path[0] == '/');
-        const old = file.map(path) catch return; // None, or none to read: nothing to do
+        const old = file.map(path) catch return;
         defer file.unmap(old);
         if (numbered_now(old)) return;
         var write_buffer: [4096]u8 = undefined;
         var out: file.Beside = undefined;
         out.create(path, &write_buffer) catch return;
-        defer out.abandon(); // Left beside, unless put in place
+        defer out.abandon();
         out.writer.write(numbering_line);
         var lines = std.mem.tokenizeScalar(u8, old, '\n');
         while (lines.next()) |text| renumber_line(&out.writer, text, paragraphs);
@@ -158,7 +146,7 @@ pub const NoteStore = union(enum) {
         start: notes_model.Point,
         end: notes_model.Point,
     ) bool {
-        if (kind == .bookmark) assert(start.short == end.short); // A bookmark is a point
+        if (kind == .bookmark) assert(start.short == end.short);
         assert(id.len > 0);
         return switch (store) {
             .device => |*book| device_notes.put(book, kind, id, start, end),
@@ -172,10 +160,10 @@ pub const NoteStore = union(enum) {
         };
     }
 
-    /// Removes a note. True when it's gone, even if it wasn't there.
+    /// Removes a note. True when none has its id now.
     pub fn remove(store: NoteStore, kind: notes_model.Kind, id: []const u8) bool {
         assert(id.len > 0);
-        if (store == .own_file) assert(store.own_file[0] == '/'); // Never relative
+        if (store == .own_file) assert(store.own_file[0] == '/');
         return switch (store) {
             .device => |*book| device_notes.remove(book, kind, id),
             .own_file => |path| rewrite(path, id, null),
@@ -184,7 +172,7 @@ pub const NoteStore = union(enum) {
         };
     }
 
-    /// Asks the device to send what was just written, by its sync: only its own notes go
+    /// Has the device send what was just written, by its sync: only its own notes go
     /// anywhere.
     pub fn sync(store: NoteStore, a: *app.App) void {
         switch (store) {
@@ -197,8 +185,8 @@ pub const NoteStore = union(enum) {
 /// A note as the file keeps it.
 const Line = struct { kind: notes_model.Kind, start: u32, end: u32 };
 
-/// The file's first line since 0.2.0: how its notes' places are numbered. One word, so
-/// no reader of notes takes it for one; a file without it is 0.2.0's (`renumber`).
+/// The file's first line since 0.2.0: how its notes' places are numbered. It's one word, so
+/// no reader of notes takes it for one.
 const numbering_line = std.fmt.comptimePrint("numbering-{d}\n", .{state.numbering_now});
 
 /// Whether a notes file says it numbers as now.
@@ -206,8 +194,8 @@ fn numbered_now(data: []const u8) bool {
     return std.mem.startsWith(u8, data, numbering_line);
 }
 
-/// The file's notes of `kind`. Null when the file is there but can't be read: taken for
-/// none, the next note saved would write the file over and lose them.
+/// The file's notes of `kind`, none for a file not there or empty. Null when it's there but
+/// can't be read, so it's never taken for none and written over.
 fn read_file(
     alloc: std.mem.Allocator,
     path: [*:0]const u8,
@@ -215,7 +203,6 @@ fn read_file(
 ) !?[]const Note {
     assert(path[0] == '/');
     const data = file.map(path) catch |err| switch (err) {
-        // None written yet, or every one removed (which leaves the file empty)
         error.NotFound, error.EmptyFile => return &.{},
         error.OpenFailed, error.SeekFailed, error.MmapFailed => return null,
     };
@@ -231,19 +218,16 @@ fn read_file(
         const end = std.fmt.parseInt(u32, words.next() orelse continue, 10) catch continue;
         try out.append(alloc, .{ .id = try alloc.dupe(u8, id), .start = start, .end = end });
     }
-    assert(out.items.len <= data.len); // A note takes a line, and a line some bytes
+    assert(out.items.len <= data.len);
     return try out.toOwnedSlice(alloc);
 }
 
-/// Writes every note but `id`'s, then `line` if any, beside `path` and renames it
-/// over the old file, so a crash leaves the old notes whole. False, and nothing written,
-/// when the old file is there but can't be read: written over, its notes would be lost.
+/// Writes the file with every note but `id`'s, then `line` if any, put in place whole.
+/// False, the old file left, when it couldn't be, or the old one can't be read.
 fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
-    // Ids are made here or read back from this file a word at a time: each is one word
     assert(std.mem.indexOfAny(u8, id, " \n") == null);
-    assert(path[0] == '/'); // The book's own state folder's, never relative
+    assert(path[0] == '/');
     const old: ?[]const u8 = file.map(path) catch |err| switch (err) {
-        // None written yet, or every one removed (which leaves the file empty)
         error.NotFound, error.EmptyFile => null,
         error.OpenFailed, error.SeekFailed, error.MmapFailed => return false,
     };
@@ -251,9 +235,7 @@ fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
     var write_buffer: [4096]u8 = undefined;
     var out: file.Beside = undefined;
     out.create(path, &write_buffer) catch return false;
-    defer out.abandon(); // Left beside, unless put in place
-    // Numbered as now (a 0.2.0 file was renumbered as its book opened, `renumber`),
-    // said over notes only: with none left, the file is empty
+    defer out.abandon();
     const others = if (old) |o| others_remain(o, id) else false;
     if (others or line != null) out.writer.write(numbering_line);
     if (old) |o| copy_others(&out.writer, o, id);
@@ -270,14 +252,14 @@ fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
     return true;
 }
 
-/// One line of a 0.2.0 notes file into `out`, its places as now; one that isn't a note
-/// is dropped, as `copy_others` drops it.
+/// One line of a 0.2.0 notes file into `out`, its places as now. One that isn't a note is
+/// dropped.
 fn renumber_line(
     out: *file.Writer,
     text: []const u8,
     paragraphs: []const book_model.Paragraph,
 ) void {
-    assert(text.len > 0); // A line, by `tokenizeScalar`
+    assert(text.len > 0);
     assert(paragraphs.len > 0);
     var words = std.mem.tokenizeScalar(u8, text, ' ');
     const kind = words.next() orelse return;
@@ -297,35 +279,40 @@ fn renumber_line(
 /// Whether `old` holds a note other than `id`'s.
 fn others_remain(old: []const u8, id: []const u8) bool {
     assert(id.len > 0);
-    assert(old.len > 0); // file.map maps no empty file
+    assert(old.len > 0);
     var lines = std.mem.tokenizeScalar(u8, old, '\n');
     while (lines.next()) |text| {
-        var words = std.mem.tokenizeScalar(u8, text, ' ');
-        _ = words.next(); // Its kind
-        const its_id = words.next() orelse continue; // Not a note
+        const its_id = id_in(text) orelse continue;
         if (!std.mem.eql(u8, its_id, id)) return true;
     }
     return false;
 }
 
-/// Copies `old`'s lines but `id`'s note into `out`.
+/// The id of the note a line of the file holds, or null for a line that isn't a note.
+fn id_in(text: []const u8) ?[]const u8 {
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    const kind = words.next() orelse return null;
+    assert(kind.len > 0);
+    return words.next();
+}
+
+/// Copies `old`'s notes but `id`'s into `out`, and no other line.
 fn copy_others(out: *file.Writer, old: []const u8, id: []const u8) void {
     assert(id.len > 0);
-    assert(old.len > 0); // file.map maps no empty file
+    assert(old.len > 0);
     var lines = std.mem.tokenizeScalar(u8, old, '\n');
     while (lines.next()) |text| {
-        var words = std.mem.tokenizeScalar(u8, text, ' ');
-        _ = words.next(); // Its kind
-        const its_id = words.next() orelse continue; // Not a note: dropped
+        const its_id = id_in(text) orelse continue;
         if (std.mem.eql(u8, its_id, id)) continue;
         out.write(text);
         out.write("\n");
     }
 }
 
+/// A store of a test's own file, named `name`.
 fn test_store(buffer: []u8, name: []const u8) !NoteStore {
     var name_buffer: [32]u8 = undefined;
-    const named = try std.fmt.bufPrint(&name_buffer, "notes-{s}", .{name}); // Each its own
+    const named = try std.fmt.bufPrint(&name_buffer, "notes-{s}", .{name});
     return .{ .own_file = try test_paths.file_path(buffer, named) };
 }
 
@@ -340,12 +327,12 @@ test "notes come back by kind, put replaces by id, and remove keeps the others" 
     var buffer: [128]u8 = undefined;
     var store = try test_store(&buffer, "kinds");
     defer files.remove(store.own_file);
-    // None yet: no file
+    try std.testing.expect(!file.exists(store.own_file));
     try std.testing.expectEqual(@as(usize, 0), (try store.read(alloc, .highlight)).len);
     try std.testing.expect(store.put(.highlight, "h1", point(10), point(20)));
     try std.testing.expect(store.put(.bookmark, "b1", point(30), point(30)));
     try std.testing.expect(store.put(.highlight, "h2", point(40), point(50)));
-    try std.testing.expect(store.put(.highlight, "h1", point(11), point(21))); // Moved
+    try std.testing.expect(store.put(.highlight, "h1", point(11), point(21)));
     const marks = try store.read(alloc, .highlight);
     try std.testing.expectEqual(@as(usize, 2), marks.len);
     try std.testing.expectEqualStrings("h2", marks[0].id);
@@ -381,20 +368,16 @@ test "notes that are there but can't be read open as none, and are never written
     defer files.remove(path);
     try std.testing.expect(store.put(.highlight, "h1", point(10), point(20)));
     try std.testing.expect(store.put(.highlight, "h2", point(30), point(40)));
-    // A link to itself is there but can't be opened, as on a drive that fails a read
     files.remove(path);
-    const linked = calls.symlink(path, path);
-    try std.testing.expect(!os.failed(linked));
-    // Asked before the book is read, the file still refuses to be written over
+    const linked_to_itself = calls.symlink(path, path);
+    try std.testing.expect(!os.failed(linked_to_itself));
     try std.testing.expect(!store.put(.highlight, "h3", point(50), point(60)));
     try std.testing.expect(!store.remove(.highlight, "h1"));
-    // The book opens without notes, and the store keeps none from then on
     try std.testing.expectEqual(0, (try store.read(arena.allocator(), .highlight)).len);
     try std.testing.expect(store == .unreadable);
     try std.testing.expectEqual(0, (try store.read(arena.allocator(), .bookmark)).len);
     try std.testing.expect(!store.put(.bookmark, "b1", point(5), point(5)));
     try std.testing.expect(!store.remove(.highlight, "h1"));
-    // Still the link: nothing was renamed over it
     try std.testing.expectError(error.OpenFailed, file.map(path));
     var fresh_buffer: [160]u8 = undefined;
     const fresh = try file.Beside.path_of(&fresh_buffer, path);
@@ -416,16 +399,17 @@ test "the last note removed leaves an empty file, which takes the next" {
     try std.testing.expectEqual(1, marks.len);
 }
 
-test "a 0.2.0 notes file is renumbered once, and a file noface writes says how it numbers" {
+test "a 0.2.0 notes file is renumbered once, past the chapter 0.2.0 missed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var buffer: [128]u8 = undefined;
     var store = try test_store(&buffer, "renumbered");
     defer files.remove(store.own_file);
-    // "two" is a chapter 0.2.0 missed: its highlight on "four" said 5 to 8
+    const missed: book_model.Paragraph =
+        .{ .text = "two", .position = 5, .skipped_by_0_2 = true };
     var paras = [_]book_model.Paragraph{
         .{ .text = "one", .position = 1 },
-        .{ .text = "two", .position = 5, .skipped_by_0_2 = true },
+        missed,
         .{ .text = "four", .position = 9 },
     };
     try std.testing.expect(file.write_small(store.own_file, "highlight h1 5 8\n"));
@@ -433,7 +417,6 @@ test "a 0.2.0 notes file is renumbered once, and a file noface writes says how i
     const once = try store.read(arena.allocator(), .highlight);
     try std.testing.expectEqual(@as(u32, 9), once[0].start);
     try std.testing.expectEqual(@as(u32, 12), once[0].end);
-    // Marked: a second open leaves it as it is
     store.renumber(&paras);
     const twice = try store.read(arena.allocator(), .highlight);
     try std.testing.expectEqual(@as(u32, 9), twice[0].start);

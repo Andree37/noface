@@ -1,9 +1,7 @@
-//! Saving a web link, from an address typed in the library's search: a card over the
-//! library saying how far it's got, with Cancel. It waits for Wi-Fi, then saves the
-//! link in the Articles folder (article_download.zig `Link`), its page's article as a
-//! book, or a book it is kept as it is. What a step reads is read in the book's region,
-//! free while the library is in front and no book is open, and given back after each.
-//! Ends with how it went.
+//! Saving a web link, from an address typed in the library's search: a card over the library
+//! saying how far it's got, with Cancel. It waits for Wi-Fi, then saves the link in the
+//! Articles folder (article_download.zig `Link`), reading each step in the book's region, free
+//! while no book is open.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -24,7 +22,6 @@ const online = @import("online.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
 
 comptime {
-    // The card shows the wait at least once before giving up
     assert(Saving.tick_us < wifi_pause.connect_us_max);
 }
 
@@ -45,7 +42,6 @@ pub const Saved = union(enum) {
     not_saved,
 
     /// What the library says of it, once it's back.
-    // Assertions: a table of what's said, every ending of which has a line.
     pub fn notice(s: Saved) []const u8 {
         return switch (s) {
             .saved => "Article saved.",
@@ -68,7 +64,7 @@ const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Saving {
     assert(url.fetchable(address));
     assert(address.len <= url.typed_bytes_max);
-    assert(a.regions.book.empty()); // No book open beside the library
+    assert(a.regions.book.empty());
     var saving: Saving = .{
         .a = a,
         .background = background,
@@ -141,7 +137,7 @@ pub const Saving = struct {
     pub fn on_tick(s: *Saving) !screen.Step(Saved) {
         assert(s.address_len > 0);
         const now = os.now_us();
-        assert(s.background.holds(&s.a.display)); // What its card is drawn over
+        assert(s.background.holds(&s.a.display));
         switch (s.step) {
             .connecting => switch (s.going.poll(s.a, now)) {
                 .airplane => return .{ .done = s.ended(.airplane) },
@@ -154,7 +150,7 @@ pub const Saving = struct {
         if (s.link.waiting(now)) return .stay;
         const outcome = s.link.tick(s.budget.allocator(), now, os.unix_time());
         s.budget.reset(.give_back);
-        const how = outcome orelse return .{ .redraw = .all }; // On to its pictures
+        const how = outcome orelse return .{ .redraw = .all };
         return .{ .done = s.ended(saved_of(how)) };
     }
 
@@ -186,7 +182,6 @@ pub const Saving = struct {
 };
 
 /// What the card, and the library after a getting, say of how a link's saving ended.
-// Assertions: a table, every outcome of which is a saving's ending.
 pub fn saved_of(outcome: article_download.Outcome) Saved {
     return switch (outcome) {
         .article => .saved,

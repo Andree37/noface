@@ -1,11 +1,7 @@
-//! How running mode looks (screens/reader/run.zig keeps what it does): the phrase
-//! large and still in the screen's middle, the end of the one before above it and the
-//! start of the one after below, a map of the page in the top right corner, and the
-//! footer with the pause button and the pace on the left and the dial and the minutes
-//! left in the chapter on the right. Everything is drawn into the screen from a `Run`
-//! read, never changed: what a draw works out that running needs (where the dial went)
-//! it gives back. Also how much of the book fits as one phrase, as that's the screen's
-//! to say.
+//! How running mode looks: the phrase large and still in the screen's middle, the ones
+//! before and after it above and below, a map of the page in the corner, and a footer with
+//! the pause button, the pace, the dial and the minutes left. Each draw reads the `Run`
+//! alone, and gives back where the dial went.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
@@ -20,42 +16,45 @@ const style = @import("../../ui/style.zig");
 const Run = @import("run.zig").Run;
 const run_icons = @import("../../ui/run_icons.zig");
 
-/// The phrase's size: nearly twice a page's, readable as it blurs, a sentence of an
-/// average length in a few lines. The lines before and after it are smaller, not bold:
-/// there to place it, not to read.
+/// The phrase's size: nearly twice a page's, readable as it blurs. The lines before and
+/// after it are smaller, only to place it.
 const phrase_px = style.text.phrase;
 const context_px = style.text.body;
 const phrase_line_spacing = 1.35;
-/// The most lines a phrase takes: more, and the eye starts losing its line again; on
-/// a shorter screen, as many as fit between the lines before and after it.
+/// The most lines a phrase takes: the eye loses its line past a few, and a shorter screen
+/// has room for fewer between the lines before and after it.
 const phrase_lines_max = @min(phrase_lines_most, phrase_lines_fit);
 const phrase_lines_most = 6;
 const phrase_line_px: comptime_float = phrase_px * phrase_line_spacing;
-/// The most whole lines strictly shorter than the room between the lines before and
-/// after the phrase, so the phrase never touches them.
+/// The most whole lines strictly shorter than the room between the lines before and after
+/// the phrase, so the phrase never touches them.
 const phrase_lines_fit: comptime_int = @as(comptime_int, @intFromFloat(@ceil(
     @as(comptime_float, 2 * (phrase_middle_y - (text_top + before_below_top_px + context_px))) /
         phrase_line_px,
 ))) - 1;
-/// Where the phrase sits: its middle at the screen's, between the line before it under
-/// the map and the line after it over the footer.
+/// Where the phrase sits: its middle at the screen's, between the line before it under the
+/// map and the line after it over the footer.
 pub const phrase_middle_y = style.screen_height / 2;
 const phrase_margin_px = style.space.wider;
-const lines_max = phrase_lines_max + 1; // One more, to tell a phrase that doesn't fit
-/// The page map, in the top right corner: the page as the reader would see it, shrunk,
-/// its words as bars and the phrase's thick.
+/// One more than a phrase takes, to tell a phrase that doesn't fit.
+const lines_max = phrase_lines_max + 1;
+/// The page map, in the top right corner: the page as the reader would see it, shrunk, its
+/// words as bars and the phrase's thick.
 const map_width_px = style.space.wide + style.space.tall;
 const map_margin_px = style.space.small + style.space.wider;
 const map_top = style.space.tiny + style.space.roomy;
 const map_word_px = style.stroke;
-const map_edge_px = style.stroke; // Its outline
+/// Its outline.
+const map_edge_px = style.stroke;
 /// As tall as the page it shows, for its width.
 const map_height_px = map_width_px * style.screen_height / style.screen_width;
-const map_gap_px = style.space.roomy; // Between the map and the text under it
+/// Between the map and the text under it.
+const map_gap_px = style.space.roomy;
 const map_phrase_px = style.space.hair;
-const text_top = map_top + map_height_px + map_gap_px; // Under the map
-/// The line before the phrase and the line after it: their baselines, from the top of
-/// the text's band and from the footer's top.
+/// Under the map.
+const text_top = map_top + map_height_px + map_gap_px;
+/// The baselines of the line before the phrase, from the top of the text's band, and of the
+/// line after it, from the footer's top.
 const before_below_top_px = style.space.wider;
 const after_above_footer_px = style.space.wider;
 /// The footer: the pause button on the left, the dial and the minutes left on the right.
@@ -64,7 +63,8 @@ const footer_baseline_above_bottom_px = style.space.wider;
 const footer_margin_px = style.space.small + style.space.wider;
 /// The dial and the pause button are ui/run_icons.zig's.
 const dial_radius_px = run_icons.dial_radius_px;
-const dial_gap_px = style.space.medium; // From the dial to the minutes left beside it
+/// From the dial to the minutes left beside it.
+const dial_gap_px = style.space.medium;
 /// The dial's and the button's centre, up from the footer's baseline to its text's middle.
 const icons_above_baseline_px = style.space.small;
 pub const dial_steps = run_icons.dial_steps;
@@ -77,18 +77,17 @@ const icon_reach_px = style.space.wider;
 comptime {
     assert(2 * icon_reach_px >= style.fingertip);
     assert(icon_reach_px > pause_radius_px);
-    // The phrase at its most lines lies between the lines before and after it
     const block: comptime_float = phrase_lines_max * phrase_px * phrase_line_spacing;
     const half_block: u32 = @intFromFloat(@floor(block / 2.0));
     assert(text_top + before_below_top_px + context_px < phrase_middle_y - half_block);
     assert(map_phrase_px > map_word_px);
 }
 
-/// The whole screen afresh, with a flash: the phrases, the clock above, the footer and
-/// the map; where the dial went.
+/// Shows the whole screen afresh, with a flash: the phrases, the clock above, the footer
+/// and the map. Where the dial went.
 pub fn show_whole(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
-    assert(run.place != null); // Its phrase set, or the book's end
-    assert(a.user.running_pace != null); // The footer shows it
+    assert(run.place != null);
+    assert(a.user.running_pace != null);
     const page = a.display.on_screen();
     page.fill_rect(0, 0, a.display.screen.width, a.display.screen.height, style.white);
     a.stamp_clock();
@@ -100,12 +99,11 @@ pub fn show_whole(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     return dial_x;
 }
 
-/// What a move put on screen: the phrases, the footer and the map, the map on the
-/// page the reader's place has followed to, all in one clean refresh; where the dial
-/// went.
+/// Shows what a move brought up, in one clean refresh, the map on the page the reader's
+/// place has followed to. Where the dial went.
 pub fn show_moved(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     assert(run.place != null);
-    assert(a.user.running_pace != null); // The footer shows it
+    assert(a.user.running_pace != null);
     try draw_phrases(run, a, s);
     const dial_x = try draw_footer(run, a, s);
     try draw_map(a, s, run.phrase);
@@ -116,9 +114,8 @@ pub fn show_moved(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     return dial_x;
 }
 
-/// The phrase on screen, large and bold, centred about `phrase_middle_y`, the end of
-/// the one before it above and the start of the one after below, small; at the
-/// book's end, saying so. Drawn into the screen, not shown.
+/// Draws the phrase about `phrase_middle_y`, large and bold, the end of the one before it
+/// above and the start of the one after below, small; or that the book has ended.
 fn draw_phrases(run: *const Run, a: *app.App, s: *sess.Session) !void {
     assert(a.display.screen.height > text_top + footer_height_px);
     assert(run.history_len <= run.history.len);
@@ -159,10 +156,8 @@ pub fn show_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     return dial_x;
 }
 
-/// The footer: the pause button, two bars while the phrases go on and a triangle
-/// once stopped; and the dial with the minutes left in the chapter beside it.
-/// Drawn into the screen, not shown; gives back where the dial's centre went, which
-/// follows the minutes' width.
+/// Draws the footer: the pause button and the pace, then the dial and the minutes left.
+/// Paused, it's white on black, to be seen from a stride away. Where the dial went.
 fn draw_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     const page = a.display.on_screen();
     const top = a.display.screen.height - footer_height_px;
@@ -170,8 +165,6 @@ fn draw_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     const cy = icons_y(a);
     run_icons.pause_button(page, pause_x, cy, run.stopped_at != null);
     const baseline: i32 = @intCast(a.display.screen.height - footer_baseline_above_bottom_px);
-    // Paused, the footer says so, white on a black bar seen from a stride away; going
-    // on, it shows the pace, so a reader can see it follow their taps
     const paused = run.stopped_at != null and run.phrase != null;
     var pace_line: [32]u8 = undefined;
     const wpm: u32 = @intFromFloat(@round(a.user.running_pace.?));
@@ -181,13 +174,12 @@ fn draw_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
         line_of(&pace_line, "{d} words a minute", .{wpm});
     const pace_x: f32 = @floatFromInt(pause_x + pause_radius_px + pace_gap_px);
     try a.footer.draw(page, pace_x, baseline, pace);
-    // The minutes left in the chapter; past the book's last phrase, none
     var minutes_buffer: stats.Minutes = undefined;
     var line: [64]u8 = undefined;
     var text: []const u8 = "End of the book";
     if (run.phrase) |p| {
         const words_left = s.chapter_words_left(.{ .para = p.para, .byte = p.start });
-        assert(words_left >= p.words); // The phrase's own, at least
+        assert(words_left >= p.words);
         const chapter_minutes = stats.minutes_at(a.user.running_pace.?, words_left);
         const left = stats.format_minutes(&minutes_buffer, chapter_minutes);
         text = line_of(&line, "{s} left in chapter", .{left});
@@ -196,7 +188,6 @@ fn draw_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     const text_x = right - try a.footer.measure(text);
     try a.footer.draw(page, text_x, baseline, text);
     const dial_x = @as(i32, @intFromFloat(text_x)) - dial_gap_px - dial_radius_px;
-    // The dial stays clear of the pause button, whatever the minutes' width
     assert(dial_x - icon_reach_px > pause_x + icon_reach_px);
     run_icons.dial(page, dial_x, cy, run.dial_step, run.pace_moved);
     if (paused) invert(page, top, footer_height_px);
@@ -218,7 +209,8 @@ pub fn phrase_at(a: *app.App, s: *const sess.Session, at: book_model.Pos) !?phra
     return phrases.at(s.paragraphs, at, .{ .ctx = &room, .call = Room.fits });
 }
 
-/// The space a phrase is shown in: `phrase_lines_max` lines of `width` in `font`.
+/// The space a phrase is shown in, `phrase_lines_max` lines of `width` in `font`. Words
+/// that can't be measured don't fit.
 const Room = struct {
     font: *Font,
     width: f32,
@@ -226,14 +218,13 @@ const Room = struct {
     fn fits(ctx: *const anyopaque, text: []const u8) bool {
         const room: *const Room = @ptrCast(@alignCast(ctx));
         var lines: [lines_max][]const u8 = undefined;
-        // A font that can't measure fits nothing more: the phrase ends where it was
         const count = wrap(room.font, text, room.width, &lines) catch return false;
         return count <= phrase_lines_max;
     }
 };
 
-/// The words of `text` at its end (`tail`) or start (`head`) that fit one line of
-/// `width`, the ellipsis that marks the cut included; whether any were left out.
+/// The words of `text` at its end (`tail`) or start (`head`) that fit one line of `width`
+/// with the ellipsis that marks a cut, and whether there was one.
 fn ends_within(
     font: *Font,
     text: []const u8,
@@ -244,10 +235,7 @@ fn ends_within(
     const room = width - try font.measure("\u{2026} ");
     if (try font.measure(text) <= width) return .{ .text = text, .cut = false };
     var best: []const u8 = "";
-    // Each turn tries one word more, from the end it keeps
-    var words = std.mem.tokenizeScalar(u8, text, ' ');
-    var count: u32 = 0;
-    while (words.next()) |_| count += 1;
+    const count = words_in(text);
     for (1..count + 1) |taken| {
         const part = switch (which) {
             .head => head_words(text, @intCast(taken)),
@@ -259,9 +247,18 @@ fn ends_within(
     return .{ .text = best, .cut = true };
 }
 
+/// How many words `text` has.
+fn words_in(text: []const u8) u32 {
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    var count: u32 = 0;
+    while (words.next()) |_| count += 1;
+    assert(count <= text.len);
+    return count;
+}
+
 fn head_words(text: []const u8, count: u32) []const u8 {
     assert(count > 0);
-    assert(count <= text.len); // A word is a letter at least
+    assert(count <= text.len);
     var seen: u32 = 0;
     for (text, 0..) |c, i| {
         if (c == ' ' and i > 0 and text[i - 1] != ' ') {
@@ -274,7 +271,7 @@ fn head_words(text: []const u8, count: u32) []const u8 {
 
 fn tail_words(text: []const u8, count: u32) []const u8 {
     assert(count > 0);
-    assert(count <= text.len); // A word is a letter at least
+    assert(count <= text.len);
     var seen: u32 = 0;
     var i = text.len;
     while (i > 0) : (i -= 1) {
@@ -286,9 +283,8 @@ fn tail_words(text: []const u8, count: u32) []const u8 {
     return text;
 }
 
-/// One line of `text` centred across the screen at `baseline`, with an ellipsis
-/// where it was cut: before it, for the end of what came before; after, for the start
-/// of what comes next.
+/// One line of `text` centred across the screen at `baseline`, with an ellipsis on the side
+/// it was cut.
 fn draw_line(
     a: *app.App,
     font: *Font,
@@ -306,7 +302,7 @@ fn draw_line(
 }
 
 fn with_ellipsis(buffer: []u8, before: []const u8, text: []const u8, after: []const u8) []const u8 {
-    assert(before.len + after.len > 0); // One side has it
+    assert(before.len > 0 or after.len > 0);
     return std.fmt.bufPrint(buffer, "{s}{s}{s}", .{ before, text, after }) catch text;
 }
 
@@ -323,9 +319,8 @@ fn draw_text(a: *app.App, font: *Font, px: i32, text: []const u8, middle: i32) !
     var lines: [lines_max][]const u8 = undefined;
     const width: f32 = @floatFromInt(a.display.screen.width - 2 * phrase_margin_px);
     const count = try wrap(font, text, width, &lines);
-    assert(count > 0); // A phrase has a word at least
+    assert(count > 0);
     const line_px: i32 = @intFromFloat(@as(f32, @floatFromInt(px)) * phrase_line_spacing);
-    // Each line's text's middle sits a third of its size above its baseline
     const block = @as(i32, @intCast(count)) * line_px;
     var baseline = middle - @divTrunc(block, 2) + @divTrunc(line_px, 2) + @divTrunc(px, 3);
     const centre: f32 = @floatFromInt(a.display.screen.width / 2);
@@ -336,9 +331,8 @@ fn draw_text(a: *app.App, font: *Font, px: i32, text: []const u8, middle: i32) !
     }
 }
 
-/// The page map: the page holding the reader's place, drawn as the reader would see
-/// it, shrunk to the corner, its words thin bars and `phrase`'s thick. Drawn into the
-/// screen, not shown.
+/// Draws the page map: the page holding the reader's place, as they would see it, shrunk to
+/// the corner, its words thin bars inside its edge and `phrase`'s thick.
 fn draw_map(a: *app.App, s: *sess.Session, phrase: ?phrases.Phrase) !void {
     assert(a.display.screen.width > map_margin_px + map_width_px);
     assert(map_top + map_height_px < text_top);
@@ -347,12 +341,10 @@ fn draw_map(a: *app.App, s: *sess.Session, phrase: ?phrases.Phrase) !void {
     const left = a.display.screen.width - map_margin_px - map_width_px;
     const page = a.display.on_screen();
     page.fill_rect(left, map_top, map_width_px, height, style.white);
-    // Its edge
     page.fill_rect(left, map_top, map_width_px, edge, style.black);
     page.fill_rect(left, map_top + height - edge, map_width_px, edge, style.black);
     page.fill_rect(left, map_top, edge, height, style.black);
     page.fill_rect(left + map_width_px - edge, map_top, edge, height, style.black);
-    // The page as drawn, for where its words are
     _ = try s.ensure(s.current, s.current);
     const words = s.page_words();
     const screen_width: f32 = @floatFromInt(a.display.screen.width);
@@ -366,7 +358,6 @@ fn draw_map(a: *app.App, s: *sess.Session, phrase: ?phrases.Phrase) !void {
         const x: u32 = left + shrink(w.x, scale);
         const y: u32 = map_top + shrink(w.y + @divTrunc(w.h, 2), scale) -| thick / 2;
         const width: u32 = @max(1, shrink(w.w, scale));
-        // Inside the map's edge
         const past_right = x + width >= left + map_width_px - edge;
         const past_foot = y + thick >= map_top + height - edge;
         if (past_right or past_foot) continue;
@@ -374,7 +365,7 @@ fn draw_map(a: *app.App, s: *sess.Session, phrase: ?phrases.Phrase) !void {
     }
 }
 
-/// A length on the page, shrunk to the map; nothing for one off the page's top or left.
+/// A length on the page, shrunk to the map; 0 for one off the page's top or left.
 fn shrink(length: i32, scale: f32) u32 {
     assert(scale > 0);
     assert(scale < 1);
@@ -384,7 +375,7 @@ fn shrink(length: i32, scale: f32) u32 {
 /// The dial swept to `step`, refreshed alone.
 pub fn show_dial(a: *app.App, cx: i32, step: u32, arrow: ?Run.Pace) !void {
     assert(step < dial_steps);
-    assert(cx > pause_x + icon_reach_px); // Right of the pause button, as drawn
+    assert(cx > pause_x + icon_reach_px);
     const cy = icons_y(a);
     run_icons.dial(a.display.on_screen(), cx, cy, step, arrow);
     const r = dial_radius_px;
@@ -406,19 +397,17 @@ pub fn pause_place(screen_height: u32) style.Point {
     return .{ .x = pause_x, .y = y };
 }
 
-/// `text`'s words in lines no wider than `width`, as many as `lines` holds; a word
-/// wider than a line by itself is broken where it reaches the edge.
+/// `text`'s words in lines no wider than `width`, as many as `lines` holds. A word wider
+/// than a line by itself is broken where it reaches the edge.
 fn wrap(font: *Font, text: []const u8, width: f32, lines: [][]const u8) !u32 {
     assert(width > 0);
     assert(lines.len > 0);
     var count: u32 = 0;
     var start: u32 = 0;
-    // Each turn ends a line, at least a character long
     while (start < text.len and count < lines.len) {
         while (start < text.len and text[start] == ' ') start += 1;
         if (start == text.len) break;
         var fitted = start;
-        // Each turn tries one more word on the line
         while (fitted < text.len) {
             var next = fitted;
             while (next < text.len and text[next] == ' ') next += 1;
@@ -426,7 +415,7 @@ fn wrap(font: *Font, text: []const u8, width: f32, lines: [][]const u8) !u32 {
             if (try font.measure(text[start..next]) > width) break;
             fitted = next;
         }
-        if (fitted == start) fitted = start + try font.fit(text[start..], width); // One long word
+        if (fitted == start) fitted = start + try font.fit(text[start..], width);
         lines[count] = text[start..fitted];
         count += 1;
         start = fitted;
@@ -435,8 +424,7 @@ fn wrap(font: *Font, text: []const u8, width: f32, lines: [][]const u8) !u32 {
     return count;
 }
 
-/// Rows `top` to `top + height` turned over, black for white and white for black,
-/// their smooth edges with them.
+/// Turns rows `top` to `top + height` black for white, their smooth edges with them.
 fn invert(page: Page, top: u32, height: u32) void {
     assert(height > 0);
     assert(top + height <= page.height);

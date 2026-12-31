@@ -1,12 +1,7 @@
-//! Following a reading list (reading_lists.zig) from an address typed in the library's
-//! search: a card over the library while noface looks for a list at it, with Cancel.
-//! The address itself is fetched first: a list noface reads (an RSS or Atom feed, or a
-//! plain list of addresses) is shown; a page has the feed it names looked at
-//! (`feed.linked`), or else the site's usual places for one (`feed.usual_paths`). A
-//! list found is shown, its title and newest items, and followed only when the reader
-//! taps Follow; an OPDS catalog's page found is added to the catalogs Sources lists
-//! (opds_catalogs.zig) when the reader taps Add catalog. What each step reads is read
-//! in the book's region, free while the library is in front, and given back after it.
+//! Following a reading list (reading_lists.zig) from an address typed in the library's search: a
+//! card over the library while noface looks for a list at it, then its title and newest items,
+//! followed only when the reader taps Follow. An OPDS catalog found is added to those Sources lists
+//! (opds_catalogs.zig). Each step reads in the book's region, free while no book is open.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -34,7 +29,6 @@ const wifi_pause = @import("../model/wifi_pause.zig");
 const follow_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 
 comptime {
-    // The card shows the wait at least once before giving up
     assert(Following.tick_us < wifi_pause.connect_us_max);
     assert(Following.tick_us < follow_us_max);
 }
@@ -55,7 +49,6 @@ pub const Followed = union(enum) {
     not_saved,
 
     /// What the library says of it, once it's back.
-    // Assertions: a table of what's said, every ending of which has a line.
     pub fn notice(f: Followed) []const u8 {
         return switch (f) {
             .followed => "Reading list followed. Its new links wait under Articles.",
@@ -70,14 +63,14 @@ pub const Followed = union(enum) {
     }
 };
 
-/// Where the address looked at came from: the one typed, the feed its page named, or
-/// the `index`th of the site's usual places.
+/// Where the address looked at came from: the one typed, looked at first, the feed its page
+/// named (`feed.linked`), or the `index`th of the site's usual places (`feed.usual_paths`).
 const Attempt = union(enum) { typed, linked, usual: u32 };
 
 /// The newest items of a list found shown, each a quiet row above Follow and Cancel.
 const shown_items_max = card.rows_longest - 2;
-/// The most of a list's title, and of each item's, kept to show: past a card's line, and
-/// as much as the list's line keeps.
+/// The most of a list's title, and of each item's, kept to show: past a card's line, and as
+/// much as the list's line keeps.
 const shown_bytes_max = source_lines.title_bytes_max;
 
 /// What `count` items of a list found are called: a catalog's entries, a list's posts.
@@ -90,7 +83,7 @@ fn counted_as(catalog: bool, count: u32) []const u8 {
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Following {
     assert(url.fetchable(address));
     assert(address.len <= url.typed_bytes_max);
-    assert(a.regions.book.empty()); // No book open beside the library
+    assert(a.regions.book.empty());
     var following: Following = .{
         .a = a,
         .background = background,
@@ -149,8 +142,8 @@ pub const Following = struct {
         return f.looked_buffer[0..f.looked_len];
     }
 
-    /// The card's rows: Cancel while looking; once a list is found, its newest items,
-    /// quiet, then Follow and Cancel.
+    /// The card's rows: Cancel while looking; once a list is found, its newest items, quiet,
+    /// then Follow and Cancel.
     fn rows(f: *const Following, out: *[card.rows_longest]card.Row) []const card.Row {
         assert(f.shown_count <= shown_items_max);
         if (f.step != .found) {
@@ -170,7 +163,6 @@ pub const Following = struct {
     pub fn draw(f: *Following, _: screen.Part) !void {
         const a = f.a;
         assert(f.background.holds(&a.display));
-        // Room for the longest host a feed's address holds, and the words about it
         var subtitle_buffer: [article_download.address_bytes_max + 64]u8 = undefined;
         const subtitle = switch (f.step) {
             .connecting => "Connecting to Wi-Fi\u{2026}",
@@ -194,23 +186,24 @@ pub const Following = struct {
         try a.display.show_band(0, a.display.screen.height);
     }
 
+    /// Follow or Cancel tapped: a tap above the card, or on its title or an item shown, does
+    /// nothing.
     pub fn on_tap(f: *Following, t: screen.Tap) !screen.Step(Followed) {
         assert(f.address_len > 0);
         var rows_buffer: [card.rows_longest]card.Row = undefined;
         const shown = f.rows(&rows_buffer);
-        // Above the card, its title, or an item shown: nothing
         const row = card.hit_with(t.y, @intCast(shown.len), .{}) orelse return .stay;
         if (row >= shown.len) return .stay;
-        if (row == shown.len - 1) return .{ .done = f.ended(.cancelled) }; // Its last row
+        if (row == shown.len - 1) return .{ .done = f.ended(.cancelled) };
         if (shown[row].quiet) return .stay;
-        assert(f.step == .found); // Follow is offered once a list is
+        assert(f.step == .found);
         return .{ .done = f.ended(f.follow()) };
     }
 
     /// Every second: Wi-Fi waited for, then each look's fetch, until a list is found.
     pub fn on_tick(f: *Following) !screen.Step(Followed) {
         assert(f.address_len > 0);
-        assert(f.a.regions.book.empty()); // Given back after each step
+        assert(f.a.regions.book.empty());
         const now = os.now_us();
         switch (f.step) {
             .connecting => switch (f.going.poll(f.a, now)) {
@@ -236,15 +229,15 @@ pub const Following = struct {
         return f.read_looked(now);
     }
 
-    /// The list at `at`, which came from `attempt`, fetched.
+    /// Looks for a list at `at`, which came from `attempt` and may be in the budget: a look
+    /// that can't be made goes on as one that failed.
     fn look(f: *Following, now: u64, at: []const u8, attempt: Attempt) screen.Step(Followed) {
         assert(f.step == .looking);
         assert(f.job == null);
-        f.attempt = attempt; // So a look that can't be made goes on as one that failed
-        if (at.len > f.looked_buffer.len) return f.not_found(now, .other);
-        @memcpy(f.looked_buffer[0..at.len], at); // `at` may be in the budget, reset after
-        f.looked_len = @intCast(at.len);
         f.attempt = attempt;
+        if (at.len > f.looked_buffer.len) return f.not_found(now, .other);
+        @memcpy(f.looked_buffer[0..at.len], at);
+        f.looked_len = @intCast(at.len);
         f.job = reading_lists.fetch_list(f.a.state_dir, f.looked(), now + follow_us_max) orelse
             return .{ .done = f.ended(.{ .not_fetched = .other }) };
         return .{ .redraw = .all };
@@ -267,9 +260,8 @@ pub const Following = struct {
         return f.next_usual(now);
     }
 
-    /// The look under way failed with `failure`: one that says the site can't be
-    /// reached ends it, as no other path of it would be either; the site's own answer
-    /// (no such page, too large, nothing) goes on to its next usual place.
+    /// The look under way failed with `failure`: a site that can't be reached ends it, and one
+    /// that answers with no list there has its next usual place looked at.
     fn not_found(f: *Following, now: u64, failure: fetched.Failure) screen.Step(Followed) {
         assert(f.job == null);
         const unreachable_site = switch (failure) {
@@ -303,8 +295,8 @@ pub const Following = struct {
         return f.next_usual(now);
     }
 
-    /// The list found kept to show: its title (its site's for none), how many items it
-    /// has, and its newest items' titles (their addresses for none), cut to fit.
+    /// Keeps the list found to show, cut to fit: its title, how many items it has, and its
+    /// newest items' titles (their addresses for none). Wi-Fi rests while the reader decides.
     fn show(f: *Following, found: feed.Feed) screen.Step(Followed) {
         assert(f.job == null);
         const title = reading_lists.title_of(found, f.looked());
@@ -318,21 +310,19 @@ pub const Following = struct {
         }
         f.step = .found;
         log.info("follow found: {d} posts", .{f.items_count});
-        // Nothing more is fetched: the device free to sleep, and noface's Wi-Fi pause
-        // made again, while the reader decides
         f.going.give_back(f.a);
         assert(f.shown_count <= shown_items_max);
         return .{ .redraw = .all };
     }
 
-    /// The list found followed: its own address, the one that was looked at.
+    /// The list found followed, or the catalog kept with those browsed: its own address, the
+    /// one that was looked at.
     fn follow(f: *Following) Followed {
         assert(f.step == .found);
         assert(f.job == null);
         const alloc = f.budget.allocator();
         defer f.budget.reset(.give_back);
         const title = f.title_buffer[0..f.title_len];
-        // A catalog is kept with the catalogs browsed, a list with the lists followed
         const store = if (f.catalog) opds_catalogs.store else reading_lists.lists;
         const added = store.add(alloc, f.a.state_dir, f.looked(), title) catch false;
         log.info("list followed: {}, a catalog: {}", .{ added, f.catalog });

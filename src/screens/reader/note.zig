@@ -11,8 +11,8 @@ const notes = @import("../../ui/notes.zig");
 const app = @import("../../app.zig");
 const sess = @import("session.zig");
 
-/// The note open over the page: its paragraphs, copied to be drawn as a note's text,
-/// and the panel on screen.
+/// The note open over the page: its paragraphs, copied to be drawn as a note's text, and
+/// the panel on screen.
 pub const Footnote = struct {
     parts: [note_rules.max_note_parts]book_model.Paragraph = undefined,
     len: u32 = 0,
@@ -21,9 +21,9 @@ pub const Footnote = struct {
     /// Where the next part of a note too long for the panel starts.
     next: ?book_model.Pos = null,
 
-    /// Opens the note at paragraph `target`, a reference's, in a panel over the page.
+    /// Opens the note at paragraph `target`, a reference's, in a panel over the page: its
+    /// parts shown, running on, though the book may hide it in its text.
     pub fn open(f: *Footnote, a: *app.App, s: *sess.Session, target: u32) !void {
-        // Layout keeps only references to paragraphs of the book
         assert(target < s.paragraphs.len);
         f.len = note_rules.note_length(s.paragraphs, target);
         assert(f.len > 0);
@@ -33,15 +33,15 @@ pub const Footnote = struct {
             part.* = source;
             part.note = false;
             part.note_start = false;
-            part.hidden = false; // Shown here, though the book hides it in its text
-            part.page_start = false; // A note's parts run on in its panel
+            part.hidden = false;
+            part.page_start = false;
             part.links = &.{};
         }
         try f.show(a, s, .{}, null);
     }
 
-    /// A tap at height `y`: on the panel of a note with more to it, shows the next part
-    /// in a panel the same height, and is true; false when the tap closes the note.
+    /// A tap at height `y`: on the panel of a note with more to it, shows the next part in
+    /// a panel the same height, and is true; false when the tap closes the note.
     pub fn tap(f: *Footnote, a: *app.App, s: *sess.Session, y: i32) !bool {
         assert(f.len > 0);
         assert(f.top <= a.display.screen.height);
@@ -57,12 +57,13 @@ pub const Footnote = struct {
         assert(s.current < s.paging.pages.len);
         log.info("note closed", .{});
         @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
-        a.stamp_clock(); // Over the page, as a turn draws it (session.zig `show`)
+        a.stamp_clock();
         try a.display.show_band(f.top, a.display.screen.height - f.top);
         f.* = .{};
     }
 
-    /// Shows the note from `start`, in a panel of the height it needs or `fixed`.
+    /// Shows the note from `start`, in a panel of the height it needs or `fixed`, over the
+    /// page as the reader sees it, its clock stamped again.
     fn show(
         f: *Footnote,
         a: *app.App,
@@ -89,7 +90,7 @@ pub const Footnote = struct {
         };
         try notes.render(font, a.ui, panel, parts, start, fitted.next != null);
         a.display.put_composed();
-        a.stamp_clock(); // The page composed is the book's, its clock not on it
+        a.stamp_clock();
         try a.display.show_band(top, fitted.height);
         f.top = top;
         f.next = fitted.next;

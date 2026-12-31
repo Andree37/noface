@@ -235,6 +235,7 @@ test {
     _ = @import("epd/screen.zig");
     _ = @import("screens/battery.zig");
     _ = @import("screens/reader/picture.zig");
+    _ = @import("screens/reader/highlight.zig");
     _ = @import("ui/keyboard.zig");
     _ = @import("ui/search_sheet.zig");
     _ = @import("ui/pin_pad.zig");

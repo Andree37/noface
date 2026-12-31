@@ -1,8 +1,7 @@
-//! Every control a script taps, by name: "toolbar.bookmark", "key.s", "card.3.0". Each
-//! point comes from the place its screen publishes (`place` in each of ui/), worked out
-//! from the same layout its taps are, so a script tapping a name follows the control
-//! wherever layout moves it, and never taps where it isn't. The scenarios tap these
-//! points, and the device tests' scripts (tools/e2e.zig) their names.
+//! Every control a script taps, by name: "toolbar.bookmark", "key.s", "card.3.0". Each point
+//! comes from the place its screen publishes (`place` in each of ui/), so a script follows the
+//! control wherever layout moves it. The scenarios tap these points, and the device tests'
+//! scripts (tools/e2e.zig) their names.
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("../ui/style.zig");
@@ -37,9 +36,8 @@ pub const Place = struct { name: []const u8, point: Point };
 const width = style.screen_width;
 const height = style.screen_height;
 
-/// Taps on a page of the book: turning on and back, a third of the width either side,
-/// the top, which opens the toolbar, and the middle, which closes what's over the page.
-/// Each halfway down, clear of the thumbs' strip along the bottom.
+/// Taps on a page of the book: turning on and back, the top, which opens the toolbar, and the
+/// middle, which closes what's over the page. Each is clear of the thumbs' strip along the bottom.
 pub const page = struct {
     pub const forward: Point = .{ .x = width - width / 6, .y = height / 2 };
     pub const back: Point = .{ .x = width / 6, .y = height / 2 };
@@ -47,8 +45,8 @@ pub const page = struct {
     pub const middle: Point = .{ .x = width / 2, .y = height / 2 };
 };
 
-/// Taps while running mode is on: its top band, which pauses with the card, and its
-/// three columns, back, pause or resume, and on (model/running.zig).
+/// Taps while running mode is on: its top band, and its three columns, back, pause or resume,
+/// and on (model/running.zig).
 pub const running_mode = struct {
     pub const top: Point = .{ .x = width / 2, .y = run.pause_band_px / 2 };
     pub const back: Point = .{ .x = width / 6, .y = height / 2 };
@@ -56,7 +54,8 @@ pub const running_mode = struct {
     pub const next: Point = .{ .x = width - width / 6, .y = height / 2 };
 };
 
-/// Every place by name, worked out as noface is built.
+/// Every place by name, worked out as noface is built. A name's last parts are the control and,
+/// for one of several, which: "library.filter.unread", "aa.size.0", "card.<rows>.<row>".
 pub const all = places: {
     @setEvalBranchQuota(200_000);
     var list: []const Place = &.{
@@ -64,7 +63,6 @@ pub const all = places: {
         .{ .name = "page.back", .point = page.back },
         .{ .name = "page.top", .point = page.top },
         .{ .name = "page.middle", .point = page.middle },
-        // A tap anywhere, as on the battery's bubble, which any tap closes
         .{ .name = "screen.middle", .point = .{ .x = width / 2, .y = height / 2 } },
         .{ .name = "running.top", .point = running_mode.top },
         .{ .name = "running.back", .point = running_mode.back },
@@ -88,7 +86,6 @@ pub const all = places: {
         .{ .name = "key.space", .point = keyboard.place(.space) },
         .{ .name = "key.search", .point = keyboard.place(.enter) },
     };
-    // Every control the toolbar has, as its `place` says: none listed here by hand
     for (std.enums.values(toolbar.Hit)) |h| {
         const point = toolbar.place(h) orelse continue;
         list = list ++ .{Place{ .name = "toolbar." ++ @tagName(h), .point = point }};
@@ -99,22 +96,18 @@ pub const all = places: {
     }) |h| {
         list = list ++ .{Place{ .name = "library." ++ @tagName(h), .point = library.place(h) }};
     }
-    // Each filter the family offers, and each order, in the list the filter's button
-    // drops on the first page: "library.filter.unread", "library.sort.author"
     for (library.filters_offered(platform.offers)) |f| {
-        const point = library.list_place(platform.offers, .{ .filter = f }).?; // Offered
+        const point = library.list_place(platform.offers, .{ .filter = f }).?;
         list = list ++ .{Place{ .name = "library.filter." ++ @tagName(f), .point = point }};
     }
     for (std.enums.values(catalog.Order)) |o| {
-        const point = library.list_place(platform.offers, .{ .order = o }).?; // Every one
+        const point = library.list_place(platform.offers, .{ .order = o }).?;
         list = list ++ .{Place{ .name = "library.sort." ++ @tagName(o), .point = point }};
     }
-    // The list's tabs, each showing its part: "library.list.sort" before a sort's row
     for (std.enums.values(library.Part)) |part| {
         const point = library.tab_place(platform.offers, part);
         list = list ++ .{Place{ .name = "library.list." ++ @tagName(part), .point = point }};
     }
-    // The grid's first book on the first page, under the hero
     list = list ++ .{Place{ .name = "library.book.first", .point = library.place(.{ .book = 0 }) }};
     for (std.enums.values(aa.Tab)) |t| {
         const point = aa.place(platform.offers, .themes, .{ .tab = t });
@@ -125,19 +118,15 @@ pub const all = places: {
         const point = aa.place(platform.offers, .themes, .{ .theme = i });
         list = list ++ .{Place{ .name = name, .point = point }};
     }
-    // Each switch the family shows by the setting it flips: "aa.switch.bold"
     for (aa.switches, 0..) |sw, i| {
         if (!aa.switch_shown(platform.offers, i)) continue;
         const point = aa.place(platform.offers, sw.tab, .{ .toggle = i });
         list = list ++ .{Place{ .name = "aa.switch." ++ @tagName(sw.field), .point = point }};
     }
-    // Each of the device's typefaces by its name, "aa.family.bookerly": where the grid
-    // puts them with no typefaces of the reader's own, as the tests' devices have none
     for (settings_model.builtin_families, 0..) |family, i| {
         const name = "aa.family." ++ lower(family);
         list = list ++ .{Place{ .name = name, .point = aa.family_place(.{}, i) }};
     }
-    // Each step of each slider, from the first: "aa.size.0", "aa.margins.3"
     for ([_]struct { []const u8, aa.Row }{
         .{ "size", aa.size_row },
         .{ "spacing", aa.spacing_row },
@@ -147,13 +136,10 @@ pub const all = places: {
         list = list ++ .{Place{ .name = name, .point = aa.step_place(named[1], step) }};
     };
     for (std.enums.values(more.Option)) |o| {
-        if (o == .cancel) continue; // Not on the menu: a tap above the card is
-        if (o == .unread) continue; // Where Finished is, for a finished book
+        if (o == .cancel) continue;
+        if (o == .unread) continue;
         list = list ++ .{Place{ .name = "more." ++ @tagName(o), .point = more.place(o) }};
     }
-    // Every control the panel has, as its `place` says, for what the family offers:
-    // over the library by its name alone, over a book with "book." before it, as the
-    // tiles sit apart where Sources is offered and where it isn't
     for (std.enums.values(menu.Hit)) |h| {
         if (menu.place(panel.over_library, h)) |point| {
             list = list ++ .{Place{ .name = "panel." ++ @tagName(h), .point = point }};
@@ -183,7 +169,6 @@ pub const all = places: {
         const name = std.fmt.comptimePrint("goto.row.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = goto.lines.place(.{ .row = r }) }};
     }
-    // A catalog's page's rows of two lines, and their Download buttons
     for (0..goto.two_lines.rows) |r| {
         const name = std.fmt.comptimePrint("catalog.row.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = goto.two_lines.place(.{ .row = r }) }};
@@ -192,12 +177,10 @@ pub const all = places: {
     }
     const cancel_point = search_sheet.place_cancel();
     list = list ++ .{Place{ .name = "library.search.cancel", .point = cancel_point }};
-    // The books the library's search lists as it's typed into
     for (0..search_sheet.max_rows) |r| {
         const name = std.fmt.comptimePrint("library.found.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = search_sheet.place_row(r) }};
     }
-    // The PIN's pad: "pin.key.4", "pin.delete", "pin.cancel"
     for (0..10) |d| {
         const name = std.fmt.comptimePrint("pin.key.{d}", .{d});
         list = list ++ .{Place{ .name = name, .point = pin_pad.place(.{ .digit = d }) }};
@@ -206,8 +189,6 @@ pub const all = places: {
         Place{ .name = "pin.delete", .point = pin_pad.place(.delete) },
         Place{ .name = "pin.cancel", .point = pin_pad.place(.cancel) },
     };
-    // The letters as the keyboard shows them first; the digits on its 123 keys
-    // ("key.123" to show them, "key.abc" back), as Go to page shows them first
     for ("qwertyuiopasdfghjklzxcvbnm") |char| {
         const point = keyboard.place(.{ .char = char });
         list = list ++ .{Place{ .name = "key." ++ .{char}, .point = point }};
@@ -216,7 +197,6 @@ pub const all = places: {
         const point = keyboard.place(.{ .char = char });
         list = list ++ .{Place{ .name = "key.123." ++ .{char}, .point = point }};
     }
-    // The symbols a web address is typed with, on the 123 keys, by name
     const address_symbols = [_]struct { []const u8, u21 }{
         .{ "dot", '.' }, .{ "slash", '/' }, .{ "colon", ':' }, .{ "dash", '-' },
     };
@@ -229,7 +209,6 @@ pub const all = places: {
         Place{ .name = "key.abc", .point = keyboard.place(.{ .layer = .letters }) },
         Place{ .name = "key.shift", .point = keyboard.place(.shift) },
     };
-    // A card's rows, for cards of every length: "card.<rows>.<row>"
     for (1..card.rows_longest + 1) |rows| for (0..rows) |i| {
         const name = std.fmt.comptimePrint("card.{d}.{d}", .{ rows, i });
         list = list ++ .{Place{ .name = name, .point = card.place(rows, i) }};
@@ -241,7 +220,6 @@ pub const all = places: {
 
 comptime {
     @setEvalBranchQuota(200_000);
-    // Each name once, so a name taps one place, and every place on the screen
     for (all, 0..) |p, i| {
         for (all[i + 1 ..]) |other| assert(!std.mem.eql(u8, p.name, other.name));
         assert(p.point.x >= 0);

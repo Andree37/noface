@@ -16,6 +16,7 @@ pub const clean = [_][]const u8{
     "src/pdf/",
     "src/platform/",
     "src/pretend/",
+    "src/screens/",
     "src/sys/",
     "src/text/",
     "src/web/",

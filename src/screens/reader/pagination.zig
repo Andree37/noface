@@ -1,9 +1,6 @@
-//! An open book's pages, by the kind of book it is: one noface lays out (`Flowing`),
-//! its first open's layout running in idle moments and its page breaks saved; or one
-//! laid out by its file (`Fixed`, a PDF), a page a paragraph, drawn through its view,
-//! with what its pages were read and measured to hold saved. Either way, what's derived
-//! of the book and not yet saved is kept here alone, and saved where the reader stops
-//! (`save`), never between taps.
+//! An open book's pages, by its kind: one noface lays out (`Flowing`), or one laid out by
+//! its file (`Fixed`, a PDF), a page a paragraph. What's derived of the book and not yet
+//! saved is kept here alone, till the reader stops (`save`).
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("../../model/book.zig");
@@ -19,8 +16,8 @@ const file = @import("../../sys/file.zig");
 const calls = @import("../../sys/calls.zig");
 const test_paths = @import("../../sys/test_paths.zig");
 
-/// Page breaks laid out or used and not yet saved: the key they're saved under (the
-/// book's and the settings' they were laid out with), and the breaks.
+/// Page breaks laid out or used and not yet saved, and the key they're saved under: the
+/// book's and the settings' they were laid out with.
 pub const Unsaved = struct { key: u64, breaks: page_store.Use };
 
 /// What only a book of its kind has.
@@ -28,24 +25,24 @@ pub const Kind = union(enum) { flowing: Flowing, fixed: Fixed };
 
 /// A book noface lays out: an EPUB, or one of the device's own.
 pub const Flowing = struct {
-    /// Where its page breaks are saved, and its file's print (formats.zig `print`),
-    /// which they're kept under.
+    /// Where its page breaks are saved.
     pages_path: [:0]const u8,
+    /// Its file's print (formats.zig `print`), which they're kept under.
     book_print: u64,
-    /// A first open's layout still running in idle moments: pages count from the
-    /// reader's place until it's done.
+    /// A first open's layout, still running in idle moments: pages count from the reader's
+    /// place until it's done.
     progress: ?*paginate.Progressive = null,
     /// Page breaks laid out or used while the book is open and not yet saved.
     unsaved: ?Unsaved = null,
 
-    /// Saves the page breaks laid out or used since the book opened or last saved
-    /// them, if any, with the book's `words`, encoded in `alloc`.
+    /// Saves the page breaks laid out or used since they were last saved, if any, with the
+    /// book's `words`, encoded in `alloc`.
     fn save(f: *Flowing, alloc: std.mem.Allocator, words: Words) void {
         const unsaved = f.unsaved orelse return;
         switch (unsaved.breaks) {
             .laid_out => |pages| {
                 assert(pages.len > 0);
-                assert(std.meta.eql(pages[0], book_model.Pos{})); // From the book's start
+                assert(std.meta.eql(pages[0], book_model.Pos{}));
             },
             .reused => {},
         }
@@ -55,20 +52,20 @@ pub const Flowing = struct {
     }
 };
 
-/// A book laid out by its file (a PDF): its pages drawn by the page renderer through
-/// its view, a paragraph each, never laid out by noface.
+/// A book laid out by its file (a PDF): its pages drawn by the page renderer through its
+/// view, never laid out by noface.
 pub const Fixed = struct {
     view: *render_view.View,
-    /// Where what its pages were read to hold is saved, and how much of it is
-    /// (fixed_store.zig): null for a book opened with a password, never saved.
+    /// Where what its pages were read to hold is saved, and how much of it is: null for a
+    /// book opened with a password.
     store: ?fixed_store.Store,
     /// Its pages' ink as their text lays it out, in the book's memory, saved with it.
     ink: []const ?page_ink.Shape,
-    /// Where the page it's left on is saved as shown (shown_store.zig): null for a book
-    /// opened with a password, never saved.
+    /// Where the page it's left on is saved as shown: null for a book opened with a
+    /// password.
     shown_at: ?shown_store.Store,
-    /// The page it was left on last, as saved, in the book's memory: put back as it
-    /// was, not drawn, when it's shown. Null for none.
+    /// The page it was left on last, as saved, in the book's memory: put back, not drawn,
+    /// when it's shown.
     shown: ?shown_store.Shown,
 
     /// Saves its pages' text, ink and measures, encoded in `alloc`, when the saved file
@@ -81,8 +78,8 @@ pub const Fixed = struct {
         fixed_store.save(store, alloc, paragraphs, f.ink, f.view.measured, stand_in);
     }
 
-    /// Saves page `index`, the one it's left on, as its view shows it on a page `size`
-    /// big, drawn in `budget` and packed in `alloc`, when the saved page is another.
+    /// Saves page `index`, the one it's left on, as its view shows it on a page `size` big,
+    /// drawn in `budget` and packed in `alloc`, when the saved page is another.
     pub fn save_shown(
         f: *Fixed,
         alloc: std.mem.Allocator,
@@ -106,13 +103,13 @@ pub const Pagination = struct {
         assert(p.pages.len > 0);
         return switch (p.kind) {
             .flowing => |f| f.progress,
-            .fixed => null, // Its pages are its file's, all of them from the start
+            .fixed => null,
         };
     }
 
-    /// The book's laying out, for a book noface lays out.
+    /// The layout of a book noface lays out.
     pub fn flowing(p: *Pagination) *Flowing {
-        assert(p.kind == .flowing); // Asked only where a book is laid out by noface
+        assert(p.kind == .flowing);
         assert(p.pages.len > 0);
         return &p.kind.flowing;
     }
@@ -126,12 +123,8 @@ pub const Pagination = struct {
         return end;
     }
 
-    /// Saves what's derived of the book and not saved yet: a flowing book's page
-    /// breaks, a fixed one's text, ink and measures, encoded in `alloc`, its `words`
-    /// saved with the breaks. Called where the reader stops (locking, closing) and,
-    /// for breaks, before the memory they're in is emptied (a settings change); never
-    /// between taps, as a write and its fsync on the user drive take a while. Lost to a
-    /// crash before that, it's only worked out again when the book is next opened.
+    /// Saves what's derived of the book and not saved yet: page breaks, with `words`, or a fixed
+    /// book's text, ink and measures. None of it is lost to a crash: it's worked out again.
     pub fn save(
         p: *Pagination,
         alloc: std.mem.Allocator,
@@ -139,7 +132,7 @@ pub const Pagination = struct {
         words: Words,
     ) void {
         assert(p.pages.len > 0);
-        assert(words.before.len == paragraphs.len + 1); // Counted as the book opened
+        assert(words.before.len == paragraphs.len + 1);
         switch (p.kind) {
             .flowing => |*f| f.save(alloc, words),
             .fixed => |*f| f.save(alloc, paragraphs),
@@ -147,14 +140,13 @@ pub const Pagination = struct {
     }
 };
 
-test "a flowing book's breaks are saved once where the reader stops; a fixed one never lays out" {
+test "a flowing book's breaks are saved once where the reader stops" {
     const alloc = std.testing.allocator;
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "pagination-test");
-    defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
+    defer _ = calls.unlink(path);
     const paragraphs = [_]book_model.Paragraph{ .{ .text = "one two" }, .{ .text = "three" } };
-    const before = [_]u64{ 0, 2, 3 };
-    const words: Words = .{ .before = &before };
+    const words: Words = .{ .before = &.{ 0, 2, 3 } };
     const pages = [_]book_model.Pos{ .{}, .{ .para = 1 } };
     var flowing: Pagination = .{ .pages = &pages, .kind = .{ .flowing = .{
         .pages_path = path,
@@ -165,14 +157,19 @@ test "a flowing book's breaks are saved once where the reader stops; a fixed one
     flowing.save(alloc, &paragraphs, words);
     try std.testing.expect(file.exists(path));
     try std.testing.expectEqual(@as(?Unsaved, null), flowing.kind.flowing.unsaved);
-    // Nothing left to save: the file isn't written again
-    _ = calls.unlink(path); // Ignored: checked just below
+    _ = calls.unlink(path);
     flowing.save(alloc, &paragraphs, words);
     try std.testing.expect(!file.exists(path));
-    // A book laid out by its file has no layout running, and one opened with a password
-    // has nothing saved, its view never read for it
+}
+
+test "a PDF opened with a password has no layout running and nothing to save" {
+    const alloc = std.testing.allocator;
+    const paragraphs = [_]book_model.Paragraph{ .{ .text = "one two" }, .{ .text = "three" } };
+    const words: Words = .{ .before = &.{ 0, 2, 3 } };
+    const pages = [_]book_model.Pos{ .{}, .{ .para = 1 } };
+    const never_read: *render_view.View = undefined;
     var fixed: Pagination = .{ .pages = &pages, .kind = .{ .fixed = .{
-        .view = undefined,
+        .view = never_read,
         .store = null,
         .ink = &.{},
         .shown_at = null,
@@ -180,5 +177,4 @@ test "a flowing book's breaks are saved once where the reader stops; a fixed one
     } } };
     try std.testing.expectEqual(@as(?*paginate.Progressive, null), fixed.progress());
     fixed.save(alloc, &paragraphs, words);
-    try std.testing.expect(!file.exists(path));
 }

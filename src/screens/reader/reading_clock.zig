@@ -1,7 +1,6 @@
-//! The reading clock: time on the page in front of the reader, and in the book. It
-//! stops while something covers the page or the device sleeps, and time on a page adds
-//! up across those, so a page read in two sittings counts as one page read in the time
-//! of both. The session says when the reader leaves a page, and where its time goes.
+//! The reading clock: time on the page in front of the reader, and in the book. It stops
+//! while something covers the page or the device sleeps, and a page's time adds up across
+//! stops. The session says when the reader leaves a page.
 const std = @import("std");
 const assert = std.debug.assert;
 const stats = @import("../../model/stats.zig");
@@ -23,7 +22,7 @@ pub const Clock = struct {
 
     /// Adds the time since the clock last started to the current page's time.
     fn tick(c: *Clock, now: u64) void {
-        const shown = c.shown_us orelse return; // Stopped: nothing to add
+        const shown = c.shown_us orelse return;
         const page_us_before = c.page_us;
         c.page_us += now -| shown;
         c.shown_us = now;
@@ -43,8 +42,8 @@ pub const Clock = struct {
         assert(!c.stopped());
     }
 
-    /// The page being left: its time goes to the book, as counted (a page left open
-    /// for hours isn't hours of reading), and the next page's time starts at nothing.
+    /// The page being left: its time goes to the book, as counted, as a page left open for
+    /// hours isn't hours of reading. The next page's time starts now, if the clock runs.
     pub fn leave_page(c: *Clock, now: u64) Left {
         c.tick(now);
         const us = c.page_us;
@@ -52,7 +51,6 @@ pub const Clock = struct {
         c.page_us = 0;
         const counted = stats.counted_seconds(us / std.time.us_per_s);
         c.seconds_read += counted;
-        // A page arrived at starts its time now, if the clock runs
         if (c.shown_us != null) c.shown_us = now;
         assert(c.seconds_read >= seconds_before);
         assert(c.page_us == 0);
@@ -74,8 +72,9 @@ test "time on a page adds up across stops, and goes to the book when it's left" 
     var c: Clock = .{ .seconds_read = 100 };
     try std.testing.expect(c.stopped());
     c.start(0);
-    c.stop(20 * s); // A menu over the page
-    c.stop(500 * s); // Time stopped isn't counted
+    const covered_at = 20 * s;
+    c.stop(covered_at);
+    c.stop(500 * s);
     c.start(500 * s);
     try std.testing.expectEqual(@as(u64, 130), c.seconds_total(510 * s));
     const left = c.leave_page(530 * s);

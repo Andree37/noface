@@ -1,9 +1,7 @@
-//! The PIN the hidden books are kept behind (model/hidden_pin.zig), typed on a pad of
-//! its own screen (ui/pin_pad.zig): chosen on the first visit, typed twice to be sure
-//! of it, and asked for on every visit after. Shown as dots; a wrong one is said, to
-//! try again, a while apart after several in a row. Done once the PIN is right, or
-//! chosen and saved; closed by Cancel. One line says how to reset it: the file's name,
-//! deleted over USB.
+//! The PIN the hidden books are kept behind (model/hidden_pin.zig), typed on a pad of its own
+//! screen (ui/pin_pad.zig): chosen on the first visit, typed twice to be sure of it, and asked
+//! for on every visit after. Done once the PIN is right, or chosen and saved; closed by Cancel.
+//! The file's name, said on it, is how to reset it: deleted over USB.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -34,9 +32,8 @@ const read_bytes = hidden_pin.text_bytes + 1;
 /// What the screen says over the dots: what to type now, or why the last didn't do.
 const Note = enum { choose, confirm, differ, not_saved, enter, wrong, wait };
 
-/// The PIN entry, to open over the library (`screen.open`): asking for the PIN kept, or
-/// for one to be chosen when none is (no file, or one that doesn't read as a PIN),
-/// with the app's count of wrong ones (`App.pin_tries`), which it keeps up.
+/// The PIN entry, to open over the library (`screen.open`): asking for the PIN kept, or for one
+/// to be chosen when none is, counting wrong ones in the app (`App.pin_tries`).
 pub fn make(a: *app.App) PinEntry {
     const kept = read_kept(a);
     const result: PinEntry = .{
@@ -55,7 +52,7 @@ fn read_kept(a: *const app.App) ?hidden_pin.Kept {
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = path_in(&path_buffer, a.state_dir, paths.data.hidden_pin) catch return null;
-    assert(path.len > a.state_dir.len); // Inside the data folder
+    assert(path.len > a.state_dir.len);
     var buffer: [read_bytes]u8 = undefined;
     const text = file.read_small(path, &buffer) catch return null;
     return hidden_pin.Kept.read(text);
@@ -66,7 +63,7 @@ fn save(a: *const app.App, kept: *const hidden_pin.Kept) bool {
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = path_in(&path_buffer, a.state_dir, paths.data.hidden_pin) catch return false;
-    assert(path.len > a.state_dir.len); // Inside the data folder
+    assert(path.len > a.state_dir.len);
     var buffer: [hidden_pin.text_bytes]u8 = undefined;
     const saved = file.write_small(path, kept.text(&buffer));
     if (!saved) log.info("pin: not saved", .{});
@@ -96,15 +93,17 @@ pub const PinEntry = struct {
     /// Drawn under the status strip (`pin_pad`), which goes on being read.
     pub const leaves_strip = true;
     a: *app.App,
-    kept: ?hidden_pin.Kept, // Null: none set, so one is chosen
+    /// The PIN set, or null for none, so one is chosen.
+    kept: ?hidden_pin.Kept,
     note: Note,
-    chosen: ?hidden_pin.Pin = null, // Typed once while choosing, to be typed again
-    typed: hidden_pin.Pin = @splat(0), // The digits typed so far, the first `count`
+    /// The PIN typed once while choosing, to be typed again.
+    chosen: ?hidden_pin.Pin = null,
+    /// The digits typed so far, the first `count`.
+    typed: hidden_pin.Pin = @splat(0),
     count: u32 = 0,
 
-    /// What holds of the screen between taps: what's typed is short of a PIN (a whole
-    /// one is taken at once), a PIN typed once is one being chosen, and the note says
-    /// what fits whether one is kept.
+    /// What holds between taps: what's typed is short of a PIN, as a whole one is taken at once, a
+    /// PIN typed once is one being chosen, and the note says what fits whether one is kept.
     fn invariants(e: *const PinEntry) void {
         assert(e.count < hidden_pin.digits_count);
         if (e.chosen != null) assert(e.kept == null);
@@ -112,8 +111,8 @@ pub const PinEntry = struct {
         if (e.note == .enter or e.note == .wrong) assert(e.kept != null);
     }
 
-    /// The whole screen as it opens, and then only the note and the dots as digits are
-    /// typed, on the partial waveform the keys' changes were shown with: no flash.
+    /// The whole screen as it opens, and then only the note and the dots as digits are typed,
+    /// on the partial waveform the keys' changes were shown with: no flash.
     pub fn draw(e: *PinEntry, part: screen.Part) !void {
         const a = e.a;
         e.invariants();
@@ -134,9 +133,8 @@ pub const PinEntry = struct {
         }
     }
 
-    /// A key tapped: a digit typed, unless a wait after wrong PINs is still running,
-    /// which is said again with the time left; a whole PIN typed is taken at once.
-    /// Delete takes the last digit back, Cancel leaves; off the pad, nothing.
+    /// A key tapped: a digit typed, a whole PIN taken at once, the last digit deleted, or
+    /// Cancel. While the wait after wrong PINs runs, a digit only says again the time left.
     pub fn on_tap(e: *PinEntry, t: screen.Tap) !screen.Step(void) {
         e.invariants();
         const key = pin_pad.hit(t.x, t.y) orelse return .stay;
@@ -163,9 +161,8 @@ pub const PinEntry = struct {
         }
     }
 
-    /// A whole PIN typed at `now_us`: checked against the one kept, or, while one is
-    /// chosen, kept to be typed again, then saved once both are the same. What was
-    /// typed is wiped either way.
+    /// Takes a whole PIN typed at `now_us`: checked against the one kept, or, while one is
+    /// chosen, kept to be typed again, then saved once both are the same.
     fn whole(e: *PinEntry, now_us: u64) screen.Step(void) {
         assert(e.count == hidden_pin.digits_count);
         assert(hidden_pin.is_pin(&e.typed));
@@ -199,7 +196,6 @@ pub const PinEntry = struct {
             return .{ .redraw = .changing };
         }
         log.info("pin: chosen", .{});
-        // Kept from now on, as the next asking reads it
         e.kept = kept;
         e.note = .enter;
         return .{ .done = {} };
@@ -229,5 +225,5 @@ pub const PinEntry = struct {
 };
 
 comptime {
-    assert(hidden_pin.digits_count == 4); // As the notes say
+    assert(hidden_pin.digits_count == 4);
 }

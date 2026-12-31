@@ -36,7 +36,7 @@ pub const Entry = struct {
         var dots_buffer: [search.query_bytes_max * dot.len]u8 = undefined;
         const dots = shown(&dots_buffer, e.typed.slice());
         const top = search_sheet.top;
-        assert(dots.len % dot.len == 0); // Whole dots, a character each
+        assert(dots.len % dot.len == 0);
         try search_sheet.render_bar(a.ui, page, top, dots, "Password", .none);
         const note_height = keyboard.top - search_sheet.content_top;
         page.fill_rect(0, search_sheet.content_top, page.width, note_height, style.white);
@@ -52,10 +52,9 @@ pub const Entry = struct {
         try a.display.show_band(top, bottom - top);
     }
 
+    /// Only Cancel closes it: a tap on the library's strip, above the sheet, does nothing.
     pub fn on_tap(e: *Entry, t: screen.Tap) !screen.Step(Query) {
         assert(e.typed.len <= e.typed.buf.len);
-        // Above the sheet, the library's strip, which a tap leaves be, as the library's
-        // search does: only Cancel closes it
         if (search_sheet.bar_hit(search_sheet.top, t.x, t.y)) |h| {
             return if (h == .cancel) .close else .stay;
         }

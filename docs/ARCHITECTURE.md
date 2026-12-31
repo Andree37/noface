@@ -662,8 +662,9 @@ ends the sum. If a finger made it, and the page did change, it's dropped, as it 
 at the page before.
 
 When a tick of the front screen and the event loop's own work (`Wakes.loop_at_us`) are both
-due, the loop's work goes first, so ticks that are always due can't hold off work set for a
-time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's step is,
+due, whichever was due first goes first, the loop's work on a tie. So ticks that are always
+due can't hold off work set for a time, such as the look at Wi-Fi, nor work that is due again
+as soon as it's done, such as a slow look at a restart, hold off the ticks. Work timed anew from each turn, as the strip's step is,
 comes due only in a wait, so a screen that leaves the strip showing must not tick all the
 time.
 

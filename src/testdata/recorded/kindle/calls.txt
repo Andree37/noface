@@ -286,8 +286,8 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
 -- run
-/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 /mnt/us/noface/noface-launch export
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
 -- run
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0

@@ -421,6 +421,36 @@ then looks different is refreshed (`screens/library.zig` `show_moved_on`). A boo
 transfer heard to end (`Health.landed`) has the library look at the catalog then, not at
 its next look.
 
+### What the Kindle's own software does
+
+What `src/kindle/` relies on, seen on a Kindle (the database as firmware 5.20 lays it out).
+
+- **Reading places.** The annotation database (`src/kindle/reading_place.zig`) has where
+  the stock reader left a book on this Kindle, `kindle.local_most_recent_read`, a row of
+  `nonsyncable_annotations`, never sent; and Amazon's two, sent from the `local_edit`
+  outbox in a row the same shape as Amazon's own, each with the name of the device that
+  made it (`Local` for this one): `kindle.most_recent_read`, which the Kindle apps open
+  at, and `kindle.last_read`, the furthest, which only moves forward. A book's dataset id
+  and `book_data` are copied from its own rows, so a book the Kindle has never named is
+  left alone. The stock reader opens at a place of its own, in the book's `.sdr` sidecar,
+  so a place noface keeps reaches it only through Amazon. A program that holds the
+  database makes the stock reader's own saves fail, so noface asks it once, read-only.
+- **The `archive` service.** A sync asks it for the list of the reader's books, and the
+  delivery service that asks doesn't ask again if it isn't there. Upstart starts it at
+  boot, once lab126 and dpmd have started, and stops it with dpmd. When dpmd is started
+  again on its own, as it was once with the Kindle out of memory, `archive` stays stopped
+  until the next boot, and sent books stop arriving, in the stock screens too. So noface
+  starts it before every sync if it's stopped, only with dpmd running
+  (`src/kindle/archive.zig`).
+- **The sync services stuck.** On 2026-12-26, on a Kindle up for 12 days, every transfer
+  of tmd, todo and archive timed out while other programs reached the same hosts;
+  restarting the three cured it and lost nothing (`src/kindle/sync_services.zig`).
+- **The stock screens.** Resumed, they draw only what they think changed, over noface's
+  last picture, so the screen shows parts of both: `xrefresh` covers and uncovers it, and
+  every window draws again (`src/kindle/home.zig`).
+- **The charger.** powerd's `usbState` stays 1 after the cable is pulled, so whether it's
+  plugged in is read from the charger's own file (`src/kindle/status.zig`).
+
 ### Adding a family
 
 The family's own code goes in new folders. These edits are made outside them; all but
@@ -557,6 +587,17 @@ two at once. One wholly inside what's kept of another kind is shown by that one'
 refresh, and one covering it whole is kept in its place. Only one that would reach over
 part of what's kept of another kind, alone or joined, waits for what's kept to be shown
 first. Any other refresh, and a new screen put up, waits for what's kept first.
+
+## Files on the drive
+
+A file noface keeps is written beside the old one, synced, and only then renamed over it
+(`sys/file.zig` `Beside`): renamed first, a power cut could leave the name over contents
+never written, and the old gone. The folder is synced after, so the name is the new
+file's; if that fails the file is in place all the same, and a power cut loses only the
+newest save. A file on the user drive (vfat behind FUSE) that's renamed over while mapped
+faults the program on its next read of the mapping, so a file noface may replace while
+it's in use is read into memory, and the library's index, which is mapped, is closed
+before its new files are put in place.
 
 ## Where common changes go
 

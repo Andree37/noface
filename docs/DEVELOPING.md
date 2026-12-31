@@ -345,7 +345,9 @@ worked out from its text.
 The CMaps and character collections a PDF's CJK text is read by (`src/pdf/cjk/`) are
 made from Adobe's own files by `cjk_tables`; what they hold is at the top of
 `src/pdf/cjk.zig` and `tools/cjk_tables.zig`, and the faces such text is drawn in at
-the top of `src/render/stand_in.zig`.
+the top of `src/render/stand_in.zig`. A CMap's table is stored as the codes it changes of
+its `base`'s: one set down (`-V`) changes a few dozen of the one set across, and a UTF-16
+one a few of the UCS-2 one's, where whole tables would be the most of noface's program.
 
 ```
 zig build host-tools

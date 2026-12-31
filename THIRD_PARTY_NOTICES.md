@@ -397,6 +397,24 @@ Unicode character), under the notice of their ReadMe:
 > modified. Adobe Systems has no responsibility or obligation to support the use of the
 > AFM files.
 
+The AFM files' own notices, by the fonts they hold:
+
+- Courier and Courier-Oblique: Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe
+  Systems Incorporated. All Rights Reserved.
+- Courier-Bold and Courier-BoldOblique: Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe
+  Systems Incorporated. All Rights Reserved.
+- Helvetica, Helvetica-Bold, Helvetica-Oblique and Helvetica-BoldOblique: Copyright (c)
+  1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated. All Rights Reserved. Helvetica
+  is a trademark of Linotype-Hell AG and/or its subsidiaries.
+- Symbol: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated. All
+  rights reserved.
+- Times-Roman, Times-Bold, Times-Italic and Times-BoldItalic: Copyright (c) 1985, 1987,
+  1989, 1990, 1993, 1997 Adobe Systems Incorporated. All Rights Reserved. Times is a
+  trademark of Linotype-Hell AG and/or its subsidiaries.
+- ZapfDingbats: Copyright (c) 1985, 1987, 1988, 1989, 1997 Adobe Systems Incorporated.
+  All Rights Reserved. ITC Zapf Dingbats is a registered trademark of International
+  Typeface Corporation.
+
 ## Adobe's CMaps and character collections
 
 `src/pdf/cjk/*.table`, made by `tools/cjk_tables.zig` from Adobe's cmap-resources

@@ -10,20 +10,19 @@ pub const Decoder = struct {
     at: u32 = 0,
 
     /// The next character, a high and a low surrogate joined; one standing alone comes
-    /// as itself, for the caller to pass over, as it stands for nothing. Null at the
-    /// end, an odd last byte left.
+    /// as itself (`is_surrogate`). Null at the end, an odd last byte left.
     pub fn next(decoder: *Decoder) ?u21 {
         assert(decoder.at <= decoder.bytes.len);
         const first = decoder.next_unit() orelse return null;
         if (first >= high_first and first <= high_last) {
-            const saved = decoder.at;
+            const after_high = decoder.at;
             if (decoder.next_unit()) |low| {
                 if (low >= low_first and low <= low_last) {
                     const high_bits = @as(u21, first - high_first) << 10;
                     return pairs_first + high_bits + (low - low_first);
                 }
             }
-            decoder.at = saved; // Not its pair: read on its own next
+            decoder.at = after_high;
         }
         assert(decoder.at <= decoder.bytes.len);
         return first;

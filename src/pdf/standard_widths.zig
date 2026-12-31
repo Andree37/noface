@@ -1,30 +1,19 @@
-//! The widths of the 14 standard PDF fonts' glyphs (ISO 32000-1, 9.6.2.2), and the
-//! names Windows writes for three of them, for a font a PDF uses without embedding it
-//! or giving its widths: each character's advance in thousandths of an em. Generated
-//! (modified: only the widths kept, by Unicode character, the paragraph below wrapped
-//! to fit these lines) from Adobe's Core 14 AFM files, as pypdf's core_font_metrics.py
-//! carries them; ZapfDingbats' from its AFM file itself, each glyph's name read through
-//! the ITC Zapf Dingbats Glyph List (glyph_list.zig `dingbats_entries`). Their ReadMe's
-//! notice:
-//!
-//! This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and
-//! distributed for any purpose and without charge, with or without modification, provided that all
-//! copyright notices are retained; that the AFM files are not distributed without this file; that
-//! all modifications to this file or any of the AFM files are prominently noted in the modified
-//! file(s); and that this paragraph is not modified. Adobe Systems has no responsibility or
-//! obligation to support the use of the AFM files.
+//! The widths of the 14 standard PDF fonts' glyphs (ISO 32000-1, 9.6.2.2), and the names
+//! Windows writes for three of them: each character's advance in thousandths of an em.
+//! Generated from Adobe's Core 14 AFM files (modified: only the widths kept, by Unicode
+//! character), whose notices are in THIRD_PARTY_NOTICES.md.
 
 pub const Width = struct { code_point: u21, width: u16 };
 
 pub const Font = struct {
     name: []const u8,
-    default: u16, // A character the font has no width for
-    widths: []const Width, // Sorted by character
+    /// The width of a character the font has none for.
+    default: u16,
+    /// Sorted by character.
+    widths: []const Width,
 };
 
 pub const fonts = [_]Font{
-    // Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.
     .{ .name = "Courier", .default = 600, .widths = &.{
         .{ .code_point = 0x0020, .width = 600 }, .{ .code_point = 0x0021, .width = 600 },
         .{ .code_point = 0x0022, .width = 600 }, .{ .code_point = 0x0023, .width = 600 },
@@ -185,7 +174,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 600 }, .{ .code_point = 0xFB01, .width = 600 },
         .{ .code_point = 0xFB02, .width = 600 },
     } },
-    // Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
     .{ .name = "Courier-Bold", .default = 600, .widths = &.{
         .{ .code_point = 0x0020, .width = 600 }, .{ .code_point = 0x0021, .width = 600 },
         .{ .code_point = 0x0022, .width = 600 }, .{ .code_point = 0x0023, .width = 600 },
@@ -346,7 +334,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 600 }, .{ .code_point = 0xFB01, .width = 600 },
         .{ .code_point = 0xFB02, .width = 600 },
     } },
-    // Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
     .{ .name = "Courier-BoldOblique", .default = 600, .widths = &.{
         .{ .code_point = 0x0020, .width = 600 }, .{ .code_point = 0x0021, .width = 600 },
         .{ .code_point = 0x0022, .width = 600 }, .{ .code_point = 0x0023, .width = 600 },
@@ -507,8 +494,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 600 }, .{ .code_point = 0xFB01, .width = 600 },
         .{ .code_point = 0xFB02, .width = 600 },
     } },
-    // Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.
     .{ .name = "Courier-Oblique", .default = 600, .widths = &.{
         .{ .code_point = 0x0020, .width = 600 }, .{ .code_point = 0x0021, .width = 600 },
         .{ .code_point = 0x0022, .width = 600 }, .{ .code_point = 0x0023, .width = 600 },
@@ -669,8 +654,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 600 }, .{ .code_point = 0xFB01, .width = 600 },
         .{ .code_point = 0xFB02, .width = 600 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
-    // Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Helvetica", .default = 556, .widths = &.{
         .{ .code_point = 0x0020, .width = 278 },  .{ .code_point = 0x0021, .width = 278 },
         .{ .code_point = 0x0022, .width = 355 },  .{ .code_point = 0x0023, .width = 556 },
@@ -831,8 +814,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 500 },
         .{ .code_point = 0xFB02, .width = 500 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
-    // Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Helvetica-Bold", .default = 556, .widths = &.{
         .{ .code_point = 0x0020, .width = 278 },  .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0022, .width = 474 },  .{ .code_point = 0x0023, .width = 556 },
@@ -993,8 +974,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 611 },
         .{ .code_point = 0xFB02, .width = 611 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
-    // Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Helvetica-BoldOblique", .default = 556, .widths = &.{
         .{ .code_point = 0x0020, .width = 278 },  .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0022, .width = 474 },  .{ .code_point = 0x0023, .width = 556 },
@@ -1155,8 +1134,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 611 },
         .{ .code_point = 0xFB02, .width = 611 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
-    // Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Helvetica-Oblique", .default = 556, .widths = &.{
         .{ .code_point = 0x0020, .width = 278 },  .{ .code_point = 0x0021, .width = 278 },
         .{ .code_point = 0x0022, .width = 355 },  .{ .code_point = 0x0023, .width = 556 },
@@ -1317,7 +1294,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 500 },
         .{ .code_point = 0xFB02, .width = 500 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated. All rights reserved.
     .{ .name = "Symbol", .default = 500, .widths = &.{
         .{ .code_point = 0x0020, .width = 250 }, .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0023, .width = 500 }, .{ .code_point = 0x0025, .width = 833 },
@@ -1415,8 +1391,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF8FC, .width = 494 }, .{ .code_point = 0xF8FD, .width = 494 },
         .{ .code_point = 0xF8FE, .width = 494 }, .{ .code_point = 0xF8FF, .width = 790 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.  Times is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Times-Bold", .default = 500, .widths = &.{
         .{ .code_point = 0x0020, .width = 250 },  .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0022, .width = 555 },  .{ .code_point = 0x0023, .width = 500 },
@@ -1577,8 +1551,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 556 },
         .{ .code_point = 0xFB02, .width = 556 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.  Times is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Times-BoldItalic", .default = 500, .widths = &.{
         .{ .code_point = 0x0020, .width = 250 },  .{ .code_point = 0x0021, .width = 389 },
         .{ .code_point = 0x0022, .width = 555 },  .{ .code_point = 0x0023, .width = 500 },
@@ -1739,8 +1711,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 556 },
         .{ .code_point = 0xFB02, .width = 556 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.  Times is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Times-Italic", .default = 500, .widths = &.{
         .{ .code_point = 0x0020, .width = 250 }, .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0022, .width = 420 }, .{ .code_point = 0x0023, .width = 500 },
@@ -1901,8 +1871,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 }, .{ .code_point = 0xFB01, .width = 500 },
         .{ .code_point = 0xFB02, .width = 500 },
     } },
-    // Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights
-    // Reserved.  Times is a trademark of Linotype-Hell AG and/or its subsidiaries.
     .{ .name = "Times-Roman", .default = 500, .widths = &.{
         .{ .code_point = 0x0020, .width = 250 },  .{ .code_point = 0x0021, .width = 333 },
         .{ .code_point = 0x0022, .width = 408 },  .{ .code_point = 0x0023, .width = 500 },
@@ -2063,8 +2031,6 @@ pub const fonts = [_]Font{
         .{ .code_point = 0xF6C3, .width = 250 },  .{ .code_point = 0xFB01, .width = 556 },
         .{ .code_point = 0xFB02, .width = 556 },
     } },
-    // Copyright (c) 1985, 1987, 1988, 1989, 1997 Adobe Systems Incorporated. All Rights Reserved.
-    // ITC Zapf Dingbats is a registered trademark of International Typeface Corporation.
     .{ .name = "ZapfDingbats", .default = 1580, .widths = &.{
         .{ .code_point = 0x0020, .width = 278 },  .{ .code_point = 0x2192, .width = 838 },
         .{ .code_point = 0x2194, .width = 1016 }, .{ .code_point = 0x2195, .width = 458 },

@@ -1,20 +1,16 @@
 //! The Chinese, Japanese and Korean character collections a PDF's composite fonts name
-//! (ISO 32000-1, 9.7.3: `/CIDSystemInfo`'s `Adobe-GB1`, `Adobe-CNS1`, `Adobe-Japan1`
-//! and `Adobe-Korea1`), and the CMaps the standard predefines for them by name (9.7.5.2,
-//! table 118): names alone, which tools/cjk_tables.zig makes the tables of and
-//! cjk_tables.zig reads them by.
-//!
-//! Each CMap's table is stored as what it changes of another's (its `base`), which a
-//! code not found in it is looked up in next: a CMap set down (`-V`) changes a few
-//! dozen codes of the one set across, and a UTF-16 one a few of the UCS-2 one's. A
-//! table stored whole would be the most of noface's program.
+//! (ISO 32000-1, 9.7.3), and the CMaps the standard predefines for them (9.7.5.2, table
+//! 118): names alone, which tools/cjk_tables.zig makes the tables of and cjk_tables.zig
+//! reads them by.
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// A character collection: which characters a CID names (9.7.3).
 pub const Ordering = enum {
-    gb1, // Simplified Chinese
-    cns1, // Traditional Chinese
+    /// Simplified Chinese.
+    gb1,
+    /// Traditional Chinese.
+    cns1,
     japan1,
     korea1,
 
@@ -56,7 +52,6 @@ pub const Predefined = struct {
 /// Every CMap of table 118 but `Identity-H` and `-V`, which are read without a table
 /// (cmap.zig `Cmap.identity`).
 pub const predefined = [_]Predefined{
-    // Simplified Chinese
     .{ .name = "GB-EUC-H", .ordering = .gb1 },
     .{ .name = "GB-EUC-V", .ordering = .gb1, .base = "GB-EUC-H" },
     .{ .name = "GBpc-EUC-H", .ordering = .gb1 },
@@ -71,7 +66,6 @@ pub const predefined = [_]Predefined{
     .{ .name = "UniGB-UCS2-V", .ordering = .gb1, .base = "UniGB-UCS2-H" },
     .{ .name = "UniGB-UTF16-H", .ordering = .gb1, .base = "UniGB-UCS2-H" },
     .{ .name = "UniGB-UTF16-V", .ordering = .gb1, .base = "UniGB-UTF16-H" },
-    // Traditional Chinese
     .{ .name = "B5pc-H", .ordering = .cns1 },
     .{ .name = "B5pc-V", .ordering = .cns1, .base = "B5pc-H" },
     .{ .name = "HKscs-B5-H", .ordering = .cns1 },
@@ -86,7 +80,6 @@ pub const predefined = [_]Predefined{
     .{ .name = "UniCNS-UCS2-V", .ordering = .cns1, .base = "UniCNS-UCS2-H" },
     .{ .name = "UniCNS-UTF16-H", .ordering = .cns1, .base = "UniCNS-UCS2-H" },
     .{ .name = "UniCNS-UTF16-V", .ordering = .cns1, .base = "UniCNS-UTF16-H" },
-    // Japanese
     .{ .name = "83pv-RKSJ-H", .ordering = .japan1 },
     .{ .name = "90ms-RKSJ-H", .ordering = .japan1 },
     .{ .name = "90ms-RKSJ-V", .ordering = .japan1, .base = "90ms-RKSJ-H" },
@@ -107,7 +100,6 @@ pub const predefined = [_]Predefined{
     .{ .name = "UniJIS-UCS2-HW-V", .ordering = .japan1, .base = "UniJIS-UCS2-HW-H" },
     .{ .name = "UniJIS-UTF16-H", .ordering = .japan1, .base = "UniJIS-UCS2-H" },
     .{ .name = "UniJIS-UTF16-V", .ordering = .japan1, .base = "UniJIS-UTF16-H" },
-    // Korean
     .{ .name = "KSC-EUC-H", .ordering = .korea1 },
     .{ .name = "KSC-EUC-V", .ordering = .korea1, .base = "KSC-EUC-H" },
     .{ .name = "KSCms-UHC-H", .ordering = .korea1 },
@@ -135,8 +127,6 @@ pub fn index_of(name: []const u8) ?u32 {
 comptime {
     @setEvalBranchQuota(1 << 16);
     for (predefined) |each| {
-        // Each base is one of them, of the same collection, and no chain of them is
-        // longer than a lookup passes through
         var at = each;
         for (1..depth_max) |_| {
             const base = predefined[index_of(at.base orelse break).?];

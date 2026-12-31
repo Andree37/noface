@@ -31,7 +31,7 @@ const abbreviated_spaces = [_]struct { short: []const u8, full: []const u8 }{
     .{ .short = "I", .full = "Indexed" },
 };
 
-test "an inline picture's abbreviated keys and colour spaces read as their full ones" {
+test "an inline picture's abbreviated keys and colour spaces read as their full ones, no other" {
     const entries = [_]object.Entry{
         .{ .key = "W", .value = .{ .integer = 4 } },
         .{ .key = "Height", .value = .{ .integer = 2 } },
@@ -42,5 +42,5 @@ test "an inline picture's abbreviated keys and colour spaces read as their full 
     try std.testing.expect(entry(dict, "Filter", "F") == .null);
     try std.testing.expectEqualStrings("DeviceRGB", space_name("RGB"));
     try std.testing.expectEqualStrings("Indexed", space_name("I"));
-    try std.testing.expectEqualStrings("CalRGB", space_name("CalRGB")); // Not abbreviated
+    try std.testing.expectEqualStrings("CalRGB", space_name("CalRGB"));
 }

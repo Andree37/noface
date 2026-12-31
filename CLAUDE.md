@@ -34,17 +34,15 @@ them before changing code.
   - Screen code sizes come from the physical point scale in `src/ui/style.zig`
     (`pt()`). Never write a bare pixel number in `ui/` or `screens/`. This is settled;
     don't reopen it.
-- **No comments in code.** `zig build check` holds the files listed in
-  `tools/check/comments.zig` to this; the list grows, folder by folder, until it's all
-  of them.
+- **No comments in code.** `zig build check` holds every Zig file to this
+  (`tools/check/comments.zig`).
   - A comment is where something unjustified gets excused. Mend what it makes up for:
     name the value, assert what always holds, show it in a test, split the step out, or
     take the special case away. Never just delete the text, or move it elsewhere to say
     the same.
   - One description above a file (4 lines at most) or a declaration (2 at most) says what
     it is, not why or when it differs.
-  - Nothing marks a break of a rule as allowed. In a file not on the list yet, add no
-    new comment or marker.
+  - Nothing marks a break of a rule as allowed.
 - **Simple structure.** All imports go at the top of the file. No ad-hoc modules. No
   patch that makes the structure more complex to get something working. After several
   people or agents work in parallel, one person does a structure pass.

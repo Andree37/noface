@@ -1,8 +1,6 @@
-//! The reading place of a device family that keeps none of its own: conforms to
-//! platform/contracts.zig `ReadingPlace`, and is neutral, as every verb is reached from
-//! a book's opening, closing and saving (screens/reader/outside_place.zig,
-//! screens/reader/session.zig), which run on every device. Nothing is kept outside
-//! noface, nothing is offered, and noface's own place is the only one.
+//! The reading place of a device family that keeps none of its own (platform/contracts.zig
+//! `ReadingPlace`): neutral, as a book's opening, closing and saving reach every verb on
+//! every device. noface's own place is the only one.
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("../../model/book.zig");
@@ -31,7 +29,7 @@ pub fn position(paragraphs: []const book_model.Paragraph, at: book_model.Pos) ?u
 
 /// Never reached, as `look` names no book; kept nothing if it were.
 pub fn keep(book: *const Book, short: u32, when_s: u64) bool {
-    comptime assert(@sizeOf(Book) == 0); // Holds nothing
+    comptime assert(@sizeOf(Book) == 0);
     assert(when_s > 0);
     _ = book;
     _ = short;
@@ -47,7 +45,6 @@ pub fn start_over(entry: *const catalog.Entry, when_s: u64) bool {
 
 /// No numbering outside noface: no end in it.
 pub fn end(paragraphs: []const book_model.Paragraph) ?u32 {
-    comptime assert(@typeInfo(Found).@"struct".field_names.len == 2); // An answer and a book
     assert(paragraphs.len <= std.math.maxInt(u32));
     return null;
 }

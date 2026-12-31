@@ -3,8 +3,8 @@
 //! no folder for the reader's own. Conforms to platform/contracts.zig `SystemFonts`.
 const font_dir = "/opt/pretend/fonts/";
 
-/// Each typeface's four files: regular, bold, italic and bold italic, the regular's
-/// standing in for a style a typeface hasn't got.
+/// Each typeface's regular, bold, italic and bold italic, a file standing in for a style it
+/// hasn't got.
 pub const faces: []const [4][:0]const u8 = &.{
     .{
         font_dir ++ "Go-Regular.ttf",

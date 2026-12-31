@@ -8,9 +8,8 @@ pub const awake_argv: [*:null]const ?[*:0]const u8 = &[_:null]?[*:0]const u8{
     control.program, "awake",
 };
 
-/// Never awake nor asleep by what it says: unknown, which no caller takes as locked.
-pub fn state_of(text: []const u8) ?power.PowerState {
-    _ = text; // Its control program says nothing of it
+/// Unknown, whatever its control program says, which no caller takes as locked.
+pub fn state_of(_: []const u8) ?power.PowerState {
     return null;
 }
 

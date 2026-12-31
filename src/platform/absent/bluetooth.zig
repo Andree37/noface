@@ -1,7 +1,6 @@
-//! The Bluetooth of a device family that has no switch for it: conforms to
-//! platform/contracts.zig `Bluetooth`. `on` says it's off, neutral, as whatever asks
-//! (the Wi-Fi saver, the panel after a radio tap) may ask on any family with a radio.
-//! `set` is reached only from the Bluetooth tile, which isn't offered: it panics.
+//! The Bluetooth of a device family that has no switch for it (platform/contracts.zig
+//! `Bluetooth`). `on` is neutral, as whatever asks (the Wi-Fi saver, the panel after a radio
+//! tap) may on any family with a radio.
 
 /// None noface can see: off.
 pub fn on() ?bool {

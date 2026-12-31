@@ -294,7 +294,7 @@ fn made_gray(
         // it's made is what each drawing of it after meets too
         found.value_ptr.* = .short_of_memory;
         const asked: Asked = .{ .wanted = wanted, .part = part };
-        const keeping: Keeping = .{ .kept = made.kept, .data = data };
+        const keeping: Keeping = .{ .kept = made.kept, .data = stream.data.ptr };
         found.value_ptr.* = try making_of(painter, doc, info, stream, codec, asked, keeping);
     }
     assert(made.grays.count() > 0);
@@ -493,7 +493,7 @@ fn making_of(
     asked: Asked,
     keeping: Keeping,
 ) Error!Making {
-    assert(keeping.data == @intFromPtr(stream.data.ptr));
+    assert(keeping.data == stream.data.ptr);
     const limit = unpacked_limit(painter) orelse return .passed_over;
     if (codec == null) {
         var reading: pdf_document.Reading = undefined;
@@ -549,7 +549,7 @@ fn draw_inline(
     const asked: Asked = .{ .wanted = wanted_of(ctm), .part = .picture };
     // Its bytes are the page content's, which lasts no longer than the page's drawing
     var none: Kept = .none;
-    const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(data.ptr) };
+    const keeping: Keeping = .{ .kept = &none, .data = data.ptr };
     var reading: pdf_document.Reading = undefined;
     const given: Data = if (unpacked.undecoded == null) samples: {
         reading = .of_decoded(unpacked);
@@ -1095,7 +1095,7 @@ fn drawn_pixels(ctm: Matrix) u64 {
 
 /// Where a JBIG2 picture decoded whole is kept from drawing to drawing, and the address
 /// of its data, which it's kept by.
-const Keeping = struct { kept: *Kept, data: usize }; // usize: an address
+const Keeping = struct { kept: *Kept, data: [*]const u8 };
 
 /// What a picture's grays are asked for: the most there may be, as `wanted_of` has it,
 /// and what of its data they're made of.
@@ -2513,7 +2513,7 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
         var painter = try test_painter(page, alloc, &budget);
         const asked: Asked = .{ .wanted = wanted, .part = .picture };
         var none: Kept = .none;
-        const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(unpacked.bytes.ptr) };
+        const keeping: Keeping = .{ .kept = &none, .data = unpacked.bytes.ptr };
         const gray = (try jbig2_gray(&painter, &doc, info, unpacked, asked, keeping)).?;
         try std.testing.expectEqual(div_ceil(u32, width, step), gray.width);
         try std.testing.expectEqual(div_ceil(u32, height, step), gray.height);
@@ -2540,7 +2540,7 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
     var painter = try test_painter(page, alloc, &spent);
     const asked: Asked = .{ .wanted = width * height, .part = .picture };
     var none: Kept = .none;
-    const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(unpacked.bytes.ptr) };
+    const keeping: Keeping = .{ .kept = &none, .data = unpacked.bytes.ptr };
     try std.testing.expect(try jbig2_gray(&painter, &doc, info, unpacked, asked, keeping) == null);
 }
 

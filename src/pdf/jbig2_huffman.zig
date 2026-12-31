@@ -1,10 +1,7 @@
-//! JBIG2's Huffman tables (ITU-T T.88 | ISO/IEC 14492, Annex B): each a list of table
-//! lines, a prefix length and a range length each, a range's low value, and the lower
-//! range, upper range and out-of-band lines; their prefix codes assigned from the lengths
-//! alone (B.3), and a value read by its prefix then its range's bits (B.4). The standard
-//! tables B.1 to B.15 (B.5) are written as a code table segment would carry them (B.2),
-//! and made at compile time by the same assignment that makes a code table segment's
-//! (7.4.13) and a text region's symbol ID table (7.4.3.1.7).
+//! JBIG2's Huffman tables (ITU-T T.88 | ISO/IEC 14492, Annex B): lines of a prefix length
+//! and a range each, their prefix codes assigned from the lengths alone (B.3), and a value
+//! read by its prefix then its range's bits (B.4). The standard ones (B.5), a code table
+//! segment's (7.4.13) and a text region's symbol IDs' (7.4.3.1.7) are made alike.
 const std = @import("std");
 const assert = std.debug.assert;
 const bits_mod = @import("bits.zig");
@@ -13,8 +10,7 @@ const Bits = bits_mod.Bits;
 const Memory = bitmap.Memory;
 const Error = bitmap.Error;
 
-/// The longest prefix a table's line may have: a code read a bit at a time is read in
-/// 32 bits at most, as a range's bits are (B.4).
+/// The longest prefix a table's line may have.
 pub const prefix_most = 32;
 /// The bits of the lower and upper range lines' ranges (B.2 steps 7 and 9).
 const open_range_bits = 32;
@@ -23,17 +19,17 @@ const open_range_bits = 32;
 /// line, or the out-of-band value.
 const Kind = enum { normal, lower, upper, oob };
 
-/// A table line (B.2): its prefix's length (0 for a line never coded), the bits of its
-/// range, and the range's low value (`RANGELOW`).
+/// A table line (B.2).
 pub const Line = struct {
+    /// 0 for a line never coded.
     prefix_length: u8,
     range_length: u8,
     range_low: i64,
     kind: Kind,
 };
 
-/// A line of `kind`: an open range's 32 bits for the lower and upper range lines (B.2
-/// steps 7 and 9), none for the out-of-band line, `range_length` for a normal one.
+/// A line of `kind`, an open range's bits those of the lower and upper range lines (B.2
+/// steps 7 and 9), and `range_length` a normal one's.
 fn line_of(kind: Kind, prefix_length: u8, range_length: u8, range_low: i64) Line {
     assert(prefix_length <= prefix_most);
     assert(range_length <= open_range_bits);
@@ -61,8 +57,8 @@ pub const Table = struct {
     /// Where each length's lines begin in `order`.
     start: [prefix_most + 1]u32,
 
-    /// The table of `lines`, its codes assigned in `order`, which holds each coded line
-    /// (B.3: each length's codes follow the last length's, doubled).
+    /// The table of `lines`, its codes assigned as B.3 does, each length's after the last
+    /// length's, doubled; `order` has room for each coded line.
     fn made(lines: []const Line, order: []u32) Table {
         var table: Table = .{
             .lines = lines,
@@ -77,8 +73,6 @@ pub const Table = struct {
         }
         var placed: u32 = 0;
         for (1..prefix_most + 1) |length| {
-            // Saturating: a table whose lengths say more codes than there are has none
-            // past them
             const before = table.first_code[length - 1] +| table.count[length - 1];
             table.first_code[length] = before *| 2;
             table.start[length] = placed;
@@ -96,8 +90,7 @@ pub const Table = struct {
     }
 
     /// A value read by its prefix code and its range's bits (B.4): null for the
-    /// out-of-band value. `Damaged` for bits no line's code begins, for data that ends
-    /// first, or for a value past 32 bits.
+    /// out-of-band value.
     pub fn decode(table: *const Table, bits: *Bits) Error!?i32 {
         assert(table.order.len <= table.lines.len);
         var code: u64 = 0;
@@ -110,7 +103,7 @@ pub const Table = struct {
                 return table.value_of(&table.lines[table.order[at]], bits);
             }
         }
-        return error.Damaged; // No line's code
+        return error.Damaged;
     }
 
     /// The value of `line`, its range's bits read (B.4 steps 2 to 5).
@@ -129,20 +122,20 @@ pub const Table = struct {
     }
 };
 
-/// A table as a code table segment carries it (B.2), or as B.5 writes a standard one:
-/// its lowest value, its lines' prefix and range lengths, and the prefix lengths of its
-/// lower and upper range lines and of its out-of-band line (0 for one it hasn't).
+/// A table as B.5 writes a standard one: its lowest value, and its lines' prefix and
+/// range lengths.
 const Spec = struct {
     low: i32,
     lines: []const [2]u8,
+    /// The prefix lengths of its lower and upper range lines and its out-of-band one, 0
+    /// for one it hasn't.
     lower: u8,
     upper: u8,
     oob: u8 = 0,
 };
 
 /// The lines a spec gives (B.2 steps 4 to 10): each normal line's range from where the
-/// last ended, then the lower range line below the lowest, the upper from the highest,
-/// and the out-of-band line when there's one.
+/// last ended, then the lower and upper range lines, and the out-of-band one.
 fn lines_of(comptime spec: Spec) [spec.lines.len + 2 + @intFromBool(spec.oob > 0)]Line {
     var lines: [spec.lines.len + 2 + @intFromBool(spec.oob > 0)]Line = undefined;
     var low: i64 = spec.low;
@@ -166,9 +159,9 @@ fn lines_of(comptime spec: Spec) [spec.lines.len + 2 + @intFromBool(spec.oob > 0
 
 /// The standard tables B.1 to B.15 (B.5), as their lines are given there.
 const standard_specs = [_]Spec{
-    // B.1
+    // T.88, B.1
     .{ .low = 0, .lines = &.{ .{ 1, 4 }, .{ 2, 8 }, .{ 3, 16 } }, .lower = 0, .upper = 3 },
-    // B.2
+    // T.88, B.2
     .{
         .low = 0,
         .lines = &.{ .{ 1, 0 }, .{ 2, 0 }, .{ 3, 0 }, .{ 4, 3 }, .{ 5, 6 } },
@@ -176,7 +169,7 @@ const standard_specs = [_]Spec{
         .upper = 6,
         .oob = 6,
     },
-    // B.3
+    // T.88, B.3
     .{
         .low = -256,
         .lines = &.{ .{ 8, 8 }, .{ 1, 0 }, .{ 2, 0 }, .{ 3, 0 }, .{ 4, 3 }, .{ 5, 6 } },
@@ -184,21 +177,21 @@ const standard_specs = [_]Spec{
         .upper = 7,
         .oob = 6,
     },
-    // B.4
+    // T.88, B.4
     .{
         .low = 1,
         .lines = &.{ .{ 1, 0 }, .{ 2, 0 }, .{ 3, 0 }, .{ 4, 3 }, .{ 5, 6 } },
         .lower = 0,
         .upper = 5,
     },
-    // B.5
+    // T.88, B.5
     .{
         .low = -255,
         .lines = &.{ .{ 7, 8 }, .{ 1, 0 }, .{ 2, 0 }, .{ 3, 0 }, .{ 4, 3 }, .{ 5, 6 } },
         .lower = 7,
         .upper = 6,
     },
-    // B.6
+    // T.88, B.6
     .{
         .low = -2048,
         .lines = &.{
@@ -208,7 +201,7 @@ const standard_specs = [_]Spec{
         .lower = 6,
         .upper = 6,
     },
-    // B.7
+    // T.88, B.7
     .{
         .low = -1024,
         .lines = &.{
@@ -218,7 +211,7 @@ const standard_specs = [_]Spec{
         .lower = 5,
         .upper = 5,
     },
-    // B.8
+    // T.88, B.8
     .{
         .low = -15,
         .lines = &.{
@@ -230,7 +223,7 @@ const standard_specs = [_]Spec{
         .upper = 9,
         .oob = 2,
     },
-    // B.9
+    // T.88, B.9
     .{
         .low = -31,
         .lines = &.{
@@ -242,7 +235,7 @@ const standard_specs = [_]Spec{
         .upper = 9,
         .oob = 2,
     },
-    // B.10
+    // T.88, B.10
     .{
         .low = -21,
         .lines = &.{
@@ -254,7 +247,7 @@ const standard_specs = [_]Spec{
         .upper = 8,
         .oob = 2,
     },
-    // B.11
+    // T.88, B.11
     .{
         .low = 1,
         .lines = &.{
@@ -264,7 +257,7 @@ const standard_specs = [_]Spec{
         .lower = 0,
         .upper = 7,
     },
-    // B.12
+    // T.88, B.12
     .{
         .low = 1,
         .lines = &.{
@@ -274,7 +267,7 @@ const standard_specs = [_]Spec{
         .lower = 0,
         .upper = 8,
     },
-    // B.13
+    // T.88, B.13
     .{
         .low = 1,
         .lines = &.{
@@ -284,14 +277,14 @@ const standard_specs = [_]Spec{
         .lower = 0,
         .upper = 7,
     },
-    // B.14
+    // T.88, B.14
     .{
         .low = -2,
         .lines = &.{ .{ 3, 0 }, .{ 3, 0 }, .{ 1, 0 }, .{ 3, 0 }, .{ 3, 0 } },
         .lower = 0,
         .upper = 0,
     },
-    // B.15
+    // T.88, B.15
     .{
         .low = -24,
         .lines = &.{
@@ -332,10 +325,12 @@ pub fn standard(comptime number: u5) *const Table {
     return &made;
 }
 
+/// The bytes of a code table segment's flags, lowest and highest values (B.2.1 to B.2.3).
+const head_bytes = 1 + 4 + 4;
+
 /// A code table segment's table (7.4.13, B.2), read from its data into `memory`:
 /// `Damaged` for one cut short, or for a line whose range or prefix is past 32 bits.
 pub fn read_table(memory: *Memory, data: []const u8) Error!Table {
-    const head_bytes = 9; // Its flags, lowest and highest values (B.2.1 to B.2.3)
     if (data.len < head_bytes) return error.Damaged;
     const flags = data[0];
     const has_oob = flags & 1 == 1;
@@ -349,7 +344,6 @@ pub fn read_table(memory: *Memory, data: []const u8) Error!Table {
         .low = low,
         .high = high,
     };
-    // Its normal lines counted first, then read again into their room
     var counting: Bits = .{ .data = data[head_bytes..] };
     const normal = try normal_lines(&counting, sizes, null);
     const count = normal + 2 + @intFromBool(has_oob);
@@ -371,14 +365,13 @@ pub fn read_table(memory: *Memory, data: []const u8) Error!Table {
 const LineSizes = struct { prefix: u6, range: u6, low: i32, high: i32 };
 
 /// A code table segment's normal lines (B.2 step 5), read until their ranges reach its
-/// highest value, each into `into` when given: their count. Each takes a bit at least,
-/// so no more are read than the data has bits.
+/// highest value, each into `into` when given: their count.
 fn normal_lines(bits: *Bits, sizes: LineSizes, into: ?[]Line) Error!u32 {
     assert(sizes.prefix >= 1);
     var low: i64 = sizes.low;
     var count: u32 = 0;
-    // A line a turn, its bits at least one, so the data's bits are more than enough
-    for (0..@intCast(bits.total() + 1)) |_| {
+    const lines_max = bits.total() / (sizes.prefix + sizes.range);
+    for (0..@intCast(lines_max + 1)) |_| {
         const prefix_length = try prefix_read(bits, sizes.prefix);
         const range_length = bits.read(sizes.range);
         if (bits.past_end()) return error.Damaged;
@@ -388,9 +381,7 @@ fn normal_lines(bits: *Bits, sizes: LineSizes, into: ?[]Line) Error!u32 {
         count += 1;
         low += @as(i64, 1) << @intCast(range_length);
         if (low >= sizes.high) return count;
-    }
-    assert(count > 0);
-    return error.Damaged; // Past the data's bits
+    } else unreachable;
 }
 
 /// A line's prefix length, `prefix_bits` bits (B.2 step 5a): `Damaged` past 32.
@@ -415,17 +406,15 @@ fn made_in(memory: *Memory, lines: []const Line) Error!Table {
 }
 
 /// The run codes a symbol ID table's code lengths are coded with (7.4.3.1.7, table 29):
-/// 0 to 31 a length, 32 the last one copied, 33 and 34 runs of 0s.
+/// a length each, and past those, the last one copied and two runs of 0s.
 const run_codes = 35;
 const run_code_bits = 4;
 const copy_code = 32;
 const short_zeros_code = 33;
 const long_zeros_code = 34;
 
-/// A text region's symbol ID table (7.4.3.1.7): `count` code lengths, run-length coded
-/// by run codes whose own lengths come first, read into `memory`, then the data aligned
-/// to its next byte, as the region's data begins there. Each symbol is a line of its
-/// own, its value its index.
+/// A text region's symbol ID table (7.4.3.1.7), read into `memory`, and `bits` past it to
+/// its next byte: `count` lines, a symbol each, its value its index.
 pub fn read_symbol_codes(memory: *Memory, bits: *Bits, count: u32) Error!Table {
     var run_lines: [run_codes]Line = undefined;
     for (&run_lines, 0..) |*line, index| {
@@ -437,18 +426,16 @@ pub fn read_symbol_codes(memory: *Memory, bits: *Bits, count: u32) Error!Table {
     const runs: Table = .made(&run_lines, run_order[0..coded]);
     const lines = try memory.alloc(Line, count);
     var filled: u32 = 0;
-    // Each run code gives one length at least
-    for (0..count) |_| {
-        if (filled == count) break;
+    while (filled < count) {
         const code: u32 = @intCast(try runs.decode(bits) orelse return error.Damaged);
         const run = try run_of(bits, code, lines[0..filled]);
         if (run.repeat > count - filled) return error.Damaged;
         for (lines[filled..][0..run.repeat], filled..) |*line, index| {
             line.* = line_of(.normal, run.length, 0, @intCast(index));
         }
+        assert(run.repeat > 0);
         filled += run.repeat;
     }
-    if (filled < count) return error.Damaged;
     bits.align_byte();
     const table = try made_in(memory, lines);
     assert(table.lines.len == count);
@@ -468,7 +455,7 @@ fn run_of(bits: *Bits, code: u32, before: []const Line) Error!Run {
             .length = if (before.len > 0)
                 before[before.len - 1].prefix_length
             else
-                return error.Damaged, // No length before to copy
+                return error.Damaged,
             .repeat = 3 + bits.read(2),
         },
         short_zeros_code => .{ .length = 0, .repeat = 3 + bits.read(3) },
@@ -481,7 +468,6 @@ fn run_of(bits: *Bits, code: u32, before: []const Line) Error!Run {
 }
 
 /// A table's line codes as B.5 writes them: each coded line's prefix in order.
-// Assertions: it only writes a test's codes out.
 fn test_codes(table: *const Table, out: [][]const u8, text: [][prefix_most]u8) void {
     for (table.lines, 0..) |line, index| {
         if (line.prefix_length == 0) {
@@ -502,43 +488,90 @@ fn test_codes(table: *const Table, out: [][]const u8, text: [][prefix_most]u8) v
     }
 }
 
-test "the standard tables' codes are those B.5 writes" {
-    var codes: [24][]const u8 = undefined;
-    var text: [24][prefix_most]u8 = undefined;
-    // B.3: its lines, then its lower, upper and out-of-band lines
-    test_codes(standard(3), &codes, &text);
-    const b3 = [_][]const u8{
-        "11111110", "0", "10", "110", "1110", "11110", "11111111", "1111110", "111110",
-    };
-    for (b3, codes[0..b3.len]) |expected, code| try std.testing.expectEqualStrings(expected, code);
-    // B.8's first lines and its out-of-band line
-    test_codes(standard(8), &codes, &text);
-    try std.testing.expectEqualStrings("11111100", codes[0]);
-    try std.testing.expectEqualStrings("111111100", codes[1]);
-    try std.testing.expectEqualStrings("00", codes[6]);
-    try std.testing.expectEqualStrings("01", codes[20]);
-    // B.15: -2 is 1100, 0 is 0, 9 to 24 is 1111101, the upper range 1111111
-    test_codes(standard(15), &codes, &text);
-    try std.testing.expectEqualStrings("1100", codes[3]);
-    try std.testing.expectEqualStrings("0", codes[5]);
-    try std.testing.expectEqualStrings("1111101", codes[10]);
-    try std.testing.expectEqualStrings("1111111", codes[12]);
+/// The codes of standard table B.`number`, in `room`.
+fn test_standard_codes(comptime number: u5, room: *[24][prefix_most]u8) [24][]const u8 {
+    var codes: [24][]const u8 = @splat("");
+    test_codes(standard(number), &codes, room);
+    return codes;
 }
 
-test "values read by the standard tables, out of band, past both ends, and damaged" {
-    // B.1: 0 then 7 (0 0111), 16 + 1 (10 00000001), 65808 + 5 (111 then 32 bits)
-    var b1: Bits = .{ .data = &.{ 0b0011_1100, 0b0000_0011, 0b1100_0000, 0, 0, 1, 0b0100_0000 } };
-    try std.testing.expectEqual(@as(?i32, 7), try standard(1).decode(&b1));
-    try std.testing.expectEqual(@as(?i32, 17), try standard(1).decode(&b1));
-    try std.testing.expectEqual(@as(?i32, 65813), try standard(1).decode(&b1));
-    // B.2's out-of-band 111111; B.3's lower range 11111111 + 32 bits: -257 - 2
-    var oob: Bits = .{ .data = &.{ 0b1111_1100, 0 } };
-    try std.testing.expectEqual(@as(?i32, null), try standard(2).decode(&oob));
-    var lower: Bits = .{ .data = &.{ 0xff, 0, 0, 0, 2 } };
-    try std.testing.expectEqual(@as(?i32, -259), try standard(3).decode(&lower));
-    // Cut short: damaged, never a value made of the 0s past the end
-    var short: Bits = .{ .data = &.{0b1100_0000} };
-    try std.testing.expectError(error.Damaged, standard(1).decode(&short));
+test "the standard tables' codes are those B.5 writes, the lower, upper and out-of-band last" {
+    var room: [24][prefix_most]u8 = undefined;
+    const b3 = test_standard_codes(3, &room);
+    const b3_written = [_][]const u8{
+        "11111110", "0", "10", "110", "1110", "11110", "11111111", "1111110", "111110",
+    };
+    for (b3_written, b3[0..b3_written.len]) |written, code| {
+        try std.testing.expectEqualStrings(written, code);
+    }
+    const b8 = test_standard_codes(8, &room);
+    const b8_out_of_band = standard(8).lines.len - 1;
+    try std.testing.expectEqual(.oob, standard(8).lines[b8_out_of_band].kind);
+    try std.testing.expectEqualStrings("11111100", b8[0]);
+    try std.testing.expectEqualStrings("111111100", b8[1]);
+    try std.testing.expectEqualStrings("00", b8[6]);
+    try std.testing.expectEqualStrings("01", b8[b8_out_of_band]);
+    const b15 = test_standard_codes(15, &room);
+    const b15_upper = standard(15).lines.len - 1;
+    try std.testing.expectEqual(.upper, standard(15).lines[b15_upper].kind);
+    try std.testing.expectEqualStrings("1100", b15[3]);
+    try std.testing.expectEqualStrings("0", b15[5]);
+    try std.testing.expectEqualStrings("1111101", b15[10]);
+    try std.testing.expectEqualStrings("1111111", b15[b15_upper]);
+}
+
+test "a value is its line's low one and its range's bits, below it for the lower range line" {
+    const seven = 0b0_0111;
+    const sixteen_and_1 = 0b10_0000_0001;
+    const past_65808 = 0b111;
+    var data: [7]u8 = undefined;
+    const coded: u56 = seven << 51 | sixteen_and_1 << 41 | past_65808 << 38 | 5 << 6;
+    std.mem.writeInt(u56, &data, coded, .big);
+    var bits: Bits = .{ .data = &data };
+    try std.testing.expectEqual(@as(?i32, 7), try standard(1).decode(&bits));
+    try std.testing.expectEqual(@as(?i32, 16 + 1), try standard(1).decode(&bits));
+    try std.testing.expectEqual(@as(?i32, 65808 + 5), try standard(1).decode(&bits));
+    const below_257 = 0b1111_1111;
+    var lower: Bits = .{ .data = &.{ below_257, 0, 0, 0, 2 } };
+    try std.testing.expectEqual(@as(?i32, -257 - 2), try standard(3).decode(&lower));
+}
+
+test "the out-of-band line reads as no value" {
+    var bits: Bits = .{ .data = &.{ 0b1111_1100, 0 } };
+    try std.testing.expectEqual(@as(?i32, null), try standard(2).decode(&bits));
+}
+
+test "a code cut short by the data's end is damaged, never a value of the 0s past it" {
+    var bits: Bits = .{ .data = &.{0b1100_0000} };
+    try std.testing.expectError(error.Damaged, standard(1).decode(&bits));
+}
+
+test "a table whose lengths say more codes than there are is made, and reads on" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 12);
+    defer memory.deinit();
+    const lines: [3]Line = @splat(line_of(.normal, 1, 0, 7));
+    const table = try made_in(&memory, &lines);
+    var bits: Bits = .{ .data = &.{0b0100_0000} };
+    try std.testing.expectEqual(@as(?i32, 7), try table.decode(&bits));
+    try std.testing.expectEqual(@as(?i32, 7), try table.decode(&bits));
+}
+
+test "bits no line's code begins are damaged" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 12);
+    defer memory.deinit();
+    const table = try made_in(&memory, &.{line_of(.normal, 1, 0, 7)});
+    var bits: Bits = .{ .data = &(@as([8]u8, @splat(0xff))) };
+    try std.testing.expectError(error.Damaged, table.decode(&bits));
+}
+
+test "symbol ID lengths that copy the one before the first are damaged" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 12);
+    defer memory.deinit();
+    var data: [run_codes * run_code_bits / 8 + 1]u8 = @splat(0);
+    const copy_code_length_1 = 0x10;
+    data[copy_code * run_code_bits / 8] = copy_code_length_1;
+    var bits: Bits = .{ .data = &data };
+    try std.testing.expectError(error.Damaged, read_symbol_codes(&memory, &bits, 4));
 }
 
 test "a code table segment's table: B.2's example, Table B.1" {

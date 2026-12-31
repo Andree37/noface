@@ -1,30 +1,21 @@
-//! AES-128 encryption (FIPS-197) and its CBC mode without padding (NIST SP 800-38A,
-//! 6.2), for one use alone: deriving a PDF's file key from a password typed on the
-//! device, which ISO 32000-2's algorithm 2.B (7.6.4.3.4) does with AES-128-CBC over
-//! some kilobytes in each of its 64 rounds or more (crypt.zig `hash_2b`).
-//!
-//! It is not constant-time: its rounds look bytes up in tables (FIPS-197 5.1, SubBytes
-//! and MixColumns folded into one table), so how long it takes, and what the processor's
-//! cache holds after, depend on the key and the data. std's AES, which TLS uses, is
-//! constant-time, and on a processor without AES instructions (the Kindle's, 32-bit)
-//! about ten times slower for one block after another, as CBC goes: with it, opening a
-//! locked PDF took a fifth of a second. Never use this for data from the network, or
-//! anywhere a measured time could be someone else's: only for a password typed on the
-//! device by its reader.
+//! AES-128 encryption (FIPS-197) and its CBC mode without padding (NIST SP 800-38A, 6.2),
+//! for deriving a PDF's file key from a password typed on the device by its reader, and
+//! never for data from the network: it isn't constant-time, how long its table lookups
+//! take telling of the key and the data.
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// A block, and a key, in bytes (FIPS-197 3.1, 5).
 pub const block_len = 16;
 pub const key_len = 16;
-/// Rounds for a 128-bit key (FIPS-197 5, table 4: Nr), and words of a block (Nb) and of
-/// the key (Nk).
+/// FIPS-197's Nr, Nb and Nk for a 128-bit key (5, table 4).
 const rounds = 10;
 const block_words = 4;
 const key_words = 4;
 /// The key schedule's words (5.2): a round key for each round and one before them.
 const schedule_words = block_words * (rounds + 1);
-/// A state's rows (3.4): a column is a word of them, its first row the high byte.
+/// A state's columns (3.4), each a word, its first row the high byte.
+const State = [block_words]u32;
 const rows = 4;
 const bits_per_byte = @bitSizeOf(u8);
 /// The field's elements: one of each byte.
@@ -91,8 +82,7 @@ const sbox: [field_size]u8 = sbox: {
 };
 
 /// SubBytes then MixColumns of a byte in a column's first row (5.1.1, 5.1.3): the column
-/// `{02}s, s, s, {03}s` as a word. A byte in row r gives this rotated r bytes right, as
-/// MixColumns' matrix rotates its columns.
+/// `{02}s, s, s, {03}s` as a word. A byte in row r gives this rotated r bytes right.
 const mix_table: [field_size]u32 = table: {
     var out: [field_size]u32 = undefined;
     for (&out, sbox) |*entry, s| {
@@ -104,12 +94,16 @@ const mix_table: [field_size]u32 = table: {
 };
 
 comptime {
-    // FIPS-197's own S-box (figure 7): its first entries, 5.1.1's example, its last
+    // FIPS-197, figure 7
     assert(sbox[0x00] == 0x63);
     assert(sbox[0x01] == 0x7C);
     assert(sbox[0x53] == 0xED);
     assert(sbox[0xFF] == 0x16);
 }
+
+/// Rcon's first constant, x^0, and the one after its last used, x^10 reduced (5.2).
+const round_constant_first = 1;
+const round_constant_unused = 0x6C;
 
 /// AES-128 encryption with one key: the key's schedule (5.2), made once.
 pub const Encryptor = struct {
@@ -121,7 +115,7 @@ pub const Encryptor = struct {
         for (e.round_keys[0..key_words], 0..) |*word, i| {
             word.* = std.mem.readInt(u32, key[i * rows ..][0..rows], .big);
         }
-        var round_constant: u8 = 1; // Rcon[1]: x^0 (5.2)
+        var round_constant: u8 = round_constant_first;
         for (key_words..schedule_words) |i| {
             var word = e.round_keys[i - 1];
             if (i % key_words == 0) {
@@ -131,53 +125,52 @@ pub const Encryptor = struct {
             }
             e.round_keys[i] = e.round_keys[i - key_words] ^ word;
         }
-        // Rcon[11], x^10 reduced: ten used, one for each round
-        assert(round_constant == 0x6C);
+        assert(round_constant == round_constant_unused);
         assert(e.round_keys[0] == std.mem.readInt(u32, key[0..rows], .big));
         return e;
     }
 
-    /// `block` encrypted in place (5.1, Cipher).
+    /// `block` encrypted in place (5.1, Cipher), nothing of it or the key left in memory.
     pub fn encrypt(e: *const Encryptor, block: *[block_len]u8) void {
-        // A round key for the first state and one for each round after (5.1)
-        comptime assert(schedule_words == block_words * (rounds + 1));
-        var state: [block_words]u32 = undefined;
+        var state: State = undefined;
         for (&state, 0..) |*column, c| {
             column.* = std.mem.readInt(u32, block[c * rows ..][0..rows], .big) ^ e.round_keys[c];
         }
         for (1..rounds) |round| {
             const keys = e.round_keys[round * block_words ..][0..block_words];
-            var next: [block_words]u32 = undefined;
-            // Row r of column c comes from column c + r (ShiftRows, 5.1.2)
+            var next: State = undefined;
             for (&next, keys, 0..) |*column, key, c| {
                 var mixed = key;
                 inline for (0..rows) |row| {
-                    const s = byte_of(state[(c + row) % block_words], row);
+                    const s = shifted_byte(&state, @intCast(c), row);
                     mixed ^= std.math.rotr(u32, mix_table[s], bits_per_byte * row);
                 }
                 column.* = mixed;
             }
             state = next;
         }
-        // The last round: SubBytes and ShiftRows, no MixColumns
-        const keys = e.round_keys[rounds * block_words ..][0..block_words];
-        for (keys, 0..) |key, c| {
-            var column: u32 = 0;
+        const last_keys = e.round_keys[rounds * block_words ..][0..block_words];
+        for (last_keys, 0..) |key, c| {
+            var unmixed: u32 = 0;
             inline for (0..rows) |row| {
-                const s: u32 = sbox[byte_of(state[(c + row) % block_words], row)];
-                column |= s << row_shift(row);
+                const s: u32 = sbox[shifted_byte(&state, @intCast(c), row)];
+                unmixed |= s << row_shift(row);
             }
-            std.mem.writeInt(u32, block[c * rows ..][0..rows], column ^ key, .big);
+            std.mem.writeInt(u32, block[c * rows ..][0..rows], unmixed ^ key, .big);
         }
-        std.crypto.secureZero(u32, &state); // Of the key and the block, both secret
+        std.crypto.secureZero(u32, &state);
     }
 
-    /// The schedule overwritten with zeros: a key derived from a password is kept no
-    /// longer than it's used.
+    /// The schedule overwritten with zeros, once the key is used.
     pub fn forget(e: *Encryptor) void {
         std.crypto.secureZero(u32, &e.round_keys);
     }
 };
+
+/// Row `row`'s byte of column `column` once ShiftRows has moved it there (5.1.2).
+inline fn shifted_byte(state: *const State, column: u32, comptime row: u32) u8 {
+    return byte_of(state[(column + row) % block_words], row);
+}
 
 /// How far row `row`'s byte is shifted up in a column word, its first row the high byte.
 fn row_shift(comptime row: u32) u5 {
@@ -225,8 +218,8 @@ fn test_hex(comptime text: []const u8) [text.len / 2]u8 {
     return out;
 }
 
+// FIPS-197, annex B and C.1
 test "AES-128 encrypts FIPS-197's examples as it gives them" {
-    // Appendix B, the cipher example, and appendix C.1, the AES-128 one
     const Example = struct { key: [16]u8, plain: [16]u8, cipher: [16]u8 };
     const examples = [_]Example{
         .{
@@ -248,8 +241,7 @@ test "AES-128 encrypts FIPS-197's examples as it gives them" {
     }
 }
 
-test "AES-128-CBC encrypts SP 800-38A's example as it gives it" {
-    // F.2.1, CBC-AES128.Encrypt: four blocks
+test "AES-128-CBC encrypts SP 800-38A's example (F.2.1) as it gives it" {
     const key = test_hex("2b7e151628aed2a6abf7158809cf4f3c");
     const iv = test_hex("000102030405060708090a0b0c0d0e0f");
     var data = test_hex("6bc1bee22e409f96e93d7e117393172a" ++

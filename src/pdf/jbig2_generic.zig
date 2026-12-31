@@ -1,15 +1,7 @@
 //! JBIG2's generic region decoding procedure (ITU-T T.88 | ISO/IEC 14492, 6.2) and its
-//! generic refinement region decoding procedure (6.3): a bitmap a pixel at a time, each
-//! decoded through the MQ decoder (gfx/mq.zig) in the context its template's pixels make
-//! (6.2.5.3, 6.3.5.3), the adaptive ones where they're placed (6.2.5.4, 6.3.5.4), a
-//! typical row copied or predicted (6.2.5.5, 6.3.5.5); or, MMR coded, as T.6 codes it
-//! (6.2.6), through noface's CCITT decoder (ccitt.zig).
-//!
-//! The order a template's pixels are gathered into a context in is noface's (6.2.5.7
-//! leaves it free): reading order, the first pixel the highest bit, the adaptive pixels
-//! where their nominal places fall, and for refinement the region's pixels before the
-//! reference's (as 6.3.5.6's example does). So the contexts typical prediction reuses
-//! (figures 8 to 11, 14 and 15) are the numbers their pictures read as.
+//! generic refinement region decoding procedure (6.3). A context's bits, in an order
+//! 6.2.5.7 leaves free, are its template's pixels in reading order, the first the highest,
+//! adaptive ones where their nominal places fall, a region's before its reference's.
 const std = @import("std");
 const assert = std.debug.assert;
 const mq = @import("../gfx/mq.zig");
@@ -58,13 +50,12 @@ pub fn generic_contexts(template: u2) u32 {
     };
 }
 
-/// The contexts typical prediction's bit is decoded in (6.2.5.7 3b): figures 8 to 11's
-/// pictures, read in the template's order.
+/// The contexts typical prediction's bit is decoded in (6.2.5.7 3b), as figures 8 to 11's
+/// pictures read.
 const typical_contexts = [4]u32{ 0x9b25, 0x0795, 0x00e5, 0x0195 };
 
-/// `region` decoded by arithmetic coding (6.2.5.7) in `contexts`, which hold
-/// `generic_contexts(params.template)` at least, as other decodings left them or reset;
-/// its work paid a row at a time.
+/// `region` decoded by arithmetic coding (6.2.5.7) in `contexts`, as other decodings left
+/// them or reset; its work paid a row at a time.
 pub fn decode_generic(
     decoder: *mq.Decoder,
     contexts: []mq.Context,
@@ -79,8 +70,8 @@ pub fn decode_generic(
     var typical: u1 = 0;
     for (0..region.height) |row_index| {
         const y: u32 = @intCast(row_index);
-        try work.arithmetic(decoder); // The row before
-        try work.spend(1); // The row begun
+        try work.arithmetic(decoder);
+        try work.spend(bitmap.row_begun_pieces);
         if (params.typical) typical ^= decoder.decode(typical_contexts[params.template]);
         if (typical == 1) {
             try work.made(region.width, 1);
@@ -104,7 +95,7 @@ pub fn decode_generic(
             decode_row(true, &slide, decoder, &rows, first, region.width);
         }
     }
-    try work.arithmetic(decoder); // The last row
+    try work.arithmetic(decoder);
     assert(decoder.decisions == 0);
 }
 
@@ -154,23 +145,23 @@ fn row_slots(comptime y: i32, comptime left: i32, comptime right: i32) [right - 
     return slots;
 }
 
-/// How a template's context moves a pixel right, as 6.2.5.7 leaves free to do: each of
-/// its pixels takes the one its right neighbour held where both lie on one row next to
-/// each other (`keep`); the rest are fed, from the decision just made (`decided`) or
-/// from a row (`feeds`), read a group of pixels at a time. A group is no longer than
-/// the row's own pixels the template reads were all decoded before it starts, and a
-/// byte at the most: the pixels one read gives (`bitmap.bits_at`). A row's first context
-/// is read a run of bits at a time (`runs`): the pixels next to each other on one row
-/// that the bits kept from their right neighbours hold.
+/// How a template's context moves a pixel right, as 6.2.5.7 leaves free to do: each bit
+/// kept from the one on its right, taken from the decision just made, or fed from a row.
 const Slide = struct {
+    /// The template's pixels, `count` of them, each at its context bit's place.
     places: [slots_max]At,
     count: u32,
+    /// The bits that take what the bit on their right held: the next pixel on one row.
     keep: u32,
+    /// The bits that take the pixel just decoded.
     decided: u32,
+    /// The bits fed from a row, `feed_count` of them.
     feeds: [slots_max]Feed,
     feed_count: u32,
+    /// The runs a row's first context is read by, `run_count` of them.
     runs: [slots_max]Run,
     run_count: u32,
+    /// How many pixels are fed at a time: any they read on their own row lie before them.
     group: u32,
 
     /// Template `template`'s, its adaptive pixels at `at`.
@@ -200,14 +191,14 @@ const Slide = struct {
         }
         for (slide.places[0..slide.count], 0..) |place, bit| slide.feed(place, @intCast(bit));
         assert(slide.group >= 1);
-        assert(slide.decided & 1 == 1); // The row's own pixels end left of the pixel
+        const left_neighbour_bit = 1;
+        assert(slide.decided & left_neighbour_bit != 0);
         for (slide.runs[0..slide.run_count]) |run| assert(run.count <= group_max);
         return slide;
     }
 
-    /// How the context's `bit`, the pixel at `place`, is moved on: kept from the bit
-    /// right of it where that holds the pixel right of it, its run made a pixel longer;
-    /// else fed the pixel it holds at the next pixel, a run of its own begun.
+    /// How the context's `bit`, the pixel at `place`, is moved on (`keep`, `decided` or
+    /// `feeds`), and the run it's read by: the one before, or its own.
     fn feed(slide: *Slide, place: At, bit: u5) void {
         assert(bit < slide.count);
         assert(slide.feed_count <= bit);
@@ -222,22 +213,20 @@ const Slide = struct {
         }
         slide.runs[slide.run_count] = .{ .x = place.x, .y = place.y, .bit = bit, .count = 1 };
         slide.run_count += 1;
-        if (entering.x == 0 and entering.y == 0) {
-            slide.decided |= @as(u32, 1) << bit; // The pixel just decoded
+        const just_decoded = entering.x == 0 and entering.y == 0;
+        if (just_decoded) {
+            slide.decided |= @as(u32, 1) << bit;
         } else {
-            if (entering.y == 0 and entering.x < 0) {
-                // Its row's own pixels a group reads all decoded before the group
-                slide.group = @min(slide.group, @as(u32, @intCast(-entering.x)));
-            }
+            const on_own_row = entering.y == 0 and entering.x < 0;
+            if (on_own_row) slide.group = @min(slide.group, @as(u32, @intCast(-entering.x)));
             slide.feeds[slide.feed_count] = .{ .x = entering.x, .y = entering.y, .bit = bit };
             slide.feed_count += 1;
         }
     }
 
-    /// The context of the pixel at `x`, `y`, each run of its pixels read where it lies:
-    /// of each row's first, which the row's others are moved on from.
+    /// The context of the pixel at `x`, `y`, each run of its pixels read where it lies.
     fn context_at(slide: *const Slide, region: *const Bitmap, x: u32, y: u32) u32 {
-        assert(x <= region.width); // The first of a row of none too
+        assert(x <= region.width);
         assert(y < region.height);
         var context: u32 = 0;
         for (slide.runs[0..slide.run_count]) |run| {
@@ -250,14 +239,13 @@ const Slide = struct {
     }
 
     /// The pieces of work (`Work`) a row `width` pixels wide takes past its decisions:
-    /// its first context's runs and its feeds' rows found, a piece each (a run read and a
-    /// row found measured at 2 ns, a piece's 2.4), and each feed of each group read, two
-    /// a piece (1.2 ns each).
+    /// its first context's runs, its feeds' rows found, and each feed of each group read.
     fn row_pieces(slide: *const Slide, width: u32) u64 {
         assert(slide.run_count >= slide.feed_count);
         assert(slide.group >= 1);
-        const groups_read = @as(u64, div_ceil(u32, width, slide.group)) * slide.feed_count;
-        return slide.run_count + slide.feed_count + div_ceil(u64, groups_read, 2);
+        const runs_read = (slide.run_count + slide.feed_count) * bitmap.context_run_pieces;
+        const feeds_read = @as(u64, div_ceil(u32, width, slide.group)) * slide.feed_count;
+        return runs_read + div_ceil(u64, feeds_read, bitmap.context_feeds_per_piece);
     }
 
     /// The bits the contexts of the group from pixel `x` take from the rows, `fed` the
@@ -275,10 +263,8 @@ const Slide = struct {
         return entering;
     }
 
-    /// Whether no pixel of the group from pixel `x` takes a bit from the rows, `fed` the
-    /// feeds' rows (`entering_at` all 0): so a group begun in context 0 that decodes
-    /// every pixel 0 stays in it. Each feed's eight bits read, those past a short group
-    /// too, so a group may be told it takes some where it takes none, never the other way.
+    /// Whether the rows, `fed` the feeds' rows, are 0 wherever the group from pixel `x`
+    /// is fed from, were it `group_max` pixels long: then `entering_at` is all 0.
     fn nothing_entering(slide: *const Slide, fed: []const []const u8, x: u32) bool {
         assert(fed.len == slide.feed_count);
         assert(slide.group <= group_max);
@@ -295,8 +281,8 @@ const Slide = struct {
     }
 };
 
-/// A context's bit fed from a row: the pixel at `x`, `y` from the pixel decoded, which
-/// the bit holds at the next.
+/// A context's bit fed from a row: at the next pixel it holds the one at `x`, `y` from
+/// the pixel decoded.
 const Feed = struct { x: i32, y: i32, bit: u5 };
 
 /// A context's bits from `bit` up holding `count` pixels next to each other on one row,
@@ -316,11 +302,8 @@ fn row_at(map: *const Bitmap, y: i64) []const u8 {
     return map.row(@intCast(y));
 }
 
-/// One row decoded (6.2.5.7 3d), pixel by pixel from the context `first`, each in its
-/// context, moved on a pixel at a time as `slide` says; the decoder's registers kept
-/// here for the row, where nothing else reaches them, and its decisions counted once,
-/// a decision for each pixel not skipped. A region that skips no pixels (`skipping`
-/// false, 6.2.5.7's USESKIP 0) reads no row of them.
+/// One row decoded (6.2.5.7 3d), pixel by pixel from the context `first`, moved on as
+/// `slide` says; with `skipping` (USESKIP), its skipped pixels 0.
 fn decode_row(
     comptime skipping: bool,
     slide: *const Slide,
@@ -340,17 +323,14 @@ fn decode_row(
     const groups = div_ceil(u32, width, slide.group);
     for (0..groups) |_| {
         const count = @min(slide.group, width - x);
-        // The skip row's bits past its width are 0, as every bitmap's are
         const skipped: u32 =
             if (skipping) bitmap.bits_at(rows.skip, x) >> @intCast(group_max - count) else 0;
         skipped_count += @popCount(skipped);
-        if (context == 0 and skipped == 0 and slide.nothing_entering(rows.fed, x)) {
-            // Paper: each pixel's context 0 as the last's, its more probable symbol 0
-            // taken by each while the interval stays large, the context left 0
-            if (coder.more_probable_run(0, count, 0)) {
-                x += count;
-                continue;
-            }
+        const paper_around =
+            context == 0 and skipped == 0 and slide.nothing_entering(rows.fed, x);
+        if (paper_around and coder.more_probable_run(0, count, 0)) {
+            x += count;
+            continue;
         }
         const entering = slide.entering_at(rows.fed, x);
         var decoded: u32 = 0;
@@ -384,10 +364,8 @@ fn put_bits(row: []u8, x: u32, bits: u32, count: u32) void {
     if (x % 8 + count > 8) row[x / 8 + 1] |= @truncate(placed);
 }
 
-/// `region` decoded by MMR coding (6.2.6, T.6) from `data`, black 1: rows past those
-/// the data gives left 0; its codes paid for a row at a time. The bytes read, through
-/// its end of block when it has one: so a gray-scale image's next bitplane begins after
-/// them (C.5).
+/// `region` decoded by MMR coding (6.2.6, T.6) from `data`, black 1, as many rows as it
+/// has: the bytes read, its end of block's among them.
 pub fn decode_mmr(memory: *Memory, data: []const u8, region: *Bitmap, work: *Work) Error!u64 {
     if (region.width == 0 or region.height == 0) return 0;
     if (region.width > ccitt.columns_max) return error.Damaged;
@@ -406,29 +384,27 @@ pub fn decode_mmr(memory: *Memory, data: []const u8, region: *Bitmap, work: *Wor
         try work.made(region.width, 1);
         set_runs(region.row(@intCast(y)), changes orelse break, region.width);
     } else {
-        _ = decoder.next(); // Its end of block, when it has one (6.2.6)
+        _ = decoder.next();
     }
     const read = decoder.bytes_read();
     assert(read <= data.len);
     return read;
 }
 
-/// A row's black runs, from each change at an even place to the next or its end, set:
-/// whole bytes at once.
+/// A row's black runs set: each from a change at an even place to the next, or to
+/// `width`.
 fn set_runs(row: []u8, changes: []const u32, width: u32) void {
     assert(@as(u64, row.len) * 8 >= width);
-    var index: u32 = 0;
-    // A run a turn, two changes each
-    for (0..changes.len / 2 + 1) |_| {
-        if (index >= changes.len) break;
-        const end = if (index + 1 < changes.len) changes[index + 1] else width;
-        set_run(row, changes[index], end);
-        index += 2;
+    if (changes.len > 0) assert(changes[changes.len - 1] < width);
+    const change_count: u32 = @intCast(changes.len);
+    for (0..div_ceil(u32, change_count, 2)) |run| {
+        const first = changes[2 * run];
+        const end = if (2 * run + 1 < change_count) changes[2 * run + 1] else width;
+        set_run(row, first, end);
     }
-    assert(index >= changes.len);
 }
 
-/// The pixels `first` to before `end` of `row` set.
+/// The pixels `first` to before `end` of `row` set, whole bytes at once.
 fn set_run(row: []u8, first: u32, end: u32) void {
     assert(first < end);
     assert(end <= @as(u64, row.len) * 8);
@@ -464,12 +440,12 @@ pub fn refinement_contexts(template: u1) u32 {
     return if (template == 0) 1 << 13 else 1 << 10;
 }
 
-/// The contexts typical prediction's bit is decoded in (6.3.5.6 3b): figures 14 and
-/// 15's pictures, the reference's centre pixel alone 1.
+/// The contexts typical prediction's bit is decoded in (6.3.5.6 3b), as figures 14 and
+/// 15's pictures read: the reference's centre pixel alone 1.
 const typical_refinement_contexts = [2]u32{ 0x0010, 0x0008 };
 
-/// `region` decoded by refinement of `params.reference` (6.3.5.6) in `contexts`, which
-/// hold `refinement_contexts(params.template)` at least; its work paid a row at a time.
+/// `region` decoded by refinement of `params.reference` (6.3.5.6) in `contexts`; its
+/// work paid a row at a time.
 pub fn decode_refinement(
     decoder: *mq.Decoder,
     contexts: []mq.Context,
@@ -498,8 +474,9 @@ fn refine_rows(
     var typical: u1 = 0;
     for (0..region.height) |row_index| {
         const y: i64 = @intCast(row_index);
-        try work.arithmetic(decoder); // The row before
-        try work.spend(@as(u64, region.width) * bitmap.refined_pixel_pieces + 1);
+        try work.arithmetic(decoder);
+        const pixels_pieces = @as(u64, region.width) * bitmap.refined_pixel_pieces;
+        try work.spend(pixels_pieces + bitmap.row_begun_pieces);
         if (params.typical) typical ^= decoder.decode(typical_refinement_contexts[template]);
         const reference_y = y - params.dy;
         const rows: RefinementRows = .{
@@ -515,13 +492,12 @@ fn refine_rows(
         };
         refine_row(template, decoder, &rows, params, typical == 1, region.width);
     }
-    try work.arithmetic(decoder); // The last row
+    try work.arithmetic(decoder);
     assert(decoder.decisions == 0);
 }
 
-/// The rows a refinement pixel's template reads: the region's, its own written as it's
-/// decoded, and the reference's above, at and below where the pixel lies there; each
-/// empty outside its bitmap, every pixel 0 there.
+/// The rows a refinement pixel's template reads: the region's, its own as it's decoded,
+/// and the reference's above, at and below where the pixel lies there (`row_at`).
 const RefinementRows = struct {
     own: []u8,
     above: []const u8,
@@ -541,31 +517,30 @@ fn refine_row(
     width: u32,
 ) void {
     assert(@as(u64, rows.own.len) * 8 >= width);
-    // The decoder's registers kept here for the row, where nothing else reaches them
     var coder = decoder.*;
     defer decoder.* = coder;
     for (0..width) |column| {
         const x: i64 = @intCast(column);
         const reference_x = x - params.dx;
-        // Each reference row's three pixels around where the pixel lies there
         var threes: [3]u32 = undefined;
-        for (&threes, rows.reference) |*three, row| {
-            three.* = bitmap.bits_at(row, reference_x - 1) >> 5;
-        }
+        for (&threes, rows.reference) |*three, row| three.* = three_around(row, reference_x);
         const uniform = threes[0] == threes[1] and threes[1] == threes[2];
-        const predicted = typical and uniform and (threes[0] == 0 or threes[0] == 7);
-        const pixel: u1 = if (predicted)
+        const one_value = uniform and (threes[0] == 0b000 or threes[0] == 0b111);
+        const pixel: u1 = if (typical and one_value)
             @intCast(threes[0] & 1)
         else
             coder.decode(refinement_context(template, rows, params, x, threes));
         rows.own[column / 8] |= @as(u8, pixel) << @intCast(7 - column % 8);
     }
-    assert(coder.a >= 0x8000); // Renormalised after each decision (E.3.3)
+}
+
+/// The three pixels of `row` around `x`, the leftmost the highest bit.
+inline fn three_around(row: []const u8, x: i64) u32 {
+    return bitmap.bits_at(row, x - 1) >> 5;
 }
 
 /// The context of the pixel at `x` (figures 12 and 13): the region's pixels decoded
 /// around it, then the reference's around where it lies there, `threes` its rows'.
-// Assertions: one, of the context made; its pixels are any a bitmap holds.
 inline fn refinement_context(
     comptime template: u1,
     rows: *const RefinementRows,
@@ -573,7 +548,7 @@ inline fn refinement_context(
     x: i64,
     threes: [3]u32,
 ) u32 {
-    const above: u32 = bitmap.bits_at(rows.above, x - 1) >> 5;
+    const above = three_around(rows.above, x);
     const left = bitmap.pixel_at(rows.own, x - 1);
     const context: u32 = switch (template) {
         0 => bitmap.pixel_at(rows.at_own, x + params.at[0].x) << 12 |
@@ -584,6 +559,16 @@ inline fn refinement_context(
             (threes[2] & 3),
     };
     assert(context < refinement_contexts(template));
+    return context;
+}
+
+/// The context of the pixel at `x`, `y`, each of its pixels read where 6.2.5.3 places it.
+fn test_context(slide: *const Slide, region: *const Bitmap, x: u32, y: u32) u32 {
+    var context: u32 = 0;
+    for (slide.places[0..slide.count], 0..) |place, bit| {
+        const row = row_at(region, @as(i64, y) + place.y);
+        context |= bitmap.pixel_at(row, @as(i64, x) + place.x) << @intCast(bit);
+    }
     return context;
 }
 
@@ -598,9 +583,9 @@ test "a context moved on a pixel at a time is the one its pixels make, wherever 
     for (0..height) |y| for (0..width) |x| pixels.set(@intCast(x), @intCast(y), random.int(u1));
     for (0..400) |turn| {
         const template = random.int(u2);
-        // Nominal, else anywhere: on the row's own left and right, above and below
+        const nominal = turn % 4 == 0;
         var at = nominal_at[template];
-        if (turn % 4 != 0) for (&at) |*place| {
+        if (!nominal) for (&at) |*place| {
             place.x = random.intRangeAtMost(i32, -12, 12);
             place.y = random.intRangeAtMost(i32, -3, 1);
         };
@@ -617,13 +602,11 @@ test "a context moved on a pixel at a time is the one its pixels make, wherever 
             const groups = div_ceil(u32, width, slide.group);
             for (0..groups) |_| {
                 const entering = slide.entering_at(fed[0..slide.feed_count], x);
+                if (slide.nothing_entering(fed[0..slide.feed_count], x)) {
+                    for (entering) |bits| try std.testing.expectEqual(0, bits);
+                }
                 for (entering[0..@min(slide.group, width - x)]) |bits| {
-                    // Each of its pixels read where it lies, as 6.2.5.3 places them
-                    var expected: u32 = 0;
-                    for (slide.places[0..slide.count], 0..) |place, bit| {
-                        const row = row_at(&region, @as(i64, y) + place.y);
-                        expected |= bitmap.pixel_at(row, @as(i64, x) + place.x) << @intCast(bit);
-                    }
+                    const expected = test_context(&slide, &region, x, y);
                     try std.testing.expectEqual(expected, context);
                     try std.testing.expectEqual(expected, slide.context_at(&region, x, y));
                     const pixel: u1 = @intCast(bitmap.pixel_at(pixels.row(y), x));
@@ -636,4 +619,32 @@ test "a context moved on a pixel at a time is the one its pixels make, wherever 
         }
         try std.testing.expectEqualSlices(u8, pixels.bytes, region.bytes);
     }
+}
+
+// T.88, 6.2.6, C.5
+test "MMR data is read through its end of block, where a next bitplane's begins" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 16);
+    defer memory.deinit();
+    var work: Work = .{ .left = 1 << 16 };
+    const white_row = 0b1;
+    const end_of_line = 0b0000_0000_0001;
+    const coded: u25 = white_row << 24 | end_of_line << 12 | end_of_line;
+    var data: [6]u8 = @splat(0xff);
+    std.mem.writeInt(u32, data[0..4], @as(u32, coded) << 7, .big);
+    var region: Bitmap = try .init(&memory, 16, 1, 0);
+    try std.testing.expectEqual(4, try decode_mmr(&memory, &data, &region, &work));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0 }, region.bytes);
+}
+
+test "a region of more rows than its MMR data has keeps the rest white" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 16);
+    defer memory.deinit();
+    var work: Work = .{ .left = 1 << 16 };
+    var region: Bitmap = try .init(&memory, 8, 3, 0);
+    const horizontal_white_3_black_2_then_vertical = [_]u8{0b0011_0001};
+    const last_vertical = [_]u8{0b1100_0000};
+    const data = horizontal_white_3_black_2_then_vertical ++ last_vertical;
+    _ = try decode_mmr(&memory, &data, &region, &work);
+    try std.testing.expectEqual(0b0001_1000, region.bytes[0]);
+    try std.testing.expectEqual(0, region.bytes[2]);
 }

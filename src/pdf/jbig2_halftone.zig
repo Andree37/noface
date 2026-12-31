@@ -1,8 +1,7 @@
-//! JBIG2's pattern dictionary decoding procedure (ITU-T T.88 | ISO/IEC 14492, 6.7):
-//! patterns of one size, cut from one collective bitmap; its halftone region decoding
-//! procedure (6.6): a grid of gray-scale values, each a pattern drawn where the grid
-//! places it; and the gray-scale image decoding procedure the values come from
-//! (Annex C): Gray-coded bitplanes, each a generic region (jbig2_generic.zig).
+//! JBIG2's pattern dictionary decoding procedure (ITU-T T.88 | ISO/IEC 14492, 6.7); its
+//! halftone region decoding procedure (6.6): a grid of gray-scale values, each a pattern
+//! drawn where the grid places it; and the gray-scale image decoding procedure the values
+//! come from (Annex C): Gray-coded bitplanes, each a generic region (jbig2_generic.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const mq = @import("../gfx/mq.zig");
@@ -38,17 +37,18 @@ pub fn decode_patterns(
     params: *const PatternDictionary,
     lent: Lent,
 ) Error!Patterns {
-    if (params.width == 0 or params.height == 0) return error.Damaged; // 7.4.4.1.2, .3
+    // T.88, 7.4.4.1.2, 7.4.4.1.3
+    if (params.width == 0 or params.height == 0) return error.Damaged;
     assert(lent.contexts.len >= generic.generic_contexts(params.template));
     const count = @as(u64, params.gray_max) + 1;
     const total_width = count * params.width;
     if (total_width > std.math.maxInt(u32)) return error.Damaged;
-    try lent.work.drawn(total_width, params.height); // Made, then cut into its patterns
+    try lent.work.drawn(total_width, params.height);
     var whole: Bitmap = try .init(memory, @intCast(total_width), params.height, 0);
     if (params.mmr) {
         _ = try generic.decode_mmr(memory, data, &whole, lent.work);
     } else {
-        // Table 27: the first adaptive pixel a pattern's width to the left
+        // T.88, table 27
         var at = generic.nominal_at[params.template];
         at[0] = .{ .x = -@as(i32, params.width), .y = 0 };
         const coded: generic.Generic = .{ .template = params.template, .typical = false, .at = at };
@@ -85,8 +85,7 @@ pub const Halftone = struct {
 /// The bits of a grid's fixed-point coordinates below the point (6.6.5).
 const grid_fraction_bits = 8;
 
-/// What a halftone region is decoded with: its dictionary's patterns, and what a
-/// procedure is lent.
+/// What a halftone region is decoded with: its dictionary's patterns, and what's `Lent`.
 pub const Drawing = struct { patterns: *const Patterns, contexts: []mq.Context, work: *Work };
 
 /// The halftone region `params` gives (6.6.5), its gray-scale values decoded from
@@ -149,7 +148,7 @@ fn skipped(
     work: *Work,
 ) Error!Bitmap {
     assert(patterns.width > 0);
-    try work.pixels(params.grid_width, params.grid_height); // A place worked out a cell
+    try work.pixels(params.grid_width, params.grid_height);
     var skip: Bitmap = try .init(memory, params.grid_width, params.grid_height, 0);
     for (0..params.grid_height) |m| {
         for (0..params.grid_width) |n| {
@@ -176,9 +175,7 @@ const Gray = struct {
 };
 
 /// The gray-scale values (C.5): each bitplane decoded, most significant first, Gray-coded
-/// against the one above it, its bits added in at its place. MMR coded, each bitplane's
-/// data follows the last's end of block (6.2.6); arithmetically coded, they're one
-/// decoding in one set of contexts.
+/// against the one above it, its bits added in at its place.
 fn decode_gray(memory: *Memory, data: []const u8, gray: *const Gray, lent: Lent) Error![]u32 {
     if (gray.skip) |skip| assert(skip.width == gray.width);
     const values = try memory.alloc(u32, @as(u64, gray.width) * gray.height);
@@ -186,7 +183,7 @@ fn decode_gray(memory: *Memory, data: []const u8, gray: *const Gray, lent: Lent)
     if (gray.planes == 0) return values;
     var plane: Bitmap = try .init(memory, gray.width, gray.height, 0);
     var above: Bitmap = try .init(memory, gray.width, gray.height, 0);
-    // Table C.4: the first adaptive pixel 3 or 2 to the right, the rest nominal
+    // T.88, table C.4
     var at = generic.nominal_at[0];
     at[0].x = if (gray.template <= 1) 3 else 2;
     const coded: generic.Generic = .{
@@ -200,7 +197,7 @@ fn decode_gray(memory: *Memory, data: []const u8, gray: *const Gray, lent: Lent)
     var index: u5 = gray.planes;
     for (0..gray.planes) |_| {
         index -= 1;
-        try lent.work.pixels(gray.width, gray.height); // Its values added in after
+        try lent.work.pixels(gray.width, gray.height);
         plane.fill(0);
         if (gray.mmr) {
             const rest = data[@intCast(@min(offset, data.len))..];
@@ -208,7 +205,7 @@ fn decode_gray(memory: *Memory, data: []const u8, gray: *const Gray, lent: Lent)
         } else {
             try generic.decode_generic(&decoder, lent.contexts, &plane, &coded, lent.work);
         }
-        // Its true value: its coded one XORed with the plane above's (C.5 step 3b)
+        // T.88, C.5
         for (plane.bytes, above.bytes) |*byte, byte_above| byte.* ^= byte_above;
         add_plane(values, &plane, index);
         std.mem.swap(Bitmap, &plane, &above);

@@ -112,8 +112,8 @@ pub const Side = enum { after, before };
 /// `parts` are the pictures it names (its `<image>` elements' `href`s), each read by
 /// the book's own reader as any of its pictures is, so drawing an SVG reads nothing of
 /// the book; a part's own parts are none. An SVG written into a chapter also keeps the
-/// chapter's own style sheet, `styles`, the one copy every SVG of the chapter shares;
-/// one that's a file of its own has none, as a page's styles never reach it.
+/// chapter's style sheets, `styles`, in one copy every SVG of the chapter shares; one
+/// that's a file of its own has none, as a page's styles never reach it.
 pub const Image = struct {
     data: []const u8,
     width: u32,
@@ -122,7 +122,7 @@ pub const Image = struct {
     /// An SVG, drawn (render/svg.zig), as its header said; else a picture decoded.
     svg: bool = false,
     parts: []const Part = &.{},
-    styles: []const u8 = "",
+    styles: []const []const u8 = &.{},
     /// An SVG's words, in its paragraph's text, and where each is in it.
     words: []const PictureWord = &.{},
 

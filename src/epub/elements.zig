@@ -1,6 +1,7 @@
 //! The elements open round the text being read, and how each is styled.
 const std = @import("std");
 const assert = std.debug.assert;
+const css = @import("../text/css.zig");
 const styles = @import("styles.zig");
 const tags = @import("tags.zig");
 
@@ -12,11 +13,13 @@ const Style = styles.Style;
 const open_max = 256;
 
 /// An element open, and its style.
-const Element = struct { name: []const u8, block: bool, style: Style };
+const Element = struct { block: bool, style: Style, path: u64 };
 
 /// Those open in a chapter's body, outermost first.
 pub const Elements = struct {
     open: [open_max]Element = undefined,
+    /// Each as the sheets' rules see it, its names the chapter's markup.
+    as_ruled: [open_max]css.Element = undefined,
     count: u32 = 0,
     past: u32 = 0, // Those open past `open_max`, counted alone
     /// The innermost block's style, its paragraphs'.
@@ -28,16 +31,30 @@ pub const Elements = struct {
         return if (e.count == 0) &e.block_style else &e.open[e.count - 1].style;
     }
 
-    /// Goes into the element `name`, said to be styled as `said`.
-    pub fn enter(e: *Elements, name: []const u8, said: *const Said) void {
+    /// Those open, as the rules see them, the outermost first.
+    pub fn ancestors(e: *const Elements) []const css.Element {
+        assert(e.count <= open_max);
+        return e.as_ruled[0..e.count];
+    }
+
+    /// The innermost's path (`styles.Placed`): 0 for none.
+    pub fn path(e: *const Elements) u64 {
+        assert(e.count <= open_max);
+        return if (e.count == 0) 0 else e.open[e.count - 1].path;
+    }
+
+    /// Goes into the element `placed`, said to be styled as `said`.
+    pub fn enter(e: *Elements, placed: *const styles.Placed, said: *const Said) void {
         if (e.count == open_max) {
             e.past += 1;
             return;
         }
+        const name = placed.element.name;
         const body = std.mem.eql(u8, name, "body");
         const block = tags.is_block(name);
         const styled: Style = if (body) .of_body(said) else .of(e.style(), said);
-        e.open[e.count] = .{ .name = name, .block = block, .style = styled };
+        e.open[e.count] = .{ .block = block, .style = styled, .path = placed.path };
+        e.as_ruled[e.count] = placed.element;
         e.count += 1;
         if (block) e.block_style = styled;
         assert(e.count > 0);
@@ -54,7 +71,7 @@ pub const Elements = struct {
         var at = e.count;
         while (at > 0) {
             at -= 1;
-            if (e.open[at].block) return std.mem.eql(u8, e.open[at].name, name);
+            if (e.open[at].block) return std.mem.eql(u8, e.as_ruled[at].name, name);
         }
         return false;
     }
@@ -69,7 +86,7 @@ pub const Elements = struct {
         var at = e.count;
         while (at > 0) {
             at -= 1;
-            if (std.mem.eql(u8, e.open[at].name, name)) break;
+            if (std.mem.eql(u8, e.as_ruled[at].name, name)) break;
         } else return;
         e.count = at;
         e.block_style = .{};
@@ -84,11 +101,15 @@ pub const Elements = struct {
     }
 };
 
+fn test_enter(e: *Elements, name: []const u8, said: *const Said) void {
+    e.enter(&.{ .element = .of(name, ""), .kind = 1, .path = 1 }, said);
+}
+
 test "leaving an element leaves those open in it, and a stray closing tag none" {
     var e: Elements = .{};
-    e.enter("body", &.{});
-    e.enter("p", &.{ .bold = .{ .value = true } });
-    e.enter("i", &.{ .italic = .{ .value = true } });
+    test_enter(&e, "body", &.{});
+    test_enter(&e, "p", &.{ .bold = .{ .value = true } });
+    test_enter(&e, "i", &.{ .italic = .{ .value = true } });
     try std.testing.expect(e.style().italic);
     try std.testing.expect(!e.block_style.italic);
     try std.testing.expect(e.closes_before("p"));
@@ -98,7 +119,7 @@ test "leaving an element leaves those open in it, and a stray closing tag none" 
     try std.testing.expectEqual(@as(u32, 1), e.count);
     try std.testing.expect(!e.block_style.bold);
     // Past the most kept, only counted
-    for (0..2 * open_max) |_| e.enter("b", &.{});
+    for (0..2 * open_max) |_| test_enter(&e, "b", &.{});
     for (0..2 * open_max) |_| e.leave("b");
     try std.testing.expectEqual(@as(u32, 1), e.count);
 }

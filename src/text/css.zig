@@ -3,9 +3,12 @@
 //! apply, and their declarations. What the values mean is each reader's own, as is where
 //! rules are kept and how much of them.
 //!
-//! Rules of simple selectors (5.2: a type, `.class`, `#id`, `*`, together, in groups) are
-//! read; a selector of any other kind and an at-rule are passed over, as a reader that
-//! doesn't support them does (4.1.7). `!important` is read off and not weighed (6.4.2).
+//! Rules of simple selectors (5.2: a type, `.class`, `#id`, `[name]` or `[name="value"]`,
+//! `*`, together, in groups), and
+//! of those inside others (5.5) or children of them (5.6), are read; a selector of any
+//! other kind and an at-rule are passed over, as a reader that doesn't support them does
+//! (4.1.7), but a `@media` for screens, whose rules are the sheet's. `!important` is read
+//! off and not weighed (6.4.2).
 //! A comment may stand anywhere (4.1.9), what's in one or in a string (4.3.7) never read
 //! as the sheet's own: every search here goes round both (`find`).
 //! All of it is the file's own bytes, borrowed, and may be damaged anyhow.
@@ -15,15 +18,21 @@ const xml = @import("../base/xml.zig");
 
 /// The most classes a selector names at once.
 const selector_classes_max = 4;
+/// The most simple selectors one is of, each inside the one before, and the most bytes
+/// those before the last are written in, read again each time the last matches.
+const selector_parts_max = 16;
+const around_bytes_max = 1024;
+/// The most `@media` blocks inside each other: one deeper is passed over.
+const media_depth_max = 8;
 /// Specificity (6.4.3) as one number: an id counts past any count of classes a selector
 /// here has, a class past any count of types.
-const specificity_id = 100;
-const specificity_class = 10;
+const specificity_id = 1 << 16;
+const specificity_class = 1 << 8;
 const specificity_type = 1;
 
 comptime {
-    assert(selector_classes_max * specificity_class < specificity_id);
-    assert(specificity_type < specificity_class);
+    assert(selector_parts_max * (selector_classes_max + 1) * specificity_class < specificity_id);
+    assert(selector_parts_max * specificity_type < specificity_class);
 }
 
 /// An element as selectors see it, its id and classes found once for all of them.
@@ -44,19 +53,64 @@ pub const Element = struct {
     }
 };
 
-/// A simple selector (5.2): a type or `*`, an id, and classes, each when given.
-pub const Selector = struct {
+/// An attribute a selector asks for (5.8): of `value`, or any when null.
+const Attribute = struct {
+    name: []const u8, // Without a prefix, so of an attribute without one
+    value: ?[]const u8,
+
+    /// One as written between its brackets: null for a kind not read (`~=`, `|=`).
+    // Assertions: it reads the file's own style, which may hold anything.
+    fn of(text: []const u8) ?Attribute {
+        const equals = std.mem.indexOfScalar(u8, text, '=') orelse text.len;
+        const name = std.mem.trim(u8, text[0..equals], whitespace);
+        if (!is_name(name)) return null;
+        if (equals == text.len) return .{ .name = name, .value = null };
+        const value = std.mem.trim(u8, text[equals + 1 ..], whitespace);
+        if (is_name(value)) return .{ .name = name, .value = value };
+        if (value.len < 2) return null;
+        const quote = value[0];
+        if (quote != '"' and quote != '\'') return null;
+        const inside = value[1 .. value.len - 1];
+        if (value[value.len - 1] != quote) return null;
+        if (std.mem.indexOfAny(u8, inside, "\"'\\") != null) return null;
+        return .{ .name = name, .value = inside };
+    }
+};
+
+/// The value of the attribute an element has under `name` just as written: `[type]` asks
+/// for no `epub:type` (CSS Namespaces 3, 5.3).
+pub fn attribute_of(attributes: []const u8, name: []const u8) ?[]const u8 {
+    assert(name.len > 0);
+    var all: xml.Attributes = .{ .text = attributes };
+    // An attribute a turn
+    while (all.next()) |one| {
+        assert(one.name.len <= one.written.len);
+        if (std.mem.eql(u8, one.written, name)) return one.value;
+    }
+    return null;
+}
+
+fn is_name(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text) |byte| if (!name_byte(byte)) return false;
+    return true;
+}
+
+/// A simple selector (5.2): a type or `*`, an id, classes and an attribute, each when
+/// given.
+pub const Simple = struct {
     name: ?[]const u8 = null,
     id: ?[]const u8 = null,
     classes: [selector_classes_max][]const u8 = undefined,
     class_count: u32 = 0,
+    attribute: ?Attribute = null,
 
-    /// A selector as written: null for one of any other kind (a combinator, a
-    /// pseudo-class, an attribute's).
+    /// One as written: null for a selector of any other kind (a pseudo-class, a second
+    /// attribute's).
     // Assertions: it reads the file's own style, which may hold anything.
-    fn of(text: []const u8) ?Selector {
+    fn of(text: []const u8) ?Simple {
         if (text.len == 0) return null;
-        var selector: Selector = .{};
+        var selector: Simple = .{};
         var at: u32 = 0;
         // Bounded: each pass takes a part of the selector
         while (at < text.len) {
@@ -67,13 +121,19 @@ pub const Selector = struct {
             const part = text[start..end];
             if (lead == '*' and at == 0) {
                 end = at + 1;
+            } else if (lead == '[') {
+                end = @intCast(std.mem.indexOfScalarPos(u8, text, at, ']') orelse return null);
+                if (selector.attribute != null) return null;
+                selector.attribute = Attribute.of(text[at + 1 .. end]) orelse return null;
+                end += 1;
             } else if (part.len == 0) {
-                return null; // A combinator, a pseudo-class, an attribute selector
+                return null; // A pseudo-class
             } else if (lead == '.') {
                 if (selector.class_count == selector_classes_max) return null;
                 selector.classes[selector.class_count] = part;
                 selector.class_count += 1;
             } else if (lead == '#') {
+                if (selector.id != null) return null; // An element has one
                 selector.id = part;
             } else if (at == 0) {
                 selector.name = part;
@@ -84,8 +144,9 @@ pub const Selector = struct {
         return selector;
     }
 
+    /// Whether `element` is one, but for the attribute asked for, if one is.
     // Assertions: it reads the file's own markup, which may hold anything.
-    fn matches(selector: *const Selector, element: *const Element) bool {
+    fn matches(selector: *const Simple, element: *const Element) bool {
         assert(selector.class_count <= selector_classes_max);
         if (selector.name) |name| {
             if (!std.mem.eql(u8, name, element.name)) return false;
@@ -100,12 +161,111 @@ pub const Selector = struct {
         return true;
     }
 
-    fn specificity(selector: *const Selector) u32 {
+    fn specificity(selector: *const Simple) u32 {
         var sum = selector.class_count * specificity_class;
         if (selector.id != null) sum += specificity_id;
+        if (selector.attribute != null) sum += specificity_class;
         if (selector.name != null) sum += specificity_type;
         assert(sum < 2 * specificity_id);
         return sum;
+    }
+};
+
+/// What a selector says its element is in, as written: empty for nothing.
+const Around = struct {
+    text: []const u8 = "",
+    /// Whether it's the parent (5.6), rather than any element round it (5.5).
+    parent: bool = false,
+
+    /// The last simple selector of it, and what that one is in: null when it's of
+    /// another kind, or missing before a `>`.
+    fn last(around: *const Around) ?Part {
+        const text = around.text;
+        assert(text.len > 0);
+        var start: u32 = @intCast(text.len);
+        // Bounded: each pass moves back through the text
+        while (start > 0) {
+            if (text[start - 1] == ']') {
+                const open = std.mem.lastIndexOfScalar(u8, text[0..start], '[') orelse return null;
+                start = @intCast(open);
+            } else if (simple_byte(text[start - 1])) start -= 1 else break;
+        }
+        const simple = Simple.of(text[start..]) orelse return null;
+        const before = std.mem.trimEnd(u8, text[0..start], whitespace);
+        if (!std.mem.endsWith(u8, before, ">")) {
+            return .{ .simple = simple, .around = .{ .text = before } };
+        }
+        const parent = std.mem.trimEnd(u8, before[0 .. before.len - 1], whitespace);
+        if (parent.len == 0) return null;
+        assert(parent.len < text.len);
+        return .{ .simple = simple, .around = .{ .text = parent, .parent = true } };
+    }
+};
+
+/// A simple selector of a selector, and what it's in.
+const Part = struct { simple: Simple, around: Around };
+
+fn simple_byte(byte: u8) bool {
+    return name_byte(byte) or byte == '.' or byte == '#' or byte == '*';
+}
+
+/// A selector (5): the simple one its element matches, and what that is in, every part of
+/// it of a kind read.
+pub const Selector = struct {
+    subject: Simple,
+    around: Around,
+    specificity: u32,
+
+    /// One as written: null when any part of it is of another kind.
+    // Assertions: it reads the file's own style, which may hold anything.
+    fn of(text: []const u8) ?Selector {
+        if (text.len == 0) return null;
+        const whole: Around = .{ .text = text };
+        const subject = whole.last() orelse return null;
+        if (subject.around.text.len > around_bytes_max) return null;
+        var selector: Selector = .{
+            .subject = subject.simple,
+            .around = subject.around,
+            .specificity = subject.simple.specificity(),
+        };
+        var around = subject.around;
+        for (1..selector_parts_max) |_| {
+            if (around.text.len == 0) return selector;
+            const part = around.last() orelse return null;
+            selector.specificity += part.simple.specificity();
+            around = part.around;
+        }
+        return if (around.text.len == 0) selector else null;
+    }
+
+    /// Whether what's round an element decides if it matches.
+    pub fn nested(selector: *const Selector) bool {
+        assert(selector.around.text.len <= around_bytes_max);
+        assert(selector.specificity < 2 * selector_parts_max * specificity_id);
+        return selector.around.text.len > 0;
+    }
+
+    /// Its simple selectors, its subject first.
+    pub fn parts(selector: *const Selector) Parts {
+        return .{ .simple = selector.subject, .around = selector.around };
+    }
+};
+
+const Parts = struct {
+    simple: ?Simple,
+    around: Around,
+
+    pub fn next(parts: *Parts) ?Simple {
+        assert(parts.around.text.len <= around_bytes_max);
+        const simple = parts.simple orelse return null;
+        parts.simple = null;
+        if (parts.around.text.len > 0) {
+            const part = parts.around.last().?; // As `Selector.of` read it
+            parts.simple = part.simple;
+            assert(part.around.text.len < parts.around.text.len);
+            parts.around = part.around;
+        }
+        return simple;
     }
 };
 
@@ -140,40 +300,55 @@ pub const Selectors = struct {
     }
 };
 
-/// The rules of a style sheet's `text`, a group at a time, in the order they're written;
-/// at-rules, their blocks with them, passed over.
+/// The rules of a style sheet's `text`, a group at a time, in the order they're written:
+/// those a `@media` for screens holds among them, other at-rules, their blocks with them,
+/// passed over.
 pub const Groups = struct {
     text: []const u8,
     at: u32 = 0,
+    /// Where the `@media` blocks open end, each inside the one before.
+    media: [media_depth_max]Block = undefined,
+    media_count: u32 = 0,
 
     pub fn next(groups: *Groups) ?Group {
-        const text = groups.text;
-        assert(text.len <= std.math.maxInt(u32));
-        assert(groups.at <= text.len);
+        assert(groups.text.len <= std.math.maxInt(u32));
+        assert(groups.at <= groups.text.len);
         // A byte order mark, before all else, is no part of its first rule
-        if (groups.at == 0) groups.at = @intCast(text.len - xml.without_mark(text).len);
+        if (groups.at == 0) {
+            groups.at = @intCast(groups.text.len - xml.without_mark(groups.text).len);
+        }
         // Bounded: each pass moves past an at-rule, or ends
-        while (groups.at < text.len) {
+        while (groups.at < groups.text.len) {
+            // What's in a block is read as if it were all there is: nothing in it left
+            // open reaches past it
+            const count = groups.media_count;
+            const block = if (count > 0) groups.media[count - 1] else null;
+            const text = groups.text[0..if (block) |b| b.inside_end else groups.text.len];
             const at = skip_space_and_comments(text, groups.at);
             groups.at = at;
-            if (at >= text.len) return null;
+            if (at >= text.len) {
+                groups.at = (block orelse return null).end;
+                assert(groups.at >= at);
+                groups.media_count -= 1;
+                continue;
+            }
             if (text[at] == '@') {
-                groups.at = at_rule_end(text, at);
+                const open = media_open(text, at);
+                if (open != null and groups.media_count < media_depth_max) {
+                    groups.media[groups.media_count] = block_of(text, open.?);
+                    groups.media_count += 1;
+                    groups.at = open.? + 1;
+                } else groups.at = at_rule_end(text, at);
                 assert(groups.at > at);
                 continue;
             }
             const open = find(text, at, "{");
-            if (open == text.len) {
-                groups.at = open;
-                return null;
-            }
-            const close = block_end(text, open);
-            assert(close > open);
-            groups.at = close;
-            // Inside its braces, or to the text's end where it never closes
-            const closed = text[close - 1] == '}' and close - 1 > open;
-            const inside_end = if (closed) close - 1 else close;
-            return .{ .selectors = text[at..open], .declarations = text[open + 1 .. inside_end] };
+            groups.at = open;
+            if (open == text.len) continue; // No rule
+            const rule = block_of(text, open);
+            groups.at = rule.end;
+            const declarations = text[open + 1 .. rule.inside_end];
+            return .{ .selectors = text[at..open], .declarations = declarations };
         }
         return null;
     }
@@ -185,9 +360,13 @@ pub const whitespace = " \t\r\n\x0c";
 /// Whether a sheet is for a screen, by its element's `media` (CSS 2.1, 7.2.1): one of
 /// those it lists, or none listed. Another's (print's) isn't read, nor one that asks more
 /// of the screen.
-// Assertions: it reads the book's own attribute, which may hold anything.
 pub fn for_screens(attributes: []const u8) bool {
-    const media = xml.attribute(attributes, "media") orelse return true;
+    return lists_screens(xml.attribute(attributes, "media") orelse return true);
+}
+
+/// Whether a list of media (7.2.1) has the screen in it, or nothing.
+// Assertions: it reads the file's own style, which may hold anything.
+fn lists_screens(media: []const u8) bool {
     if (std.mem.trim(u8, media, whitespace).len == 0) return true;
     var listed = std.mem.splitScalar(u8, media, ',');
     while (listed.next()) |written| {
@@ -240,26 +419,94 @@ pub fn sort(selectors: []const Selector, order: []u32) void {
 fn less_specific(selectors: []const Selector, left: u32, right: u32) bool {
     assert(left < selectors.len);
     assert(right < selectors.len);
-    return selectors[left].specificity() < selectors[right].specificity();
+    return selectors[left].specificity < selectors[right].specificity;
 }
 
-/// The places of the rules that match an element, in the order they apply, as `sort` put
-/// them.
+/// The places of the rules that match an element, in the order they apply: of all of
+/// them, as `sort` put them, or of those among them that may.
 pub const Matching = struct {
     selectors: []const Selector,
     order: []const u32,
     element: *const Element,
+    ancestors: []const Element, // It's in, the outermost first
+    /// How much more work may be spent on its ancestors (`matching_work`) and on reading
+    /// attributes: once it's gone, no rule that asks for either matches.
+    work_left: u32,
     at: u32 = 0,
 
     pub fn next(matching: *Matching) ?u32 {
-        assert(matching.order.len == matching.selectors.len);
+        // Bounded: each pass takes a rule
+        while (matching.next_subject()) |place| {
+            assert(matching.at > 0);
+            if (matching.is_in(matching.selectors[place].around)) return place;
+        }
+        return null;
+    }
+
+    /// The next whose subject the element is, whatever it's in.
+    pub fn next_subject(matching: *Matching) ?u32 {
+        assert(matching.order.len <= matching.selectors.len);
         while (matching.at < matching.order.len) {
             const place = matching.order[matching.at];
             matching.at += 1;
             assert(place < matching.selectors.len);
-            if (matching.selectors[place].matches(matching.element)) return place;
+            const subject = &matching.selectors[place].subject;
+            if (matching.is_one(subject, matching.element)) return place;
         }
         return null;
+    }
+
+    /// Whether `element`, the one matched or one it's in, is one `simple` selects.
+    fn is_one(matching: *Matching, simple: *const Simple, element: *const Element) bool {
+        if (!simple.matches(element)) return false;
+        const wanted = simple.attribute orelse return true;
+        assert(wanted.name.len > 0);
+        const work = 1 + element.attributes.len / names_bytes;
+        if (!matching.spend(work)) return false;
+        const own = attribute_of(element.attributes, wanted.name) orelse return false;
+        return std.mem.eql(u8, own, wanted.value orelse return true);
+    }
+
+    fn spend(matching: *Matching, work: u64) bool {
+        assert(work > 0);
+        const left = matching.work_left;
+        const enough = work <= left;
+        matching.work_left = if (enough) left - @as(u32, @intCast(work)) else 0;
+        assert(matching.work_left <= left);
+        return enough;
+    }
+
+    /// Whether the element is in what `wanted` says. Each part is found as near it as it
+    /// can be; where a parent then isn't the one asked for, the part last looked for
+    /// anywhere is looked for further out, as no nearer place could do better.
+    fn is_in(matching: *Matching, wanted: Around) bool {
+        assert(wanted.text.len <= around_bytes_max);
+        assert(matching.at > 0);
+        if (wanted.text.len == 0) return true;
+        var part = wanted.last().?; // Read, here and below, by `Selector.of` already
+        var parent = wanted.parent; // Whether it's to be the next one out
+        var count: u32 = @intCast(matching.ancestors.len); // Those not yet passed
+        var anywhere: ?struct { part: Part, count: u32 } = null;
+        // Bounded: by `work_left`, which each pass takes from
+        while (count > 0) {
+            const ancestor = &matching.ancestors[count - 1];
+            if (!matching.spend(matching_work(1, ancestor))) return false;
+            if (!parent) anywhere = .{ .part = part, .count = count };
+            if (matching.is_one(&part.simple, ancestor)) {
+                const outer = part.around;
+                if (outer.text.len == 0) return true;
+                part = outer.last().?;
+                parent = outer.parent;
+                count -= 1;
+            } else {
+                const again = anywhere orelse return false;
+                assert(again.count >= count);
+                if (parent) part = again.part;
+                parent = false;
+                count = again.count - 1;
+            }
+        }
+        return false;
     }
 };
 
@@ -313,12 +560,14 @@ fn comment_end(text: []const u8, at: u32) ?u32 {
     assert(at < text.len);
     if (!std.mem.startsWith(u8, text[at..], "/*")) return null;
     const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
+    assert(end >= at + 2);
     return @intCast(end + 2);
 }
 
 /// Past the string that opens at `at`; one never closed ends with its line (4.2).
 fn string_end(text: []const u8, at: u32) u32 {
     const quote = text[at];
+    assert(at < text.len);
     assert(quote == '"' or quote == '\'');
     var end = at + 1;
     while (end < text.len) : (end += 1) {
@@ -363,17 +612,34 @@ fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     return at;
 }
 
+/// Where the block of the `@media` at `at` opens, when it's one for screens (7.2.1): null
+/// for any other at-rule, or one with no block.
+fn media_open(text: []const u8, at: u32) ?u32 {
+    assert(text[at] == '@');
+    const keyword = "@media";
+    if (!std.ascii.startsWithIgnoreCase(text[at..], keyword)) return null;
+    const from = at + @as(u32, keyword.len);
+    const end = find(text, from, ";{");
+    if (end == text.len or text[end] == ';') return null;
+    if (from < end and name_byte(text[from])) return null; // Another's longer name
+    assert(end >= from);
+    return if (lists_screens(text[from..end])) end else null;
+}
+
 /// Past an at-rule (CSS 2.1, 4.1.5): to its `;`, or past its block.
 fn at_rule_end(text: []const u8, at: u32) u32 {
     assert(at < text.len);
     assert(text[at] == '@');
     const end = find(text, at, ";{");
     if (end == text.len) return end;
-    return if (text[end] == '{') block_end(text, end) else end + 1;
+    return if (text[end] == '{') block_of(text, end).end else end + 1;
 }
 
-/// Past the block that opens at `open`, its nested blocks within it.
-fn block_end(text: []const u8, open: u32) u32 {
+/// Where what's in a block ends, and the block: both the text's end where it never closes.
+const Block = struct { inside_end: u32, end: u32 };
+
+/// The block that opens at `open`, its nested blocks within it.
+fn block_of(text: []const u8, open: u32) Block {
     assert(open < text.len);
     assert(text[open] == '{');
     var depth: u32 = 0;
@@ -383,9 +649,11 @@ fn block_end(text: []const u8, open: u32) u32 {
         at = find(text, at, "{}");
         if (at == text.len) break;
         if (text[at] == '{') depth += 1 else depth -= 1;
-        if (depth == 0) return at + 1;
+        if (depth == 0) return .{ .inside_end = at, .end = at + 1 };
     }
-    return @intCast(text.len);
+    assert(depth > 0);
+    const end: u32 = @intCast(text.len);
+    return .{ .inside_end = end, .end = end };
 }
 
 test "a sheet's rules are read past comments and at-rules, to a block never closed" {
@@ -394,9 +662,10 @@ test "a sheet's rules are read past comments and at-rules, to a block never clos
         "#c { color: red" };
     const first = groups.next().?;
     var selectors = first.each();
-    try std.testing.expectEqualStrings("h1", selectors.next().?.name.?);
-    try std.testing.expectEqual(@as(u32, 2), selectors.next().?.class_count);
-    try std.testing.expect(selectors.next() == null); // The rest aren't simple
+    try std.testing.expectEqualStrings("h1", selectors.next().?.subject.name.?);
+    try std.testing.expectEqual(@as(u32, 2), selectors.next().?.subject.class_count);
+    try std.testing.expect(selectors.next().?.around.parent);
+    try std.testing.expect(selectors.next() == null); // A pseudo-class
     try std.testing.expectEqualStrings(" margin: 0 ", first.declarations);
     const last = groups.next().?;
     try std.testing.expectEqualStrings(" color: red", last.declarations);
@@ -414,7 +683,13 @@ test "rules apply from the least specific, the later of two alike last" {
     var order: [6]u32 = undefined;
     sort(&selectors, &order);
     const element: Element = .of("p", " id='a' class='c b'");
-    var matching: Matching = .{ .selectors = &selectors, .order = &order, .element = &element };
+    var matching: Matching = .{
+        .selectors = &selectors,
+        .order = &order,
+        .element = &element,
+        .ancestors = &.{},
+        .work_left = 0,
+    };
     for ([_]u32{ 4, 2, 1, 3, 0 }) |place| try std.testing.expectEqual(place, matching.next().?);
     try std.testing.expect(matching.next() == null);
 }
@@ -440,8 +715,9 @@ test "comments and strings may stand anywhere, what's in them never the sheet's 
         "m: 1 /* two */ 2; n/**/: 'x } .e { r: s /* never closed" };
     const first = groups.next().?;
     var selectors = first.each();
-    try std.testing.expectEqualStrings("a", selectors.next().?.classes[0]);
-    try std.testing.expectEqualStrings("d", selectors.next().?.classes[0]); // .b .c is no such
+    try std.testing.expectEqualStrings("a", selectors.next().?.subject.classes[0]);
+    const past = selectors.next().?; // What a comment stands inside is passed over
+    try std.testing.expectEqualStrings("d", past.subject.classes[0]);
     try std.testing.expect(selectors.next() == null);
     var declarations: Declarations = .{ .text = first.declarations };
     const color = declarations.next().?;
@@ -468,4 +744,94 @@ test "a form feed is white space, as a line break is" {
     const declaration = it.next().?;
     try std.testing.expectEqualStrings("color", declaration.name);
     try std.testing.expectEqualStrings("red", declaration.value);
+}
+
+test "an element is matched by what it's in, near or far, and its parent" {
+    const ancestors = [_]Element{
+        .of("body", ""),            .of("div", " class='a' id='one'"),
+        .of("div", " class='b'"),   .of("section", " class='a'"),
+        .of("div", " class='b c'"), .of("p", ""),
+    };
+    const element: Element = .of("i", " class='x'");
+    const cases = [_]struct { []const u8, bool }{
+        .{ "p i", true },   .{ "p > i", true },
+        .{ "div i", true }, .{ "div > i", false },
+        .{ "body #one p>.x", true },       .{ "#one > .b i", true }, // Not the nearest .b
+        .{ "section > .b > p > i", true }, .{ "#one > section i", false },
+        .{ ".c .b i", false },             .{ ".a .a i.x", true },
+        .{ "html i", false },              .{ "* > * i", true },
+    };
+    for (cases) |case| {
+        const selectors = [_]Selector{Selector.of(case[0]).?};
+        var matching: Matching = .{
+            .selectors = &selectors,
+            .order = &.{0},
+            .element = &element,
+            .ancestors = &ancestors,
+            .work_left = 100,
+        };
+        try std.testing.expectEqual(case[1], matching.next() != null);
+        matching.at = 0;
+        matching.work_left = 0;
+        try std.testing.expect(matching.next() == null); // None left to try them
+    }
+}
+
+test "a selector of parts is as specific as them together, and none with a part not read" {
+    const selector = Selector.of("#a .b.c > p").?;
+    const wanted = specificity_id + 2 * specificity_class + specificity_type;
+    try std.testing.expectEqual(@as(u32, wanted), selector.specificity);
+    var parts_read = selector.parts();
+    try std.testing.expectEqualStrings("p", parts_read.next().?.name.?);
+    try std.testing.expectEqual(@as(u32, 2), parts_read.next().?.class_count);
+    try std.testing.expectEqualStrings("a", parts_read.next().?.id.?);
+    try std.testing.expect(parts_read.next() == null);
+    for ([_][]const u8{ "> p", "a + p", "a ~ p", "a:hover p", "a >> p", "a > ", "[b~=c]" }) |text| {
+        try std.testing.expect(Selector.of(text) == null);
+    }
+    const parts: [selector_parts_max + 1][2]u8 = @splat("a ".*);
+    const many = std.mem.sliceAsBytes(&parts);
+    try std.testing.expect(Selector.of(many[2 .. many.len - 1]) != null);
+    try std.testing.expect(Selector.of(many[0 .. many.len - 1]) == null);
+}
+
+test "a @media for screens has its rules read, another passed over" {
+    var groups: Groups = .{ .text = "@media print{a{}} @MEDIA screen, print { b{} " ++
+        "@media all{c{}} } @media screen and (color){d{}} @mediator{e{}} " ++
+        "@media screen{ @import 'x' } } f{} @media screen{ g{}" };
+    for ([_][]const u8{ "b", "c", "} f", "g" }) |name| {
+        const group = groups.next().?;
+        try std.testing.expectEqualStrings(name, std.mem.trim(u8, group.selectors, whitespace));
+    }
+    try std.testing.expect(groups.next() == null);
+}
+
+test "an attribute is asked for by its name, and its value where one is written" {
+    const attributes = " epub:type='note' data-type='part one' hidden='' class='x'";
+    const element: Element = .of("div", attributes);
+    const cases = [_]struct { []const u8, ?bool }{
+        .{ "[hidden]", true },                       .{ "div.x[data-type=\"part one\"]", true },
+        .{ "[data-type = 'part one'].x", true },     .{ "[data-type=part]", false },
+        .{ "[data-type]", true },                    .{ "[type]", false },
+        .{ "section[data-type='part one']", false }, .{ "[hidden][data-type]", null },
+        .{ "[data-type^='part']", null },            .{ "[data-type='a]']", null },
+        .{ "[]", null },                             .{ "x]", null },
+        .{ "[data-type='part one']", true },         .{ "[data-type=\"part one']", null },
+    };
+    for (cases) |case| {
+        const selector = Selector.of(case[0]) orelse {
+            try std.testing.expect(case[1] == null);
+            continue;
+        };
+        var matching: Matching = .{
+            .selectors = &.{selector},
+            .order = &.{0},
+            .element = &element,
+            .ancestors = &.{},
+            .work_left = 9,
+        };
+        try std.testing.expectEqual(case[1].?, matching.next() != null);
+    }
+    const inside = Selector.of("[data-type='a > b'] p").?;
+    try std.testing.expectEqualStrings("[data-type='a > b']", inside.around.text);
 }

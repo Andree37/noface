@@ -471,7 +471,7 @@ fn draw_piece(painting: *const Painting, piece: *const Piece) error{OutOfMemory}
 /// The places a text's words are set at, each its first piece's, as `markup` draws it.
 fn test_places(alloc: std.mem.Allocator, markup: []const u8) ![]const [2]f32 {
     var budget: Budget = .{ .left = 1 << 40 };
-    const doc = (try svg_tree.parse(alloc, markup, "", &budget)).?;
+    const doc = (try svg_tree.parse(alloc, markup, &.{}, &budget)).?;
     const viewport: svg_style.Viewport = .{ .width = 200, .height = 100 };
     const setting: Setting = .{
         .doc = &doc,

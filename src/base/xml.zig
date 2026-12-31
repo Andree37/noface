@@ -155,7 +155,8 @@ pub const Attributes = struct {
     text: []const u8,
     at: u32 = 0,
 
-    pub const Attribute = struct { name: []const u8, value: []const u8 };
+    /// `written` is its name with the prefix, if it has one.
+    pub const Attribute = struct { name: []const u8, written: []const u8, value: []const u8 };
 
     /// The next attribute, or null past the last.
     pub fn next(a: *Attributes) ?Attribute {
@@ -167,7 +168,7 @@ pub const Attributes = struct {
             a.at = skip_whitespace(text, a.at);
             const name_start = a.at;
             while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
-            const name = local_name(text[name_start..a.at]);
+            const written = text[name_start..a.at];
             a.at = skip_whitespace(text, a.at);
             if (a.at >= text.len or text[a.at] != '=') {
                 if (a.at == name_start) a.at += 1; // Never stall on a stray character
@@ -189,7 +190,7 @@ pub const Attributes = struct {
                 a.at += @intCast(end);
             }
             assert(a.at > start);
-            return .{ .name = name, .value = value };
+            return .{ .name = local_name(written), .written = written, .value = value };
         }
         return null;
     }

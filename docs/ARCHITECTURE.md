@@ -588,6 +588,18 @@ refresh, and one covering it whole is kept in its place. Only one that would rea
 part of what's kept of another kind, alone or joined, waits for what's kept to be shown
 first. Any other refresh, and a new screen put up, waits for what's kept first.
 
+Page turns made faster than the panel refreshes are summed (`input/input.zig`
+`take_turn`): each touch already waiting is judged against the page on screen, the one the
+finger saw, and one refresh goes straight to where they lead. The first that isn't a turn
+ends the sum. If a finger made it, and the page did change, it's dropped, as it was aimed
+at the page before.
+
+When a tick of the front screen and the event loop's own work (`Wakes.loop_at_us`) are both
+due, the loop's work goes first, so ticks that are always due can't hold off work set for a
+time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's step is,
+comes due only in a wait, so a screen that leaves the strip showing must not tick all the
+time.
+
 ## Files on the drive
 
 A file noface keeps is written beside the old one, synced, and only then renamed over it

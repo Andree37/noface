@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 pub const clean = [_][]const u8{
     "src/base/",
     "src/epub/",
+    "src/input/",
     "src/kindle/",
     "src/launcher/",
     "src/platform/",

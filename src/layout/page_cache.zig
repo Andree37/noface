@@ -8,24 +8,16 @@ pub const either_side = 1;
 /// book's page cache and the library's pages and covers all keep this many.
 pub const slots = 1 + 2 * either_side;
 
-comptime {
-    // The page on screen and a turn either way, so a turn to either is a copy
-    // `victim` keeps the page on screen and the one each side of it
-    assert(either_side == 1);
-}
-
-/// Picks a free slot, else one outside the window around `center`.
-/// Keeps the page on screen and both of its neighbours.
+/// The slot to draw a page over: a free one, or one of a page farther than `either_side`
+/// from `center`, the page on screen, or, where all are near, any but that page's.
 pub fn victim(pages: [slots]?u32, center: u32) u32 {
     const free = std.mem.indexOfScalar(?u32, &pages, null);
     const index: u32 = if (free) |i| @intCast(i) else for (pages, 0..) |p, i| {
-        // Every slot holds a page: none was free
-        if (p.? + 1 < center or p.? > center + 1) break @intCast(i);
+        if (p.? + either_side < center or p.? > center + either_side) break @intCast(i);
     } else for (pages, 0..) |p, i| {
         if (p.? != center) break @intCast(i);
     } else 0;
     assert(index < pages.len);
-    // The page on screen is overwritten only when every slot holds it
     if (pages[index] == center) assert(std.mem.allEqual(?u32, &pages, center));
     return index;
 }

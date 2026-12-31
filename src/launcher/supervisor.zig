@@ -132,6 +132,8 @@ pub fn run(
     var environment: [environment_max + 2:null]?[*:0]const u8 = undefined;
     const reader_envp = with_documents(envp, p.documents_env, &environment);
     const listening = service.listen_for_signals();
+    const a_stop_request_ends_noface_not_this = service.stop_requests_kept();
+    assert(a_stop_request_ends_noface_not_this);
     Home.pause();
     rotate_log();
     const code = if (service.spawn_to_file(&reader_argv, reader_envp, p.log, .append, true)) |pid|

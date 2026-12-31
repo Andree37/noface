@@ -60,7 +60,22 @@ pub fn tell(argv: [*:null]const ?[*:0]const u8) void {
     assert(argv[0] != null);
     var buffer: [32]u8 = undefined;
     const answered = process.run_until(argv, &buffer, deadline()) != null;
-    if (!answered) log.info("no answer: {s}", .{argv[0].?});
+    if (!answered) log.info("not told:{f}", .{Told{ .argv = argv }});
+}
+
+/// A command as noface's log says it: what was told to which service, past the program.
+const Told = struct {
+    argv: [*:null]const ?[*:0]const u8,
+
+    pub fn format(t: Told, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        assert(t.argv[0] != null);
+        for (std.mem.span(t.argv)[1..]) |argument| try w.print(" {s}", .{argument.?});
+    }
+};
+
+test "a command not answered is logged by its service, property and value" {
+    const told: Told = .{ .argv = &.{ set_program, "-s", "com.lab126.x", "sync", "1" } };
+    try std.testing.expectFmt("not told: -s com.lab126.x sync 1", "not told:{f}", .{told});
 }
 
 /// Room for any u32's ten digits and the closing zero, so formatting never fails.

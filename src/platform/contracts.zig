@@ -285,8 +285,8 @@ pub fn launch_invariants(comptime M: type) void {
 pub fn Downloads(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct");
     return struct {
-        /// Shell text defining what its script calls: `fetch <file> <address>`, which fails on any
-        /// error, `fetch_most`, and `unpack <zip> <folder>`.
+        /// Shell text defining `fetch <file> <address>`, which fails on any error, `fetch_most
+        /// <file> <address> <bytes>`, on a larger file too, and `unpack <zip> <folder>`.
         pub const tools = []const u8;
         /// The longest one fetch may take.
         pub const fetch_s_max = u32;

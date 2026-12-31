@@ -20,12 +20,18 @@ pub const zone_bytes_max = 16 * 1024;
 const offset_s_max = std.time.s_per_day + 2 * std.time.s_per_hour;
 
 /// The furthest a rule's time of change is from its day's midnight: 167 hours, as
-/// version 3 allows.
-const change_s_max = 167 * std.time.s_per_hour;
+/// version 3 allows, and any minutes and seconds past them.
+const change_s_max = 7 * std.time.s_per_day - 1;
+/// The years before a moment's own whose changes may be its last: one a week past the end
+/// of the last year may not have come yet, in the first days of this one.
+const years_before = 2;
+/// The years after it: a change of the next may come a week before that one starts.
+const years_after = 1;
 
 comptime {
     assert(zone_bytes_max > header_bytes);
     assert(offset_s_max < change_s_max);
+    assert(change_s_max + offset_s_max < 365 * std.time.s_per_day);
 }
 
 /// The zone noface's environment names (`TZ`), null when it names none: set once as noface
@@ -234,8 +240,8 @@ pub fn rule_offset_at(text: []const u8, unix_s: i64) ?i64 {
     return offset;
 }
 
-/// The offset `rule` gives at `unix_s`: by the last of its changes at or before it, in the
-/// year either side too, as a change's time may cross into the next (a time past midnight).
+/// The offset `rule` gives at `unix_s`: by the last of its changes at or before it, of the
+/// years around it too, as a change's time may cross into another.
 fn offset_by_rule(rule: *const Rule, unix_s: i64) i64 {
     const saving = rule.saving orelse return rule.standard_s;
     assert(@abs(rule.standard_s) <= offset_s_max);
@@ -243,8 +249,8 @@ fn offset_by_rule(rule: *const Rule, unix_s: i64) i64 {
     const year = year_of_day(@divFloor(unix_s + rule.standard_s, std.time.s_per_day));
     var latest_s: ?i64 = null;
     var on_saving = false;
-    for (0..3) |step| {
-        const in_year = year - 1 + @as(i64, @intCast(step));
+    for (0..years_before + 1 + years_after) |step| {
+        const in_year = year - years_before + @as(i64, @intCast(step));
         const end_s = change_unix_s(saving.end, in_year, saving.offset_s);
         const start_s = change_unix_s(saving.start, in_year, rule.standard_s);
         const end_then_start_so_start_wins_a_tie = [2]i64{ end_s, start_s };
@@ -414,19 +420,19 @@ const RuleReader = struct {
         return value;
     }
 
-    /// `[+-]hh[:mm[:ss]]` in seconds, hours at most `hours_max`.
-    fn time(r: *RuleReader, hours_max: u32) ?i64 {
-        assert(hours_max <= change_s_max / std.time.s_per_hour);
+    /// `[+-]hh[:mm[:ss]]` in seconds, at most `s_max` either way.
+    fn time(r: *RuleReader, s_max: u32) ?i64 {
+        assert(s_max <= change_s_max);
         defer assert(r.at <= r.text.len);
         const negative = r.take('-');
         if (!negative) _ = r.take('+');
-        const hours = r.number(3, hours_max) orelse return null;
+        const hours = r.number(3, s_max / std.time.s_per_hour) orelse return null;
         var seconds: i64 = @as(i64, hours) * std.time.s_per_hour;
         if (r.take(':')) {
             seconds += @as(i64, r.number(2, 59) orelse return null) * std.time.s_per_min;
             if (r.take(':')) seconds += r.number(2, 59) orelse return null;
         }
-        assert(seconds <= @as(i64, hours_max + 1) * std.time.s_per_hour);
+        if (seconds > s_max) return null;
         return if (negative) -seconds else seconds;
     }
 
@@ -437,10 +443,9 @@ const RuleReader = struct {
         defer assert(r.at <= r.text.len);
         if (!r.take(',')) return null;
         const on_day = r.day() orelse return null;
-        const hours_max = change_s_max / std.time.s_per_hour;
         const posix_default_s = 2 * std.time.s_per_hour;
         const time_s = if (r.take('/'))
-            r.time(hours_max) orelse return null
+            r.time(change_s_max) orelse return null
         else
             posix_default_s;
         return .{ .day = on_day, .time_s = time_s };
@@ -473,14 +478,13 @@ const RuleReader = struct {
 fn parse_rule(text: []const u8) ?Rule {
     var r: RuleReader = .{ .text = text };
     if (!r.name()) return null;
-    const hours_max = offset_s_max / std.time.s_per_hour;
-    const standard_west_s = r.time(hours_max) orelse return null;
+    const standard_west_s = r.time(offset_s_max) orelse return null;
     const standard_s = -standard_west_s;
     if (r.peek() == null) return .{ .standard_s = standard_s, .saving = null };
     if (!r.name()) return null;
     const saving_unsaid_s = standard_s + std.time.s_per_hour;
     const saving_s = if (r.peek() != ',')
-        -(r.time(hours_max) orelse return null)
+        -(r.time(offset_s_max) orelse return null)
     else
         saving_unsaid_s;
     const start = r.change() orelse return null;
@@ -697,6 +701,28 @@ test "a rule's daylight saving starts and ends on its days, wherever its summer 
     }
 }
 
+test "a change up to a week from its day is the last one till the next, new year or not" {
+    const europe_start_s = europe_summer_2026 - std.time.s_per_hour;
+    const midnight_s = @divFloor(europe_start_s, std.time.s_per_day) * std.time.s_per_day;
+    const week_late = "CET-1CEST,M3.5.0/167:30,M10.5.0";
+    const starts_s = midnight_s + 167 * std.time.s_per_hour + 30 * std.time.s_per_min - 3600;
+    try std.testing.expectEqual(@as(?i64, 3600), rule_offset_at(week_late, starts_s - 1));
+    try std.testing.expectEqual(@as(?i64, 7200), rule_offset_at(week_late, starts_s));
+    const both_past_new_year = "EST5EDT,J365/167,J364/167";
+    const second_of_january_2026 = 1767312000;
+    const summer = 1782864000;
+    try std.testing.expectEqual(
+        @as(?i64, -14400),
+        rule_offset_at(both_past_new_year, second_of_january_2026),
+    );
+    try std.testing.expectEqual(@as(?i64, -14400), rule_offset_at(both_past_new_year, summer));
+    const furthest = "XXX-26YYY26,0/-167:59:59,J365/167:59:59";
+    for (0..366) |day| {
+        const at = second_of_january_2026 + @as(i64, @intCast(day)) * std.time.s_per_day;
+        try std.testing.expect(rule_offset_at(furthest, at) != null);
+    }
+}
+
 test "what isn't a rule gives no offset" {
     const not_rules = [_][]const u8{
         "",
@@ -707,8 +733,10 @@ test "what isn't a rule gives no offset" {
         "CET-1CEST,M3.5.0,M10.6.0",
         "CET-1CEST,M3.5.7,M10.5.0",
         "CET-99",
+        "XXX-26:30",
+        "XXX-1YYY-26:00:01,M3.5.0,M10.5.0",
         "<+03",
-        "CET-1CEST,M3.5.0,M10.5.0/200",
+        "CET-1CEST,M3.5.0,M10.5.0/168",
         "CET-1CEST,J0,J365",
         "CET-1 ",
     };

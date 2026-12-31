@@ -116,6 +116,8 @@ fn keep_as(fd: i32, target: i32) void {
 var wake_pipe: ?[2]i32 = null;
 /// Set by a signal whose byte couldn't be written, so the next wait doesn't sleep.
 var wake_unwritten = std.atomic.Value(bool).init(false);
+/// Whether signals are caught, from `listen_for_signals` on.
+var listening = false;
 /// Set by INT, TERM or HUP; read and cleared by `take_stop_request`.
 var stop_requested = std.atomic.Value(bool).init(false);
 
@@ -129,6 +131,7 @@ fn on_signal(signal: linux.SIG) callconv(.c) void {
 /// Catches INT, TERM and HUP (a request to stop) and CHLD (a child ended), for
 /// `take_stop_request`, and `wait_for_wake` too when true: false without a wake-up pipe.
 pub fn listen_for_signals() bool {
+    assert(!listening);
     assert(wake_pipe == null);
     var pipe: [2]i32 = undefined;
     const piped = !failed(linux.pipe2(&pipe, .{ .CLOEXEC = true, .NONBLOCK = true }));
@@ -140,7 +143,13 @@ pub fn listen_for_signals() bool {
         const rc = linux.sigaction(signal, &action, null);
         assert(!failed(rc));
     }
+    listening = true;
     return piped;
+}
+
+/// Whether a request to stop is kept for `take_stop_request`, rather than ending this.
+pub fn stop_requests_kept() bool {
+    return listening;
 }
 
 /// Waits up to `timeout_ms` for a signal, then empties the wake-up pipe.

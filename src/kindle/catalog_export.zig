@@ -198,7 +198,7 @@ fn copy_small(source: [*:0]const u8, target: [*:0]const u8) bool {
 fn copy_annotations() bool {
     var newest: Newest = .{};
     const listed = calls.each_entry(paths.annotations_dir, &newest, Newest.entry);
-    if (listed != .whole) log.info("export: {s} not listed whole", .{paths.annotations_dir});
+    if (listed == .cut_short) log.info("export: {s} not listed whole", .{paths.annotations_dir});
     const found = newest.found() orelse return false;
     return copy_small(found, paths.annotations_copy);
 }

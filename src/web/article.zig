@@ -25,6 +25,12 @@ const chars_per_point = 100;
 const length_points_max = 3;
 /// A sibling of the best container is taken with it when it scores this share of it.
 const sibling_share = 0.2;
+/// The least of that share: half of what one likely word gives a score.
+const sibling_score_least = class_weight / 2;
+/// A paragraph beside the best container is its prose with as many characters as three that count.
+const sibling_prose_chars_least = 3 * paragraph_chars_least;
+/// And with less of them in links than this share: one of more is a list of links.
+const sibling_link_share_limit = 0.25;
 
 /// What reading a page gives, in the memory it was read into, its `site` in the page's
 /// address.
@@ -180,16 +186,26 @@ const Element = struct {
     /// Left out with all inside it: skipped, or weighed down by its class, or inside one.
     dropped: bool,
 
+    /// The share of its text in links: none of no text.
+    fn link_share(e: Element) f32 {
+        assert(e.link_chars <= e.chars);
+        if (e.chars == 0) return 0;
+        const share = @as(f32, @floatFromInt(e.link_chars)) / @as(f32, @floatFromInt(e.chars));
+        assert(share <= 1);
+        return share;
+    }
+
     /// Its score as a container: what its paragraphs gave it with its own weight, less the share
     /// of its text in links, as a list of links is no article.
     fn score(e: Element) f32 {
-        assert(e.link_chars <= e.chars);
-        const density: f32 = if (e.chars == 0)
-            0
-        else
-            @as(f32, @floatFromInt(e.link_chars)) / @as(f32, @floatFromInt(e.chars));
-        assert(density <= 1);
-        return (e.points + @as(f32, @floatFromInt(e.base))) * (1 - density);
+        return (e.points + @as(f32, @floatFromInt(e.base))) * (1 - e.link_share());
+    }
+
+    /// Whether it's a paragraph's worth of prose, taken beside the best container.
+    fn is_prose(e: Element) bool {
+        if (e.kind != .paragraph) return false;
+        if (e.chars < sibling_prose_chars_least) return false;
+        return e.link_share() < sibling_link_share_limit;
     }
 };
 
@@ -503,12 +519,10 @@ fn taken_of(alloc: std.mem.Allocator, scores: Scores, best: u32) ![]bool {
     @memset(taken, false);
     taken[best] = true;
     const parent = scores[best].parent orelse return taken;
-    const threshold = @max(class_weight / 2, scores[best].score() * sibling_share);
+    const threshold = @max(sibling_score_least, scores[best].score() * sibling_share);
     for (scores, 0..) |e, index| {
         if (e.parent != parent or e.dropped or index == best) continue;
-        const prose = e.kind == .paragraph and e.chars >= paragraph_chars_least * 3 and
-            e.link_chars * 4 < e.chars;
-        if (prose or (e.points > 0 and e.score() >= threshold)) taken[index] = true;
+        if (e.is_prose() or (e.points > 0 and e.score() >= threshold)) taken[index] = true;
     }
     assert(taken[best]);
     return taken;
@@ -910,6 +924,30 @@ test "a picture's address is one it gives: an empty `src` leaves it to what a sc
         try std.testing.expectEqual(case[1] == null, source == null);
         if (case[1]) |wanted| try std.testing.expectEqualStrings(wanted, source.?);
     }
+}
+
+test "a paragraph beside the best container is prose by its length and its share in links" {
+    const least: Element = .{
+        .parent = null,
+        .kind = .paragraph,
+        .link = false,
+        .base = 0,
+        .chars = sibling_prose_chars_least,
+        .dropped = false,
+    };
+    try std.testing.expect(least.is_prose());
+    var shorter = least;
+    shorter.chars -= 1;
+    try std.testing.expect(!shorter.is_prose());
+    var linked = least;
+    linked.chars = 4 * paragraph_chars_least;
+    linked.link_chars = paragraph_chars_least;
+    try std.testing.expect(!linked.is_prose());
+    linked.link_chars -= 1;
+    try std.testing.expect(linked.is_prose());
+    var container = least;
+    container.kind = .container;
+    try std.testing.expect(!container.is_prose());
 }
 
 test "a page with no text has no article" {

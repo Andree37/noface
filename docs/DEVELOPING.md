@@ -52,7 +52,8 @@ What's built for what, in `build.zig`:
 
 - The app is built for its model's processor (`src/model/processor.zig`), static, with
   Zig's bounds and overflow checks on: they cost page turns nothing measurable.
-  `-Dfast=true` builds without them.
+  `-Dfast=true` builds without them. A release's always have them: `zig build package`
+  takes no notice of `-Dfast`.
 - The launcher is built for the oldest processor of the model's family, so a zip copied onto
   another of the family's devices still starts it, runs the doctor and says that the app
   can't run.
@@ -365,8 +366,9 @@ What it does goes by its first argument:
   that launcher has drawn its screen (`start_wait_ms`).
 - `now`: the same without the wait or the doctor, over SSH or after an update.
 - `autostart`: from the device's startup file, at boot (`src/launcher/boot_guard.zig`).
-  First it puts back a radio a hard restart mid-book left off. It goes straight to noface,
-  as the waits for the device's launcher are for what that draws, which isn't there at boot.
+  First it puts back a radio a hard restart mid-book left off. If the reader asked for
+  noface at boot, it opens it once the device's own home has had its time to draw
+  (`boot_wait_ms`), beside the boot, unless it failed to start three boots in a row.
 - `export`: writes the device's book list (its family's catalog).
 - `e2e <dir>`: noface on the test books in `<dir>/documents`, keeping what it writes in
   `<dir>/data`, for end-to-end tests on the device (`tools/e2e.zig` plays them). The

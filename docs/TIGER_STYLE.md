@@ -133,9 +133,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   less than the 64 MB measured there (16 to 24 MB used): beside them about 1 MB was used
   before a dictionary was opened, and the rest is room for one's index, the fonts' tables and
   the open book's lists. The decoders have the 128 MB the stb C libraries had, so every
-  picture they decoded still decodes: a large cover takes 15 MB, and an 8000x6000 JPEG 300 KB
-  drawn a row at a time, where stb took 120 MB; one past `workspace.bytes_max` is decoded
-  smaller. The library's peaked at 40 MB of its 44. An open book took 12 to 78 MB over eight
+  picture they decoded still decodes: a large cover takes 15 MB, and an 8000x6000 baseline JPEG
+  300 KB drawn a row at a time, where stb took 120 MB. A progressive one keeps two bytes a
+  pixel, and one past `workspace.bytes_max` is decoded smaller. The library's peaked at 40 MB of its 44. An open book took 12 to 78 MB over eight
   books of 1 to 70 MB, and its region is kept at 128 MB, so every book that opened still
   does. The pages' holds a layout's two lists of where pages start, joined, and the copy
   saved, for a book region full of text cut into the smallest pages. A Go To list took 27 KB
@@ -165,9 +165,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   that can't happen is asserted. One whose only effect is something missing (a cover that
   won't decode means no picture, nothing worse) is answered with what's missing, or logged.
 
-- **What the app says goes through `std.log.scoped`, at `.info`** (`src/logging.zig`): the
-  unit tests' runner keeps those lines quiet, where it would take a warning or an error
-  for a failure. `std.debug.print` is for what isn't the app's log: a tool's or the
+- **What the app says goes through `std.log.scoped`** (`src/logging.zig`), mostly at
+  `.info`, which the unit tests' runner keeps quiet. It takes an `.err` for a failed test,
+  so nothing a test makes happen on purpose is logged as one. `std.debug.print` is for what isn't the app's log: a tool's or the
   scenario runner's report, a test's message as it fails, and a crash's report.
 
 - **Always say why.** In names, assertions and tests, in commit messages, in this file:

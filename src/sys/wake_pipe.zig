@@ -1,19 +1,22 @@
 //! A pipe a thread of noface's writes a byte down as something it does ends, so the
 //! event loop's wait, which polls, ends then: the worker's job done (sys/worker.zig) and
-//! the screen's refresh finished (epd/screen.zig). Only the byte passes: whether it's
-//! written before or after what it says is told is the writer's to decide, as each
-//! reader looks at that in its own order.
+//! the screen's refresh finished (epd/screen.zig). Whether the byte comes before or after
+//! what it says is told is the writer's to decide.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("calls.zig");
-const failed = @import("os.zig").failed;
+const os = @import("os.zig");
+const failed = os.failed;
+
+const log = std.log.scoped(.wake_pipe);
 
 pub const Error = error{WakePipe};
 
-/// What a read of the pipe takes at most, and the most reads that empty it: a pipe
-/// holds Linux's default of 16 pages of 4 KiB.
+/// What a read of the pipe takes at most.
 const read_bytes = 64;
-const reads_max = 16 * 4096 / read_bytes;
+/// What a pipe holds: Linux's default of 16 pages of 4 KiB.
+pub const pipe_bytes = 16 * 4096;
+const reads_max = pipe_bytes / read_bytes;
 
 /// Both ends non-blocking: the writer never waits on a full pipe, nor a read on an
 /// empty one. Made before the thread that writes to it, closed once it has ended.
@@ -40,7 +43,7 @@ pub const WakePipe = struct {
     pub fn close(p: *WakePipe) void {
         assert(p.ends[0] >= 0);
         assert(p.ends[1] >= 0);
-        for (p.ends) |end| _ = linux.close(end); // Ignored: only wake-up bytes pass
+        for (p.ends) |end| os.close(end);
         p.* = none;
     }
 
@@ -52,21 +55,24 @@ pub const WakePipe = struct {
 
     /// One byte down it, on the writer's thread: a wait that polls it ends.
     pub fn signal(p: *const WakePipe) void {
-        assert(p.ends[0] >= 0); // Open whole, till the writer's thread has ended
+        assert(p.ends[0] >= 0);
         assert(p.ends[1] >= 0);
         const byte = [1]u8{0};
-        // Ignored: a full pipe has a wake-up waiting already, all a byte says
-        _ = linux.write(p.ends[1], &byte, 1);
+        const rc = linux.write(p.ends[1], &byte, byte.len);
+        if (!failed(rc)) return;
+        const wakes_already = os.errno_of(rc) == .AGAIN;
+        if (!wakes_already) log.info("wake-up not written: error {d}", .{os.errno_number(rc)});
     }
 
     /// Reads every byte written so far, so the next poll waits again.
     pub fn drain(p: *const WakePipe) void {
         assert(p.ends[0] >= 0);
-        assert(p.ends[1] >= 0); // Open whole, till the writer's thread has ended
+        assert(p.ends[1] >= 0);
         var bytes: [read_bytes]u8 = undefined;
         for (0..reads_max) |_| {
             const got = linux.read(p.ends[0], &bytes, bytes.len);
-            if (failed(got) or got < bytes.len) return; // Empty, as it's non-blocking
+            const empty = failed(got) or got < bytes.len;
+            if (empty) return;
         }
     }
 };
@@ -85,12 +91,26 @@ test "a byte down the pipe ends a poll, and once it's drained none does" {
     try std.testing.expect(readable(&p));
     p.drain();
     try std.testing.expect(!readable(&p));
-    // More than one read takes, written before any was read: all drained at once
+}
+
+test "bytes more than one read takes are drained at once, and an empty pipe too" {
+    var p: WakePipe = try .open();
+    defer p.close();
     for (0..2 * read_bytes + 1) |_| p.signal();
     try std.testing.expect(readable(&p));
     p.drain();
     try std.testing.expect(!readable(&p));
-    // Drained empty: nothing waits on it
     p.drain();
     try std.testing.expect(!readable(&p));
+}
+
+test "a full pipe takes no more bytes, and wakes its reader once it's drained and written" {
+    var p: WakePipe = try .open();
+    defer p.close();
+    for (0..pipe_bytes + 1) |_| p.signal();
+    try std.testing.expect(readable(&p));
+    p.drain();
+    try std.testing.expect(!readable(&p));
+    p.signal();
+    try std.testing.expect(readable(&p));
 }

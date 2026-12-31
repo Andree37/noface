@@ -22,40 +22,37 @@ comptime {
 }
 
 /// Why a file couldn't be mapped. Only `NotFound` and `EmptyFile` say there's nothing in
-/// it; the others mean it may hold something that couldn't be read this time, which a
-/// caller about to write over it must not take for nothing.
+/// it to lose by writing over it.
 pub const MapError = error{ NotFound, OpenFailed, SeekFailed, EmptyFile, MmapFailed };
 
+/// The file at `path` mapped to read, till `unmap`: what's written in place later shows in
+/// it. One larger than a 32-bit device can address isn't mapped.
 pub fn map(path: [*:0]const u8) MapError![]const u8 {
     assert(path[0] != 0);
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY }, 0);
     if (failed(fd)) return if (os.not_found(fd)) error.NotFound else error.OpenFailed;
-    defer _ = linux.close(@intCast(fd)); // Ignored: the mapping outlives it
+    defer os.close(@intCast(fd));
     var end: linux.off_t = 0;
     if (failed(linux.llseek(@intCast(fd), 0, &end, linux.SEEK.END))) return error.SeekFailed;
-    // A file larger than the address space (4 GB on a 32-bit device) can't be mapped whole
-    // usize: mmap's length is the address space's size
-    const size = std.math.cast(usize, end) orelse return error.MmapFailed;
+    const size = std.math.cast(u32, end) orelse return error.MmapFailed;
     if (size == 0) return error.EmptyFile;
     const address = linux.mmap(
         null,
         size,
         .{ .READ = true },
-        // Shared: a write to the file later, in place, shows in the mapping (on every
-        // system, where a private mapping's is unspecified)
         .{ .TYPE = .SHARED },
         @intCast(fd),
         0,
     );
     if (failed(address)) return error.MmapFailed;
-    assert(std.mem.isAligned(address, std.heap.page_size_min)); // Mappings start on a page
+    assert(std.mem.isAligned(address, std.heap.page_size_min));
     return @as([*]const u8, @ptrFromInt(address))[0..size];
 }
 
 pub fn unmap(data: []const u8) void {
-    assert(data.len > 0); // `map` never maps an empty file
+    assert(data.len > 0);
     const rc = linux.munmap(data.ptr, data.len);
-    assert(!failed(rc)); // It was mapped whole, by `map`
+    assert(!failed(rc));
 }
 
 /// Whether `path` names something that can be read.
@@ -63,8 +60,8 @@ pub fn exists(path: [*:0]const u8) bool {
     assert(path[0] != 0);
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY }, 0);
     if (failed(fd)) return false;
-    assert(fd <= std.math.maxInt(i32)); // A descriptor, as every call taking one expects
-    _ = linux.close(@intCast(fd)); // Ignored: only opened to see that it could be
+    assert(fd <= std.math.maxInt(i32));
+    os.close(@intCast(fd));
     return true;
 }
 
@@ -79,23 +76,19 @@ pub fn size_of(path: [*:0]const u8) u64 {
     assert(path[0] != 0);
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY }, 0);
     if (failed(fd)) return 0;
-    // Ignored: only read
-    defer _ = linux.close(@intCast(fd));
+    defer os.close(@intCast(fd));
     var end: linux.off_t = 0;
     if (failed(linux.llseek(@intCast(fd), 0, &end, linux.SEEK.END))) return 0;
-    assert(end >= 0); // A file's end is never before its start
+    assert(end >= 0);
     return @intCast(end);
 }
 
-/// Why a small file wasn't read: there's none (`NotFound`, nothing to keep), or it's
-/// there and may hold something this read couldn't get (`CantRead`), which a caller about
-/// to write over it must never take for nothing.
+/// Why a small file wasn't read: there's none (`NotFound`), or it's there and may hold
+/// something that would be lost by writing over it (`CantRead`).
 pub const ReadError = error{ NotFound, CantRead };
 
-/// A small file of noface's own: its start, as much as `buf` holds. noface writes such
-/// a file sized to fit the buffer it's read back into, so one longer was damaged or
-/// written by hand, and that's said in the log. A file that only grows, read for its
-/// newest part, is read with `read_end`.
+/// A small file of noface's own, written to fit `buf`: its start, as much as that holds.
+/// One longer, damaged or written by hand, is said in the log.
 pub fn read_small(path: [*:0]const u8, buf: []u8) ReadError![]const u8 {
     const read = try read_start(path, buf);
     if (read.longer) {
@@ -105,8 +98,7 @@ pub fn read_small(path: [*:0]const u8, buf: []u8) ReadError![]const u8 {
 }
 
 /// A file the system keeps (in /sys or /proc, a mark in /tmp): its text, as much as
-/// `buf` holds, or nothing when it's missing or can't be read, which for such a file
-/// says the same. Its length is the system's, so one longer than `buf` is no news.
+/// `buf` holds, or nothing when it's missing or can't be read.
 pub fn read_system(path: [*:0]const u8, buf: []u8) []const u8 {
     const read = read_start(path, buf) catch return "";
     return read.text;
@@ -119,7 +111,7 @@ fn read_start(path: [*:0]const u8, buf: []u8) ReadError!struct { text: []const u
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(rc)) return if (os.not_found(rc)) error.NotFound else error.CantRead;
     const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
+    defer os.close(fd);
     const n = linux.read(fd, buf.ptr, buf.len);
     if (failed(n)) return error.CantRead;
     assert(n <= buf.len);
@@ -135,25 +127,21 @@ fn read_start(path: [*:0]const u8, buf: []u8) ReadError!struct { text: []const u
 /// Why a whole file wasn't read: as `ReadError`, or no room for it in the memory given.
 pub const WholeError = ReadError || error{OutOfMemory};
 
-/// A file of noface's own read whole, with read() into `alloc`, never mapped: a file
-/// renamed over on the user drive while mapped faults the program on its next read of
-/// the mapping, where a copy read in stays whole. Sized by its length as it's opened;
-/// an empty file reads as none.
+/// A file of noface's own copied whole into `alloc`, an empty one as none: never mapped, as
+/// one renamed over on the user drive faults the next read of its mapping.
 pub fn read_whole(alloc: std.mem.Allocator, path: [*:0]const u8) WholeError![]u8 {
     assert(path[0] != 0);
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(rc)) return if (os.not_found(rc)) error.NotFound else error.CantRead;
     const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
+    defer os.close(fd);
     var end: linux.off_t = 0;
     if (failed(linux.llseek(fd, 0, &end, linux.SEEK.END))) return error.CantRead;
-    // A file of noface's own is far below 4 GB: one larger can't be held whole here
     const size = std.math.cast(u32, end) orelse return error.OutOfMemory;
     if (size == 0) return error.NotFound;
     const out = try alloc.alloc(u8, size);
     errdefer alloc.free(out);
     var done: u32 = 0;
-    // Each read moves at least a byte, or the file was cut short under it
     while (done < size) {
         const n = linux.pread(fd, out[done..].ptr, size - done, done);
         if (failed(n) or n == 0) return error.CantRead;
@@ -164,10 +152,8 @@ pub fn read_whole(alloc: std.mem.Allocator, path: [*:0]const u8) WholeError![]u8
     return out;
 }
 
-/// One of the reader's own files that noface reads and writes back whole: a book's
-/// place, the settings, the reading speed. Missing, it's a new one. There but unreadable,
-/// what it holds is unknown: written over, it would be lost for good, so it never is.
-/// The rule lives here, with the file, so no caller decides it again.
+/// One of the reader's own files that noface reads and writes back whole: a book's place,
+/// the settings, the reading speed. There but unreadable, it's never written over.
 pub const Kept = struct {
     path: [*:0]const u8,
     /// Whether what the file holds is known: every read so far read it, or found none.
@@ -205,8 +191,8 @@ pub const Kept = struct {
         };
     }
 
-    /// Writes `parts` as the file's whole text, as `write_parts`, unless what it holds
-    /// is unknown. Whether it was written, whole.
+    /// Writes `parts` as the file's whole text, as `write_parts`, if what it holds is
+    /// known. Whether it was written, whole.
     pub fn write(k: *const Kept, parts: []const []const u8) bool {
         assert(parts.len > 0);
         if (!k.known) return false;
@@ -222,7 +208,7 @@ pub fn read_end(path: [*:0]const u8, buf: []u8) []const u8 {
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(rc)) return "";
     const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
+    defer os.close(fd);
     var size: linux.off_t = 0;
     if (failed(linux.llseek(fd, 0, &size, linux.SEEK.END))) return "";
     const from: u64 = @as(u64, @intCast(size)) -| buf.len;
@@ -230,19 +216,21 @@ pub fn read_end(path: [*:0]const u8, buf: []u8) []const u8 {
     if (failed(n)) return "";
     assert(n <= buf.len);
     const read = buf[0..n];
-    if (from == 0) return read; // The whole file
-    // Cut into a line: from the next whole one
-    const first = std.mem.indexOfScalar(u8, read, '\n') orelse return "";
-    return read[first + 1 ..];
+    const whole_file = from == 0;
+    if (whole_file) return read;
+    const cut_line_end = std.mem.indexOfScalar(u8, read, '\n') orelse return "";
+    return read[cut_line_end + 1 ..];
 }
 
 /// Writes a file from start to end through `buffer`, the caller's. A write that fails
 /// is remembered, and `finish` reports it, so the caller checks once, at the end.
 pub const Writer = struct {
-    fd: ?i32, // Null once closed, by `finish` or `close_unfinished`
+    /// Null once closed, by `finish` or `close_unfinished`.
+    fd: ?i32,
     buffer: []u8,
     used: u32 = 0,
-    size: u64 = 0, // Bytes written so far, those still in the buffer included
+    /// Bytes written so far, those still in the buffer included.
+    size: u64 = 0,
     broken: bool = false,
 
     /// The file at `path`, kept as it is, to write on at its end.
@@ -253,18 +241,17 @@ pub const Writer = struct {
         if (failed(rc)) return error.CantWrite;
         const fd: i32 = @intCast(rc);
         const facts = linux.facts(fd) orelse {
-            _ = linux.close(fd); // Ignored: nothing was written
+            os.close(fd);
             return error.CantWrite;
         };
         return .{ .fd = fd, .buffer = buffer, .size = facts.size };
     }
 
     pub fn write(w: *Writer, bytes: []const u8) void {
-        assert(w.fd != null); // Never after `finish`
+        assert(w.fd != null);
         assert(w.used <= w.buffer.len);
         if (bytes.len > w.buffer.len - w.used) w.flush();
         if (bytes.len > w.buffer.len) {
-            // Larger than the buffer: straight through, after what was buffered
             if (!write_all(w.fd.?, bytes)) w.broken = true;
         } else {
             @memcpy(w.buffer[w.used..][0..bytes.len], bytes);
@@ -283,13 +270,10 @@ pub const Writer = struct {
     /// Writes what's left, onto the drive, and closes the file, whether or not that
     /// fails: its size, or an error if any write failed, leaving it partial.
     pub fn finish(w: *Writer) error{CantWrite}!u64 {
-        const fd = w.fd.?; // Finished once
+        const fd = w.fd.?;
         assert(w.used <= w.buffer.len);
         w.flush();
-        // On the drive before anything renames it over an old file: renamed first, a
-        // power cut could leave the name over contents never written, and the old gone
         if (!w.broken and failed(linux.fsync(fd))) w.broken = true;
-        // A file that can't be closed may be short
         if (failed(linux.close(fd))) w.broken = true;
         w.fd = null;
         if (w.broken) return error.CantWrite;
@@ -300,18 +284,13 @@ pub const Writer = struct {
     /// Closes a file given up on before `finish`.
     fn close_unfinished(w: *Writer) void {
         assert(w.used <= w.buffer.len);
-        _ = linux.close(w.fd.?); // Ignored: the file is removed, whole or not
+        os.close(w.fd.?);
         w.fd = null;
     }
 };
 
-/// A file written whole beside the one it replaces ("<path>.tmp"), onto the drive, and
-/// renamed over it only then, so neither a crash nor a power cut can lose the old one,
-/// and a reader holding the old one keeps reading the old one. Written through
-/// `writer`; `finish` puts it on the drive and `replace` puts it in place: two steps, so
-/// a caller writing several has all of them whole before any is in place. Given up on
-/// at any step (`abandon`, which may be deferred over the whole of it), nothing is left
-/// beside the old file. Made in place (`create`), as it holds its own paths.
+/// A file written whole beside the one it replaces ("<path>.tmp") through `writer`, put on
+/// the drive (`finish`), and only then in its place (`replace`), or given up (`abandon`).
 pub const Beside = struct {
     writer: Writer,
     step: Step,
@@ -325,8 +304,7 @@ pub const Beside = struct {
 
     pub const Error = error{ PathTooLong, CantWrite, CantReplace };
 
-    /// A new, empty file beside `path`, written through `buffer`. The path is whole,
-    /// from the root, so the folder whose entry the rename changes is named in it.
+    /// A new, empty file beside `path`, a whole one, written through `buffer`.
     pub fn create(b: *Beside, path: [*:0]const u8, buffer: []u8) Error!void {
         assert(path[0] == '/');
         assert(buffer.len > 0);
@@ -353,7 +331,7 @@ pub const Beside = struct {
         assert(path.len > 0);
         const beside_path = std.fmt.bufPrintSentinel(out, "{s}" ++ suffix, .{path}, 0) catch
             return error.PathTooLong;
-        assert(std.mem.endsWith(u8, beside_path, suffix)); // Beside the real file, never it
+        assert(std.mem.endsWith(u8, beside_path, suffix));
         return beside_path;
     }
 
@@ -371,7 +349,7 @@ pub const Beside = struct {
     pub fn finish(b: *Beside) Error!u64 {
         assert(b.step == .writing);
         const size = b.writer.finish() catch |err| {
-            b.step = .finished; // Closed, by `Writer.finish`
+            b.step = .finished;
             b.abandon();
             return err;
         };
@@ -393,22 +371,14 @@ pub const Beside = struct {
         assert(b.step == .placed);
     }
 
-    /// Puts the rename onto the drive: the folder holding the file, synced, so after a
-    /// power cut the name is the new file's, not the old one's again. Not an error of
-    /// `replace`'s when it fails: the new file is in place already, and can't be put
-    /// back, so its caller must take it as saved; and both the old file and the new
-    /// were on the drive whole before the rename (`Writer.finish`), so a power cut
-    /// before the folder is leaves one or the other under the name, never part of
-    /// either. Only the newest save may be lost, as by a cut just before it: logged.
-    /// The user drive (vfat, or FUSE over it) syncs a folder; a file system that can't
-    /// (EINVAL) leaves its renames as durable as it makes them, the same.
+    /// Puts the rename onto the drive with the folder it's in. One that can't be is logged:
+    /// the new file is in place, and a power cut may still put the old one back, whole.
     fn sync_folder(b: *const Beside) void {
         assert(b.step == .placed);
         const target_path = b.target();
-        assert(target_path[0] == '/'); // Whole, from `create`
+        assert(target_path[0] == '/');
         const slash = std.mem.lastIndexOfScalar(u8, target_path, '/').?;
-        // The root's own files are in "/", the slash itself
-        const folder_len = @max(slash, 1);
+        const folder_len = @max(slash, "/".len);
         var folder_buffer: [path_bytes_max:0]u8 = undefined;
         @memcpy(folder_buffer[0..folder_len], target_path[0..folder_len]);
         folder_buffer[folder_len] = 0;
@@ -421,18 +391,17 @@ pub const Beside = struct {
         }
         const fd: i32 = @intCast(rc);
         if (failed(linux.fsync(fd))) log.info("folder not synced: {s}", .{folder});
-        _ = linux.close(fd); // Ignored: only read; what it holds is on the drive or logged
+        os.close(fd);
     }
 
-    /// Gives it up unless it's in place: closed if open, and removed.
+    /// Gives it up, closed if open, and removed. Once it's in place, or given up, nothing.
     pub fn abandon(b: *Beside) void {
         switch (b.step) {
             .writing => b.writer.close_unfinished(),
             .finished => {},
             .placed, .abandoned => return,
         }
-        // Ignored: one left over is only space, written over next time
-        _ = linux.unlink(b.beside());
+        os.remove(b.beside());
         b.step = .abandoned;
         assert(b.writer.fd == null);
     }
@@ -449,9 +418,8 @@ pub fn write_small(path: [*:0]const u8, data: []const u8) bool {
 /// through (`Writer.write`).
 const parts_buffer_bytes = 4096;
 
-/// Writes `parts`, one after another, as the file's whole text, written `Beside` it.
-/// Never an empty file in place of the old one. Whether the new text is the file's now,
-/// whole on the drive: false leaves the old one, and the log says why nothing was saved.
+/// Writes `parts`, one after another, as the file's whole text, written `Beside` it, never
+/// an empty one. Whether it's the file's now: false leaves the old one, and says why.
 pub fn write_parts(path: [*:0]const u8, parts: []const []const u8) bool {
     assert(path[0] != 0);
     assert(parts.len > 0);
@@ -486,7 +454,6 @@ pub fn write_parts(path: [*:0]const u8, parts: []const []const u8) bool {
 pub fn write_all(fd: i32, data: []const u8) bool {
     assert(fd >= 0);
     var done: u32 = 0;
-    // Each write moves at least a byte, or fails
     while (done < data.len) {
         const wrote = linux.write(fd, data[done..].ptr, data.len - done);
         if (failed(wrote) or wrote == 0) return false;
@@ -502,19 +469,19 @@ const copy_chunk_bytes = 1 << 16;
 
 comptime {
     assert(copy_bytes_max % copy_chunk_bytes == 0);
-    assert(parts_buffer_bytes < copy_chunk_bytes); // A whole chunk goes straight through
+    const chunk_skips_buffer = parts_buffer_bytes < copy_chunk_bytes;
+    assert(chunk_skips_buffer);
 }
 
-/// Copies the file at `source` to `target`, replacing it, written `Beside` it, so a crash
-/// or a power cut leaves either the old target or the whole copy, never part of one.
-/// False when it wasn't copied.
+/// Copies the file at `source`, of `copy_bytes_max` at most, to `target`, replacing it,
+/// written `Beside` it. False when it wasn't copied.
 pub fn copy_file(source: [*:0]const u8, target: [*:0]const u8) bool {
     assert(source[0] == '/');
     assert(target[0] == '/');
     const in_rc = linux.open(source, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(in_rc)) return false;
     const in: i32 = @intCast(in_rc);
-    defer _ = linux.close(in); // Ignored: only read, nothing is lost if closing fails
+    defer os.close(in);
     var buffer: [parts_buffer_bytes]u8 = undefined;
     var out: Beside = undefined;
     out.create(target, &buffer) catch return false;
@@ -525,7 +492,7 @@ pub fn copy_file(source: [*:0]const u8, target: [*:0]const u8) bool {
         if (failed(got)) break false;
         if (got == 0) break true;
         out.writer.write(chunk[0..got]);
-    } else false; // Larger than any file copied
+    } else false;
     if (!whole) return false;
     const size = out.finish() catch return false;
     assert(size <= copy_bytes_max);
@@ -533,16 +500,15 @@ pub fn copy_file(source: [*:0]const u8, target: [*:0]const u8) bool {
     return true;
 }
 
-/// Puts what another program wrote to the file at `path` onto the drive, before it's
-/// renamed over another: renamed first, a power cut could leave the name over contents
-/// never written, and the old gone. Whether it's on the drive.
+/// Puts what another program wrote to the file at `path` onto the drive, as it must be
+/// before it's renamed over another. Whether it's there.
 pub fn sync(path: [*:0]const u8) bool {
     assert(path[0] == '/');
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(rc)) return false;
     const fd: i32 = @intCast(rc);
     const synced = !failed(linux.fsync(fd));
-    _ = linux.close(fd); // Ignored: only read here; what was written is on the drive
+    os.close(fd);
     return synced;
 }
 
@@ -555,17 +521,16 @@ pub fn presence(path: [*:0]const u8) Presence {
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (os.not_found(fd)) return .absent;
     if (failed(fd)) return .unknown;
-    _ = linux.close(@intCast(fd)); // Ignored: only opened to see that it could be
+    os.close(@intCast(fd));
     return .here;
 }
 
-/// Adds `line` and its end at the end of the file at `path`, made if it isn't there:
-/// on a line of its own, even after a last line a write cut short. Whether all of it
-/// landed, closed whole.
+/// Adds `line` and its end at the end of the file at `path`, made if it isn't there, on a
+/// line of its own whatever the last ends with. Whether all of it landed, closed whole.
 pub fn append_line(path: [*:0]const u8, line: []const u8) bool {
     assert(path[0] == '/');
     assert(line.len > 0);
-    assert(std.mem.indexOfScalar(u8, line, '\n') == null); // One line
+    assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     const flags: linux.O = .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true };
     const rc = linux.open(path, flags, 0o644);
     if (failed(rc)) return false;
@@ -576,16 +541,17 @@ pub fn append_line(path: [*:0]const u8, line: []const u8) bool {
         var last: [1]u8 = undefined;
         const n = linux.pread(fd, &last, 1, @intCast(size - 1));
         ok = !failed(n) and n == 1;
-        if (ok and last[0] != '\n') ok = write_all(fd, "\n"); // Ends the line cut short
+        const cut_short = last[0] != '\n';
+        if (ok and cut_short) ok = write_all(fd, "\n");
     }
     if (ok) ok = write_all(fd, line);
     if (ok) ok = write_all(fd, "\n");
-    // A close that fails can mean what was written didn't land
     const closed = !failed(linux.close(fd));
     return ok and closed;
 }
 
-/// Appends `text` to the file at `path`, as a shell's `echo text >> path` does.
+/// Appends `text` to the file at `path`, as a shell's `echo text >> path` does. What can't
+/// be is logged.
 pub fn append_file(path: [*:0]const u8, text: []const u8) void {
     assert(path[0] == '/');
     assert(text.len > 0);
@@ -596,10 +562,18 @@ pub fn append_file(path: [*:0]const u8, text: []const u8) void {
         .CLOEXEC = true,
     };
     const rc = linux.open(path, flags, 0o644);
-    if (failed(rc)) return; // A log line that can't be written is only a log line
+    if (failed(rc)) {
+        log.info("{s}: couldn't be added to", .{path});
+        return;
+    }
     const fd: i32 = @intCast(rc);
-    _ = write_all(fd, text); // Likewise
-    _ = linux.close(fd); // Ignored: likewise
+    if (!write_all(fd, text)) log.info("{s}: only partly added to", .{path});
+    os.close(fd);
+}
+
+/// Makes `path` there but unreadable, as on a drive failing a read: a link to itself.
+fn make_unreadable(path: [:0]const u8) !void {
+    try std.testing.expect(!failed(linux.symlink(path, path)));
 }
 
 test "a kept file there but unreadable is never written over; a missing one is new" {
@@ -608,14 +582,12 @@ test "a kept file there but unreadable is never written over; a missing one is n
     const path = try test_paths.file_path(&path_buffer, "kept");
     var missing = Kept.at(path);
     try std.testing.expectEqualStrings("", missing.read(&buffer));
-    try std.testing.expect(missing.known); // None there: a new one, written freely
-    // A link to itself is there but can't be opened, as on a drive failing a read
-    try std.testing.expect(!failed(linux.symlink(path, path)));
-    defer _ = linux.unlink(path); // Ignored: only /tmp is left fuller
+    try std.testing.expect(missing.known);
+    try make_unreadable(path);
+    defer _ = linux.unlink(path);
     var unreadable = Kept.at(path);
     try std.testing.expectEqualStrings("", unreadable.read(&buffer));
     try std.testing.expect(!unreadable.write(&.{"over it"}));
-    // Still the link: nothing was renamed over it
     try std.testing.expectError(error.CantRead, read_small(path, &buffer));
 }
 
@@ -624,9 +596,8 @@ test "a small file missing and one there but unreadable are told apart" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "read-small");
     try std.testing.expectError(error.NotFound, read_small(path, &buffer));
-    // A link to itself is there but can't be opened, as on a drive failing a read
-    try std.testing.expect(!failed(linux.symlink(path, path)));
-    defer _ = linux.unlink(path); // Ignored: only /tmp is left fuller
+    try make_unreadable(path);
+    defer _ = linux.unlink(path);
     try std.testing.expectError(error.CantRead, read_small(path, &buffer));
 }
 
@@ -634,15 +605,14 @@ test "only a file that isn't there, or is empty, maps as nothing in it" {
     var buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&buffer, "map");
     try std.testing.expectError(error.NotFound, map(path));
-    try std.testing.expect(!write_small(path, "")); // Never an empty file in place
+    try std.testing.expect(!write_small(path, ""));
     try std.testing.expectError(error.NotFound, map(path));
     const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o644);
     try std.testing.expect(!failed(rc));
     try std.testing.expect(!failed(linux.close(@intCast(rc))));
     try std.testing.expectError(error.EmptyFile, map(path));
     try std.testing.expect(!failed(linux.unlink(path)));
-    // A link to itself is there but can't be opened, as on a drive that fails a read
-    try std.testing.expect(!failed(linux.symlink(path, path)));
+    try make_unreadable(path);
     defer _ = linux.unlink(path);
     try std.testing.expectError(error.OpenFailed, map(path));
 }
@@ -653,7 +623,7 @@ test "a whole file is read back as written; a missing or empty one reads as none
     const alloc = std.testing.allocator;
     try std.testing.expectError(error.NotFound, read_whole(alloc, path));
     try std.testing.expect(write_parts(path, &.{ "two ", "parts" }));
-    defer _ = linux.unlink(path); // Ignored: only /tmp is left fuller
+    defer _ = linux.unlink(path);
     const back = try read_whole(alloc, path);
     defer alloc.free(back);
     try std.testing.expectEqualStrings("two parts", back);
@@ -671,9 +641,8 @@ test "a save that can't be written leaves the old file as it was" {
     try std.testing.expect(write_small(path, "old"));
     var tmp_buffer: [64]u8 = undefined;
     const tmp_path = try Beside.path_of(&tmp_buffer, path);
-    try std.testing.expect(!failed(linux.symlink(tmp_path, tmp_path))); // Can't be opened
+    try std.testing.expect(!failed(linux.symlink(tmp_path, tmp_path)));
     defer _ = linux.unlink(tmp_path);
-    // Said, as well as kept: the caller learns its save didn't happen
     try std.testing.expect(!write_parts(path, &.{ "new", " and more" }));
     const data = try map(path);
     defer unmap(data);
@@ -682,17 +651,16 @@ test "a save that can't be written leaves the old file as it was" {
 
 test "a save to a long path is written, and leaves nothing beside it" {
     var buffer: [path_bytes_max]u8 = undefined;
-    // Over 400 bytes, while no name in it is over the 255 a folder allows
-    const between: [400]u8 = comptime blk: {
-        var steps: [400]u8 = undefined;
-        for (0..200) |i| steps[i * 2 ..][0..2].* = "/.".*;
-        break :blk steps;
-    };
-    // Under /tmp's own "." again and again
+    const same_folder: [200][2]u8 = @splat("/.".*);
     const pid = linux.getpid();
     const format = "/tmp{s}/noface-long-{d}";
-    const path = try std.fmt.bufPrintSentinel(&buffer, format, .{ between, pid }, 0);
-    _ = linux.unlink(path); // Ignored: only there after a run that stopped
+    const path = try std.fmt.bufPrintSentinel(
+        &buffer,
+        format,
+        .{ std.mem.asBytes(&same_folder), pid },
+        0,
+    );
+    _ = linux.unlink(path);
     try std.testing.expect(path.len > 400);
     defer _ = linux.unlink(path);
     try std.testing.expect(write_parts(path, &.{ "a", "b" }));

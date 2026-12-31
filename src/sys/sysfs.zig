@@ -1,7 +1,6 @@
 //! Small files the kernel writes about devices (sysfs), read whole and trimmed, and the
-//! folders they're listed in. Under the scenario tests' fake (process.zig `Fake`) the
-//! pretend device answers instead, as it does every command: nothing of the computer's
-//! own devices is read.
+//! folders they're listed in. Under the scenario tests' fake (process.zig `Fake`) all of
+//! them are the pretend device's.
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("file.zig");

@@ -6,7 +6,10 @@ const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
 const linux = @import("calls.zig");
 const process = @import("process.zig");
-const failed = @import("os.zig").failed;
+const os = @import("os.zig");
+const failed = os.failed;
+
+const log = std.log.scoped(.test_paths);
 
 /// How every path here starts, and so all `remove_folder` removes.
 const prefix = "/tmp/noface-";
@@ -15,7 +18,7 @@ const prefix = "/tmp/noface-";
 /// before left removed.
 pub fn file_path(buffer: []u8, name: []const u8) ![:0]u8 {
     const path = try named(buffer, name);
-    _ = linux.unlink(path); // Ignored: only there after a run that stopped
+    os.remove(path);
     return path;
 }
 
@@ -30,25 +33,24 @@ pub fn folder_path(buffer: []u8, name: []const u8) ![:0]u8 {
 
 /// Removes a test's folder (`folder_path`) and all in it.
 pub fn remove_folder(path: [:0]const u8) void {
-    // Never anything but a test's own folder: this removes it whole
     assert(std.mem.startsWith(u8, path, prefix));
     assert(std.mem.indexOf(u8, path, "..") == null);
     var out: [64]u8 = undefined;
     const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", path };
-    _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
+    if (process.run(&argv, &out) == null) log.info("not removed: {s}", .{path});
 }
 
 /// The file at `path` last changed at `modified_s`, since 1970, whatever the time is.
 pub fn date_file(path: [:0]const u8, modified_s: u64) error{CantDate}!void {
     assert(path[0] == '/');
     const at: std.c.timespec = .{ .sec = @intCast(modified_s), .nsec = 0 };
-    const times = [2]std.c.timespec{ at, at }; // Read, and changed
-    if (std.c.utimensat(std.c.AT.FDCWD, path, &times, 0) != 0) return error.CantDate;
+    const read_and_changed = [2]std.c.timespec{ at, at };
+    if (std.c.utimensat(std.c.AT.FDCWD, path, &read_and_changed, 0) != 0) return error.CantDate;
 }
 
 fn named(buffer: []u8, name: []const u8) ![:0]u8 {
     assert(name.len > 0);
-    assert(std.mem.indexOfScalar(u8, name, '/') == null); // One name, in /tmp itself
+    assert(std.mem.indexOfScalar(u8, name, '/') == null);
     const path = try std.fmt.bufPrintSentinel(buffer, prefix ++ "{s}-{d}", .{
         name,
         linux.getpid(),
@@ -64,8 +66,10 @@ test "a test's folder is made empty, whatever a run before left, and removed who
     const inside = try path_in(&inside_buffer, folder, "left");
     try std.testing.expect(!failed(linux.mkdir(inside, 0o755)));
     try std.testing.expectEqualStrings(folder, try folder_path(&buffer, "test-paths"));
-    try std.testing.expect(!failed(linux.mkdir(inside, 0o755))); // Gone with the first
+    const inside_was_removed = !failed(linux.mkdir(inside, 0o755));
+    try std.testing.expect(inside_was_removed);
     remove_folder(folder);
-    try std.testing.expect(!failed(linux.mkdir(folder, 0o755))); // Gone whole
+    const folder_was_removed = !failed(linux.mkdir(folder, 0o755));
+    try std.testing.expect(folder_was_removed);
     remove_folder(folder);
 }

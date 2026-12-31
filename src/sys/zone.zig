@@ -1,10 +1,7 @@
-//! The local time zone, read as the C library reads it, without running a program: the
-//! zone file (TZif, RFC 8536, versions 1 to 4) that `TZ` names, else the one the
-//! device's C library reads when it names none (its family's), or the rule `TZ` gives
-//! itself (POSIX's, as a TZif file's footer gives it too). Read in a buffer on the
-//! stack, every count checked against the bytes there. Under the scenario tests' fake
-//! (process.zig `Fake`) the pretend device's zone is read instead, as its other files
-//! are: nothing of the computer's own.
+//! The local time zone, read as the C library reads it, without running a program: from
+//! the zone file (TZif, RFC 8536, versions 1 to 4) that `TZ` names, the device's own when
+//! it names none, or the POSIX rule `TZ` gives itself. Under the scenario tests' fake
+//! (process.zig `Fake`) it's the pretend device's, never the computer's own.
 const std = @import("std");
 const assert = std.debug.assert;
 const calendar = @import("../base/calendar.zig");
@@ -31,19 +28,14 @@ comptime {
     assert(offset_s_max < change_s_max);
 }
 
-/// The zone noface's environment names (`TZ`), null when it names none: set once as
-/// noface starts (main.zig), as the C library reads it from the environment, which
-/// noface has without the C library everywhere it runs (the launcher has none).
+/// The zone noface's environment names (`TZ`), null when it names none: set once as noface
+/// starts (main.zig), as noface has no C library to read it everywhere it runs.
 pub var named_by_environment: ?[]const u8 = null;
 
-/// Seconds east of UTC at `unix_s`, as the C library would say them now, its zone file
-/// `unset_file` when `TZ` names none (the device's own fact); null when its zone can't
-/// be read here (a file missing, damaged, or longer than read), for the caller to keep
-/// what it had.
+/// Seconds east of UTC at `unix_s`, as the C library would say them now, from the device's
+/// `unset_file` when `TZ` names none; null when its zone can't be read.
 pub fn offset_now(unix_s: i64, unset_file: [:0]const u8) ?i64 {
-    assert(unset_file[0] == '/');
     var buffer: [zone_bytes_max]u8 = undefined;
-    // The pretend device's environment names no zone
     const named = if (process.fake == null) named_by_environment else null;
     const offset = offset_named(named, unset_file, unix_s, &buffer) orelse return null;
     assert(@abs(offset) <= offset_s_max);
@@ -51,26 +43,25 @@ pub fn offset_now(unix_s: i64, unset_file: [:0]const u8) ?i64 {
 }
 
 /// As `offset_now`, for the zone `TZ` set to `named` (null: unset), a file read into
-/// `buffer`. As glibc: unset is `unset_file`; empty is UTC; `:` before a name says
-/// it's a file's; else a file of that name, failing which a rule.
-// Assertions: reads only outside data, every value of which is handled
+/// `buffer`, as glibc does.
 fn offset_named(
     named: ?[]const u8,
     unset_file: [:0]const u8,
     unix_s: i64,
     buffer: *[zone_bytes_max]u8,
 ) ?i64 {
-    assert(buffer.len == zone_bytes_max);
+    assert(unset_file[0] == '/');
+    const utc_s = 0;
     const value = named orelse return offset_in_file(unset_file, unix_s, buffer);
-    if (value.len == 0) return 0;
-    if (value[0] == ':') return offset_in_named_file(value[1..], unix_s, buffer);
+    if (value.len == 0) return utc_s;
+    const names_only_a_file = value[0] == ':';
+    if (names_only_a_file) return offset_in_named_file(value[1..], unix_s, buffer);
     if (offset_in_named_file(value, unix_s, buffer)) |offset| return offset;
     return rule_offset_at(value, unix_s);
 }
 
 /// The offset in the zone file `name` names: a path when it starts with a slash, else
 /// a name in `zone_folder`.
-// Assertions: reads only outside data, every value of which is handled
 fn offset_in_named_file(name: []const u8, unix_s: i64, buffer: *[zone_bytes_max]u8) ?i64 {
     if (name.len == 0) return null;
     var path: [file.path_bytes_max]u8 = undefined;
@@ -89,14 +80,17 @@ fn offset_in_file(path: [*:0]const u8, unix_s: i64, buffer: *[zone_bytes_max]u8)
         buffer[0..(f.read(f.ctx, std.mem.span(path), buffer) orelse 0)]
     else
         file.read_system(path, buffer);
-    assert(data.len <= buffer.len); // Read into it, the fake's answer too
-    // Filled to the end: perhaps cut short, so refused rather than read in part
-    if (data.len == buffer.len) return null;
+    assert(data.len <= buffer.len);
+    const maybe_cut_short = data.len == buffer.len;
+    if (maybe_cut_short) return null;
     return offset_at(data, unix_s);
 }
 
 /// A TZif header's size: "TZif", its version, 15 bytes kept, and six counts.
 const header_bytes = 44;
+
+/// What a header of version 1 has where a later one has its digit.
+const version_1 = 0;
 
 /// A TZif header's counts, as RFC 8536 names them.
 const Header = struct {
@@ -125,13 +119,12 @@ const Header = struct {
 const type_bytes = 6;
 
 /// The header at `data`'s start, or null when it isn't one.
-// Assertions: reads only outside data, every value of which is handled
 fn header_of(data: []const u8) ?Header {
     if (data.len < header_bytes) return null;
     if (!std.mem.eql(u8, data[0..4], "TZif")) return null;
     const version = data[4];
-    // 0 for version 1, else the version's digit; a later version keeps the format
-    if (version != 0 and version < '2') return null;
+    const known_or_later = version == version_1 or version >= '2';
+    if (!known_or_later) return null;
     const counts = data[20..header_bytes];
     const header: Header = .{
         .version = version,
@@ -142,7 +135,7 @@ fn header_of(data: []const u8) ?Header {
         .typecnt = std.mem.readInt(u32, counts[16..20], .big),
         .charcnt = std.mem.readInt(u32, counts[20..24], .big),
     };
-    // RFC 8536: at least one type, and the indicators one each or none
+    // RFC 8536, 3.1
     if (header.typecnt == 0) return null;
     if (header.isstdcnt != 0 and header.isstdcnt != header.typecnt) return null;
     if (header.isutcnt != 0 and header.isutcnt != header.typecnt) return null;
@@ -150,21 +143,19 @@ fn header_of(data: []const u8) ?Header {
 }
 
 /// Seconds east of UTC at `unix_s` by the zone file `data`; null when it isn't one or
-/// says something impossible. Version 1 is read for its 32-bit times; a later one for
-/// its 64-bit times and its footer's rule, which says the offset after the last change.
-// Assertions: reads only outside data, every value of which is handled
+/// says something impossible. A version after 1 is read for its 64-bit times and footer.
 pub fn offset_at(data: []const u8, unix_s: i64) ?i64 {
     const first = header_of(data) orelse return null;
-    if (first.version == 0) {
+    if (first.version == version_1) {
         const bytes = first.data_bytes(4);
         if (bytes > data.len - header_bytes) return null;
         const block = data[header_bytes..][0..@intCast(bytes)];
-        return offset_in_block(&first, block, 4, "", unix_s);
+        const no_footer = "";
+        return offset_in_block(&first, block, 4, no_footer, unix_s);
     }
-    // The 32-bit data skipped for the 64-bit, after a header of its own
-    const skipped = header_bytes + first.data_bytes(4);
-    if (skipped > data.len) return null;
-    const rest = data[@intCast(skipped)..];
+    const past_32_bit_data = header_bytes + first.data_bytes(4);
+    if (past_32_bit_data > data.len) return null;
+    const rest = data[@intCast(past_32_bit_data)..];
     const second = header_of(rest) orelse return null;
     const bytes = second.data_bytes(8);
     if (bytes > rest.len - header_bytes) return null;
@@ -183,9 +174,8 @@ fn footer_of(after: []const u8) ?[]const u8 {
     return after[1..end];
 }
 
-/// The offset at `unix_s` by a data block's changes, times `time_bytes` each: the type
-/// of the last change at or before it; before the first, the first type; after the
-/// last, `footer`'s rule when there is one.
+/// The offset at `unix_s` by a data block's changes, in time order (RFC 8536), of
+/// `time_bytes` each; after the last, by `footer`'s rule when there is one.
 fn offset_in_block(
     h: *const Header,
     block: []const u8,
@@ -198,7 +188,6 @@ fn offset_in_block(
     const times = block[0 .. h.timecnt * time_bytes];
     const indexes = block[times.len..][0..h.timecnt];
     const types = block[times.len + indexes.len ..][0 .. h.typecnt * type_bytes];
-    // The changes, in time order (RFC 8536), counted up to the first after `unix_s`
     var passed: u32 = 0;
     for (0..h.timecnt) |change| {
         const at = std.mem.readInt(Time, times[change * time_bytes ..][0..time_bytes], .big);
@@ -207,7 +196,8 @@ fn offset_in_block(
     }
     assert(passed <= h.timecnt);
     if (passed == h.timecnt and footer.len > 0) return rule_offset_at(footer, unix_s);
-    const type_index: u32 = if (passed == 0) 0 else indexes[passed - 1];
+    const first_type = 0;
+    const type_index: u32 = if (passed == 0) first_type else indexes[passed - 1];
     if (type_index >= h.typecnt) return null;
     const entry = types[type_index * type_bytes ..][0..4];
     const offset: i64 = std.mem.readInt(i32, entry, .big);
@@ -215,12 +205,13 @@ fn offset_in_block(
     return offset;
 }
 
-/// A day a rule changes on: the `n`th day of the year counting from 1 and never 29
-/// February (`Jn`), from 0 and counting it (`n`), or a weekday of a week of a month
-/// (`Mm.w.d`, week 5 the last).
+/// A day a rule changes on.
 const Day = union(enum) {
+    /// `Jn`: the `n`th day of the year from 1, 29 February never counted.
     julian: u32,
+    /// `n`: the `n`th day of the year from 0, 29 February counted.
     zero_based: u32,
+    /// `Mm.w.d`: a weekday, 0 Sunday, of a week of a month, week 5 the last.
     month_week: struct { month: u32, week: u32, weekday: u32 },
 };
 
@@ -243,13 +234,10 @@ pub fn rule_offset_at(text: []const u8, unix_s: i64) ?i64 {
     return offset;
 }
 
-/// The offset `rule` gives at `unix_s`: the last of its changes at or before it, in
-/// the year either side too, as a change's time may cross into the next year (a time
-/// past midnight, a southern summer across new year). Two at the same moment (a
-/// saving all year) leave it on daylight saving.
+/// The offset `rule` gives at `unix_s`: by the last of its changes at or before it, in the
+/// year either side too, as a change's time may cross into the next (a time past midnight).
 fn offset_by_rule(rule: *const Rule, unix_s: i64) i64 {
     const saving = rule.saving orelse return rule.standard_s;
-    // As `parse_rule` took them
     assert(@abs(rule.standard_s) <= offset_s_max);
     assert(@abs(saving.offset_s) <= offset_s_max);
     const year = year_of_day(@divFloor(unix_s + rule.standard_s, std.time.s_per_day));
@@ -259,8 +247,8 @@ fn offset_by_rule(rule: *const Rule, unix_s: i64) i64 {
         const in_year = year - 1 + @as(i64, @intCast(step));
         const end_s = change_unix_s(saving.end, in_year, saving.offset_s);
         const start_s = change_unix_s(saving.start, in_year, rule.standard_s);
-        // The end before the start, so a start at the same moment wins
-        for ([2]i64{ end_s, start_s }, [2]bool{ false, true }) |at_s, starts| {
+        const end_then_start_so_start_wins_a_tie = [2]i64{ end_s, start_s };
+        for (end_then_start_so_start_wins_a_tie, [2]bool{ false, true }) |at_s, starts| {
             if (at_s > unix_s) continue;
             if (latest_s) |latest| {
                 if (at_s < latest) continue;
@@ -269,7 +257,7 @@ fn offset_by_rule(rule: *const Rule, unix_s: i64) i64 {
             on_saving = starts;
         }
     }
-    assert(latest_s != null); // A change every year, and a year before `unix_s`'s
+    assert(latest_s != null);
     return if (on_saving) saving.offset_s else rule.standard_s;
 }
 
@@ -288,9 +276,8 @@ fn day_in_year(day: Day, year: i64) i64 {
         .julian => |n| julian: {
             assert(n >= 1);
             assert(n <= 365);
-            // 29 February never counted: a leap year's March onward a day later
-            const past_february: i64 = if (leap and n > 31 + 28) 1 else 0;
-            break :julian days_from_civil(year, 1, 1) + n - 1 + past_february;
+            const leap_day_passed: i64 = if (leap and n > 31 + 28) 1 else 0;
+            break :julian days_from_civil(year, 1, 1) + n - 1 + leap_day_passed;
         },
         .zero_based => |n| zero_based: {
             assert(n <= 365);
@@ -298,9 +285,9 @@ fn day_in_year(day: Day, year: i64) i64 {
         },
         .month_week => |m| days_of_weekday(year, m.month, m.week, m.weekday),
     };
-    // Within the year, or (day 365 of a year without 29 February) the next's first
+    const next_new_year = days_from_civil(year + 1, 1, 1);
     assert(result >= days_from_civil(year, 1, 1));
-    assert(result <= days_from_civil(year + 1, 1, 1));
+    assert(result <= next_new_year);
     return result;
 }
 
@@ -366,8 +353,8 @@ fn year_of_day(days: i64) i64 {
     const day_of_year = day_of_era -
         (365 * year_of_era + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100));
     const month_from_march = @divFloor(5 * day_of_year + 2, 153);
-    // January and February are the year after their March's
-    const after_new_year: i64 = if (month_from_march >= 10) 1 else 0;
+    const january_from_march = 10;
+    const after_new_year: i64 = if (month_from_march >= january_from_march) 1 else 0;
     return year_of_era + era * 400 + after_new_year;
 }
 
@@ -392,24 +379,28 @@ const RuleReader = struct {
     }
 
     /// A zone's name: letters, at least three, or anything but `>` between `<` and `>`.
-    // Assertions: reads only outside data, every value of which is handled
     fn name(r: *RuleReader) bool {
+        defer assert(r.at <= r.text.len);
+        const name_bytes_min = 3;
         const start = r.at;
+        defer assert(r.at >= start);
         if (r.take('<')) {
             const end = std.mem.indexOfScalarPos(u8, r.text, r.at, '>') orelse return false;
+            const between = end - r.at;
             r.at = @intCast(end + 1);
-            return end - start >= 4; // Three characters at least between them
+            return between >= name_bytes_min;
         }
         while (r.peek()) |byte| {
             if (!std.ascii.isAlphabetic(byte)) break;
             r.at += 1;
         }
-        return r.at - start >= 3;
+        return r.at - start >= name_bytes_min;
     }
 
     /// A number of at most `digits_max` digits, as long as it fits `max`.
     fn number(r: *RuleReader, digits_max: u32, max: u32) ?u32 {
         assert(digits_max > 0);
+        defer assert(r.at <= r.text.len);
         var value: u32 = 0;
         var digits: u32 = 0;
         while (digits < digits_max) : (digits += 1) {
@@ -424,8 +415,9 @@ const RuleReader = struct {
     }
 
     /// `[+-]hh[:mm[:ss]]` in seconds, hours at most `hours_max`.
-    // Assertions: reads only outside data, every value of which is handled
     fn time(r: *RuleReader, hours_max: u32) ?i64 {
+        assert(hours_max <= change_s_max / std.time.s_per_hour);
+        defer assert(r.at <= r.text.len);
         const negative = r.take('-');
         if (!negative) _ = r.take('+');
         const hours = r.number(3, hours_max) orelse return null;
@@ -439,22 +431,26 @@ const RuleReader = struct {
     }
 
     /// `,` then a day, and `/` and its time when it has one (else 02:00).
-    // Assertions: reads only outside data, every value of which is handled
     fn change(r: *RuleReader) ?Change {
+        const from = r.at;
+        defer assert(r.at >= from);
+        defer assert(r.at <= r.text.len);
         if (!r.take(',')) return null;
         const on_day = r.day() orelse return null;
         const hours_max = change_s_max / std.time.s_per_hour;
-        // 02:00 when it gives no time, as POSIX says
+        const posix_default_s = 2 * std.time.s_per_hour;
         const time_s = if (r.take('/'))
             r.time(hours_max) orelse return null
         else
-            2 * std.time.s_per_hour;
+            posix_default_s;
         return .{ .day = on_day, .time_s = time_s };
     }
 
     /// A day of a change: `Jn` (1 to 365), `n` (0 to 365) or `Mm.w.d`.
-    // Assertions: reads only outside data, every value of which is handled
     fn day(r: *RuleReader) ?Day {
+        const from = r.at;
+        defer assert(r.at >= from);
+        defer assert(r.at <= r.text.len);
         if (r.take('J')) {
             const n = r.number(3, 365) orelse return null;
             if (n == 0) return null;
@@ -474,20 +470,19 @@ const RuleReader = struct {
 
 /// The rule in `text`, or null when it isn't one, or has daylight saving without the
 /// days it changes on (left by POSIX to each system, never in a zone file's footer).
-// Assertions: reads only outside data, every value of which is handled
 fn parse_rule(text: []const u8) ?Rule {
     var r: RuleReader = .{ .text = text };
     if (!r.name()) return null;
-    // POSIX's offsets are west of UTC: negated
     const hours_max = offset_s_max / std.time.s_per_hour;
-    const standard_s = -(r.time(hours_max) orelse return null);
+    const standard_west_s = r.time(hours_max) orelse return null;
+    const standard_s = -standard_west_s;
     if (r.peek() == null) return .{ .standard_s = standard_s, .saving = null };
     if (!r.name()) return null;
-    // Daylight saving an hour ahead unless it says
+    const saving_unsaid_s = standard_s + std.time.s_per_hour;
     const saving_s = if (r.peek() != ',')
         -(r.time(hours_max) orelse return null)
     else
-        standard_s + std.time.s_per_hour;
+        saving_unsaid_s;
     const start = r.change() orelse return null;
     const end = r.change() orelse return null;
     if (r.peek() != null) return null;
@@ -498,11 +493,11 @@ fn parse_rule(text: []const u8) ?Rule {
     };
 }
 
-/// A zone file for the tests: its changes (`times`, each to the type at its index in
-/// `type_indexes`), its types' offsets, and its footer's rule, as zic writes one of
-/// `version` (0 for version 1, without the 64-bit data and footer).
+/// A zone file for the tests, as zic writes one.
 const TestZone = struct {
+    /// Its digit, or `version_1`, for one without the 64-bit data and footer.
     version: u8,
+    /// Its changes, each to the type at its index in `type_indexes`.
     times: []const i64,
     type_indexes: []const u8,
     offsets_s: []const i32,
@@ -515,7 +510,7 @@ fn test_zone_file(buffer: []u8, zone: TestZone) ![]const u8 {
     assert(zone.offsets_s.len > 0);
     var w: std.Io.Writer = .fixed(buffer);
     try test_zone_block(&w, zone, i32);
-    if (zone.version != 0) {
+    if (zone.version != version_1) {
         try test_zone_block(&w, zone, i64);
         try w.print("\n{s}\n", .{zone.footer});
     }
@@ -538,40 +533,43 @@ fn test_zone_block(w: *std.Io.Writer, zone: TestZone, comptime Time: type) !void
     try w.writeAll(zone.type_indexes);
     for (zone.offsets_s) |offset| {
         try w.writeInt(i32, offset, .big);
-        try w.writeAll(&.{ 0, 0 }); // Not daylight saving, and the name at 0: unread
+        const daylight_saving = 0;
+        const name_at = 0;
+        try w.writeAll(&.{ daylight_saving, name_at });
     }
     try w.writeAll(names);
 }
 
-// 2026's changes in central Europe, in UTC: summer time from 29 March 01:00 to
-// 25 October 01:00
+/// Central Europe's change to summer time on 29 March 2026, 01:00 UTC.
 const europe_summer_2026 = 1774746000;
+/// Its change back on 25 October 2026, 01:00 UTC.
 const europe_winter_2026 = 1792890000;
 const europe_rule = "CET-1CEST,M3.5.0,M10.5.0/3";
 const chatham = "<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45";
+/// Greenland's, which changes at an hour before the day's first, as version 3 allows.
 const nuuk = "<-02>2<-01>,M3.5.0/-1,M10.5.0/0";
+/// Israel's, which changes at an hour past the day's last, as version 3 allows.
 const israel = "IST-2IDT,M3.4.4/26,M10.5.0";
 
 test "a version 1 zone file gives the offset of the last change before the moment" {
     var buffer: [512]u8 = undefined;
     const data = try test_zone_file(&buffer, .{
-        .version = 0,
+        .version = version_1,
         .times = &.{ europe_summer_2026, europe_winter_2026 },
         .type_indexes = &.{ 1, 0 },
         .offsets_s = &.{ 3600, 7200 },
     });
-    // Before the first change: the first type
-    try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, 0));
+    const long_before = 0;
+    try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, long_before));
     try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, europe_summer_2026 - 1));
     try std.testing.expectEqual(@as(?i64, 7200), offset_at(data, europe_summer_2026));
     try std.testing.expectEqual(@as(?i64, 7200), offset_at(data, europe_winter_2026 - 1));
     try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, europe_winter_2026));
-    // No footer: the last change's type ever after
-    try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, europe_winter_2026 * 2));
+    const long_after = europe_winter_2026 * 2;
+    try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, long_after));
 }
 
 test "a version 2 or 3 zone file's footer gives the offset after its last change" {
-    // 2030's changes, by the rule alone
     const summer_2030 = 1901149200;
     const winter_2030 = 1919293200;
     for ([_]u8{ '2', '3', '4' }) |version| {
@@ -590,7 +588,9 @@ test "a version 2 or 3 zone file's footer gives the offset after its last change
         try std.testing.expectEqual(@as(?i64, 7200), offset_at(data, winter_2030 - 1));
         try std.testing.expectEqual(@as(?i64, 3600), offset_at(data, winter_2030));
     }
-    // A footer and no changes at all (a slim file): the rule throughout
+}
+
+test "a zone file with no changes gives its footer's offsets, one with no footer its last" {
     var buffer: [512]u8 = undefined;
     const slim = try test_zone_file(&buffer, .{
         .version = '2',
@@ -601,7 +601,6 @@ test "a version 2 or 3 zone file's footer gives the offset after its last change
     });
     try std.testing.expectEqual(@as(?i64, 7200), offset_at(slim, europe_summer_2026));
     try std.testing.expectEqual(@as(?i64, 3600), offset_at(slim, europe_winter_2026));
-    // An empty footer: the last change's type
     const bare = try test_zone_file(&buffer, .{
         .version = '2',
         .times = &.{europe_summer_2026},
@@ -611,7 +610,7 @@ test "a version 2 or 3 zone file's footer gives the offset after its last change
     try std.testing.expectEqual(@as(?i64, 7200), offset_at(bare, europe_winter_2026));
 }
 
-test "a zone file cut short, damaged or impossible gives no offset" {
+test "a zone file cut short anywhere, or not one, gives no offset" {
     var buffer: [512]u8 = undefined;
     const whole = try test_zone_file(&buffer, .{
         .version = '3',
@@ -621,7 +620,6 @@ test "a zone file cut short, damaged or impossible gives no offset" {
         .footer = europe_rule,
     });
     try std.testing.expect(offset_at(whole, 0) != null);
-    // Every length short of whole: refused, never read past
     for (0..whole.len) |length| {
         try std.testing.expectEqual(@as(?i64, null), offset_at(whole[0..length], 0));
     }
@@ -629,24 +627,24 @@ test "a zone file cut short, damaged or impossible gives no offset" {
     @memcpy(copy[0..whole.len], whole);
     copy[0] = 'X';
     try std.testing.expectEqual(@as(?i64, null), offset_at(copy[0..whole.len], 0));
-    // A change to a type that isn't there
+}
+
+test "a zone file with a type missing, an offset past a day or no rule gives no offset" {
     var other: [512]u8 = undefined;
     const missing = try test_zone_file(&other, .{
-        .version = 0,
+        .version = version_1,
         .times = &.{europe_summer_2026},
         .type_indexes = &.{2},
         .offsets_s = &.{ 3600, 7200 },
     });
     try std.testing.expectEqual(@as(?i64, null), offset_at(missing, europe_summer_2026));
-    // An offset past a day
     const far = try test_zone_file(&other, .{
-        .version = 0,
+        .version = version_1,
         .times = &.{},
         .type_indexes = &.{},
         .offsets_s = &.{std.time.s_per_day * 2},
     });
     try std.testing.expectEqual(@as(?i64, null), offset_at(far, 0));
-    // A footer that isn't a rule
     const garbled = try test_zone_file(&other, .{
         .version = '2',
         .times = &.{},
@@ -661,30 +659,26 @@ test "a rule's daylight saving starts and ends on its days, wherever its summer 
     const Case = struct { rule: []const u8, at: i64, offset: i64 };
     const us = "EST5EDT,M3.2.0,M11.1.0";
     const sydney = "AEST-10AEDT,M10.1.0,M4.1.0/3";
-    const all_year = "EST5EDT,0/0,J365/25";
+    const saving_all_year = "EST5EDT,0/0,J365/25";
+    const new_year_2026 = 1767225600;
     const cases = [_]Case{
-        // Europe: the last Sundays of March and October
         .{ .rule = europe_rule, .at = europe_summer_2026 - 1, .offset = 3600 },
         .{ .rule = europe_rule, .at = europe_summer_2026, .offset = 7200 },
         .{ .rule = europe_rule, .at = europe_winter_2026 - 1, .offset = 7200 },
         .{ .rule = europe_rule, .at = europe_winter_2026, .offset = 3600 },
-        // The United States: the second Sunday of March, the first of November
         .{ .rule = us, .at = 1772953200 - 1, .offset = -18000 },
         .{ .rule = us, .at = 1772953200, .offset = -14400 },
         .{ .rule = us, .at = 1793512800 - 1, .offset = -14400 },
         .{ .rule = us, .at = 1793512800, .offset = -18000 },
-        // Sydney: summer across the new year
         .{ .rule = sydney, .at = 1768435200, .offset = 39600 },
         .{ .rule = sydney, .at = 1775318400 - 1, .offset = 39600 },
         .{ .rule = sydney, .at = 1775318400, .offset = 36000 },
         .{ .rule = sydney, .at = 1791043200 - 1, .offset = 36000 },
         .{ .rule = sydney, .at = 1791043200, .offset = 39600 },
-        // The Chatham Islands: offsets and changes at a quarter past
         .{ .rule = chatham, .at = 1790431200 - 1, .offset = 45900 },
         .{ .rule = chatham, .at = 1790431200, .offset = 49500 },
         .{ .rule = chatham, .at = 1775311200 - 1, .offset = 49500 },
         .{ .rule = chatham, .at = 1775311200, .offset = 45900 },
-        // Version 3: Greenland's changes at a negative hour, Israel's past 24
         .{ .rule = nuuk, .at = europe_summer_2026 - 1, .offset = -7200 },
         .{ .rule = nuuk, .at = europe_summer_2026, .offset = -3600 },
         .{ .rule = nuuk, .at = europe_winter_2026 - 1, .offset = -3600 },
@@ -693,10 +687,8 @@ test "a rule's daylight saving starts and ends on its days, wherever its summer 
         .{ .rule = israel, .at = 1774569600, .offset = 10800 },
         .{ .rule = israel, .at = 1792882800 - 1, .offset = 10800 },
         .{ .rule = israel, .at = 1792882800, .offset = 7200 },
-        // Daylight saving all year: never standard time, even at the new year
-        .{ .rule = all_year, .at = 1767225600, .offset = -14400 },
-        .{ .rule = all_year, .at = 1782864000, .offset = -14400 },
-        // No daylight saving, and an offset in minutes
+        .{ .rule = saving_all_year, .at = new_year_2026, .offset = -14400 },
+        .{ .rule = saving_all_year, .at = 1782864000, .offset = -14400 },
         .{ .rule = "UTC0", .at = 1782864000, .offset = 0 },
         .{ .rule = "<+0545>-5:45", .at = 1782864000, .offset = 20700 },
     };
@@ -730,11 +722,12 @@ test "days of a rule fall where the calendar puts them" {
     try std.testing.expectEqual(@as(i64, -1), days_from_civil(1969, 12, 31));
     try std.testing.expectEqual(@as(i64, 1970), year_of_day(0));
     try std.testing.expectEqual(@as(i64, 1969), year_of_day(-1));
-    // 1 March 2100, a year without 29 February, and the day before it
     const march_2100 = @divExact(4107542400, std.time.s_per_day);
     try std.testing.expectEqual(march_2100, days_from_civil(2100, 3, 1));
     try std.testing.expectEqual(days_from_civil(2100, 2, 28), march_2100 - 1);
-    // Every day of four centuries, there and back
+}
+
+test "every day of four centuries is in the year the calendar puts it in" {
     var day = days_from_civil(1900, 1, 1);
     var year: i64 = 1900;
     for (0..days_per_era) |_| {
@@ -743,7 +736,9 @@ test "days of a rule fall where the calendar puts them" {
         day += 1;
     }
     try std.testing.expectEqual(days_from_civil(2300, 1, 1), day);
-    // 29 February: counted by a zero-based day, never by a Julian one
+}
+
+test "29 February is counted by a zero-based day, never by a Julian one" {
     const march_2028 = days_from_civil(2028, 3, 1);
     try std.testing.expectEqual(march_2028, day_in_year(.{ .julian = 60 }, 2028));
     try std.testing.expectEqual(march_2028 - 1, day_in_year(.{ .zero_based = 59 }, 2028));
@@ -753,14 +748,13 @@ test "days of a rule fall where the calendar puts them" {
 
 test "the zone TZ names: empty is UTC, a rule is read, a file missing is none" {
     var buffer: [zone_bytes_max]u8 = undefined;
-    // Never read: TZ names a zone in each
-    const test_unset = "/nonexistent/localtime";
-    const utc = offset_named("", test_unset, europe_summer_2026, &buffer);
+    const never_read = "/nonexistent/localtime";
+    const utc = offset_named("", never_read, europe_summer_2026, &buffer);
     try std.testing.expectEqual(@as(?i64, 0), utc);
-    const summer = offset_named(europe_rule, test_unset, europe_summer_2026, &buffer);
+    const summer = offset_named(europe_rule, never_read, europe_summer_2026, &buffer);
     try std.testing.expectEqual(@as(?i64, 7200), summer);
     const missing = ":/nonexistent/zone/file";
-    try std.testing.expectEqual(@as(?i64, null), offset_named(missing, test_unset, 0, &buffer));
-    const unknown = offset_named("Not/A_Zone", test_unset, 0, &buffer);
+    try std.testing.expectEqual(@as(?i64, null), offset_named(missing, never_read, 0, &buffer));
+    const unknown = offset_named("Not/A_Zone", never_read, 0, &buffer);
     try std.testing.expectEqual(@as(?i64, null), unknown);
 }

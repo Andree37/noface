@@ -1,4 +1,4 @@
-//! Finding the input devices at startup instead of assuming one model's: the touch
+//! Finding the input devices at startup, never assuming one model's: the touch
 //! panel and the power button, from what Linux says about each. Devices name and number
 //! these differently from model to model.
 const std = @import("std");
@@ -14,40 +14,33 @@ const mask_bits_max = 768;
 const inputs_max = 16;
 
 comptime {
-    // Every bit asked about is inside the words a mask is read into
     assert(evdev.abs_mt_x < mask_bits_max);
     assert(evdev.key_power < mask_bits_max);
-    // An event number is kept in a u8
     assert(inputs_max <= std.math.maxInt(u8));
 }
 
 /// Whether bit `bit` is set in a sysfs capability mask: hex words separated by spaces,
 /// the most significant first, each as wide as a kernel `long`.
-/// Counted from the end, where the least significant word is, so a mask of any length
-/// reads right.
 pub fn has_bit(mask: []const u8, bit: u32) bool {
     const word_bits = @bitSizeOf(MaskWord);
     assert(bit < mask_bits_max);
-    const index = bit / word_bits; // Words from the end
+    const index_from_end = bit / word_bits;
     var words = std.mem.splitBackwardsAny(u8, std.mem.trim(u8, mask, " \n"), " \n");
     var seen: u32 = 0;
-    // Each turn passes a word, so this ends with the mask
     while (words.next()) |word| {
-        if (word.len == 0) continue; // Two spaces: no word between them
-        if (seen == index) {
+        if (word.len == 0) continue;
+        if (seen == index_from_end) {
             const value = std.fmt.parseInt(MaskWord, word, 16) catch return false;
             return (value >> @intCast(bit % word_bits)) & 1 == 1;
         }
         seen += 1;
     }
-    assert(seen <= index); // Fewer words than the one asked about: not set
+    assert(seen <= index_from_end);
     return false;
 }
 
-/// Which kind of input device eventN is: the touch panel reports multitouch positions,
-/// a power button reports the power key. Virtual devices that claim every key, or that
-/// the device's own software names in `ignored`, don't count as the button.
-// Assertions: it reads the kernel's description of a device, which is outside data.
+/// Which kind of input device eventN is, by what it reports: a touch panel multitouch
+/// positions, a power button the power key, but not every key, nor by a name in `ignored`.
 fn classify(
     name: []const u8,
     abs: []const u8,
@@ -92,37 +85,46 @@ pub fn find_inputs(ignored: []const []const u8) Found {
             .other => {},
         }
     }
-    // A device is given one kind only, so the two are never the same one
     if (found.touch) |touch_number| {
         if (found.power) |power_number| assert(touch_number != power_number);
     }
     return found;
 }
 
-/// Room for an input's device file: any u8's three digits, and the closing zero.
-pub const InputPath = ["/dev/input/event".len + 3 + 1]u8;
+/// The device file of each input looked at.
+const input_paths: [inputs_max][:0]const u8 = all: {
+    var all: [inputs_max][:0]const u8 = undefined;
+    for (&all, 0..) |*path, number| {
+        path.* = std.fmt.comptimePrint("/dev/input/event{d}", .{number});
+    }
+    break :all all;
+};
 
-/// The device file of input `number`, or `fallback` when none was found.
-pub fn input_path(buffer: *InputPath, number: ?u8, fallback: [:0]const u8) [:0]const u8 {
+/// The device file of input `number`, as `find_inputs` found it, or `fallback` for none.
+pub fn input_path(number: ?u8, fallback: [:0]const u8) [:0]const u8 {
     assert(fallback.len > 0);
-    const found = number orelse return fallback;
-    const format = "/dev/input/event{d}";
-    // Ignored: `InputPath` holds the longest, so this never fails
-    const path = std.fmt.bufPrintSentinel(buffer, format, .{found}, 0) catch unreachable;
-    assert(std.mem.startsWith(u8, path, "/dev/input/event"));
-    return path;
+    return input_paths[number orelse return fallback];
 }
 
+test "an input's device file is named by its number" {
+    try std.testing.expectEqualStrings("/dev/input/event0", input_path(0, "/none"));
+    const last = inputs_max - 1;
+    try std.testing.expectEqualStrings("/dev/input/event15", input_path(last, "/none"));
+    try std.testing.expectEqualStrings("/none", input_path(null, "/none"));
+}
+
+/// The masks a touch panel and a power button have been seen to report.
+const seen_touch_abs = if (@bitSizeOf(MaskWord) == 32) "2618000 0" else "261800000000000";
+const seen_power_keys = if (@bitSizeOf(MaskWord) == 32) "100000 0 0 0" else "10000000000000 0";
+
 test "capability masks read from the right word" {
-    // The PW12's touch panel (32-bit words) and power button
-    const touch = if (@bitSizeOf(usize) == 32) "2618000 0" else "261800000000000";
-    try std.testing.expect(has_bit(touch, evdev.abs_mt_x));
-    try std.testing.expect(!has_bit(touch, 0));
-    const pwr = if (@bitSizeOf(usize) == 32) "100000 0 0 0" else "10000000000000 0";
-    try std.testing.expect(has_bit(pwr, evdev.key_power));
-    // A mask longer than sixteen words (a 32-bit device's key mask has 24), a key set
-    // in its first: the power key is still read from its word from the end
-    const long = if (@bitSizeOf(usize) == 32)
+    try std.testing.expect(has_bit(seen_touch_abs, evdev.abs_mt_x));
+    try std.testing.expect(!has_bit(seen_touch_abs, 0));
+    try std.testing.expect(has_bit(seen_power_keys, evdev.key_power));
+}
+
+test "a mask of any length, with a key set in its first word, is read from its end" {
+    const long = if (@bitSizeOf(MaskWord) == 32)
         "1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100000 0 0 0"
     else
         "1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10000000000000 0";
@@ -131,16 +133,15 @@ test "capability masks read from the right word" {
 }
 
 test "the touch panel, the power button, and a device that claims every key" {
-    const touch = if (@bitSizeOf(usize) == 32) "2618000 0" else "261800000000000";
-    const pwr = if (@bitSizeOf(usize) == 32) "100000 0 0 0" else "10000000000000 0";
     const every_key = "ffffffff ffffffff ffffffff ffffffff";
-    try std.testing.expectEqual(.touch, classify("fts_ts", touch, "400 0 0 0 0 0 0 0 0 0 0", &.{}));
-    try std.testing.expectEqual(.power, classify("bd71828-pwrkey", "0", pwr, &.{}));
+    const touch_keys = "400 0 0 0 0 0 0 0 0 0 0";
+    try std.testing.expectEqual(.touch, classify("fts_ts", seen_touch_abs, touch_keys, &.{}));
+    try std.testing.expectEqual(.power, classify("bd71828-pwrkey", "0", seen_power_keys, &.{}));
     try std.testing.expectEqual(.other, classify("kindle-input-pt", "0", every_key, &.{}));
 }
 
 test "a device the device's own software names is never the power button" {
-    const pwr = if (@bitSizeOf(usize) == 32) "100000 0 0 0" else "10000000000000 0";
-    try std.testing.expectEqual(.power, classify("some-input-pt", "0", pwr, &.{}));
-    try std.testing.expectEqual(.other, classify("some-input-pt", "0", pwr, &.{"input-pt"}));
+    const name = "some-input-pt";
+    try std.testing.expectEqual(.power, classify(name, "0", seen_power_keys, &.{}));
+    try std.testing.expectEqual(.other, classify(name, "0", seen_power_keys, &.{"input-pt"}));
 }

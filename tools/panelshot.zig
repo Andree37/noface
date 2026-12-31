@@ -1,8 +1,7 @@
-//! Renders one of noface's screens to a PGM image on stdout, so it can be checked by
-//! eye, in the app's own fonts at the app's own sizes.
-//! Usage: panelshot [panel | notes | sheet | lock | format | goto | library [page [read]] |
-//!                   library-search | toolbar [text | goto | ...: an Aa tab's name] |
-//!                   search [symbols | more | shift | locked | accents]]
+//! Renders one of noface's screens to a PGM image on stdout, so it can be checked by eye, in
+//! the app's own fonts at the app's own sizes. Usage: panelshot [panel | notes | sheet |
+//! lock | format | goto | library [page [read]] | library-search | toolbar [an Aa tab's
+//! name] | search [symbols | more | shift | locked | accents]]
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = core.page.Page;
@@ -110,14 +109,13 @@ const Shot = struct {
     book_regular: []const u8,
 };
 
-/// Writes a grayscale screen to stdout as a PGM image.
+/// Writes a grayscale screen to stdout as a PGM image: one cut short is an error.
 fn write_image(pixels: []const u8, width: u32, height: u32) !void {
     assert(width > 0);
     assert(pixels.len == @as(u64, width) * height);
     var head: core.pgm.Header = undefined;
     const header = try core.pgm.header(&head, width, height);
-    assert(std.mem.startsWith(u8, header, "P5")); // A binary gray picture's mark
-    // A picture cut short is said, never left looking whole
+    assert(std.mem.startsWith(u8, header, "P5"));
     if (!file.write_all(stdout_fd, header)) return error.WriteFailed;
     if (!file.write_all(stdout_fd, pixels)) return error.WriteFailed;
 }
@@ -134,7 +132,6 @@ const PreviewFaces = struct {
         const which: u2 = @as(u2, @intFromBool(bold)) | @as(u2, @intFromBool(italic)) << 1;
         const slot = &faces.fonts[which][size];
         if (slot.* == null) {
-            // The page's size and leading, as the app sets its body text
             const size_px = core.style.text.body * core.book.size_scales[size];
             slot.* = try Font.init(faces.files[which], size_px, core.setup.Kit.body_leading);
         }
@@ -146,15 +143,18 @@ const PreviewFaces = struct {
 pub fn main(init: std.process.Init.Minimal) !void {
     const argv = init.args.vector;
     const allocator = std.heap.page_allocator;
-    // A tool takes its memory from the system as it goes: its decoders too
-    var decoders = core.memory.Budget{ .name = "decoders", .child = allocator, .limit = 256 << 20 };
+    const decoders_bytes_max = 256 << 20;
+    var decoders = core.memory.Budget{
+        .name = "decoders",
+        .child = allocator,
+        .limit = decoders_bytes_max,
+    };
     core.decoder_memory.use(&decoders);
     const book_regular = try file.map(book_files[0]);
     const book_bold = try file.map(book_files[1]);
     const ui_regular = try file.map(ui_files[0]);
     const ui_bold = try file.map(ui_files[1]);
-    assert(argv.len > 0); // The program's own name, at least
-    // The app's own fonts, at the sizes it sets them (src/setup.zig `Kit`)
+    assert(argv.len > 0);
     var kit = try core.setup.Kit.init(.{
         .book = book_regular,
         .book_bold = book_bold,
@@ -162,7 +162,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .ui_bold = ui_bold,
     });
     const pixels = try allocator.alloc(u8, screen_width * screen_height);
-    assert(pixels.len == screen_width * screen_height); // The whole screen, as Shot draws
+    assert(pixels.len == screen_width * screen_height);
     @memset(pixels, 0xff);
     const mode = if (argv.len > 1) std.mem.sliceTo(argv[1], 0) else "panel";
     var quick = core.status.read(.{});
@@ -196,7 +196,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .book_regular = book_regular,
     };
 
-    // A name it doesn't know is a mistake, said, never quietly the panel
     const chosen = std.meta.stringToEnum(Mode, mode) orelse return error.Usage;
     if (chosen == .panel) quick.brightness = sample_brightness;
     return render(&shot, chosen);
@@ -204,9 +203,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
 /// Draws what `mode` names, and writes it to stdout.
 fn render(shot: *const Shot, mode: Mode) !void {
-    // The panel's picture, and only its, shows the sample brightness
     if (mode == .panel) assert(shot.quick.brightness == sample_brightness);
-    assert(shot.page.buf.len == screen_width * screen_height); // Each mode's whole canvas
+    assert(shot.page.buf.len == screen_width * screen_height);
     switch (mode) {
         .library => return render_library(shot),
         .@"library-search" => return render_library_search(shot),
@@ -242,8 +240,8 @@ fn page_books(
         Shown.books[i] = entries[entry_index];
     }
     assert(range.end - range.first <= Shown.books.len);
-    // The hero only where a page draws it: the first, without a heading
-    const hero: ?*catalog.Entry = if (index == 0) (if (lead) |l| &entries[l] else null) else null;
+    const draws_hero = index == 0 and lead != null;
+    const hero: ?*catalog.Entry = if (draws_hero) &entries[lead.?] else null;
     return .{
         .shown = Shown.books[0 .. range.end - range.first],
         .hero = hero,
@@ -252,8 +250,7 @@ fn page_books(
 }
 
 /// The books of `entries`, in their order, that `through` lets through but `lead`, as the
-/// library finds them (`library_view.count_through`, `library_view.page`): their indexes
-/// in `entries`, in `alloc`.
+/// library finds them: their indexes in `entries`, in `alloc`.
 fn shown(
     alloc: std.mem.Allocator,
     entries: []const catalog.Entry,
@@ -320,12 +317,12 @@ fn render_library_search(shot: *const Shot) !void {
     const count: u32 = @intCast(visible.len);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
-    // The search's heading in the hero's place: every match listed, the hero too
+    const no_hero = null;
     try library.render(
         shot.covers,
         shot.fonts,
         shot.page,
-        try page_books(entries, null, visible[0..count], 0),
+        try page_books(entries, no_hero, visible[0..count], 0),
         .{ .index = 0, .filter = .all, .query = query, .today = shot.today },
     );
     try library.draw_status(shot.fonts, shot.page, shot.quick);
@@ -339,7 +336,7 @@ const NoteFaces = struct {
 
     fn pick(ctx: *anyopaque, bold: bool, italic: bool, size: u8) anyerror!*Font {
         const faces: *NoteFaces = @ptrCast(@alignCast(ctx));
-        assert(!bold); // The sample has neither
+        assert(!bold);
         assert(!italic);
         return if (size < book_model.normal_size) &faces.mark else &faces.body;
     }
@@ -410,8 +407,8 @@ fn render_sheet(shot: *const Shot) !void {
     var list: [4]sheet.Option = undefined;
     const asking: ?sheet.Question = if (shot.argv.len > 2) .remove else null;
     const entry = &entries[visible[0]];
-    // Nothing said of its download: only the app hears how the device's are getting on
-    const options = sheet.options(entry, null, asking, core.offers, documents, &list);
+    const download_unheard = null;
+    const options = sheet.options(entry, download_unheard, asking, core.offers, documents, &list);
     var row_buffer: [3]core.card.Row = undefined;
     var subtitle_buffer: [320]u8 = undefined;
     const subtitle = sheet.subtitle(&subtitle_buffer, entry, asking, core.offers);
@@ -424,7 +421,7 @@ fn render_sheet(shot: *const Shot) !void {
 fn read_list(alloc: std.mem.Allocator) ![]catalog.Entry {
     const list = try file.map(library_path);
     const entries = try catalog.parse_list(alloc, list, core.device_catalog.parse_row);
-    assert(entries.len <= list.len); // Each from a line of its own
+    assert(entries.len <= list.len);
     return entries;
 }
 
@@ -444,7 +441,7 @@ fn render_lock(shot: *const Shot) !void {
 /// Invented text, set the way a chapter opening is.
 fn render_format(shot: *const Shot) !void {
     var faces = PreviewFaces{ .allocator = shot.allocator, .files = undefined };
-    assert(book_files.len == faces.files.len); // A file for each of the four faces
+    assert(book_files.len == faces.files.len);
     for (book_files, &faces.files) |path, *face_file| face_file.* = try file.map(path);
     const chapter_look: core.book.Look = .{
         .bold = true,
@@ -547,9 +544,9 @@ fn render_goto(shot: *const Shot) !void {
     try write_image(shot.page.buf, screen_width, screen_height);
 }
 
-/// The toolbar, with one of its sheets open when a second argument names it by number.
+/// The toolbar, with one of its sheets open when a second argument names its tab.
 fn render_toolbar(shot: *const Shot) !void {
-    assert(shot.page.buf.len == screen_width * screen_height); // The whole screen
+    assert(shot.page.buf.len == screen_width * screen_height);
     var tab: ?core.aa.Tab = null;
     if (shot.argv.len > 2) {
         const name = std.mem.sliceTo(shot.argv[2], 0);
@@ -564,12 +561,12 @@ fn render_toolbar(shot: *const Shot) !void {
 fn render_sample_toolbar(shot: *const Shot, tab: ?core.aa.Tab) !void {
     assert(shot.page.width == screen_width);
     assert(shot.page.height == screen_height);
-    const font_sheet = tab != null and tab.? == .font;
+    const bookmark_icon_filled = tab != null and tab.? == .font;
     const book: toolbar.Book = .{
         .title = sample_title,
         .at = .{ .index = sample_page_index, .total = sample_page_count },
         .running = false,
-        .bookmarked = font_sheet, // Its filled icon seen, beside the Font sheet's picture
+        .bookmarked = bookmark_icon_filled,
     };
     try toolbar.render(core.offers, shot.fonts, shot.page, book, shot.quick, tab, .{});
 }

@@ -1,11 +1,7 @@
-//! Makes the table of each character's line breaking class that noface reads where a
-//! line may break by (src/text/line_break.zig), from Unicode's LineBreak.txt for the
-//! Unicode version noface's other tables are built for: every code point's class, the
-//! file's default (`@missing`) where it names none, packed as one u32 a run of code
-//! points of one class (`line_break.range_of`), little-endian.
-//!
+//! Makes the table of each character's line breaking class that src/text/line_break.zig
+//! reads, from Unicode's LineBreak.txt, one u32 a run of code points of one class: where it
+//! comes from is in docs/DEVELOPING.md, "The one dependency".
 //! Usage: line_break_table <LineBreak.txt> <out file>
-//! Built for this computer by `zig build host-tools`, into zig-out/bin.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -47,8 +43,8 @@ fn read_classes(data: []const u8, classes: []Class) !void {
         const missing = "# @missing:";
         if (std.mem.startsWith(u8, line, missing)) {
             const entry = try entry_of(line[missing.len..]);
-            assert(entry.first == 0); // Its default for every code point
-            assert(entry.last == code_points - 1);
+            const for_every_code_point = entry.first == 0 and entry.last == code_points - 1;
+            if (!for_every_code_point) return error.PartialDefault;
             @memset(classes, entry.class);
             defaulted = true;
             continue;
@@ -56,7 +52,7 @@ fn read_classes(data: []const u8, classes: []Class) !void {
         const comment = std.mem.indexOfScalar(u8, line, '#') orelse line.len;
         const body = std.mem.trim(u8, line[0..comment], " \t\r");
         if (body.len == 0) continue;
-        if (!defaulted) return error.NoDefault; // The default comes before every range
+        if (!defaulted) return error.NoDefault;
         const entry = try entry_of(body);
         @memset(classes[entry.first .. entry.last + 1], entry.class);
     }

@@ -1,14 +1,6 @@
-//! Times decoding pictures as noface does it, on this computer or on the device: each
-//! file given made into a library cover, decoded and scaled as its rows come into the
-//! cover's pixels (ui/covers.zig `make`, through gfx/image.zig `load_into`), and decoded
-//! whole at its own size, and its file mapped and read alone, so a cover's time reads
-//! as its file's, its decoding's and its scaling's.
-//! Prints a table of milliseconds, the least of `rounds` runs each, as the device's
-//! other work only ever adds to a run.
-//!
+//! Times decoding pictures as noface does it, on this computer or on the device: a table of
+//! milliseconds (docs/DEVELOPING.md, "Benches"). Reads the pictures and writes nothing.
 //! Usage: picture_bench <picture>...
-//! Built by `zig build picture-bench`: zig-out/bin/picture_bench_host for this computer
-//! and zig-out/bin/picture_bench for the device. Reads the pictures and writes nothing.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -31,7 +23,6 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: picture_bench <picture>...\n", .{});
         std.process.exit(2);
     }
-    // Pictures decoded in the device's own decoders' region, as the app decodes them
     decoder_memory.use(try core.setup.decoders());
     const size: image.Size = .{ .width = style.cover.width, .height = style.cover.height };
     const cover = try gpa.alloc(u8, @as(u32, size.width) * size.height);
@@ -107,15 +98,17 @@ fn time_picture(
 
 /// How long the file at `path` takes to map, read through and let go of, as a cover's
 /// decoding does (gfx/image.zig `load`): null when it can't be mapped.
-// Assertions: it reads a file of any size, and a clock that only goes forward.
 fn time_map(path: [*:0]const u8) ?u64 {
     const t0 = now_us();
     const data = file.map(path) catch return null;
+    assert(data.len > 0);
     var sum: u8 = 0;
     for (data) |byte| sum +%= byte;
     std.mem.doNotOptimizeAway(sum);
     file.unmap(data);
-    return now_us() - t0;
+    const unmapped = now_us();
+    assert(unmapped >= t0);
+    return unmapped - t0;
 }
 
 fn ms(us: u64) f64 {

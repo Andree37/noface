@@ -1,13 +1,7 @@
-//! Strips a 32-bit ARM program of its symbols and lines, for the Kindle, keeping its
-//! code byte for byte: a crash's addresses (src/main.zig `panic`) are then read in the
-//! unstripped program it came from. Zig's own `objcopy` can't strip this kind of
-//! file, and a compiler asked to leave them out makes slightly different code.
-//!
-//!   strip <program> <out>
-//!
-//! A static program runs from what its program headers map; the symbols, lines and
-//! the section table come after all of that. So the copy ends where the last mapped
-//! byte does, its section table dropped from the header.
+//! Strips a 32-bit ARM program of its symbols and lines, for the Kindle, keeping its code
+//! byte for byte, so that a crash's addresses are read in the unstripped program: Zig's
+//! `objcopy` can't strip this kind of file, and a compiler asked to leave them out makes
+//! slightly different code. Usage: strip <program> <out>
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -48,16 +42,16 @@ pub fn main(init: std.process.Init) !void {
     const program = try std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, limit);
     assert(args.len == 3);
     const stripped = try strip(program);
-    assert(stripped.len <= program.len); // Only ever cut
+    assert(stripped.len <= program.len);
     try std.Io.Dir.cwd().writeFile(io, .{
         .sub_path = args[2],
         .data = stripped,
-        .flags = .{ .permissions = .executable_file }, // A program, run as one
+        .flags = .{ .permissions = .executable_file },
     });
 }
 
-/// `program` cut to what's mapped, its section table gone from the header. Changes
-/// `program` in place, and returns the part of it that's kept.
+/// `program`, changed in place, cut where its last mapped byte ends: its symbols, lines and
+/// section table all come after that. The table is gone from the header.
 fn strip(program: []u8) error{NotElf32}![]u8 {
     if (program.len < header_size) return error.NotElf32;
     if (!std.mem.eql(u8, program[0..4], "\x7fELF")) return error.NotElf32;
@@ -76,9 +70,9 @@ fn strip(program: []u8) error{NotElf32}![]u8 {
         end = @max(end, @as(u64, offset) + size);
     }
     if (end > program.len) return error.NotElf32;
-    // The section table, and what it names, come after every mapped byte
     const shoff = read32(program, shoff_at);
-    if (shoff != 0 and shoff < end) return error.NotElf32;
+    const sections_among_code = shoff != 0 and shoff < end;
+    if (sections_among_code) return error.NotElf32;
     write16(program, shentsize_at, 0);
     write16(program, shnum_at, 0);
     write16(program, shstrndx_at, 0);
@@ -103,32 +97,38 @@ fn write16(bytes: []u8, at: u32, value: u16) void {
     std.mem.writeInt(u16, bytes[at..][0..2], value, .little);
 }
 
-/// A small valid program for the tests: a header, one program header mapping 100 bytes
-/// from 84, then "symbols" and a section table at 300.
+/// Where the tests' program has its code, its one program header maps, and its section
+/// table, past "symbols".
+const test_code_at = 84;
+const test_code_end = 184;
+const test_sections_at = 300;
+
+/// A small valid program for the tests.
 fn test_program() [400]u8 {
     var program: [400]u8 = @splat(0xaa);
-    assert(program.len > 184); // Room past the mapped bytes for what's stripped
+    assert(program.len > test_sections_at);
     @memcpy(program[0..4], "\x7fELF");
     program[ident_class] = class_32;
     program[ident_data] = data_little;
     std.mem.writeInt(u32, program[phoff_at..][0..4], header_size, .little);
     write16(&program, phentsize_at, phdr_size);
     write16(&program, phnum_at, 1);
-    std.mem.writeInt(u32, program[shoff_at..][0..4], 300, .little);
+    std.mem.writeInt(u32, program[shoff_at..][0..4], test_sections_at, .little);
     write16(&program, shnum_at, 3);
     const phdr = header_size;
-    std.mem.writeInt(u32, program[phdr + phdr_offset_at ..][0..4], 84, .little);
-    std.mem.writeInt(u32, program[phdr + phdr_filesz_at ..][0..4], 100, .little);
+    std.mem.writeInt(u32, program[phdr + phdr_offset_at ..][0..4], test_code_at, .little);
+    const code_size = test_code_end - test_code_at;
+    std.mem.writeInt(u32, program[phdr + phdr_filesz_at ..][0..4], code_size, .little);
     assert(read16(&program, phnum_at) == 1);
     return program;
 }
 
 test "a program is cut where its last mapped byte ends, its section table dropped" {
     var program = test_program();
-    const code = program[84..184].*;
+    const code = program[test_code_at..test_code_end].*;
     const kept = try strip(&program);
-    try std.testing.expectEqual(@as(usize, 184), kept.len);
-    try std.testing.expectEqualSlices(u8, &code, kept[84..184]); // The code as it was
+    try std.testing.expectEqual(@as(usize, test_code_end), kept.len);
+    try std.testing.expectEqualSlices(u8, &code, kept[test_code_at..test_code_end]);
     try std.testing.expectEqual(@as(u32, 0), read32(kept, shoff_at));
     try std.testing.expectEqual(@as(u16, 0), read16(kept, shnum_at));
 }
@@ -140,10 +140,12 @@ test "a file that isn't a 32-bit little-endian ELF program is refused" {
     not_elf[0] = 0;
     try std.testing.expectError(error.NotElf32, strip(&not_elf));
     var wide = test_program();
-    wide[ident_class] = 2; // 64-bit
+    const class_64 = 2;
+    wide[ident_class] = class_64;
     try std.testing.expectError(error.NotElf32, strip(&wide));
     var big_endian = test_program();
-    big_endian[ident_data] = 2;
+    const data_big = 2;
+    big_endian[ident_data] = data_big;
     try std.testing.expectError(error.NotElf32, strip(&big_endian));
     var odd_headers = test_program();
     write16(&odd_headers, phentsize_at, phdr_size + 4);
@@ -152,13 +154,17 @@ test "a file that isn't a 32-bit little-endian ELF program is refused" {
 
 test "headers or mapped bytes past the end, or sections among the code, are refused" {
     var headers_past = test_program();
-    write16(&headers_past, phnum_at, 20); // 20 headers from 52 run past 400 bytes
+    const too_many = 20;
+    try std.testing.expect(header_size + too_many * phdr_size > headers_past.len);
+    write16(&headers_past, phnum_at, too_many);
     try std.testing.expectError(error.NotElf32, strip(&headers_past));
     var mapped_past = test_program();
     const phdr = header_size;
     std.mem.writeInt(u32, mapped_past[phdr + phdr_filesz_at ..][0..4], 1000, .little);
     try std.testing.expectError(error.NotElf32, strip(&mapped_past));
     var sections_inside = test_program();
-    std.mem.writeInt(u32, sections_inside[shoff_at..][0..4], 120, .little); // Inside 84..184
+    const among_code = 120;
+    try std.testing.expect(among_code > test_code_at and among_code < test_code_end);
+    std.mem.writeInt(u32, sections_inside[shoff_at..][0..4], among_code, .little);
     try std.testing.expectError(error.NotElf32, strip(&sections_inside));
 }

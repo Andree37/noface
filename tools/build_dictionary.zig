@@ -1,23 +1,7 @@
-//! Builds a noface dictionary file from a Wiktionary extract.
-//!
+//! Builds a noface dictionary file (src/model/dictionary.zig) from a Wiktionary extract:
+//! what it keeps of each word is in docs/DEVELOPING.md, "Dictionaries". Its lengths are
+//! counted in characters, code points, and its spaces and letters are Unicode's.
 //! Usage: build_dictionary <kaikki.org-dictionary-LANG.jsonl.gz> <out file>
-//! Built for this computer by `zig build host-tools`, into zig-out/bin.
-//!
-//! The extract comes from https://kaikki.org (Wiktionary, CC BY-SA 4.0 and GFDL).
-//! Definitions are in English, so the Portuguese extract gives Portuguese words with
-//! English meanings. The output format is described in src/model/dictionary.zig.
-//!
-//! Each word keeps at most 3 parts of speech with 3 senses each, every sense cut to
-//! about 200 characters. Obsolete, archaic and rare senses come after the rest.
-//! Inflected forms keep their own short gloss ("simple past of run") and a "=run" line,
-//! so noface shows the base word's meaning too. Forms Wiktionary only lists inside the
-//! base word's entry (most Portuguese plurals and verb forms) are added the same way,
-//! when they have no entry of their own.
-//!
-//! It replaced a Python script, and writes the file as it did: lengths are counted in
-//! characters (code points), and spaces and letters are Python's, read from Unicode's
-//! tables as noface reads them (src/text/unicode.zig). Words are folded into keys as
-//! noface's search folds them, so a word looked up finds its key.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -46,10 +30,14 @@ const chunks_max: u64 = 1 << 40;
 /// The most zeros skipped after a member, as padding.
 const gzip_padding_max: u64 = 1 << 32;
 const ellipsis = "\u{2026}";
+/// A gzip member's header, which std's Decompress reads whole.
+const gzip_header_bytes = 10;
 
 comptime {
     assert(gloss_characters_max > ellipsis.len);
-    assert(word_characters_max * 4 >= key_bytes_max); // A word kept may still be too long a key
+    const utf8_bytes_max = 4;
+    const kept_words_may_be_too_long_a_key = word_characters_max * utf8_bytes_max >= key_bytes_max;
+    assert(kept_words_may_be_too_long_a_key);
 }
 
 /// Wiktionary's part of speech, and the name noface shows. Others show as they are.
@@ -85,10 +73,12 @@ const Pos = struct {
 };
 
 const Word = struct {
-    word: []const u8, // As written: "Polish", or "polish" once that's seen
+    /// As written: "Polish", or "polish" once that's seen.
+    word: []const u8,
     pos: [pos_max]Pos = undefined,
     pos_count: u32 = 0,
-    base: ?[]const u8 = null, // The word this one is a form of
+    /// The word this one is a form of.
+    base: ?[]const u8 = null,
 };
 
 /// A form listed inside another word's entry, kept in case it has none of its own.
@@ -150,7 +140,7 @@ fn read_extract(
     var file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var file_buffer: [1 << 16]u8 = undefined;
-    comptime assert(file_buffer.len >= 10); // Decompress reads the gzip header whole
+    comptime assert(file_buffer.len >= gzip_header_bytes);
     var file_reader = file.reader(io, &file_buffer);
     const Reading = struct {
         b: *Builder,
@@ -170,16 +160,14 @@ fn read_extract(
     try each_gzip_line(&file_reader.interface, reading, Reading.line);
 }
 
-/// Passes each line of the gzip stream `in` to `each`, without its newline, numbered
-/// from 1; empty lines are skipped. As Python's gzip module read it: every member of a
-/// file made of several (as `cat a.gz b.gz` makes), each member's checksum and size
-/// checked, zeros after the last member skipped, and anything else after it an error.
+/// Passes each line of the gzip stream `in` to `each`, without its newline, numbered from 1,
+/// but empty ones. Every member is read and checked, and only zeros may follow the last.
 fn each_gzip_line(
     in: *std.Io.Reader,
     context: anytype,
     comptime each: fn (@TypeOf(context), u32, []const u8) anyerror!void,
 ) !void {
-    assert(in.buffer.len >= 10); // Decompress reads a gzip header whole
+    assert(in.buffer.len >= gzip_header_bytes);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var line: std.Io.Writer.Allocating = .init(std.heap.smp_allocator);
     defer line.deinit();
@@ -188,8 +176,7 @@ fn each_gzip_line(
         if (member_index > 0 and !try skip_gzip_padding(in)) break;
         var gunzip = std.compress.flate.Decompress.init(in, .gzip, &window);
         var crc = std.hash.Crc32.init();
-        var size: u32 = 0; // Modulo 2^32, as gzip keeps it
-        // Bounded: each turn takes at least one byte of what the member holds
+        var size_modulo_u32: u32 = 0;
         for (0..chunks_max) |_| {
             const chunk = gunzip.reader.peekGreedy(1) catch |err| switch (err) {
                 error.EndOfStream => break,
@@ -197,16 +184,16 @@ fn each_gzip_line(
             };
             assert(chunk.len > 0);
             crc.update(chunk);
-            size +%= @truncate(chunk.len);
+            size_modulo_u32 +%= @truncate(chunk.len);
             lines_count = try split_lines(chunk, &line, lines_count, context, each);
             gunzip.reader.toss(chunk.len);
         } else return error.ExtractTooLarge;
         const footer = gunzip.container_metadata.gzip;
         if (footer.crc != crc.final()) return error.GzipChecksumWrong;
-        if (footer.count != size) return error.GzipSizeWrong;
+        if (footer.count != size_modulo_u32) return error.GzipSizeWrong;
     } else return error.TooManyGzipMembers;
-    // The last line, if the extract doesn't end in a newline
-    if (line.written().len > 0) try each(context, lines_count + 1, line.written());
+    const last_without_newline = line.written();
+    if (last_without_newline.len > 0) try each(context, lines_count + 1, last_without_newline);
     assert(lines_count <= lines_max);
 }
 
@@ -223,7 +210,6 @@ fn split_lines(
     assert(lines_before <= lines_max);
     var lines_count = lines_before;
     var rest = chunk;
-    // Bounded: each turn takes a newline off `rest`, or ends
     for (0..chunk.len + 1) |_| {
         const newline = std.mem.indexOfScalar(u8, rest, '\n') orelse break;
         try line.writer.writeAll(rest[0..newline]);
@@ -243,7 +229,6 @@ fn split_lines(
 /// file; true when another member starts.
 fn skip_gzip_padding(in: *std.Io.Reader) !bool {
     assert(in.buffer.len > 0);
-    // Bounded: each turn skips one zero, and a file's padding is at most what it holds
     for (0..gzip_padding_max) |_| {
         const byte = in.peekByte() catch |err| switch (err) {
             error.EndOfStream => return false,
@@ -258,17 +243,17 @@ fn skip_gzip_padding(in: *std.Io.Reader) !bool {
 /// One entry of the extract, a JSON object, into the builder.
 fn read_line(b: *Builder, line: []const u8) !void {
     assert(line.len > 0);
-    assert(line[line.len - 1] != '\n'); // The newline is the reader's
+    assert(line[line.len - 1] != '\n');
     const options: std.json.ParseOptions = .{
         .duplicate_field_behavior = .use_last,
         .allocate = .alloc_always,
     };
-    assert(options.duplicate_field_behavior == .use_last); // As Python's json keeps the last
     const entry = try std.json.parseFromSliceLeaky(Value, b.scratch, line, options);
     try add_entry(b, entry);
 }
 
-/// One entry: its listed forms, and its senses under its word.
+/// One entry: its listed forms, and its senses under its word, spelt in lowercase if it ever
+/// is. A word that makes too long a key to look up has only its forms added.
 fn add_entry(b: *Builder, entry: Value) !void {
     const word = string_field(entry, "word") orelse "";
     if (!usable_word(word)) return;
@@ -276,15 +261,15 @@ fn add_entry(b: *Builder, entry: Value) !void {
     const senses = try senses_of(b.scratch, entry);
     if (senses.len == 0) return;
     try add_listed_forms(b, entry, word);
-    const key = try fold(b.scratch, word) orelse return; // Too long a key to look up
+    const key = try fold(b.scratch, word) orelse return;
     const slot = try b.words.getOrPut(std.heap.smp_allocator, key);
     if (!slot.found_existing) {
         slot.key_ptr.* = try b.keep.dupe(u8, key);
         slot.value_ptr.* = .{ .word = try b.keep.dupe(u8, word) };
     }
     const w = slot.value_ptr;
-    // Prefer the lowercase spelling as the headword: "polish" over "Polish"
-    if (std.mem.eql(u8, word, key) and !std.mem.eql(u8, w.word, key)) {
+    const in_lowercase = std.mem.eql(u8, word, key);
+    if (in_lowercase and !std.mem.eql(u8, w.word, key)) {
         w.word = try b.keep.dupe(u8, word);
     }
     const pos_raw = string_field(entry, "pos") orelse "";
@@ -391,7 +376,8 @@ fn has_any_tag(object: Value, tags: []const []const u8) bool {
     return false;
 }
 
-/// The inflected forms an entry lists, kept for those without an entry of their own.
+/// The inflected forms an entry lists, kept for those without an entry of their own, each
+/// said by its tags: "plural of casa", "first person singular present indicative of ser".
 fn add_listed_forms(b: *Builder, entry: Value, word: []const u8) !void {
     assert(word.len > 0);
     for (array_field(entry, "forms")) |f| {
@@ -399,7 +385,6 @@ fn add_listed_forms(b: *Builder, entry: Value, word: []const u8) !void {
         if (form.len == 0 or std.mem.eql(u8, form, word)) continue;
         if (std.mem.indexOfScalar(u8, form, ' ') != null) continue;
         if (has_any_tag(f, &skip_form_tags)) continue;
-        // "plural of casa", "first person singular present indicative of ser"
         var description: std.ArrayList(u8) = .empty;
         var tags_count: u32 = 0;
         for (array_field(f, "tags")) |tag| {
@@ -414,7 +399,7 @@ fn add_listed_forms(b: *Builder, entry: Value, word: []const u8) !void {
         if (tags_count == 0) continue;
         std.mem.replaceScalar(u8, description.items, '-', ' ');
         try description.print(b.scratch, " of {s}", .{word});
-        const key = try fold(b.scratch, form) orelse continue; // Too long a key to look up
+        const key = try fold(b.scratch, form) orelse continue;
         const slot = try b.forms.getOrPut(std.heap.smp_allocator, key);
         if (slot.found_existing) continue;
         slot.key_ptr.* = try b.keep.dupe(u8, key);
@@ -453,13 +438,12 @@ fn write_dictionary(io: std.Io, b: *const Builder, path: []const u8) !u64 {
     const keys = try gpa.alloc([]const u8, b.words.count());
     var key_iterator = b.words.keyIterator();
     for (keys) |*key| key.* = key_iterator.next().?.*;
-    assert(key_iterator.next() == null); // Every key, once
+    assert(key_iterator.next() == null);
     std.mem.sort([]const u8, keys, {}, struct {
         fn before(_: void, left: []const u8, right: []const u8) bool {
             return std.mem.lessThan(u8, left, right);
         }
     }.before);
-    // Each entry's lines, then the file as model/dictionary.zig writes and reads it
     const entries = try gpa.alloc(dictionary.Written, keys.len);
     var size: u64 = 0;
     for (keys, entries) |key, *entry| {
@@ -492,14 +476,14 @@ fn append_entry(gpa: std.mem.Allocator, body: *std.ArrayList(u8), w: *const Word
         }
     }
     if (w.base) |base| {
-        assert(base.len > 0); // Only a word is kept as a base
+        assert(base.len > 0);
         if (!first) try body.append(gpa, '\n');
         try body.print(gpa, "={s}", .{base});
     }
 }
 
-/// A word's key, in `scratch`, as noface folds it to look it up (model/dictionary.zig
-/// `fold`, the one fold both use): null when it's too long a key, or not text.
+/// A word's key, in `scratch`, as noface folds it to look it up (`dictionary.fold`): null
+/// when it's too long a key, or not text.
 fn fold(scratch: std.mem.Allocator, word: []const u8) !?[]const u8 {
     var buffer: [key_bytes_max]u8 = undefined;
     const key = dictionary.fold(&buffer, word) orelse return null;
@@ -507,15 +491,15 @@ fn fold(scratch: std.mem.Allocator, word: []const u8) !?[]const u8 {
     return try scratch.dupe(u8, key);
 }
 
-/// A gloss on one line, its spaces single, cut at a space near 200 characters with
-/// "…" when longer, as the Python tool had it.
+/// A gloss on one line, its spaces single, cut with "…" when longer than
+/// `gloss_characters_max`: at its last space within them, or at the last of them.
 fn clip(scratch: std.mem.Allocator, text: []const u8) ![]const u8 {
     if (!unicode.is_utf8(text)) return error.InvalidUtf8;
     var characters = unicode.Characters{ .text = text };
     var out: std.ArrayList(u8) = .empty;
     var space_pending = false;
     var count: u32 = 0;
-    var cut_end: u32 = 0; // Where the 200th character ends
+    var longest_kept_end: u32 = 0;
     while (characters.next()) |c| {
         const code_point = c.cp;
         if (unicode.is_space(code_point)) {
@@ -525,19 +509,19 @@ fn clip(scratch: std.mem.Allocator, text: []const u8) ![]const u8 {
         if (space_pending) {
             try out.append(scratch, ' ');
             count += 1;
-            if (count == gloss_characters_max) cut_end = @intCast(out.items.len);
+            if (count == gloss_characters_max) longest_kept_end = @intCast(out.items.len);
         }
         space_pending = false;
-        try out.appendSlice(scratch, text[characters.at - c.len .. characters.at]); // As written
+        try out.appendSlice(scratch, text[characters.at - c.len .. characters.at]);
         count += 1;
-        if (count == gloss_characters_max) cut_end = @intCast(out.items.len);
+        if (count == gloss_characters_max) longest_kept_end = @intCast(out.items.len);
     }
     if (count <= gloss_characters_max) return out.items;
-    assert(cut_end > 0);
-    assert(cut_end < out.items.len);
-    // The last space within the first 200 characters, unless that's the first
-    const space = std.mem.lastIndexOfScalar(u8, out.items[0..cut_end], ' ') orelse 0;
-    const end = if (space > 0) space else cut_end;
+    assert(longest_kept_end > 0);
+    assert(longest_kept_end < out.items.len);
+    const longest_kept = out.items[0..longest_kept_end];
+    const space = std.mem.lastIndexOfScalar(u8, longest_kept, ' ') orelse 0;
+    const end = if (space > 0) space else longest_kept_end;
     out.shrinkRetainingCapacity(end);
     try out.appendSlice(scratch, ellipsis);
     return out.items;
@@ -588,20 +572,23 @@ test "a gloss is put on one line and cut near 200 characters at a space" {
     const clipped = try clip(a, long);
     try std.testing.expect(std.mem.endsWith(u8, clipped, "word" ++ ellipsis));
     try std.testing.expectEqual(@as(usize, 39 * 5 + 4 + ellipsis.len), clipped.len);
-    // No space to cut at: exactly 200 characters, then the ellipsis
-    const solid = repeated("\u{E9}", 250);
-    const expected = comptime repeated("\u{E9}", 200) ++ ellipsis;
-    try std.testing.expectEqualStrings(expected, try clip(a, solid));
 }
 
-test "a word is folded as noface looks it up" {
+test "a gloss with no space to cut at is cut at 200 characters exactly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const solid = repeated("\u{E9}", 250);
+    const expected = comptime repeated("\u{E9}", 200) ++ ellipsis;
+    try std.testing.expectEqualStrings(expected, try clip(arena.allocator(), solid));
+}
+
+test "a word is folded as noface looks it up, and too long a key is none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try std.testing.expectEqualStrings("cafe", (try fold(a, "Caf\u{E9}")).?);
     try std.testing.expectEqualStrings("don't", (try fold(a, "Don\u{2019}t")).?);
     try std.testing.expectEqualStrings("stra\u{DF}e", (try fold(a, "Stra\u{DF}e")).?);
-    // Too long a key for noface's lookup: none, so the word is left out
     const long: [key_bytes_max + 1]u8 = @splat('a');
     try std.testing.expect(try fold(a, &long) == null);
 }
@@ -657,16 +644,29 @@ test "a dictionary written here is read by noface, a word found by its folded ke
         std.c.getpid(),
     });
     _ = try write_dictionary(std.testing.io, &b, path);
-    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {}; // Ignored: only /tmp
+    defer remove_test_file(path);
     const cwd = std.Io.Dir.cwd();
     const gpa = std.testing.allocator;
     const data = try cwd.readFileAlloc(std.testing.io, path, gpa, .limited(1 << 20));
     defer gpa.free(data);
     const d = dictionary.Dictionary.open(data) orelse return error.NotRead;
-    // Looked up however the book writes it: accented, capital, or neither
-    try std.testing.expectEqualStrings("Caf\u{e9}", d.lookup("CAFE").?.word);
-    try std.testing.expect(std.mem.indexOf(u8, d.lookup("caf\u{e9}").?.text, "restaurant") != null);
+    const written_in_capitals = "CAFE";
+    const written_accented = "caf\u{e9}";
+    try std.testing.expectEqualStrings("Caf\u{e9}", d.lookup(written_in_capitals).?.word);
+    const text = d.lookup(written_accented).?.text;
+    try std.testing.expect(std.mem.indexOf(u8, text, "restaurant") != null);
 }
+
+/// Removes a test's file from /tmp, saying so when it stays.
+fn remove_test_file(path: []const u8) void {
+    assert(std.mem.startsWith(u8, path, "/tmp/"));
+    std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch |err| {
+        std.debug.print("{s} not removed: {s}\n", .{ path, @errorName(err) });
+    };
+}
+
+/// A gzip member's footer, its checksum then its size.
+const gzip_footer_bytes = 8;
 
 /// `text` as one gzip member, for the tests.
 fn gzipped(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
@@ -676,7 +676,7 @@ fn gzipped(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     var compress = try std.compress.flate.Compress.init(&out.writer, window, .gzip, .level_6);
     try compress.writer.writeAll(text);
     try compress.finish();
-    assert(out.written().len > 18); // A header and a footer, at least
+    assert(out.written().len > gzip_header_bytes + gzip_footer_bytes);
     return out.written();
 }
 
@@ -699,23 +699,28 @@ fn gzip_lines(gpa: std.mem.Allocator, data: []const u8) ![]const u8 {
     return list.items;
 }
 
-test "an extract in several gzip members is read whole, as Python's gzip read it" {
+test "an extract in several gzip members, padded with zeros, is read whole" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
     const first = try gzipped(gpa, "{\"a\": 1}\n{\"b\": ");
     const second = try gzipped(gpa, "2}\n\n{\"c\": 3}");
-    // One member alone: its last line ends with the file
     try std.testing.expectEqualStrings("{\"a\": 1}|{\"b\": ", try gzip_lines(gpa, first));
-    // Two members, as `cat a.gz b.gz` makes, then zeros padding the file
     const zeros: [8]u8 = @splat(0);
     const joined = try std.mem.concat(gpa, u8, &.{ first, second, &zeros });
     const expected = "{\"a\": 1}|{\"b\": 2}|{\"c\": 3}";
     try std.testing.expectEqualStrings(expected, try gzip_lines(gpa, joined));
-    // Something else after the last member is an error, as is a checksum that's wrong
-    const trailing = try std.mem.concat(gpa, u8, &.{ first, "junk after" });
+}
+
+test "an extract with something else after its last member, or a wrong checksum, is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const member = try gzipped(gpa, "{\"a\": 1}\n{\"b\": ");
+    const trailing = try std.mem.concat(gpa, u8, &.{ member, "junk after" });
     try std.testing.expectError(error.BadGzipHeader, gzip_lines(gpa, trailing));
-    const damaged = try gpa.dupe(u8, first);
-    damaged[damaged.len - 8] ^= 1; // The footer's checksum
+    const damaged = try gpa.dupe(u8, member);
+    const checksum_at = damaged.len - gzip_footer_bytes;
+    damaged[checksum_at] ^= 1;
     try std.testing.expectError(error.GzipChecksumWrong, gzip_lines(gpa, damaged));
 }

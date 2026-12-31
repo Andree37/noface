@@ -1,15 +1,6 @@
-//! What the tour is made from: a recording of the Kindle's screen (tools/fbrec.zig) and
-//! the marks tools/e2e.zig wrote as it played the tour, on the same clock.
-//! A recording is "FBREC <width> <height>\n", then frames: each an 8-byte little-endian
-//! time in microseconds and its gray bytes, a frame written only when it differs from
-//! the one before, and the last one taken at the end. A frame cut short at the end (the
-//! recorder stopped as it wrote) is no frame.
-//! A mark is a line "<time> <caption>": the part of the recording from its time to the
-//! next mark's is shown under its caption. A caption "-" leaves its part out, and one
-//! starting "x<n> " shows its part n times faster, so long typing or fetching takes less
-//! of the tour, which its band says. Among the marks, "<time> ^" is a touch, its finger
-//! down at that time, and "<time> =<ms> <label>" the time the tap whose finger went down
-//! then took until its screen changed (tools/e2e.zig `note_drawn`), shown on its band.
+//! What the tour is made from: a recording of the Kindle's screen (tools/fbrec.zig) and the
+//! marks tools/e2e.zig wrote as it played the tour, on the same clock. The two files' forms
+//! are in docs/DEVELOPING.md, "What fbrec and e2e write".
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -31,9 +22,9 @@ pub const Frames = struct {
     width: u32,
     height: u32,
 
-    /// Reads the recording's header from `reader`, which the frames follow.
+    /// Reads the recording's header from `reader`, which the frames follow: one cut off
+    /// before its line's end, as by a recorder stopped at once, is none.
     pub fn open(reader: *std.Io.Reader) !Frames {
-        // A header cut off before its line's end (a recorder stopped at once) is none
         const whole = reader.takeDelimiterInclusive('\n') catch return error.NotRecording;
         const line = whole[0 .. whole.len - 1];
         var words = std.mem.tokenizeScalar(u8, line, ' ');
@@ -101,22 +92,23 @@ pub const Notes = struct {
 /// The notes in `text`, a line each, read into `buffers`.
 pub fn read_notes(text: []const u8, buffers: *Notes.Buffers) !Notes {
     if (text.len > marks_bytes_max) return error.TooManyMarks;
-    var filled: [3]Filled = @splat(.{}); // Marks, touches, times
+    var marks: Filled = .{};
+    var touches: Filled = .{};
+    var times: Filled = .{};
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
         switch (try read_line(line)) {
-            .mark => |mark| try append(Mark, &buffers.marks, &filled[0], mark, mark.at_us),
-            .touch => |at_us| try append(u64, &buffers.touches, &filled[1], at_us, at_us),
-            .time => |time| try append(Time, &buffers.times, &filled[2], time, time.down_us),
+            .mark => |mark| try append(Mark, &buffers.marks, &marks, mark, mark.at_us),
+            .touch => |at_us| try append(u64, &buffers.touches, &touches, at_us, at_us),
+            .time => |time| try append(Time, &buffers.times, &times, time, time.down_us),
         }
     }
-    if (filled[0].count == 0) return error.NoMarks;
+    if (marks.count == 0) return error.NoMarks;
     const notes: Notes = .{
-        .marks = buffers.marks[0..filled[0].count],
-        .touches = buffers.touches[0..filled[1].count],
-        .times = buffers.times[0..filled[2].count],
+        .marks = buffers.marks[0..marks.count],
+        .touches = buffers.touches[0..touches.count],
+        .times = buffers.times[0..times.count],
     };
-    // In order, as each was read
     assert(notes.marks[0].at_us <= notes.marks[notes.marks.len - 1].at_us);
     if (notes.touches.len > 0) assert(notes.touches[0] <= notes.touches[notes.touches.len - 1]);
     return notes;
@@ -142,7 +134,6 @@ const Line = union(enum) { mark: Mark, touch: u64, time: Time };
 
 /// One line: "<time> ^", "<time> =<ms> <label>", or a mark, "<time> <caption>", the
 /// caption "-" or with "x<n> " before it.
-// Assertions: it reads a line of the marks file, outside data; a mark's are read_mark's.
 fn read_line(line: []const u8) !Line {
     const space = std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadMark;
     const at_us = std.fmt.parseInt(u64, line[0..space], 10) catch return error.BadMark;
@@ -158,17 +149,17 @@ fn read_line(line: []const u8) !Line {
     return .{ .mark = try read_mark(at_us, caption) };
 }
 
-/// A mark's caption, at `at_us`: "-", or with "x<n> " before it, or as it is.
+/// A mark's caption, at `at_us`: "-", or with "x<n> " before it, or as it is, even one that
+/// only starts with an x ("xylophones").
 fn read_mark(at_us: u64, caption: []const u8) !Mark {
     assert(caption.len > 0);
     assert(caption.len <= caption_bytes_max);
     if (std.mem.eql(u8, caption, "-")) {
         return .{ .at_us = at_us, .caption = caption, .left_out = true };
     }
-    // "x4 Typing", where a caption that only starts with an x ("xylophones") has none
     const gap = std.mem.indexOfScalar(u8, caption, ' ') orelse caption.len;
     const number = if (caption[0] == 'x') caption[1..gap] else "";
-    const said = std.fmt.parseInt(u32, number, 10) catch null; // None said: no number
+    const said = std.fmt.parseInt(u32, number, 10) catch null;
     if (said) |speed| {
         if (speed < 2 or speed > speed_max) return error.BadMark;
         const rest = std.mem.trim(u8, caption[gap..], " ");

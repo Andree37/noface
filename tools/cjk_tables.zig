@@ -1,14 +1,7 @@
-//! Makes the tables noface reads Chinese, Japanese and Korean PDF text by, in
-//! src/pdf/cjk/: each CMap the standard predefines (src/pdf/cjk.zig `predefined`), from
-//! Adobe's cmap-resources, stored as what it changes of its base's
-//! (src/pdf/cmap.zig `table_bytes`); and each collection's CIDs' characters, from
-//! Adobe's mapping-resources-pdf (`Adobe-Japan1-UCS2`), the first character of each as
-//! a little-endian u32 by CID, 0 for one of none. Read by noface's own readers of a
-//! PDF's CMaps (cmap.zig `read`, text_font.zig `read_cmap`), so the tables say what
-//! the files would if a PDF embedded them.
-//!
+//! Makes the tables noface reads Chinese, Japanese and Korean PDF text by (src/pdf/cjk/),
+//! from Adobe's files read by noface's own readers of a PDF's CMaps. What they hold is in
+//! docs/DEVELOPING.md, "Chinese, Japanese and Korean PDF tables".
 //! Usage: cjk_tables <cmap-resources> <mapping-resources-pdf> <out dir>
-//! Built for this computer by `zig build host-tools`, into zig-out/bin.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -44,8 +37,8 @@ pub fn main(init: std.process.Init) !void {
             null;
         const ranges = try changes(gpa, &effective, if (base) |*given| given else null);
         const spaces = try unique_spaces(gpa, effective.spaces[0..effective.spaces_count]);
-        // A CMap stored whole maps codes; one stored as changes may change none
-        if (named.base == null) assert(ranges.len > 0);
+        const stored_whole = named.base == null;
+        if (stored_whole and ranges.len == 0) return error.NoRanges;
         const bytes = try cmap.table_bytes(gpa, spaces, effective.writing, ranges);
         try write(gpa, io, paths.out, named.name, bytes);
     }
@@ -65,20 +58,23 @@ fn read_effective(
     root: []const u8,
     named: cjk.Predefined,
 ) !cmap.Cmap {
+    assert(root.len > 0);
+    assert(named.name.len > 0);
     var text: []const u8 = "";
     var name = named.name;
     for (0..cjk.depth_max + 1) |_| {
         const own = try read_file(gpa, io, try cmap_path(gpa, io, root, named.ordering, name));
-        // Of the collection it's listed with
-        const ordering = try std.fmt.allocPrint(gpa, "/Ordering ({s})", .{named.ordering.name()});
-        if (std.mem.indexOf(u8, own, ordering) == null) return error.OtherCollection;
+        const collection = named.ordering.name();
+        const listed_with = try std.fmt.allocPrint(gpa, "/Ordering ({s})", .{collection});
+        if (std.mem.indexOf(u8, own, listed_with) == null) return error.OtherCollection;
         text = try std.mem.concat(gpa, u8, &.{ own, "\n", text });
         name = used(own) orelse break;
     } else return error.UsesTooDeep;
     const read = try cmap.read(gpa, text);
     if (read.cids != .ranges) return error.NoRanges;
-    assert(read.spaces_count > 0); // A CMap read with ranges names its codespaces
-    if (std.mem.endsWith(u8, named.name, "-V")) assert(read.writing == .vertical);
+    if (read.spaces_count == 0) return error.NoCodespaces;
+    const named_vertical = std.mem.endsWith(u8, named.name, "-V");
+    if (named_vertical and read.writing != .vertical) return error.NotVertical;
     return read;
 }
 
@@ -111,9 +107,8 @@ fn cmap_path(
     return error.NoSuchCMap;
 }
 
-/// The ranges `child` is stored as: all of its own, or where `base` is given, those of
-/// its codes it maps otherwise than `base` does, 0 for a code it maps none, merged
-/// where they run on.
+/// The ranges `child` is stored as: all of its own, or where `base` is given, those of its
+/// codes it maps to another CID than `base` does (0 for none), merged where they run on.
 fn changes(
     gpa: std.mem.Allocator,
     child: *const cmap.Cmap,
@@ -142,7 +137,8 @@ fn changes(
     for (single.items) |one| {
         if (merged.items.len > 0) {
             const last = &merged.items[merged.items.len - 1];
-            if (last.last == one.first) continue; // Found from both: once
+            const found_from_both = last.last == one.first;
+            if (found_from_both) continue;
             const runs_on = last.cid != 0 and last.cid + (last.last - last.first) + 1 == one.cid;
             if (last.last + 1 == one.first and runs_on) {
                 last.last = one.first;
@@ -151,9 +147,7 @@ fn changes(
         }
         try merged.append(gpa, one);
     }
-    for (merged.items[1..], merged.items[0 .. merged.items.len - 1]) |after, before| {
-        assert(before.last < after.first);
-    }
+    for (merged.items, 0..) |after, i| assert(i == 0 or merged.items[i - 1].last < after.first);
     return merged.items;
 }
 
@@ -176,9 +170,7 @@ fn unique_spaces(gpa: std.mem.Allocator, spaces: []const cmap.Space) ![]const cm
 }
 
 /// A collection's map of CIDs to Unicode (a `ToUnicode` CMap) as a table: the first
-/// character of each CID, little-endian, up to the last it maps. A CID Adobe maps to
-/// U+FFFD, the replacement character (`.notdef`, and those Unicode has no character
-/// for), stands for none.
+/// character of each CID, little-endian, up to the last it maps; 0 for one of none.
 fn chars_table(gpa: std.mem.Allocator, text: []const u8) ![]const u8 {
     var map: text_font.Map = .empty;
     try text_font.read_cmap(gpa, text, &map, &cmap.Cmap.identity);
@@ -200,7 +192,8 @@ fn chars_table(gpa: std.mem.Allocator, text: []const u8) ![]const u8 {
     return table;
 }
 
-/// Unicode's replacement character, for one it hasn't.
+/// Unicode's replacement character, which Adobe maps a CID to that Unicode has no character
+/// for, as `.notdef`: none, here.
 const replacement = 0xfffd;
 
 fn read_file(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
@@ -216,6 +209,8 @@ fn write(
     bytes: []const u8,
 ) !void {
     assert(name.len > 0);
+    assert(out.len > 0);
+    assert(bytes.len % @sizeOf(u32) == 0);
     const file_name = try std.fmt.allocPrint(gpa, "{s}.table", .{name});
     const path = try std.fs.path.join(gpa, &.{ out, file_name });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });

@@ -1,31 +1,7 @@
-//! Times each stage of opening and reading a PDF as noface does it, on this computer
-//! or on the device: the file read, its document opened, every page's text read (what
-//! the reader's open does before the first page shows, its ink with it), the book's
-//! box found from that ink (or from sample pages drawn, for a book with little text),
-//! then each page measured, drawn and its words found as the reader shows it, and the
-//! library's cover. Then what the reader saves of it beside its state
-//! (screens/reader/fixed_store.zig), saved and read back as a book opened again reads
-//! it. Prints a table of milliseconds.
-//!
-//! A page asked to be broken down, counted from 1, is then shown again in a view of
-//! its own: measured and drawn with its letters made afresh, drawn again with them all
-//! kept, and drawn with them let go of but its fonts and pictures' files kept, each
-//! timed with the letters it made, then its resources listed, each picture's samples'
-//! size, packing and masks. Whether a page's time goes to its letters or the rest reads
-//! from the difference.
-//!
+//! Times each stage of opening and reading a PDF as noface does it, on this computer or on
+//! the device, through the reader's own view: a table of milliseconds. What each line times
+//! is in docs/DEVELOPING.md, "Benches".
 //! Usage: pdf_bench <file.pdf> [pages] [CJK face] [page broken down]
-//! Built by `zig build pdf-bench`: zig-out/bin/pdf_bench_host for this computer and
-//! zig-out/bin/pdf_bench for the device. Reads the book; writes only its saved file,
-//! `saved_name` in the folder it's run in, and removes it after.
-//!
-//! A page is shown through the reader's own view (render/view.zig), in the reader's area
-//! (screens/reader/pdf_place.zig): what's timed here is what the reader draws. Fonts
-//! noface can't draw are drawn in its stand-in faces, the CJK one read from the file
-//! given, else from where the reader finds it (beside the app on the device), as the
-//! reader draws them; the library's cover leaves them out. A book's sample pages
-//! measured for its box are timed with the box, not among the pages measured as
-//! they're shown.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -51,17 +27,14 @@ const memory = core.memory;
 
 /// Words a page's hits hold, as the reader's: those past it aren't found by a tap.
 const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
-/// Times the document is opened alone, for its time: the reader opens it once, for its
-/// text on a first open (its view drawing through the same) or for its view when its
-/// text is read as saved.
+/// Times the document is opened alone, for its time: the reader opens it once.
 const opens = 3;
 /// The slowest pages listed.
 const slowest_max = 5;
 /// The bytes of the file a page of memory holds: one read of each brings it all in.
 const file_page_bytes = 4096;
-/// The book's saved file, written and read back in the folder the bench is run in: never
-/// beside the reader's own state. Made a whole path there (`main`), as a file is saved
-/// beside itself and its folder synced (sys/file.zig `Beside`).
+/// The book's saved file, written and read back in the folder the bench is run in, never
+/// beside the reader's own state.
 const saved_name = "pdf_bench.fixed";
 /// The page left on, saved as shown, beside it, removed after as it is.
 const shown_name = "pdf_bench.shown";
@@ -120,41 +93,43 @@ const Results = struct {
     draw: Stat = .{},
     words: Stat = .{},
     view: Stat = .{},
-    first_page_us: u64 = 0, // Page 0 shown, its margins already measured with the book's
-    first_measure_us: u64 = 0, // Of that, page 0 measured: skipped once it's saved
-    /// The book's saved file: written as the reader's first open writes it (nothing
-    /// measured yet), then with every page measured, as it closes; read back as it
-    /// opens again; and its size.
+    /// Page 0 shown, its margins already measured with the book's.
+    first_page_us: u64 = 0,
+    /// Of that, page 0 measured: skipped once it's saved.
+    first_measure_us: u64 = 0,
+    /// The book's saved file: written as the reader's first open writes it, nothing measured
+    /// yet, then with every page measured; read back; and its size.
     save_text_us: u64 = 0,
     save_all_us: u64 = 0,
     load_us: u64 = 0,
     saved_bytes: u64 = 0,
-    /// The page left on, page 1, saved as shown (reader/shown_store.zig) as the reader
-    /// stops, and put back from it as the book opens again, its words found, in a view
-    /// opened afresh as the reader's is; and the file's size.
+    /// The page left on, page 1, saved as shown (reader/shown_store.zig), and put back from
+    /// it with its words found, as the book opens again; and the file's size.
     shown_save_us: u64 = 0,
     shown_put_us: u64 = 0,
     shown_bytes: u64 = 0,
     cover_us: u64 = 0,
+    /// 0 for a cover not drawn, timed all the same.
     cover_bytes: u64 = 0,
-    /// Bare screen left and right of the ink drawn, in pixels, not microseconds: odd
-    /// pages (a book's right-hand ones) first, then even.
+    /// Bare screen left and right of the ink drawn, in pixels: odd pages (a book's
+    /// right-hand ones) first, then even.
     ink_left: [2]Stat = @splat(.{}),
     ink_right: [2]Stat = @splat(.{}),
     book: pdf.crop.Book = .{},
-    book_from_text: bool = false, // Found from the text's ink, not from pages drawn
+    /// Found from the text's ink, not from pages drawn.
+    book_from_text: bool = false,
     column: Column = .{},
     work_peak: u64 = 0,
-    fonts_peak: u64 = 0, // What the view's fonts kept, at most, after any page
-    letters_peak: u64 = 0, // What the fonts' letters kept, at most, after any page
+    /// What the view's fonts, and their letters, kept at most after any page.
+    fonts_peak: u64 = 0,
+    letters_peak: u64 = 0,
     slowest: [slowest_max]Slow = @splat(.{}),
 };
 
 const Slow = struct { at: u32 = 0, us: u64 = 0 };
 
-/// Where the book's text column (its box before it's widened) lands on the screen on
-/// each page: the screen bare left and right of it, and pixels a point it's drawn at.
-/// NaN where unknown.
+/// Where the book's text column lands on the screen on each page: the screen bare left and
+/// right of it, and pixels a point it's drawn at. NaN where unknown.
 const Column = struct {
     left: []f32 = &.{},
     right: []f32 = &.{},
@@ -176,7 +151,6 @@ pub fn main(init: std.process.Init) !void {
     const asked: ?u32 = if (args.len >= 3) try std.fmt.parseInt(u32, args[2], 10) else null;
     const cjk_face = if (args.len >= 4) args[3].ptr else core.setup.stand_in_paths.cjk;
     const broken: ?u32 = if (args.len == 5) try std.fmt.parseInt(u32, args[4], 10) else null;
-    // The symbols face where the device keeps it, beside the app
     const symbols_face = core.setup.stand_in_paths.symbols;
     const faces = core.setup.stand_in_faces(.{ .cjk = cjk_face, .symbols = symbols_face });
     var results: Results = .{};
@@ -187,18 +161,14 @@ pub fn main(init: std.process.Init) !void {
     results.bytes = data.len;
     results.read_us = time_read(data);
     if (!pdf.document.sniff(data)) return error.NotPdf;
-    // Reserved once and kept until the end, as noface keeps its regions
     const bytes = core.setup.region_bytes;
     var scratch = try memory.Region.reserve("scratch", .bump, bytes.scratch);
     var pages = try memory.Region.reserve("pages", .bump, bytes.pages);
-    // Pictures decoded in the device's own decoders' region, as the app decodes them
     core.decoder_memory.use(try core.setup.decoders());
-    // The parsed book, kept as the reader keeps it while the book is open
     var book_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer book_memory.deinit();
     const book = try time_opening(&results, &scratch, book_memory.allocator(), data);
     const ink = book.page_ink;
-    // Kept to the end, as the results print them
     results.column = .{
         .left = try book_memory.allocator().alloc(f32, results.pages),
         .right = try book_memory.allocator().alloc(f32, results.pages),
@@ -225,17 +195,16 @@ pub fn main(init: std.process.Init) !void {
     try writer.interface.flush();
 }
 
-/// What page `index` is shown again for, in a view of its own: its letters made afresh,
-/// all kept, and let go of while its fonts are kept.
+/// What a page is shown again for (`break_down`): its letters made afresh, all kept, and
+/// let go of while its fonts are kept.
 const passes = [_][]const u8{
     "drawn, its letters new",
     "drawn again, letters kept",
     "drawn, letters let go of",
 };
 
-/// Page `index` shown in a view of its own, opened afresh, its work in `region`:
-/// measured, then shown as `passes` says, each timed with the letters it made, then
-/// what its resources hold.
+/// Page `index` shown in a view of its own, opened afresh, its work in `region`, each pass
+/// timed with the letters it made; then what its resources hold.
 fn break_down(
     w: *std.Io.Writer,
     region: *memory.Region,
@@ -251,7 +220,7 @@ fn break_down(
     const alloc = arena.allocator();
     const limit = region.bytes.len;
     var budget: memory.Budget = .{ .name = "pdf page", .region = region, .limit = limit };
-    budget.reset(.keep); // The pages shown before let go of
+    budget.reset(.keep);
     const area = pdf.place.device_area();
     const page: Page = .{
         .buf = try alloc.alloc(u8, area.width * area.height),
@@ -300,7 +269,6 @@ const Resources = @FieldType(pdf.document.Page, "resources");
 
 /// What `resources` holds, read from `doc`: each picture (`print_picture`), and how
 /// many forms, shadings, patterns and fonts.
-// Assertions: it reads the file's own dictionaries, outside data.
 fn print_resources(w: *std.Io.Writer, doc: *Document, resources: Resources) !void {
     var forms: u32 = 0;
     if (try doc.dict_of(resources.get("XObject"))) |xobjects| {
@@ -322,7 +290,6 @@ fn print_resources(w: *std.Io.Writer, doc: *Document, resources: Resources) !voi
 
 /// Picture `name`'s line, from its dictionary `dict` in `doc`: its samples' size and
 /// depth, its colour space and first filter, and whether it's masked or a stencil.
-// Assertions: it reads the file's own dictionaries, outside data.
 fn print_picture(w: *std.Io.Writer, doc: *Document, name: []const u8, dict: Resources) !void {
     const width = (try doc.deref(dict.get("Width") orelse .null)).number() orelse 0;
     const height = (try doc.deref(dict.get("Height") orelse .null)).number() orelse 0;
@@ -368,9 +335,8 @@ fn time_read(data: []const u8) u64 {
     return us;
 }
 
-/// The document opened, then the book parsed as the reader's open parses it, into
-/// `book_memory`: every page's text read, and that text made plain for the layout's
-/// searches. Its pages' ink, as their text lays it out.
+/// The document opened, then the book parsed into `book_memory` as the reader's open does:
+/// every page's text read, and made plain for the layout's searches.
 fn time_opening(
     results: *Results,
     scratch: *memory.Region,
@@ -399,10 +365,8 @@ fn time_opening(
     return book;
 }
 
-/// The book's saved file written as the reader writes it, first with nothing measured
-/// and then with `measured`, then read back as the reader reads it opening the book
-/// again: what's read back is checked against `book`, the parse's. `saved_path` is a
-/// whole path, as the reader's are.
+/// The book's saved file written as the reader writes it, with nothing measured and then
+/// with `measured`, and read back, checked against `book`: the parse's.
 fn time_saved(
     results: *Results,
     data: []const u8,
@@ -417,11 +381,10 @@ fn time_saved(
     const alloc = arena.allocator();
     const screen = core.device.screen(core.device.target);
     const on: pdf.store.Screen = .{ .width = screen.width_px, .height = screen.height_px };
-    // No stand-in face is loaded, so none is drawn: its print is never read
     const no_face = 0;
     const k = pdf.store.key(core.formats.print(data, .pdf), on);
     var store: pdf.store.Store = .{ .path = saved_path, .key = k, .faces_print = no_face };
-    defer _ = core.calls.unlink(saved_path); // Ignored: only the bench's folder is left fuller
+    defer core.os.remove(saved_path);
     const none = try alloc.alloc(?pdf.crop.Measured, measured.len);
     @memset(none, null);
     const t0 = core.os.now_us();
@@ -437,7 +400,6 @@ fn time_saved(
     results.save_all_us = t2 - t1;
     results.load_us = t3 - t2;
     results.saved_bytes = core.file.size_of(saved_path);
-    // Read back as parsed, or the reader would open it otherwise
     for (book.paragraphs, back.book.paragraphs) |want, got| {
         if (!std.mem.eql(u8, want.text, got.text)) return error.SavedTextDiffers;
     }
@@ -445,15 +407,14 @@ fn time_saved(
         if (!std.meta.eql(want, got)) return error.SavedInkDiffers;
     }
     for (measured, back.measured) |taken, got| {
-        // A measure that ran out of memory is saved as none, to be taken again
-        const want = if (taken != null and taken.? == .failed) null else taken;
+        const ran_out = taken != null and taken.? == .failed;
+        const want = if (ran_out) null else taken;
         if (!std.meta.eql(want, got)) return error.SavedMeasuresDiffer;
     }
 }
 
-/// Each page's text read on its own (`format.parse`'s loop, timed page by page), then
-/// the book's view opened, its box found from `ink`, its pages' ink, or measured, then
-/// each page shown as the reader shows it. Each page as measured, in `kept`.
+/// Each page's text read on its own, then the book's view opened, its box found, and each
+/// page shown as the reader shows it: each page as measured, in `kept`.
 fn time_pages(
     results: *Results,
     region: *memory.Region,
@@ -472,7 +433,7 @@ fn time_pages(
     assert(region.empty());
     const limit = region.bytes.len;
     var budget: memory.Budget = .{ .name = "pdf page", .region = region, .limit = limit };
-    budget.reset(.keep); // The pages shown before let go of
+    budget.reset(.keep);
     const count = @min(asked orelse results.pages, results.pages);
     for (0..count) |i| {
         budget.reset(.keep);
@@ -482,7 +443,6 @@ fn time_pages(
         results.text.add(core.os.now_us() - t0, @intCast(i));
     }
     const area = pdf.place.device_area();
-    // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
     const t0 = core.os.now_us();
     var view = try View.open(
@@ -543,10 +503,8 @@ const Showing = struct {
     shown_path: [:0]const u8,
 };
 
-/// Page 1 saved as shown from `view`, every page it showed measured, as the reader saves
-/// the page it's left on, then put back from the file in a view opened afresh with those
-/// measures, as the book opens again, and its words found, each timed, in `budget` and
-/// `alloc`; the file removed after.
+/// Page 1 saved as shown from `view`, as the reader saves the page it's left on, then put
+/// back in a view opened afresh with its measures, and its words found, each timed.
 fn time_shown(
     results: *Results,
     view: *View,
@@ -557,15 +515,15 @@ fn time_shown(
     assert(view.measured.len == results.pages);
     assert(showing.shown_path[0] == '/');
     const shown = pdf.shown;
-    // Ignored: only the bench's folder is left fuller
-    defer _ = core.calls.unlink(showing.shown_path);
+    defer core.os.remove(showing.shown_path);
     const area = view.area;
     const size: shown.Size = .{ .width = area.width, .height = area.height };
     var store: shown.Store = .{ .path = showing.shown_path, .key = 0 };
     const t0 = core.os.now_us();
     shown.save(&store, alloc, view, budget, 0, size);
     results.shown_save_us = core.os.now_us() - t0;
-    if (store.held == null) return; // Not drawn whole: not saved, drawn as it opens
+    const drawn_whole = store.held != null;
+    if (!drawn_whole) return;
     results.shown_bytes = core.file.size_of(showing.shown_path);
     const page: Page = .{
         .buf = try alloc.alloc(u8, area.width * area.height),
@@ -641,7 +599,7 @@ fn time_view(
     results.view.add(t3 - t0, index);
     if (index == 0) results.first_page_us = t3 - t0;
     note_slow(results, index, t3 - t0);
-    const ink = try ink_columns(page) orelse return; // A blank page: no ink to stand off
+    const ink = try ink_columns(page) orelse return;
     results.ink_left[index % 2].add(ink[0], index);
     results.ink_right[index % 2].add(area.width - ink[1], index);
 }
@@ -668,9 +626,8 @@ fn place_column(
     results.column.scale[index] = @abs(device.a);
 }
 
-/// The median of `values` of pages of parity `parity` (or all, for null), NaN left out
-/// as the crop leaves out a page unmeasured (`crop.measured_of`), gathered and sorted in
-/// `buffer`; NaN for none.
+/// The median of `values` of pages of parity `parity` (or all, for null), as the crop takes
+/// it, gathered and sorted in `buffer`: NaN for none.
 fn median_of(values: []const f32, parity: ?u32, buffer: []f32) f32 {
     assert(buffer.len >= values.len);
     const copied = buffer[0..values.len];
@@ -688,7 +645,8 @@ fn print_column(w: *std.Io.Writer, results: *const Results) !void {
     if (c.left.len == 0) return;
     assert(c.left.len == results.pages);
     var buffer: [1 << 14]f32 = undefined;
-    if (c.left.len > buffer.len) return; // A book too long for this summary
+    const too_long_to_sum_up = c.left.len > buffer.len;
+    if (too_long_to_sum_up) return;
     var moved: u32 = 0;
     for (0..2) |parity| {
         const p: u32 = @intCast(parity);
@@ -709,10 +667,8 @@ fn print_column(w: *std.Io.Writer, results: *const Results) !void {
     });
 }
 
-/// The first and one past the last column of `page` with any ink, specks and all, as the
-/// crop counts it (render/crop.zig `count_columns`, model/page_ink.zig `any_ink`),
-/// counted outside the page's memory, whose peak is what the page itself takes: null
-/// for none.
+/// The first and one past the last column of `page` with any ink, as the crop counts it:
+/// null for none. Counted outside the page's memory, whose peak is the page's own.
 fn ink_columns(page: Page) error{OutOfMemory}!?[2]u32 {
     assert(page.holds_rows());
     assert(page.width > 0);
@@ -746,11 +702,9 @@ fn time_cover(results: *Results, data: []const u8) void {
     const width: u32 = core.style.cover.hero_width;
     const height: u32 = core.style.cover.hero_height;
     const t0 = core.os.now_us();
-    // In the screen's decoders: what the cover's own lend is as large
     const decoders = core.decoder_memory.lent();
     const png = pdf.cover.first_page(arena.allocator(), decoders, data, width, height);
     results.cover_us = core.os.now_us() - t0;
-    // A cover not drawn is a size of 0, timed all the same
     results.cover_bytes = if (png) |file| file.len else |_| 0;
     assert(results.cover_us < std.math.maxInt(u64));
 }
@@ -857,8 +811,8 @@ fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
     assert(results.pages > 0);
     assert(results.slowest.len == slowest_max);
     const open_us = results.open.min_us;
-    // The parse opens the document the view draws through: no second open
-    const before_first = results.parse_us + results.plain_us;
+    const opened_and_parsed_us = results.parse_us;
+    const before_first = opened_and_parsed_us + results.plain_us;
     try w.print("\nopen to first page: parse {d:.1} + plain {d:.1}", .{
         ms(results.parse_us), ms(results.plain_us),
     });

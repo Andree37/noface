@@ -1,9 +1,7 @@
 //! Writes the table a release's notes open with: each model it carries a zip for
-//! (src/model/models.zig `shipped`, each only once it was tested on a real one), the
-//! zip's name, and that it was tested. docs/DEVICES.md holds the same table, for any
-//! version, which a test here checks, so a model joins the release and the docs at once.
-//!
-//!   zip_table <out.md> <version>
+//! (src/model/models.zig `shipped`), the zip's name, and that it was tested on a real one.
+//! docs/DEVICES.md holds the same table, for any version, which a test here checks.
+//! Usage: zip_table <out.md> <version>
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");

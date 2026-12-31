@@ -1,8 +1,5 @@
-//! Converts a PGM image (as noface-scenarios writes its snapshots) to an 8-bit gray PNG.
-//!
-//! Usage: pgm2png <in.pgm> <out.png>
-//! Built for this computer by `zig build host-tools`, into zig-out/bin. Prints the
-//! picture's width and height.
+//! Converts a PGM image (as noface-scenarios writes its snapshots) to an 8-bit gray PNG,
+//! and prints its width and height. Usage: pgm2png <in.pgm> <out.png>
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -16,7 +13,7 @@ const pgm_bytes_max = 64 << 20;
 const side_max = 1 << 16;
 
 comptime {
-    assert(side_max * side_max >= pgm_bytes_max); // The byte limit is what binds
+    assert(side_max * side_max >= pgm_bytes_max);
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -63,9 +60,8 @@ test "a PGM becomes a PNG holding the same pixels" {
     defer arena.deinit();
     const png = try core.png_write.gray(arena.allocator(), image, &.{});
     try std.testing.expect(core.png.is_png(png));
-    // The last chunk is IEND, whose CRC every PNG shares
-    try std.testing.expect(std.mem.endsWith(u8, png, "IEND\xae\x42\x60\x82"));
-    // The image data inflates back to each row behind its filter byte
+    const iend_and_its_crc = "IEND\xae\x42\x60\x82";
+    try std.testing.expect(std.mem.endsWith(u8, png, iend_and_its_crc));
     const idat_length = std.mem.readInt(u32, png[33..37], .big);
     try std.testing.expectEqualStrings("IDAT", png[37..41]);
     var input: std.Io.Reader = .fixed(png[41..][0..idat_length]);
@@ -73,16 +69,17 @@ test "a PGM becomes a PNG holding the same pixels" {
     var inflate: flate.Decompress = .init(&input, .zlib, &window);
     var rows: [8]u8 = undefined;
     try inflate.reader.readSliceAll(&rows);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 128, 255, 0, 10, 20, 30 }, &rows);
+    const unfiltered = 0;
+    const expected = [_]u8{ unfiltered, 0, 128, 255, unfiltered, 10, 20, 30 };
+    try std.testing.expectEqualSlices(u8, &expected, &rows);
 }
 
 test "what isn't a whole PGM is refused" {
-    const refused = [_][]const u8{
-        "P6\n1 1\n255\nx",
-        "P5\n2 2\n255\nabc", // Short
-        "P5\n1 1\n65535\nab", // Two bytes
-        "P5\n0 2\n255\n",
-    };
+    const in_colour = "P6\n1 1\n255\nx";
+    const cut_short = "P5\n2 2\n255\nabc";
+    const two_bytes_a_pixel = "P5\n1 1\n65535\nab";
+    const no_columns = "P5\n0 2\n255\n";
+    const refused = [_][]const u8{ in_colour, cut_short, two_bytes_a_pixel, no_columns };
     for (refused) |text| {
         var pgm: [32]u8 = undefined;
         @memcpy(pgm[0..text.len], text);

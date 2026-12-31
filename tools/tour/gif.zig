@@ -1,10 +1,5 @@
 //! A GIF file written a frame at a time, as GIF89a has it
-//! (https://www.w3.org/Graphics/GIF/spec-gif89a.txt): the header and the logical screen
-//! (sections 17 and 18), a global table of the panel's grays (19), the NETSCAPE2.0
-//! application extension (26) that has viewers loop it, and for each frame a graphic control
-//! extension giving its delay (23), an image descriptor for the rectangle it changes
-//! (20) and that rectangle's pixels as variable-length LZW codes (22, appendix F), in
-//! data sub-blocks (15); then the trailer (27).
+//! (https://www.w3.org/Graphics/GIF/spec-gif89a.txt): sections named here are its own.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -21,12 +16,20 @@ const codes_max = 1 << code_bits_max;
 const clear_code = colors;
 const end_code = colors + 1;
 const first_free_code = colors + 2;
+/// What starts an extension (section 23), a frame's image (20), and the file's end (27).
+const extension = 0x21;
+const image_separator = 0x2c;
+const trailer = 0x3b;
+/// A data block of no bytes, which ends a run of them (section 16).
+const block_terminator = 0;
 /// A data sub-block holds up to 255 bytes after its length (section 15).
 const block_bytes_max = 255;
 
 comptime {
-    assert(std.math.isPowerOfTwo(colors)); // Every pattern of `depth` bits a gray
-    assert(gray_step * (colors - 1) == std.math.maxInt(u8)); // Black and white both
+    const every_pattern_of_depth_bits_a_gray = std.math.isPowerOfTwo(colors);
+    assert(every_pattern_of_depth_bits_a_gray);
+    const white = gray_step * (colors - 1);
+    assert(white == std.math.maxInt(u8));
     assert(colors <= first_free_code);
     assert(first_free_code < codes_max);
 }
@@ -39,27 +42,35 @@ pub const Rect = struct {
     height: u16,
 };
 
-/// Writes the file's start: the logical screen `width` by `height`, its gray table, and
-/// the extension that loops it for ever.
+/// Writes the file's start: the logical screen `width` by `height` (section 18), its table of
+/// grays (19), and the extension that has viewers loop it for ever (26).
 pub fn begin(out: *std.Io.Writer, width: u16, height: u16) !void {
     assert(width > 0);
     assert(height > 0);
     try out.writeAll("GIF89a");
     try out.writeInt(u16, width, .little);
     try out.writeInt(u16, height, .little);
-    // A global table, its colors' resolution and its size, each as depth - 1 (section 18)
     const table_flag = 0x80;
-    try out.writeByte(table_flag | (depth - 1) << 4 | (depth - 1));
-    try out.writeByte(0); // The background, black: every frame covers it
-    try out.writeByte(0); // No aspect ratio given: square pixels
+    const color_resolution = (depth - 1) << 4;
+    const table_size = depth - 1;
+    try out.writeByte(table_flag | color_resolution | table_size);
+    const background_black = 0;
+    const square_pixels = 0;
+    try out.writeAll(&.{ background_black, square_pixels });
     for (0..colors) |i| {
         const gray: u8 = gray_of(@intCast(i));
         try out.writeAll(&.{ gray, gray, gray });
     }
-    // NETSCAPE2.0: sub-block 1, a loop count of 0, for ever
-    try out.writeAll(&.{ 0x21, 0xff, 11 });
-    try out.writeAll("NETSCAPE2.0");
-    try out.writeAll(&.{ 3, 1, 0, 0, 0 });
+    const application_label = 0xff;
+    const application = "NETSCAPE2.0";
+    try out.writeAll(&.{ extension, application_label, application.len });
+    try out.writeAll(application);
+    const loop_block = 1;
+    const loop_block_bytes = 3;
+    const for_ever = 0;
+    try out.writeAll(&.{ loop_block_bytes, loop_block });
+    try out.writeInt(u16, for_ever, .little);
+    try out.writeByte(block_terminator);
 }
 
 /// The gray of palette entry `index`: even steps from black to white.
@@ -79,7 +90,7 @@ pub fn index_of(gray: u8) u8 {
 }
 
 /// Writes one frame: `rect` of `canvas` (palette entries, `stride` a row), shown for
-/// `delay_cs` hundredths of a second and left in place for the next.
+/// `delay_cs` hundredths of a second (section 23) and left in place for the next.
 pub fn frame(
     out: *std.Io.Writer,
     lzw: *Lzw,
@@ -92,24 +103,27 @@ pub fn frame(
     assert(rect.height > 0);
     assert(@as(u32, rect.x) + rect.width <= stride);
     assert((@as(u64, rect.y) + rect.height - 1) * stride + rect.x + rect.width <= canvas.len);
-    // Graphic control: disposal 1, left in place; no transparency (section 23)
+    const graphic_control_label = 0xf9;
     const left_in_place = 1 << 2;
-    try out.writeAll(&.{ 0x21, 0xf9, 4, left_in_place });
+    const no_transparent_color = 0;
+    const control_bytes = 4;
+    try out.writeAll(&.{ extension, graphic_control_label, control_bytes, left_in_place });
     try out.writeInt(u16, delay_cs, .little);
-    try out.writeAll(&.{ 0, 0 });
-    try out.writeByte(0x2c);
+    try out.writeAll(&.{ no_transparent_color, block_terminator });
+    try out.writeByte(image_separator);
     for ([_]u16{ rect.x, rect.y, rect.width, rect.height }) |v| try out.writeInt(u16, v, .little);
-    try out.writeByte(0); // No table of its own, not interlaced
-    try out.writeByte(depth); // The LZW minimum code size
+    const no_table_nor_interlacing = 0;
+    const code_size_min = depth;
+    try out.writeAll(&.{ no_table_nor_interlacing, code_size_min });
     var bits: Bits = .{ .out = out };
     try lzw.encode(&bits, .{ .canvas = canvas, .stride = stride, .rect = rect });
     try bits.finish();
-    try out.writeByte(0); // The block terminator
+    try out.writeByte(block_terminator);
 }
 
 /// Writes the trailer, which ends the file.
 pub fn end(out: *std.Io.Writer) !void {
-    try out.writeByte(0x3b);
+    try out.writeByte(trailer);
 }
 
 /// A rectangle's pixels, row by row.
@@ -142,9 +156,8 @@ pub const Lzw = struct {
         lzw.next = first_free_code;
     }
 
-    /// Writes `pixels` as codes, from a clear to the end code. The width grows by a bit
-    /// as the next code to add needs it, and the table is cleared once full, as the
-    /// decoder reading them does.
+    /// Writes `pixels` as codes, from a clear to the end code. Their width grows, and the
+    /// table is cleared once full, as they do in the decoder, which adds a code for each.
     fn encode(lzw: *Lzw, bits: *Bits, pixels: Pixels) !void {
         assert(pixels.count() > 0);
         lzw.clear();
@@ -171,8 +184,8 @@ pub const Lzw = struct {
             prefix = pixel;
         }
         try bits.put(prefix, width);
-        // The decoder adds a code for the last one too, and widens as it would have here
-        if (lzw.next == @as(u16, 1) << width and width < code_bits_max) width += 1;
+        const decoder_widens = lzw.next == @as(u16, 1) << width and width < code_bits_max;
+        if (decoder_widens) width += 1;
         try bits.put(end_code, width);
         assert(width <= code_bits_max);
     }
@@ -224,76 +237,79 @@ const Bits = struct {
     }
 };
 
-test "a frame's codes decode to its pixels, through clears of a full table" {
-    // A frame's data sub-blocks decoded as a GIF reader does
-    const Decode = struct {
-        fn frame_data(gpa: std.mem.Allocator, data: []const u8, count: u32) ![]u8 {
-            var packed_bytes: std.ArrayList(u8) = .empty;
-            var at: u32 = 0;
-            while (data[at] != 0) : (at += 1 + @as(u32, data[at])) {
-                try packed_bytes.appendSlice(gpa, data[at + 1 ..][0..data[at]]);
-            }
-            var prefixes: [codes_max]u16 = undefined;
-            var suffixes: [codes_max]u8 = undefined;
-            var out: std.ArrayList(u8) = .empty;
-            var width: u4 = depth + 1;
-            var next: u16 = first_free_code;
-            var previous: ?u16 = null;
-            var bit: u32 = 0;
-            while (true) {
-                var code: u16 = 0;
-                for (0..width) |k| {
-                    const b = bit + @as(u32, @intCast(k));
-                    const set = packed_bytes.items[b / 8] >> @intCast(b % 8) & 1;
-                    code |= @as(u16, set) << @intCast(k);
-                }
-                bit += width;
-                if (code == end_code) break;
-                if (code == clear_code) {
-                    width = depth + 1;
-                    next = first_free_code;
-                    previous = null;
-                    continue;
-                }
-                var string: [codes_max]u8 = undefined;
-                var len: u32 = 0;
-                var c = if (code < next) code else previous.?;
-                while (c >= first_free_code) : (c = prefixes[c]) {
-                    string[len] = suffixes[c];
-                    len += 1;
-                }
-                string[len] = @intCast(c);
-                len += 1;
-                std.mem.reverse(u8, string[0..len]);
-                if (code >= next) {
-                    string[len] = string[0];
-                    len += 1;
-                }
-                try out.appendSlice(gpa, string[0..len]);
-                if (previous) |p| if (next < codes_max) {
-                    prefixes[next] = p;
-                    suffixes[next] = string[0];
-                    next += 1;
-                    if (next == @as(u16, 1) << width and width < code_bits_max) width += 1;
-                };
-                previous = code;
-            }
-            try std.testing.expectEqual(count, out.items.len);
-            return out.items;
+/// A GIF reader, for the tests.
+const Decode = struct {
+    /// The `count` pixels of a frame's data sub-blocks, `data`.
+    fn frame_data(gpa: std.mem.Allocator, data: []const u8, count: u32) ![]u8 {
+        var packed_bytes: std.ArrayList(u8) = .empty;
+        var at: u32 = 0;
+        while (data[at] != 0) : (at += 1 + @as(u32, data[at])) {
+            try packed_bytes.appendSlice(gpa, data[at + 1 ..][0..data[at]]);
         }
-    };
+        var prefixes: [codes_max]u16 = undefined;
+        var suffixes: [codes_max]u8 = undefined;
+        var out: std.ArrayList(u8) = .empty;
+        var width: u4 = depth + 1;
+        var next: u16 = first_free_code;
+        var previous: ?u16 = null;
+        var bit: u32 = 0;
+        const codes_most = packed_bytes.items.len * 8 / width;
+        for (0..codes_most) |_| {
+            var code: u16 = 0;
+            for (0..width) |k| {
+                const b = bit + @as(u32, @intCast(k));
+                const set = packed_bytes.items[b / 8] >> @intCast(b % 8) & 1;
+                code |= @as(u16, set) << @intCast(k);
+            }
+            bit += width;
+            if (code == end_code) break;
+            if (code == clear_code) {
+                width = depth + 1;
+                next = first_free_code;
+                previous = null;
+                continue;
+            }
+            var string: [codes_max]u8 = undefined;
+            var len: u32 = 0;
+            var c = if (code < next) code else previous.?;
+            while (c >= first_free_code) : (c = prefixes[c]) {
+                string[len] = suffixes[c];
+                len += 1;
+            }
+            string[len] = @intCast(c);
+            len += 1;
+            std.mem.reverse(u8, string[0..len]);
+            if (code >= next) {
+                string[len] = string[0];
+                len += 1;
+            }
+            try out.appendSlice(gpa, string[0..len]);
+            if (previous) |p| if (next < codes_max) {
+                prefixes[next] = p;
+                suffixes[next] = string[0];
+                next += 1;
+                if (next == @as(u16, 1) << width and width < code_bits_max) width += 1;
+            };
+            previous = code;
+        } else return error.NoEndCode;
+        try std.testing.expectEqual(count, out.items.len);
+        return out.items;
+    }
+};
+
+test "a frame's codes decode to its pixels, through clears of a full table" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
     const lzw = try gpa.create(Lzw);
     var prng = std.Random.DefaultPrng.init(7);
-    // Noise, which fills the table many times over, then runs, which make long strings
     const width = 300;
     const height = 200;
     const canvas = try gpa.alloc(u8, width * height);
     for (canvas, 0..) |*pixel, i| {
-        const noise = prng.random().uintLessThan(u8, colors);
-        pixel.* = if (i < canvas.len / 2) noise else @intCast(i / 999 % colors);
+        const fills_the_table = prng.random().uintLessThan(u8, colors);
+        const makes_long_strings: u8 = @intCast(i / 999 % colors);
+        pixel.* = if (i < canvas.len / 2) fills_the_table else makes_long_strings;
     }
     for ([_]Rect{
         .{ .x = 0, .y = 0, .width = width, .height = height },

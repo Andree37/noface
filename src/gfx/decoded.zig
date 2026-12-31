@@ -64,25 +64,7 @@ pub const Scale = enum(u3) {
     pub fn divisor(scale: Scale) u8 {
         return @as(u8, 1) << @backingInt(scale);
     }
-
-    /// Samples a side of a JPEG's 8 x 8 block decoded at this scale, straight from its
-    /// coarsest coefficients: a scale no smaller than a JPEG's least, an eighth.
-    pub fn side(scale: Scale) u8 {
-        assert(@backingInt(scale) <= @backingInt(Scale.eighth));
-        return block_side >> @backingInt(scale);
-    }
 };
-
-/// A JPEG's block, samples a side at its own size.
-const block_side: u8 = 8;
-
-comptime {
-    assert(Scale.eighth.side() == 1);
-    for (0..@backingInt(Scale.eighth) + 1) |index| {
-        const scale: Scale = @fromBackingInt(@intCast(index));
-        assert(scale.side() * scale.divisor() == block_side);
-    }
-}
 
 /// Red's, green's and blue's shares of a colour's gray, out of `luma_whole`: the weights
 /// stb_image used, near NTSC's luminance (0.3, 0.59, 0.11).

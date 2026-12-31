@@ -190,6 +190,21 @@ may break (LineBreakTest.txt), run in the tool itself. The report is `report.txt
 cache. Its options are at the top of `tools/conformance.zig`. The gates build the tool
 and run its own tests (`zig build conformance-test`), never the suites.
 
+Some rules in the code rest on pdf.js files rather than on a spec. A change to one is
+checked against its files:
+
+- **Families in the Macintosh glyph order** (`render/glyphs.zig` `mac_ordered_families`),
+  each file's CIDs drawing its reference's letters read that way. Arial: issue15441,
+  issue15977_reduced; Arial Black: issue5801; Times New Roman: issue11578_reduced,
+  issue12418_reduced; Courier New: issue11915; Verdana: issue11242_reduced; Century Gothic:
+  issue4722. Calibri keeps another order (its A is its fifth glyph), so no family is taken
+  to keep this one unknown.
+- **A code none of a font's maps knows** (`SfntMaps.glyph_of_code`): read in the Unicode map
+  for issue5501, whose only map is a (0 0) one of its codes; taken as the glyph itself for
+  issue5701, whose (3 1) map gives each code itself, and issue13107.
+- **The document's own memory beside a cover** (`render/cover.zig` `document_bytes`): the
+  covers of 1,150 of the files each left more than that unused, so it's ample.
+
 ### Fuzzing
 
 ```sh

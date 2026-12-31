@@ -894,6 +894,11 @@ test "CIDs number glyphs in the Macintosh order in a family known to, and no oth
     const Case = struct { ordering: []const u8, family: []const u8, mac_ordered: bool };
     const cases = [_]Case{
         .{ .ordering = "Identity", .family = "ArialMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "ABCDEF+Arial-Black", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "TimesNewRomanPSMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "CourierNewPSMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "Verdana", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "CenturyGothic", .mac_ordered = true },
         .{ .ordering = "Identity", .family = "Calibri", .mac_ordered = false },
         .{ .ordering = "Japan1", .family = "ArialMT", .mac_ordered = false },
     };

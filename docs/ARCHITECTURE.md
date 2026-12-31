@@ -822,8 +822,8 @@ page's memory, made once by whoever draws pages.
 A tiling pattern's cell is drawn once into a tile (`render/tile.zig`), made for what the
 operator painting in it reaches. A few shapes in a pattern so take small tiles of their
 own; once those take as much memory as a larger one would, the larger one is made, so
-shapes scattered over a page share a few tiles, and all of a pattern's take at most twice
-the memory their own would. The cell's content is unpacked on top of that of the cells it's
+shapes scattered over a page share a few tiles. All the tiles held at once take no more than
+`tile_bytes_max`. The cell's content is unpacked on top of that of the cells it's
 drawn inside, and let go of with its tile, where a form's or a glyph's is kept for the
 page, as each is drawn again and again.
 

@@ -90,6 +90,7 @@ test {
     _ = @import("screens/reader/pdf_view.zig");
     _ = @import("screens/reader/pdf_place.zig");
     _ = @import("render/text_draw.zig");
+    _ = @import("render/tile.zig");
     _ = @import("render/letters.zig");
     _ = @import("render/mesh.zig");
     _ = @import("render/shading.zig");

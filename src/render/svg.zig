@@ -1,27 +1,6 @@
-//! An SVG picture drawn into grays (SVG 1.1 Second Edition), the static part of it books
-//! use, its elements as svg_walk.zig goes through them, drawn by the painter a PDF's page
-//! is drawn by (painter.zig: the one rasterizer, its strokes, clips, shadings,
-//! transparency groups and pictures): `svg`,
-//! `g`, `a`, `switch` (its first child noface draws, 5.8.2), `use` of an element or a
-//! `symbol` (5.6, 5.5), `defs`, the shapes and paths (8, 9), `text` (svg_text.zig),
-//! `image` of a picture noface decodes (5.7), each with its transform (7), its style
-//! (svg_style.zig), its fill and stroke in a colour, a gradient or a pattern (11, 13,
-//! svg_paint.zig, svg_pattern.zig), its
-//! `clip-path` of shapes (14.3.5) and its `opacity` (14.5, a group of its own when it's
-//! less than whole). The root's viewport is the picture's size, its view box placed in
-//! it as `preserveAspectRatio` says (7.7, 7.8), as a nested `svg`'s and a `symbol`'s are
-//! in theirs, each clipping to it (14.3.3). Nothing is drawn for scripting, animation,
-//! filters, masks, markers or `foreignObject` (svg_tree.zig leaves them out);
-//! an `image` of another SVG, an `objectBoundingBox` clip on a group, and `opacity` past
-//! the groups drawn inside each other (transparency.zig's depth) are drawn without.
-//!
-//! Untrusted, it's bounded: the document's elements and depth (svg_tree.zig), a path's
-//! commands (svg_path.zig), what's inside what (svg_walk.zig), patterns
-//! painted in inside patterns (svg_pattern.zig `cells_max`), the memory
-//! a page's drawing takes (`work_bytes`), and the work it does: a page's budget
-//! (page_work.zig), each element's attributes and style rules read charged to it with
-//! everything the painter does, past which the rest isn't drawn. A damaged file draws as
-//! far as it reads; one that isn't an SVG, or whose memory runs out, is no picture.
+//! An SVG picture drawn into grays (SVG 1.1 Second Edition), its elements as svg_walk.zig
+//! goes through them, by the painter a PDF's page is drawn by (painter.zig). What's drawn of
+//! an SVG, and what bounds one, is in docs/ARCHITECTURE.md ("How an SVG is drawn").
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("../gfx/decoded.zig");
@@ -61,23 +40,23 @@ const Style = svg_style.Style;
 const Viewport = svg_style.Viewport;
 const Node = svg_tree.Node;
 
-/// The memory one SVG's drawing takes besides its raster and rooms: what a PDF page's
-/// drawing is given (its content, fonts and pictures), here the document's tree, its
-/// gradients, clips, layers and pictures. Made once a picture in the decoders' memory,
-/// as a picture is decoded there, and let go of whole as it's drawn.
+/// The memory one SVG's drawing takes besides its raster and rooms, as much as a PDF page's
+/// (its content, fonts and pictures), and let go of whole as it's drawn.
 const work_bytes: u32 = page_work.page_work_bytes;
 
 comptime {
-    // A screen's raster and rooms are made apart from it, so it's all a page's
     assert(work_bytes >= page_work.device_pixels_most);
 }
 
+/// The most bytes an SVG inflates to, its tree and all it's drawn with in the rest.
+const inflated_bytes_max = work_bytes / 2;
+
+/// `OutOfMemory` is memory not lent now, which may come later: a picture that `work_bytes`
+/// is too little for is drawn as far as it goes.
 pub const Error = error{ OutOfMemory, Undecodable };
 
-/// An SVG as a book keeps it: its bytes, deflated or not (`inflate_to`, as a picture's),
-/// and the pictures its `<image>` elements name, read by the book (model/book.zig
-/// `Part`); and, written into a chapter, the chapter's style sheets, the one document they
-/// make sharing one cascade (6.4).
+/// An SVG as a book keeps it: its bytes, deflated or not (`inflate_to`), the pictures its
+/// `<image>`s name, and the style sheets of the chapter it's written into (6.4).
 pub const Source = struct {
     bytes: []const u8,
     inflate_to: ?u32 = null,
@@ -87,7 +66,7 @@ pub const Source = struct {
     /// An SVG among a book's pictures.
     pub fn of(kept: *const book.Image) Source {
         assert(kept.svg);
-        assert(kept.width > 0); // As the book read its size
+        assert(kept.width > 0);
         return .{
             .bytes = kept.data,
             .inflate_to = kept.inflate_to,
@@ -106,33 +85,28 @@ fn own_bytes_at(width: u32) u64 {
     return bytes;
 }
 
-/// The widest picture `draw` draws in memory of `limit`: its own memory, which grows
-/// with its width, under the limit, so the pictures it draws are lent some. None when
-/// not even a pixel's width fits.
+/// The bytes of the raster's band a pixel's width of it takes, its cells alone.
+const band_column_bytes = @sizeOf(f32) * painter_mod.raster_rows;
+
+/// The widest picture `draw` draws in memory of `limit` with some left to lend the pictures
+/// in it: 0 when not even a pixel's width fits.
 pub fn width_most(limit: u64) u32 {
-    assert(limit <= workspace.bytes_max); // No picture's drawing is lent more
-    // Past this, the band's cells alone, four bytes each, are more than the limit
-    const cells_past: u32 = @intCast(limit / (@sizeOf(f32) * painter_mod.raster_rows) + 1);
+    assert(limit <= workspace.bytes_max);
     var fits: u32 = 0;
-    var past: u32 = cells_past;
+    var past: u32 = @intCast(limit / band_column_bytes + 1);
     assert(own_bytes_at(past) >= limit);
-    // The widths between halved each turn: `fits` fits, `past` doesn't
     for (0..@bitSizeOf(u32) + 1) |_| {
         if (past - fits <= 1) break;
         const middle = fits + (past - fits) / 2;
         if (own_bytes_at(middle) < limit) fits = middle else past = middle;
-    } else unreachable; // Halving a u32's range ends within its bits
+    } else unreachable;
+    assert(own_bytes_at(fits + 1) >= limit);
     assert(fits == 0 or own_bytes_at(fits) < limit);
     return fits;
 }
 
-/// The SVG in `source` drawn at `size` on white, its root's viewport that size, its
-/// grays in `out`, which the caller owns. No wider than `width_most` of the memory
-/// lent. `Undecodable` for one that isn't an SVG, or
-/// won't inflate; `OutOfMemory` for one whose drawing can't be given its memory now,
-/// which may come later. Its own memory running short as it's drawn leaves it drawn
-/// as far as it got, as memory that's always the same size will be short again. Its
-/// own memory, and the pictures' it draws decoded, come from `memory_in`.
+/// The SVG in `source` drawn at `size` on white, no wider than `width_most` of the memory
+/// lent: its grays in `out`, which the caller owns, all else in `memory_in`.
 pub fn draw(
     out: std.mem.Allocator,
     memory_in: workspace.Memory,
@@ -141,12 +115,8 @@ pub fn draw(
 ) Error![]u8 {
     assert(size.width > 0);
     assert(size.height > 0);
-    // A picture shown, of a screen's pixels or a viewer's at the most: they fit 32 bits
     assert(@as(u64, size.width) * size.height <= std.math.maxInt(u32));
     const parent = memory_in.parent;
-    // Its own memory taken first, the pictures it draws decoded in what's left of the
-    // limit lent: one too large for that is decoded smaller, never short of memory
-    // that's taken by the drawing itself
     assert(size.width <= width_most(memory_in.limit));
     const own_bytes = own_bytes_at(size.width);
     assert(own_bytes < memory_in.limit);
@@ -172,9 +142,9 @@ pub fn draw(
     var lent = painter_mod.Raster.init(parent, size.width, painter_mod.raster_rows) catch
         return error.OutOfMemory;
     defer lent.deinit(parent);
-    lent.raster.resize(size.width, size.height); // Its band moves down the picture
+    lent.raster.resize(size.width, size.height);
     var masks: painter_mod.Masks = .{};
-    var painter = Painter.init(.{
+    paint_document(&doc, source.parts, .{
         .page = page,
         .raster = &lent.raster,
         .rooms = &lent.rooms,
@@ -182,35 +152,44 @@ pub fn draw(
         .work = work,
         .decoders = for_pictures,
         .budget = &budget,
-    }) catch return pixels; // No room for its rows' counts: blank, as drawn so far
-    // Its frames, a few hundred kilobytes, in its own memory rather than on the stack
-    const walk = work.create(svg_walk.Walk) catch return pixels;
-    walk.* = .{ .doc = &doc, .budget = &budget };
-    const drawing = work.create(Drawing) catch return pixels;
-    drawing.* = .{
-        .walk = walk,
-        .painter = &painter,
-        .servers = .init(&doc),
-        .parts = source.parts,
-        .text_room = .init(work),
-    };
-    // Drawn as far as its memory went
-    drawing.run(size) catch |err| switch (err) {
+    }) catch |err| switch (err) {
         error.OutOfMemory => {},
     };
     assert(lent.raster.between_shapes());
     return pixels;
 }
 
+/// `doc` drawn onto `lent.page`, the pictures it names in `parts`: `OutOfMemory` with what
+/// was drawn before `lent.work` ran short left there.
+fn paint_document(
+    doc: *const svg_tree.Document,
+    parts: []const book.Part,
+    lent: Painter.Lent,
+) error{OutOfMemory}!void {
+    assert(doc.nodes.len > 0);
+    var painter: Painter = try .init(lent);
+    const walk = try lent.work.create(svg_walk.Walk);
+    walk.* = .{ .doc = doc, .budget = lent.budget };
+    const drawing = try lent.work.create(Drawing);
+    drawing.* = .{
+        .walk = walk,
+        .painter = &painter,
+        .servers = .init(doc),
+        .parts = parts,
+        .text_room = .init(lent.work),
+    };
+    try drawing.run(.{ .width = lent.page.width, .height = lent.page.height });
+    assert(walk.count == 0);
+}
+
 /// The SVG in `data` read into `work`, its rules and its chapter's, `styles`, charged to
-/// `budget`.
+/// `budget`: `Undecodable` too for a tree past what a picture's memory ever holds.
 pub fn document(
     work: std.mem.Allocator,
     data: []const u8,
     styles: []const []const u8,
     budget: *Budget,
 ) Error!svg_tree.Document {
-    // A tree past what its memory holds never fits
     const parsed = svg_tree.parse(work, data, styles, budget) catch
         return error.Undecodable;
     const doc = parsed orelse return error.Undecodable;
@@ -221,22 +200,23 @@ pub fn document(
 
 /// The SVG's own bytes: as they are, or inflated into `work`.
 pub fn markup(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
-    assert(source.bytes.len <= std.math.maxInt(u32)); // A file of a book's, or a part of one
+    assert(source.bytes.len <= std.math.maxInt(u32));
     const size = source.inflate_to orelse return source.bytes;
-    if (size > work_bytes / 2) return error.Undecodable; // Past what a picture holds
+    if (size > inflated_bytes_max) return error.Undecodable;
     const inflated = work.alloc(u8, size) catch return error.Undecodable;
     inflate.exact(source.bytes, inflated) catch return error.Undecodable;
     assert(inflated.len == size);
     return inflated;
 }
 
-/// What an element drawn has set that's undone as it ends: the clip it narrowed, and
-/// the group it's drawn in, with the paint that lays it; and whether it's a pattern whose
-/// content is drawn into its tile, the innermost of `Patterns.drawn`.
+/// What an element drawn has set that's undone as it ends.
 const Opened = struct {
     clip: Clip,
+    /// Whether it narrowed the clip, its masks to be let go of.
     clipped: bool = false,
+    /// The paint that lays the group it's drawn in.
     group: ?Paint = null,
+    /// Whether it's a pattern drawn into its tile, the innermost of `Patterns.drawn`.
     is_cell: bool = false,
 };
 
@@ -250,26 +230,23 @@ const Drawing = struct {
     parts: []const book.Part,
     /// Each part's grays, made the first time it's drawn: null for one that won't decode.
     decoded: std.AutoHashMapUnmanaged(u32, ?decoded.Gray) = .empty,
-    /// What laying a text out takes, the same room for every text and each time one is
-    /// laid out again: `Painter.work` takes back only the last of what it lent, and a text's
-    /// patterns are kept in it past the text.
+    /// The room each text is laid out in, emptied for the next: a text's patterns, kept in
+    /// `Painter.work` past the text, would leave its layout there too, never let go of.
     text_room: std.heap.ArenaAllocator,
     /// The walk whose steps it draws, and what each element entered in it opened.
     walk: *svg_walk.Walk,
     kept: [svg_walk.frames_max]Opened = undefined,
 
-    /// The document drawn from its root, filling `size`: each element entered, its clip
-    /// and opacity opened, those entered in it, its shapes, texts and images drawn, and
-    /// what it opened closed as it ends.
+    /// The document drawn from its root, filling `size`: what each element entered opens is
+    /// closed as it ends, the leaves in it drawn between.
     fn run(drawing: *Drawing, size: rows.Size) error{OutOfMemory}!void {
         const walk = drawing.walk;
         const root = walk.start(size) orelse return;
         drawing.kept[0] = try drawing.enter(&root, drawing.page_clip());
-        // Bounded: each step is an element, which spends some of the budget, or its end
         while (walk.next()) |step| switch (step) {
             .entered => |*entered| {
                 const at = walk.count - 1;
-                assert(at > 0); // In another, the root at least
+                assert(at > 0);
                 drawing.kept[at] = try drawing.enter(entered, drawing.kept[at - 1].clip);
             },
             .leaf => |*leaf| try drawing.draw_leaf(leaf, drawing.kept[walk.count - 1].clip),
@@ -319,7 +296,6 @@ const Drawing = struct {
             .path, .rect, .circle, .ellipse, .line, .polyline, .polygon => {
                 try drawing.shape(element, &placing);
             },
-            // Entered, or never drawn alone: no leaf is one
             .svg, .g, .a, .@"switch", .symbol, .defs, .use, .tspan => unreachable,
             .clip_path, .linear_gradient, .radial_gradient, .stop => unreachable,
             .pattern, .chars => unreachable,
@@ -335,9 +311,8 @@ const Drawing = struct {
         return .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
     }
 
-    /// Element `child` of the frame on top is painted in a pattern whose `cell` isn't
-    /// drawn yet: the cell drawn next, by a frame of its own, then the element, from its
-    /// start.
+    /// The pattern's `cell` element `child` of the frame on top is painted in, not drawn yet,
+    /// drawn next, by a frame of its own, then the element from its start.
     fn cell_first(
         drawing: *Drawing,
         child: u32,
@@ -350,10 +325,8 @@ const Drawing = struct {
         try drawing.cell_run(cell);
     }
 
-    /// A run of a pattern's cell (13.3): its content's children drawn into its tile's
-    /// pixels, in the style of where the pattern is written, not where it's painted
-    /// (13.3: "inherit from their ancestors"). Not begun, its tile left unmade and
-    /// painting nothing, past the frames or the picture's time.
+    /// A run of a pattern's cell (13.3): its content's children drawn into its tile's pixels.
+    /// Past the frames or the budget it's not begun, its tile unmade and painting nothing.
     fn cell_run(drawing: *Drawing, cell: *const svg_pattern.Cell) error{OutOfMemory}!void {
         const walk = drawing.walk;
         assert(walk.doc.nodes[cell.content].kind == .pattern);
@@ -363,9 +336,8 @@ const Drawing = struct {
         assert(drawing.painter.raster.between_shapes());
     }
 
-    /// A shape (8, 9): its geometry's box read first, for what its paint and clip may
-    /// be in units of; then filled, then stroked, each as its style says. One painted in
-    /// a pattern waits for the pattern's cell to be drawn (`cell_first`).
+    /// A shape (8, 9) filled, then stroked, by the box of its geometry, which its paint and clip
+    /// may be in units of: once a pattern it's painted in has its cell drawn (`cell_first`).
     fn shape(drawing: *Drawing, element: u32, placing: *const Placing) error{OutOfMemory}!void {
         const node = &drawing.walk.doc.nodes[element];
         assert(is_shape(node.kind));
@@ -385,7 +357,7 @@ const Drawing = struct {
             .nothing => null,
             .cell => |cell| return drawing.cell_first(element, &cell),
         };
-        // A stroke of no width is none (11.4)
+        // SVG 1.1, 11.4
         const stroked: svg_style.Painting = if (style.stroke_width > 0) style.stroke else .none;
         const opacity = style.stroke_opacity;
         const stroke = switch (try servers.ready(painter, stroked, opacity, &painted)) {
@@ -445,8 +417,8 @@ const Drawing = struct {
         assert(drawing.painter.raster.between_shapes());
     }
 
-    /// `text` `node` drawn by svg_text.zig, laid out in the texts' room: nothing of it,
-    /// but a pattern's cell handed back, where that's to be drawn first.
+    /// `text` `node` drawn by svg_text.zig, laid out in the texts' room: or nothing of it, and
+    /// a pattern's cell handed back, where that's to be drawn first.
     fn text_drawn(
         drawing: *Drawing,
         node: u32,
@@ -458,7 +430,6 @@ const Drawing = struct {
         const within = placing.within;
         const opened = try drawing.open(style, null, within, placed.ctm, placed.viewport);
         defer drawing.close(&opened);
-        // The text before is drawn, or waits for its pattern and is laid out again
         _ = drawing.text_room.reset(.retain_capacity);
         const painting: svg_text.Painting = .{
             .setting = .{
@@ -487,7 +458,7 @@ const Drawing = struct {
         const ctm = placing.placed.ctm;
         const index = drawing.part_of(node) orelse return;
         const own = drawing.parts[index].image;
-        assert(own.width > 0); // As the book read its size
+        assert(own.width > 0);
         const whole = placing.placed.viewport;
         const own_width: f32 = @floatFromInt(own.width);
         const own_height: f32 = @floatFromInt(own.height);
@@ -510,15 +481,14 @@ const Drawing = struct {
             .height = own_height,
         };
         const placed = svg_header.placement(view, fit, width, height);
-        // The picture's unit square, its first row at its top, onto its place
-        const unit: Matrix = .{
+        const from_unit_square: Matrix = .{
             .a = own_width * placed.scale_x,
             .d = -own_height * placed.scale_y,
             .e = x + placed.move_x,
             .f = y + placed.move_y + own_height * placed.scale_y,
         };
         const paint: Paint = .{ .clip = opened.clip };
-        const at = unit.then(ctm);
+        const at = from_unit_square.then(ctm);
         try picture.draw_grays(drawing.painter, at, &paint, gray.pixels, gray.width, gray.height);
     }
 
@@ -557,9 +527,8 @@ const Drawing = struct {
         return gray;
     }
 
-    /// What an element opens before it's drawn: its clip path (14.3.5) narrowing the
-    /// clip `within`, its lengths of `viewport`, the one the element is in; then, its
-    /// opacity less than whole, a group it's drawn in (14.5).
+    /// What an element opens before it's drawn: its clip path (14.3.5) narrowing the clip
+    /// `within`, its lengths of `viewport`; then, for an opacity less than whole, a group (14.5).
     fn open(
         drawing: *Drawing,
         style: *const Style,
@@ -572,7 +541,6 @@ const Drawing = struct {
         var opened: Opened = .{ .clip = within };
         if (style.clip_path) |id| opened = try drawing.clip_path(opened, id, box, ctm, viewport);
         const layers = &drawing.layers;
-        // Past the groups the layers hold, drawn straight, its opacity left out
         if (style.opacity < 1 and layers.holds_another()) {
             const under: Paint = .{ .clip = opened.clip, .fill_alpha = style.opacity };
             var inner = under;
@@ -591,10 +559,8 @@ const Drawing = struct {
         assert(drawing.painter.path.contours.items.len == 0);
     }
 
-    /// The clip narrowed by the `clipPath` `id` names (14.3.5): its shapes' union, each
-    /// through its own transform and the clip path's, in user space or the element's
-    /// box (`clipPathUnits`), their lengths of `viewport`; left as it is for one that
-    /// names none, or of a box the element hasn't.
+    /// The clip narrowed by the `clipPath` `id` names (14.3.5), its lengths of `viewport`: left
+    /// as it is for one that names none, or of a box (`clipPathUnits`) the element hasn't.
     fn clip_path(
         drawing: *Drawing,
         opened: Opened,
@@ -688,7 +654,6 @@ const Drawing = struct {
         made.clipped = true;
         made.clip = try painter.clip_to(opened.clip, rule);
         painter.path.clear();
-        // Narrowed, to nothing as far as past it: never wider
         assert(made.clip.x0 >= opened.clip.x0);
         assert(made.clip.x0 <= made.clip.x1);
         return made;
@@ -707,7 +672,7 @@ fn is_shape(kind: svg_tree.Kind) bool {
 /// `viewport`.
 fn geometry(node: *const Node, style: *const Style, viewport: Viewport, pen: anytype) void {
     assert(is_shape(node.kind));
-    assert(style.font_size >= 0); // Its ems' size
+    assert(style.font_size >= 0);
     const w = viewport.width;
     const h = viewport.height;
     switch (node.kind) {
@@ -729,7 +694,6 @@ fn geometry(node: *const Node, style: *const Style, viewport: Viewport, pen: any
         },
         .polyline => _ = svg_path.polyline(pen, node.attribute("points") orelse ""),
         .polygon => svg_path.polygon(pen, node.attribute("points") orelse ""),
-        // Only shapes have geometry, as asserted above
         .svg, .g, .a, .@"switch", .symbol, .defs, .use, .text, .tspan, .image => unreachable,
         .clip_path, .linear_gradient, .radial_gradient, .stop, .pattern, .chars => unreachable,
     }
@@ -745,9 +709,10 @@ fn rect_geometry(node: *const Node, style: *const Style, viewport: Viewport, pen
         length_of(node, "width", style, w, 0),
         length_of(node, "height", style, h, 0),
     };
-    // Less than none, as none given is: the other's, or none
-    const rx = length_of(node, "rx", style, w, -1);
-    const ry = length_of(node, "ry", style, h, -1);
+    // SVG 1.1, 9.2
+    const not_given = -1;
+    const rx = length_of(node, "rx", style, w, not_given);
+    const ry = length_of(node, "ry", style, h, not_given);
     const radii = [2]f32{ if (rx < 0) @max(ry, 0) else rx, if (ry < 0) @max(rx, 0) else ry };
     assert(radii[0] >= 0 or std.math.isNan(radii[0]));
     svg_path.rectangle(pen, corner, size, radii);
@@ -786,7 +751,6 @@ fn test_gray(pixels: []const u8, width: u32, x: u32, y: u32) u8 {
 }
 
 test "a clip past the picture clips all away, and what's drawn in it is nothing" {
-    // Once taken for a clip narrowed within the one around it, which one past it isn't
     const svg = "<svg width='10' height='10'><clipPath id='c'><rect x='50' width='5' " ++
         "height='5'/></clipPath><g clip-path='url(#c)'><rect width='10' height='10'/>" ++
         "<rect width='5' height='5' clip-path='url(#c)'/></g></svg>";
@@ -796,8 +760,6 @@ test "a clip past the picture clips all away, and what's drawn in it is nothing"
 }
 
 test "a megabyte of attributes is read in a picture's time, what's after it drawn" {
-    // Once each byte was charged as an attribute is: past a few hundred kilobytes the
-    // rest was left out, and past one its price left a 32-bit device's range
     const alloc = std.testing.allocator;
     const data = try alloc.alloc(u8, 1 << 20);
     defer alloc.free(data);
@@ -811,7 +773,6 @@ test "a megabyte of attributes is read in a picture's time, what's after it draw
 }
 
 test "the root's clip path clips the picture, its lengths in the root's viewport" {
-    // Once its shapes' viewport was looked for in the frames, before the root's was one
     const svg = "<svg width='10' height='10' clip-path='url(#c)'><clipPath id='c'>" ++
         "<rect width='50%' height='10'/></clipPath><rect width='10' height='10'/></svg>";
     const pixels = try test_drawn(svg, 10, 10, &.{});
@@ -832,13 +793,17 @@ test "shapes are filled and stroked where their geometry and transforms put them
     ;
     const pixels = try test_drawn(svg, 100, 50, &.{});
     defer std.testing.allocator.free(pixels);
-    try std.testing.expectEqual(@as(u8, 0), test_gray(pixels, 100, 25, 25)); // The rectangle
-    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 100, 5, 5)); // Paper
-    const middle = test_gray(pixels, 100, 75, 25); // The circle's gray fill
-    try std.testing.expect(middle > 100);
-    try std.testing.expect(middle < 160);
-    try std.testing.expect(test_gray(pixels, 100, 75, 15) < 64); // Its stroke, at its top
-    try std.testing.expect(test_gray(pixels, 100, 50, 49) < 160); // A hairline, a pixel wide
+    const rectangle = test_gray(pixels, 100, 25, 25);
+    const paper = test_gray(pixels, 100, 5, 5);
+    const circle = test_gray(pixels, 100, 75, 25);
+    const circle_stroke = test_gray(pixels, 100, 75, 15);
+    const hairline = test_gray(pixels, 100, 50, 49);
+    try std.testing.expectEqual(@as(u8, 0), rectangle);
+    try std.testing.expectEqual(@as(u8, 255), paper);
+    try std.testing.expect(circle > 100);
+    try std.testing.expect(circle < 160);
+    try std.testing.expect(circle_stroke < 64);
+    try std.testing.expect(hairline < 160);
 }
 
 test "a view box fills the picture's size, and use, clips, groups and gradients draw" {
@@ -854,14 +819,14 @@ test "a view box fills the picture's size, and use, clips, groups and gradients 
     ;
     const pixels = try test_drawn(svg, 40, 40, &.{});
     defer std.testing.allocator.free(pixels);
-    // The ramp on the left half, dark at its left; the right half clipped away above
-    try std.testing.expect(test_gray(pixels, 40, 1, 2) < 40);
+    const ramp_start = test_gray(pixels, 40, 1, 2);
+    try std.testing.expect(ramp_start < 40);
     try std.testing.expect(test_gray(pixels, 40, 18, 2) > test_gray(pixels, 40, 4, 2));
-    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 40, 30, 2));
-    // Half of black over the paper below
-    const half = test_gray(pixels, 40, 30, 30);
-    try std.testing.expect(half > 110);
-    try std.testing.expect(half < 145);
+    const clipped_away = test_gray(pixels, 40, 30, 2);
+    try std.testing.expectEqual(@as(u8, 255), clipped_away);
+    const half_clear = test_gray(pixels, 40, 30, 30);
+    try std.testing.expect(half_clear > 110);
+    try std.testing.expect(half_clear < 145);
 }
 
 test "text is drawn in the stand-in faces where it's placed and anchored" {
@@ -881,15 +846,14 @@ test "text is drawn in the stand-in faces where it's placed and anchored" {
             }
         }
     }
-    try std.testing.expect(left < right); // Ink drawn
-    // Centred on 100, a few pixels either way
-    try std.testing.expect(@abs(@as(i32, @intCast(left + right)) - 200) < 12);
+    try std.testing.expect(left < right);
+    const middle = @as(i32, @intCast(left + right)) - 2 * 100;
+    try std.testing.expect(@abs(middle) < 12);
 }
 
-test "an image draws the picture its part holds, placed as it asks" {
+test "an image draws the picture its part holds, placed as it asks, and nothing without one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // A 2 by 1 picture, black then white, stretched over the left half
     var grays = [_]u8{ 0, 255 };
     const two: Page = .{ .buf = &grays, .width = 2, .height = 1, .stride = 2 };
     const png = try png_write.gray(arena.allocator(), two, &.{});
@@ -902,32 +866,32 @@ test "an image draws the picture its part holds, placed as it asks" {
         "height='20'/></svg>";
     const pixels = try test_drawn(svg, 40, 20, &parts);
     defer std.testing.allocator.free(pixels);
-    try std.testing.expect(test_gray(pixels, 40, 3, 10) < 32); // Its black half
-    try std.testing.expect(test_gray(pixels, 40, 16, 10) > 224); // Its white half
-    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 40, 30, 10)); // None there
+    const black_half = test_gray(pixels, 40, 3, 10);
+    const white_half = test_gray(pixels, 40, 16, 10);
+    const missing = test_gray(pixels, 40, 30, 10);
+    try std.testing.expect(black_half < 32);
+    try std.testing.expect(white_half > 224);
+    try std.testing.expectEqual(@as(u8, 255), missing);
 }
 
 test "the root's own clip path is of its viewport, as it opens before anything's in it" {
-    // Once its clip path's shapes read the viewport of a frame not yet there (found by
-    // the SVG fuzzer, seed 7)
     const clipped = "<svg viewBox='0 0 10 10' clip-path='url(#left)'><clipPath id='left'>" ++
         "<rect width='50%' height='100%'/></clipPath><rect width='10' height='10'/></svg>";
     const pixels = try test_drawn(clipped, 10, 10, &.{});
     defer std.testing.allocator.free(pixels);
-    try std.testing.expect(test_gray(pixels, 10, 2, 5) < 64); // Inside the clip
-    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 10, 8, 5)); // Past it
+    const inside_clip = test_gray(pixels, 10, 2, 5);
+    const past_clip = test_gray(pixels, 10, 8, 5);
+    try std.testing.expect(inside_clip < 64);
+    try std.testing.expectEqual(@as(u8, 255), past_clip);
 }
 
-test "a length past a float is as good as not given, never a box of no number" {
-    // Once, 1e38in was made pixels past a float, and a nested viewport's box from it
-    // and its place had no number, failing an assertion
+test "a length past a float is as good as not given: a rectangle of none, nothing drawn" {
     const svg = "<svg width='10' height='10'><svg x='-1e38in' width='1e38in' " ++
         "height='1e38in'><rect width='1e38in' height='5' stroke-width='1e38in' " ++
         "font-size='1e38in' stroke-dasharray='1e38in 1'/></svg>" ++
         "<rect y='5' width='10' height='1e38in'/></svg>";
     const pixels = try test_drawn(svg, 10, 10, &.{});
     defer std.testing.allocator.free(pixels);
-    // A rectangle's side past a float is its default, none: nothing drawn
     for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 255), pixel);
 }
 
@@ -938,8 +902,10 @@ test "what isn't an SVG isn't drawn, and a damaged one is drawn as far as it rea
         "<g><g><rect width='3' height='3' transform='rotate(oops'/><use href='#self' id='self'/>";
     const pixels = try test_drawn(damaged, 10, 10, &.{});
     defer std.testing.allocator.free(pixels);
-    try std.testing.expect(test_gray(pixels, 10, 8, 2) < 64); // The path, up to its error
-    try std.testing.expect(test_gray(pixels, 10, 1, 1) < 64); // The rectangle, untransformed
+    const path_before_error = test_gray(pixels, 10, 8, 2);
+    const rectangle_untransformed = test_gray(pixels, 10, 1, 1);
+    try std.testing.expect(path_before_error < 64);
+    try std.testing.expect(rectangle_untransformed < 64);
 }
 
 /// Expects the gray at `x`, `y` to be `expected`, rounding either way.
@@ -951,7 +917,6 @@ fn expect_gray(expected: u8, pixels: []const u8, width: u32, x: u32, y: u32) !vo
 }
 
 test "a shape is filled and stroked with a pattern, laid from its box (13.3)" {
-    // Its tile a quarter of the box each way, its left half black, its right bare
     const svg = "<svg width='60' height='60'><rect width='60' height='60' fill='#808080'/>" ++
         "<defs><pattern id='p' width='25%' height='0.25' viewBox='0 0 2 2'>" ++
         "<rect width='1' height='2'/></pattern></defs>" ++
@@ -959,27 +924,31 @@ test "a shape is filled and stroked with a pattern, laid from its box (13.3)" {
     const pixels = try test_drawn(svg, 60, 60, &.{});
     defer std.testing.allocator.free(pixels);
     const under = test_gray(pixels, 60, 2, 2);
+    const tile_width = 40 / 4;
     for (0..4) |column| {
-        const left: u32 = @intCast(10 + column * 10);
+        const left: u32 = @intCast(10 + column * tile_width);
+        const bare = left + tile_width / 2;
         try expect_gray(0, pixels, 60, left + 1, 30);
         try expect_gray(0, pixels, 60, left + 4, 11);
-        try expect_gray(under, pixels, 60, left + 6, 30); // Bare: what's under shows
-        try expect_gray(under, pixels, 60, left + 9, 48);
+        try expect_gray(under, pixels, 60, bare + 1, 30);
+        try expect_gray(under, pixels, 60, bare + 4, 48);
     }
-    try expect_gray(under, pixels, 60, 51, 30); // Past the shape
+    const past_shape = 10 + 40;
+    try expect_gray(under, pixels, 60, past_shape + 1, 30);
     const stroked = "<svg width='40' height='40'><pattern id='p' width='4' height='4' " ++
         "patternUnits='userSpaceOnUse'><rect width='4' height='2'/></pattern>" ++
         "<path d='M0 20 H40' stroke-width='16' stroke='url(#p)' stroke-opacity='0.5'/></svg>";
     const lines = try test_drawn(stroked, 40, 40, &.{});
     defer std.testing.allocator.free(lines);
-    try expect_gray(128, lines, 40, 20, 13); // Half of black over paper
+    const half_black = 128;
+    try expect_gray(half_black, lines, 40, 20, 13);
     try expect_gray(255, lines, 40, 20, 14);
-    try expect_gray(128, lines, 40, 20, 16);
-    try expect_gray(255, lines, 40, 20, 8); // Past the stroke
+    try expect_gray(half_black, lines, 40, 20, 16);
+    const above_stroke = 20 - 16 / 2 - 4;
+    try expect_gray(255, lines, 40, 20, above_stroke);
 }
 
-test "a pattern's place, units, transform and view box put its content (13.3)" {
-    // In user units, moved: its content from its tile's corner, 5 across and 3 down
+test "a pattern's content lies from its tile's corner, wherever that's placed (13.3)" {
     const placed = "<svg width='20' height='20'><pattern id='p' x='5' y='3' width='10' " ++
         "height='10' patternUnits='userSpaceOnUse'><rect width='2' height='2'/></pattern>" ++
         "<rect width='20' height='20' fill='url(#p)'/></svg>";
@@ -990,7 +959,9 @@ test "a pattern's place, units, transform and view box put its content (13.3)" {
         const want: u8 = if (inside) 0 else 255;
         try expect_gray(want, moved, 20, @intCast(x), @intCast(y));
     };
-    // Its content in the box's units, its transform doubling it, taken along two hrefs
+}
+
+test "a pattern takes its size, units and content along its hrefs, under its transform (13.3)" {
     const taken = "<svg width='40' height='40'><pattern id='a' href='#b' " ++
         "patternTransform='scale(2)'/><pattern id='b' xlink:href='#c' width='.25' " ++
         "height='.25'/><pattern id='c' width='1' height='1' " ++
@@ -998,7 +969,7 @@ test "a pattern's place, units, transform and view box put its content (13.3)" {
         "<rect width='40' height='40' fill='url(#a)'/></svg>";
     const doubled = try test_drawn(taken, 40, 40, &.{});
     defer std.testing.allocator.free(doubled);
-    try expect_gray(0, doubled, 40, 1, 20); // Tiles 20 wide, black for 10
+    try expect_gray(0, doubled, 40, 1, 20);
     try expect_gray(0, doubled, 40, 8, 20);
     try expect_gray(255, doubled, 40, 12, 20);
     try expect_gray(0, doubled, 40, 28, 39);
@@ -1012,7 +983,7 @@ test "a pattern's content is styled where it's written, not where it's painted (
         "<rect width='20' height='10' fill='url(#p)'/></g></svg>";
     const pixels = try test_drawn(svg, 20, 10, &.{});
     defer std.testing.allocator.free(pixels);
-    try expect_gray(255, pixels, 20, 2, 5); // White, its own group's, over the black
+    try expect_gray(255, pixels, 20, 2, 5);
     try expect_gray(0, pixels, 20, 7, 5);
 }
 
@@ -1026,14 +997,16 @@ test "text is filled with a pattern, and a pattern's content with another" {
     defer std.testing.allocator.free(pixels);
     var black: u32 = 0;
     for (0..80) |x| {
-        if (test_gray(pixels, 80, @intCast(x), 20) == 0) black += 1; // A row of the pattern's
-        try expect_gray(255, pixels, 80, @intCast(x), 22); // A row between
+        const inked_row = 20;
+        const bare_row = 22;
+        if (test_gray(pixels, 80, @intCast(x), inked_row) == 0) black += 1;
+        try expect_gray(255, pixels, 80, @intCast(x), bare_row);
     }
-    try std.testing.expect(black > 20); // The letters' stems and bar
+    try std.testing.expect(black > 20);
     try std.testing.expect(black < 80);
 }
 
-test "a pattern in a group half clear is laid with it, and what a pattern can't paint isn't" {
+test "a pattern is laid with its group, and one that paints nothing has no colour instead" {
     const svg = "<svg width='20' height='20'><pattern id='p' width='1' height='1'>" ++
         "<rect width='20' height='20'/></pattern><pattern id='none'/>" ++
         "<pattern id='flat' width='0' height='1'><rect width='9' height='9'/></pattern>" ++
@@ -1044,11 +1017,11 @@ test "a pattern in a group half clear is laid with it, and what a pattern can't 
     const pixels = try test_drawn(svg, 20, 20, &.{});
     defer std.testing.allocator.free(pixels);
     try expect_gray(128, pixels, 20, 10, 5);
-    try expect_gray(255, pixels, 20, 10, 12); // No content, no colour in its place (13.3)
+    try expect_gray(255, pixels, 20, 10, 12);
     try expect_gray(255, pixels, 20, 10, 17);
 }
 
-test "a chapter's rules style an SVG written into it, before its own" {
+test "a chapter's rules style an SVG written into it, its own the later of two alike" {
     const svg = "<svg width='30' height='10'><style>.b { fill: black }</style>" ++
         "<pattern id='p' width='1' height='.4'><rect width='30' height='2'/></pattern>" ++
         "<rect class='a' width='10' height='10'/><rect class='b' x='10' width='10' " ++
@@ -1056,17 +1029,17 @@ test "a chapter's rules style an SVG written into it, before its own" {
     const styles = "p { margin: 0 } .a { fill: url(#p) } .b, #c { fill: white }";
     const pixels = try test_source(&.{ .bytes = svg, .styles = &.{styles} }, 30, 10);
     defer std.testing.allocator.free(pixels);
-    try expect_gray(0, pixels, 30, 5, 1); // The chapter's, in the SVG's own pattern
+    try expect_gray(0, pixels, 30, 5, 1);
     try expect_gray(255, pixels, 30, 5, 3);
-    try expect_gray(0, pixels, 30, 15, 5); // Of two alike, the SVG's own, the later
+    try expect_gray(0, pixels, 30, 15, 5);
     try expect_gray(255, pixels, 30, 25, 5);
-    const alone = try test_source(&.{ .bytes = svg }, 30, 10);
-    defer std.testing.allocator.free(alone);
-    try expect_gray(0, alone, 30, 5, 3); // A file of its own: black, unstyled
-    try expect_gray(0, alone, 30, 25, 5);
+    const unstyled = try test_source(&.{ .bytes = svg }, 30, 10);
+    defer std.testing.allocator.free(unstyled);
+    try expect_gray(0, unstyled, 30, 5, 3);
+    try expect_gray(0, unstyled, 30, 25, 5);
 }
 
-test "patterns going round, in themselves or each other, end, the rest drawn" {
+test "patterns going round, in themselves or each other, paint nothing there, the rest drawn" {
     const svg = "<svg width='20' height='20'>" ++
         "<pattern id='a' href='#b' width='.5' height='.5'/><pattern id='b' href='#a'/>" ++
         "<rect width='5' height='5' fill='url(#a)'/>" ++
@@ -1079,26 +1052,24 @@ test "patterns going round, in themselves or each other, end, the rest drawn" {
         "<rect y='10' width='20' height='10' fill='url(#x)'/></svg>";
     const pixels = try test_drawn(svg, 20, 20, &.{});
     defer std.testing.allocator.free(pixels);
-    try expect_gray(255, pixels, 20, 2, 2); // Itself inside itself: nothing
-    try expect_gray(0, pixels, 20, 10, 7); // Beside it, drawn
-    try expect_gray(0, pixels, 20, 2, 15); // `y` in `x`, `x` in it nothing
+    try expect_gray(255, pixels, 20, 2, 2);
+    try expect_gray(0, pixels, 20, 10, 7);
+    try expect_gray(0, pixels, 20, 2, 15);
     try expect_gray(255, pixels, 20, 12, 15);
 }
 
 test "a pattern written after the root's end is painted in, styled by what it's in" {
-    // Once every element was taken to be in the root (found by the SVG fuzzer, seed 11)
     const svg = "<svg width='10' height='10'><rect width='10' height='10' fill='url(#p)'/>" ++
         "</svg><g fill='#808080'><pattern id='p' width='1' height='1'>" ++
         "<rect width='10' height='10'/></pattern></g>";
     const pixels = try test_drawn(svg, 10, 10, &.{});
     defer std.testing.allocator.free(pixels);
-    // Its group's gray, neither black nor bare
-    try std.testing.expect(test_gray(pixels, 10, 5, 5) > 100);
-    try std.testing.expect(test_gray(pixels, 10, 5, 5) < 160);
+    const group_gray = test_gray(pixels, 10, 5, 5);
+    try std.testing.expect(group_gray > 100);
+    try std.testing.expect(group_gray < 160);
 }
 
 test "a pattern in itself, smaller each time, paints nothing there, never a gray" {
-    // Each time in it another look, so none is found drawn: the pattern itself is told
     const svg = "<svg width='40' height='40'><pattern id='p' width='1' height='1' " ++
         "patternContentUnits='objectBoundingBox'><rect width='.9' height='.9' " ++
         "fill='url(#p)'/><rect y='.95' width='1' height='.05'/></pattern>" ++
@@ -1128,7 +1099,7 @@ test "patterns past the depth drawn stand in as the pattern gray, and end" {
     try expect_gray(color.pattern_gray, pixels, 20, 10, 10);
 }
 
-test "patterns of sizes past any, or none, are bounded, what's after them drawn" {
+test "patterns of sizes past any, or none, stay in their shapes, what's after them drawn" {
     const sizes = [_][]const u8{
         "width='1e38' height='1e38'",
         "width='1e-38' height='1e-38'",
@@ -1155,13 +1126,14 @@ test "patterns of sizes past any, or none, are bounded, what's after them drawn"
             "<rect y='15' width='20' height='5'/></svg>", .{ size, unit, content_unit });
         const pixels = try test_drawn(svg, 20, 20, &.{});
         defer std.testing.allocator.free(pixels);
-        try expect_gray(0, pixels, 20, 10, 18);
-        try expect_gray(255, pixels, 20, 10, 13); // Never past its shape
+        const after = 18;
+        const between_shapes = 13;
+        try expect_gray(0, pixels, 20, 10, after);
+        try expect_gray(255, pixels, 20, 10, between_shapes);
     };
 }
 
-test "a text of hundreds of patterns' looks is drawn in the room of one, and what's after it" {
-    // Each `tspan` a box of its own, so a tile of its own, the text laid out again for each
+test "a text laid out again for hundreds of tiles, one a tspan, leaves room for what's after" {
     const alloc = std.testing.allocator;
     var svg: std.ArrayList(u8) = .empty;
     defer svg.deinit(alloc);
@@ -1206,8 +1178,8 @@ test "a chapter's sheets for its text leave room for those for its SVGs, each re
     defer text.deinit(alloc);
     for (0..1000) |i| try text.print(alloc, ".t{d}{{font-size:9px}} p.a{{fill:red}}", .{i});
     const own = "\u{feff}.a{fill:white}";
-    // What a sheet leaves open, or closes too often, is no other's
-    for ([_][]const u8{ "", ".x{fill:red", "}", "/* open" }) |ending| {
+    const endings = [_][]const u8{ "", ".x{fill:red", "}", "/* open" };
+    for (endings) |ending| {
         const sheet = try std.mem.concat(alloc, u8, &.{ text.items, ending });
         defer alloc.free(sheet);
         const svg = "<svg width='9' height='9'><rect class='a' width='9' height='9'/></svg>";
@@ -1217,8 +1189,20 @@ test "a chapter's sheets for its text leave room for those for its SVGs, each re
     }
 }
 
-test "a style sheet's text, however long, is charged to the picture's time" {
-    // Each of thousands of elements matched by a rule of a megabyte: once uncounted
+test "opacities past the groups drawn inside each other are left out, what's in them drawn" {
+    const alloc = std.testing.allocator;
+    var svg: std.ArrayList(u8) = .empty;
+    defer svg.deinit(alloc);
+    try svg.appendSlice(alloc, "<svg width='9' height='9'>");
+    const layers: transparency.Layers = .{};
+    for (0..layers.stack.len) |_| try svg.appendSlice(alloc, "<g opacity='.999'>");
+    try svg.appendSlice(alloc, "<rect width='9' height='9' opacity='0'/></svg>");
+    const pixels = try test_drawn(svg.items, 9, 9, &.{});
+    defer alloc.free(pixels);
+    try std.testing.expect(test_gray(pixels, 9, 4, 4) < 64);
+}
+
+test "a style sheet's text is charged for each element it styles, those past the budget undrawn" {
     const alloc = std.testing.allocator;
     var styles: std.ArrayList(u8) = .empty;
     defer styles.deinit(alloc);
@@ -1228,9 +1212,8 @@ test "a style sheet's text, however long, is charged to the picture's time" {
     defer svg.deinit(alloc);
     try svg.appendSlice(alloc, "<svg width='20' height='20'><path d='M0 0h20v20h-20z'/>");
     for (0..5000) |_| try svg.appendSlice(alloc, "<rect width='20' height='20'/>");
-    try svg.appendSlice(alloc, "</svg>");
+    try svg.appendSlice(alloc, "<path d='M0 0h20v20h-20z'/></svg>");
     const pixels = try test_source(&.{ .bytes = svg.items, .styles = &.{styles.items} }, 20, 20);
     defer alloc.free(pixels);
-    // The first rectangles white over the path, the rest never reached, nor in seconds
     try expect_gray(255, pixels, 20, 10, 10);
 }

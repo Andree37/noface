@@ -59,7 +59,7 @@ test "each button's place is a tap on it, and the list's rows and back link are 
     for (std.enums.values(Button)) |b| {
         const p = place(b);
         try std.testing.expectEqual(b, hit(p.x, p.y).?);
-        try std.testing.expect(goto.lines.hit(p.x, p.y, 0, 1) == .close); // Over the list
+        try std.testing.expect(goto.lines.hit(p.x, p.y, 0, 1) == .close);
     }
     const row = goto.lines.place(.{ .row = 0 });
     try std.testing.expect(hit(row.x, row.y) == null);

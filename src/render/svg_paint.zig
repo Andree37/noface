@@ -1,15 +1,6 @@
 //! What an SVG element is filled and stroked with (SVG 1.1 Second Edition, 11.2): a
-//! colour's gray, a pattern (13.3, svg_pattern.zig), or a gradient (13.2) drawn as the
-//! shading it is (shading.zig): a
-//! linear gradient an axial shading, a radial one a radial shading from its focal point
-//! to its circle, both padded past their ends (13.2.4's `pad`; `reflect` and `repeat`
-//! are drawn padded too), their stops a ramp of grays. A gradient takes what it doesn't
-//! say from the gradient its `href` names, a few deep (13.2.2, 13.2.3: its attributes,
-//! and its stops when it has none). A stop's opacity (13.2.4) is drawn as the stop's
-//! colour over white, the page's, since a shading paints each pixel whole. A gradient
-//! that can't be drawn paints nothing, or the paint's fallback colour (11.2); one of no
-//! length, or of no radius, the colour of its last stop (13.2.2, 13.2.3). Each gradient's
-//! shading is made once a picture, however many elements it paints.
+//! colour's gray, a pattern (13.3, svg_pattern.zig), or a gradient (13.2) drawn as an axial
+//! or a radial shading (shading.zig), made once a picture however many elements it paints.
 const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
@@ -47,8 +38,7 @@ pub const Placed = struct {
     viewport: svg_style.Viewport,
 
     /// The transform from its box's units, fractions of its sides, to user space (7.11):
-    /// null for a box of no width or height, in whose units nothing is painted, or no
-    /// box.
+    /// null for no box, or one of no width or height.
     fn box_units(placed: *const Placed) ?Matrix {
         const box = placed.box orelse return null;
         const width = box.x1 - box.x0;
@@ -68,7 +58,7 @@ const Gradient = struct { shading: *const shading.Shading, in_box: bool, transfo
 /// What a gradient comes to, made once.
 const Made = union(enum) {
     shaded: Gradient,
-    /// One colour throughout: a gradient of one stop, of no length or of no radius.
+    /// One colour throughout, its last stop's: of one stop, no length or no radius (13.2.2).
     gray: u8,
     /// Nothing: no stops, or not a gradient that can be drawn.
     none,
@@ -148,26 +138,26 @@ pub const Servers = struct {
         assert(node < doc.nodes.len);
         const kind = doc.nodes[node].kind;
         if (kind != .linear_gradient and kind != .radial_gradient) return null;
-        const found = try servers.made.getOrPut(painter.work, node);
-        if (!found.found_existing) {
-            found.value_ptr.* = .none; // Until it's made, so memory running out leaves none
-            found.value_ptr.* = try made_of(doc, painter, node, placed.viewport);
-        }
+        const made = servers.made.get(node) orelse fresh: {
+            const fresh = try made_of(doc, painter, node, placed.viewport);
+            try servers.made.putNoClobber(painter.work, node, fresh);
+            break :fresh fresh;
+        };
         assert(servers.made.count() > 0);
-        switch (found.value_ptr.*) {
+        switch (made) {
             .none => return null,
             .gray => |gray| return .{ .ink = .{ .gray = gray }, .alpha = opacity },
             .shaded => |gradient| {
-                // Units of a box there isn't: no gradient painted (13.2.2)
                 const units = if (gradient.in_box)
                     placed.box_units() orelse return null
                 else
                     Matrix{};
                 const to_device = gradient.transform.then(units).then(placed.ctm);
-                if (to_device.inverted() == null) return null; // Squashed flat: nothing
-                const made = gradient.shading;
+                const squashed_flat = to_device.inverted() == null;
+                if (squashed_flat) return null;
+                const kept = gradient.shading;
                 const shaded: shading.Shaded =
-                    .of(made, to_device, .of_pattern(made), painter.budget, painter.page);
+                    .of(kept, to_device, .of_pattern(kept), painter.budget, painter.page);
                 return .{ .ink = .{ .shaded = shaded }, .alpha = opacity };
             },
         }
@@ -195,12 +185,12 @@ fn made_of(
     if (stops.count == 0) return .none;
     if (stops.count == 1) return .{ .gray = stops.grays[0] };
     const last = stops.grays[stops.count - 1];
-    if (!painter.budget.spend(shading.given_ramp_work)) return .none; // The picture's time spent
+    if (!painter.budget.spend(shading.given_ramp_work)) return .none;
     const ramp = try painter.work.create(shading.Ramp);
     ramp.* = .of_grays(&stops.ramp());
     const bounded = doc.chain_in_box(node, "gradientUnits");
     const kind = doc.nodes[node].kind;
-    assert(kind == .linear_gradient or kind == .radial_gradient); // As `gradient_ink` checks
+    assert(kind == .linear_gradient or kind == .radial_gradient);
     const made = if (kind == .linear_gradient)
         linear(doc, node, bounded, viewport, ramp)
     else
@@ -237,9 +227,8 @@ fn linear(
     return shading.padded_axial(start, end, ramp);
 }
 
-/// A radial gradient (13.2.3) about `cx`, `cy` of radius `r`, by default its box's
-/// middle and half, from its focal point `fx`, `fy` (its centre unless said), moved
-/// onto the circle when it's outside it, as SVG 1.1 asks: null for a radius of none.
+/// A radial gradient (13.2.3), its circle by default the one its box holds, from its focal
+/// point, moved onto the circle from outside it: null for a radius of none.
 fn radial(
     doc: *const svg_tree.Document,
     node: u32,
@@ -262,18 +251,15 @@ fn radial(
     const away: [2]f64 = .{ focus[0] - centre[0], focus[1] - centre[1] };
     const distance = @sqrt(away[0] * away[0] + away[1] * away[1]);
     if (distance > radius and radius > 0) {
-        // Just inside the circle, so the focus's circle of none lies within it
-        const inside = 1 - std.math.floatEps(f32);
-        const onto = radius / distance * inside;
+        const just_inside = 1 - std.math.floatEps(f32);
+        const onto = radius / distance * just_inside;
         focus = .{ centre[0] + away[0] * onto, centre[1] + away[1] * onto };
     }
     return shading.padded_radial(focus, centre, radius, ramp);
 }
 
-/// A gradient's coordinate `name`, `default` where its chain says none: in a box's
-/// units a fraction (a percentage of one), in user units a length (a percentage of
-/// `whole`).
-// Assertions: it reads the file's own attribute, which may hold anything.
+/// A gradient's coordinate `name`, `default` where its chain says none: a fraction of its
+/// box when `bounded`, or a length in user units, its percentage of `whole`.
 fn coordinate(
     doc: *const svg_tree.Document,
     node: u32,
@@ -293,8 +279,8 @@ fn gradient_transform(doc: *const svg_tree.Document, node: u32) Matrix {
     return svg_path.transform_of(text) orelse .{};
 }
 
-/// A gradient's stops, as grays from their offsets (13.2.4), each offset held to
-/// between the one before and 1.
+/// A gradient's stops, as grays from their offsets, each held to between the one before
+/// and 1 (13.2.4).
 const Stops = struct {
     offsets: [stops_max]f32 = undefined,
     grays: [stops_max]u8 = undefined,
@@ -324,6 +310,7 @@ const Stops = struct {
         }
     }
 
+    /// Stop `index` added, as its colour looks over white through its opacity.
     fn add(
         stops: *Stops,
         doc: *const svg_tree.Document,
@@ -357,7 +344,6 @@ const Stops = struct {
             while (next < stops.count and stops.offsets[next] < t) next += 1;
             gray.* = stops.at(next, t);
         }
-        // Offsets are none at least: the first stop's gray starts it
         assert(grays[0] == stops.grays[0]);
         return grays;
     }
@@ -378,7 +364,7 @@ const Stops = struct {
     }
 };
 
-test "a gradient's stops make a ramp, its offsets held in order" {
+test "a gradient's ramp blends between its stops, their own grays before and after them" {
     var stops: Stops = .{};
     stops.offsets[0] = 0.25;
     stops.grays[0] = 0;
@@ -386,7 +372,7 @@ test "a gradient's stops make a ramp, its offsets held in order" {
     stops.grays[1] = 200;
     stops.count = 2;
     const grays = stops.ramp();
-    try std.testing.expectEqual(@as(u8, 0), grays[0]); // The first's before it
+    try std.testing.expectEqual(@as(u8, 0), grays[0]);
     try std.testing.expectEqual(@as(u8, 200), grays[shading.ramp_size - 1]);
     const middle = grays[shading.ramp_size / 2];
     try std.testing.expect(middle > 90);

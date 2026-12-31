@@ -17,7 +17,6 @@ const stats = @import("../model/stats.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const covers = @import("covers.zig");
 const digest = @import("../base/digest.zig");
-const memory = @import("../base/memory.zig");
 const search = @import("../model/search.zig");
 const Problem = @import("../model/sync_health.zig").Problem;
 const offers_model = @import("../model/offers.zig");
@@ -25,12 +24,10 @@ const Offers = offers_model.Offers;
 const Feature = offers_model.Feature;
 
 const margin = style.margin;
-const whole_percent = 100; // A book read through
+const whole_percent = 100;
 const screen_width = style.screen_width;
-/// The grid: as many covers as fit across between the margins with a gap of at least
-/// `gutter_least` between each two, and what's left over shared out between the gaps,
-/// so the grid always reaches from margin to margin, without room for one more cover
-/// left over at its side.
+/// The grid: as many covers as fit from margin to margin with `gutter_least` between each
+/// two, what's left over shared out between the gaps.
 const grid_width = screen_width - 2 * margin;
 const gutter_least = style.space.roomy;
 const columns = (grid_width + gutter_least) / (style.cover.width + gutter_least);
@@ -38,7 +35,8 @@ const gutter = (grid_width - columns * style.cover.width) / (columns - 1);
 const cell_step = style.cover.width + gutter;
 /// A cover, its bar and its title under it, and a gap before the next row.
 const row_height = style.cover.height + style.space.wide + cell_title_below;
-const cell_title_below = style.space.roomy; // From the bar under a cover to its title's baseline
+/// From the bar under a cover to its title's baseline.
+const cell_title_below = style.space.roomy;
 /// A grid cell's parts: the bar's gap under its cover and its drop and thickness, and
 /// the title's line step.
 const cell = struct {
@@ -49,66 +47,68 @@ const cell = struct {
 };
 pub const status_height = style.status_height;
 
-// Page one always leads with the current book, on every tab and sort: under the status
-// strip, the hero's place, then the tabs row, then the grid; later pages start with the
-// tabs row. The grid takes as many rows as fit above the notice over the pager.
-const hero_gap = style.space.snug; // Above the hero, and between its place and the tabs row
-const hero_pad_below = style.space.roomy; // Under the hero's cover, inside its place
+/// Above the hero, and between its place and the tabs row.
+const hero_gap = style.space.snug;
+/// Under the hero's cover, inside its place.
+const hero_pad_below = style.space.roomy;
 const hero_top = status_height + hero_gap;
 const hero_bottom = hero_top + style.cover.hero_height + hero_pad_below;
 const hero_tabs_top = hero_bottom + hero_gap;
-const plain_tabs_gap = style.space.hair; // Above the tabs row on later pages
+/// Above the tabs row on a page without the hero's place.
+const plain_tabs_gap = style.space.hair;
 const plain_tabs_top = status_height + plain_tabs_gap;
 const tabs_height = style.space.snug + style.space.wider;
-const grid_gap = style.space.medium; // Between the tabs row and the grid
+/// Between the tabs row and the grid.
+const grid_gap = style.space.medium;
 const hero_grid_top = hero_tabs_top + tabs_height + grid_gap;
 const plain_grid_top = plain_tabs_top + tabs_height + grid_gap;
+/// The rows that fit over a line at the foot, under the hero's place and without it.
 const hero_rows = (message_baseline - hero_grid_top) / row_height;
 const plain_rows = (message_baseline - plain_grid_top) / row_height;
 /// The most books a page shows: a page without the hero, whole.
 pub const page_books_max: u32 = plain_rows * columns;
 const hero_title_lines = 3;
 const hero_title_step = style.space.wider;
-/// The column of text beside the hero's cover, down from the hero's top unless said:
-/// its gap from the cover, the "Continue reading" line (its fade stopping short of the
-/// dots), the dots, the title, the author's rise above the title's next line, the line
-/// under the author, and the progress bar's rise from the cover's foot, its clearance
-/// and the percent under it. The quiet lines are faded over their own line.
+/// The column of text beside the hero's cover, down from the hero's top.
 const hero_text = struct {
     const gap = style.space.wide;
     const kicker_drop = style.space.roomy;
+    /// From the end of the fade over "Continue reading" to the right margin, the dots in it.
     const kicker_clear = style.space.tiny + style.space.roomy;
     const dots_inset = style.space.tiny;
     const dots_drop = style.space.medium;
     const title_drop = style.space.band;
+    /// Of the author over the title's next line.
     const author_rise = style.space.small;
+    /// From the author to the line under it.
     const line_step = style.space.wide;
+    /// Of the progress bar over the cover's foot.
     const bar_rise = style.space.tiny + style.space.roomy;
+    /// The least between the last line over the bar and the bar.
     const bar_clear = style.space.medium;
     const bar_thick = style.space.small;
     const percent_drop = style.space.snug + style.space.medium;
 };
-/// The hero's dots take a fingertip's taps in from the right margin, near its top: down
-/// to this far under the hero's top.
+/// The hero's dots take a fingertip's taps in from the right margin, down to a little under
+/// the hero's top.
 const hero_dots_left = screen_width - margin - style.fingertip;
 const hero_dots_reach_below = style.space.band;
 const hero_dots_bottom = hero_top + hero_dots_reach_below;
-/// A notice's baseline, between the grid and the pager.
+/// From the baseline of a line at the foot down to the pager.
 const message_above_pager = style.space.roomy;
-const empty_drop = style.space.wider; // "No books here yet.", under the grid's top
+/// From the grid's top to what an empty page says.
+const empty_drop = style.space.wider;
 const message_baseline = footer.top - message_above_pager;
-/// The notice that something is wrong with the device's syncs or downloads, in the same
-/// place: a pill as tall as the tabs row's buttons, over the pager's middle, its words and
-/// then its cross. It stands on the pager's band, the furthest from the titles over it, and
-/// takes taps a fingertip tall up from there, over the foot of the last row's place, under
-/// its titles.
+/// The notice that something is wrong with the device's syncs or downloads, on the pager's
+/// band: a pill over its middle, its words and then its cross.
 const problem_pill = struct {
     const width = 2 * style.button_width;
     const left = (screen_width - width) / 2;
     const right = left + width;
     const top = footer.top - button_height;
     const taps_top = footer.top - style.fingertip;
-    const close_left = right - style.fingertip; // The cross's taps, to its right end
+    /// The cross's taps, to the pill's right end.
+    const close_left = right - style.fingertip;
     const label_pad = style.space.wide;
     const label_width = close_left - left - label_pad;
 };
@@ -119,42 +119,34 @@ fn last_titles(comptime top: comptime_int, comptime rows: comptime_int) comptime
 }
 /// The menu takes taps left of here, in the status strip.
 const menu_right = style.space.band + style.space.tall;
-const status_menu_rise = style.space.small; // The menu's lines' top over it
-const battery_reach = style.button_width; // And the battery this far from the right edge
+/// The menu's lines' top over the strip's middle.
+const status_menu_rise = style.space.small;
+/// The battery takes taps this far in from the right edge.
+const battery_reach = style.button_width;
 
-// Filter, search and stats: round buttons a circle across the tabs row, an icon
-// in each, taking taps a fingertip across, past the circle either side
-const button_top = 0;
+/// Filter, search and stats are round buttons, a circle as tall as the tabs row each.
 const button_height = tabs_height;
-/// Taps this far either side of a round button's centre: a fingertip across.
+/// Each round button takes taps this far either side of its centre.
 const button_reach = style.space.wide;
 
-/// The round filter button, first in the row at the margin, filled while a filter other
-/// than All shows: it opens the list of what to show and how to sort (`list_rect`).
+/// The round filter button, first in the row, which opens the list (`list_rect`).
 const filter_left = margin;
 const filter_right = filter_left + button_height;
 const filter_cx = filter_left + button_height / 2;
 
-/// The list the filter's button drops: a rounded box from the margin, its gap under the
-/// button, of two parts, what to show and what to sort by, one shown at a time under
-/// their tabs, a row a fingertip tall across its top, the part shown marked as a choice
-/// in use is; inside a pad at its top and foot, a row a fingertip tall for each choice.
-/// The list takes as many rows as fit under the first page's button above the pager, so
-/// it's the same under every page's; a part takes as few columns as those rows let, its
-/// choices shared out evenly between them, and the box is as wide and tall as its larger
-/// part, so it never changes size between them. Each name stands its pad in from its
-/// column's side, in its part's room, a step of the scale its longest name fits, bold as
-/// the one in use is (drawing checks it, measured), and as much pad after it.
+/// The list the filter's button drops: what to show or what to sort by, a part at a time
+/// under their tabs, a row a fingertip tall for each choice.
 const list_gap = style.space.snug;
 const list_pad = style.space.small;
-const list_tabs = style.fingertip; // The tabs' row
+/// The tabs' row.
+const list_tabs = style.fingertip;
 const list_row = style.fingertip;
+/// Either side of a choice's name.
 const list_label_pad = style.space.wide;
 /// The line under the choice in use, in the list: down from its name's baseline.
 const choice_underline_below = style.space.small;
-/// A heading in the hero's place (a search's, the hidden books'), down from its top:
-/// the headline, the count, and the button back to all books, its label's room either
-/// side.
+/// A heading in the hero's place, down from its top: the headline, the count, and its
+/// button, its label's room either side.
 const search_head = struct {
     const query_drop = style.space.tall;
     const count_drop = style.space.wide + style.space.tall;
@@ -164,12 +156,12 @@ const search_head = struct {
 
 const footer = draw.bottom_pager;
 
-/// The day a page is drawn on, in local time: all a page says of when (the hero's "last
-/// read", in calendar days), so a page drawn in the morning is the same that evening.
-/// The clock in the status strip is drawn apart, as the page is shown (`draw_status`).
+/// The day a page is drawn on, in local time: all a page says of when.
 pub const Day = struct {
-    start_unix: u64, // Its first second, as the device's clock counts
-    utc_offset: i64, // Seconds east of UTC, where its days start
+    /// Its first second, as the device's clock counts.
+    start_unix: u64,
+    /// Seconds east of UTC, where its days start.
+    utc_offset: i64,
 
     /// The local day `unix` falls on, `utc_offset` seconds east of UTC.
     pub fn of(unix: u64, utc_offset: i64) Day {
@@ -195,71 +187,71 @@ pub const Hit = union(enum) {
     stats,
     heading_button,
     filter,
-    problem, // The notice that something is wrong (`Foot.problem`)
-    problem_close, // Its cross
+    /// The notice that something is wrong (`Foot.problem`).
+    problem,
+    /// Its cross.
+    problem_close,
 };
 
-// The round search button, a clear gap right of the filter button
 const search_gap = style.space.roomy;
 const search_cx = filter_right + search_gap + button_height / 2;
-// The round stats button, beside search, their taps just short of meeting
 const stats_cx = search_cx + 2 * button_reach + style.space.hair;
 
 comptime {
-    // The grid's columns between the margins, reaching both: no more than a pixel a gap
-    // left over at its side, not a cover's width, nor a gap's
     assert(columns > 1);
     assert(gutter >= gutter_least);
     assert(margin + columns * cell_step - gutter <= style.screen_width - margin);
     assert(grid_width - (columns * cell_step - gutter) < columns);
-    // A cover, its progress bar and its title fit in a row
     assert(style.cover.height + cell.bar_gap + cell_title_below < row_height);
-    // The strips, top to bottom, with page one's hero above its tabs
+}
+
+comptime {
     assert(status_height <= plain_tabs_top);
     assert(status_height <= hero_top);
     assert(hero_top + style.cover.hero_height <= hero_bottom);
     assert(hero_bottom <= hero_tabs_top);
     assert(hero_tabs_top + tabs_height <= hero_grid_top);
     assert(plain_tabs_top + tabs_height <= plain_grid_top);
-    // Both grids end above the notice, which is above the pager
     assert(hero_grid_top + hero_rows * row_height < message_baseline);
     assert(plain_grid_top + plain_rows * row_height < message_baseline);
     assert(message_baseline < footer.top);
     assert(footer.bottom <= style.screen_height);
-    // The notice of a problem, and its taps, are clear of the titles over it on every page,
-    // of the pager under it, and of the screen's sides
+}
+
+comptime {
     for ([_]comptime_int{
         last_titles(hero_grid_top, hero_rows),
         last_titles(plain_grid_top, plain_rows),
     }) |titles| {
         assert(titles < problem_pill.taps_top);
-        assert(titles + style.space.snug <= problem_pill.top); // Their letters' feet too
+        assert(titles + style.space.snug <= problem_pill.top);
     }
     assert(problem_pill.taps_top <= problem_pill.top);
     assert(problem_pill.left >= margin);
     assert(problem_pill.close_left - problem_pill.left >= style.fingertip);
-    assert(button_height / 2 > draw.cross_arm); // The cross inside its round end
-    // Each round button takes taps a fingertip across, its whole circle among them;
-    // the filter's at the margin, then search and stats, their taps apart
+    assert(button_height / 2 > draw.cross_arm);
+}
+
+comptime {
     assert(2 * button_reach >= style.fingertip);
     assert(2 * button_reach >= button_height);
     assert(filter_right - filter_left == button_height);
     assert(filter_cx + button_reach < search_cx - button_reach);
     assert(filter_right < search_cx - button_height / 2);
     assert(search_cx + button_reach < stats_cx - button_reach);
-    // The row fits the narrowest screen
     assert(stats_cx + button_reach <= screen_width - margin);
-    // The hero's dots are drawn where they take taps, a fingertip tall
+}
+
+comptime {
     assert(style.screen_width - margin - hero_text.dots_inset >= hero_dots_left);
     assert(hero_top + hero_text.dots_drop < hero_dots_bottom);
     assert(hero_dots_bottom - status_height >= style.fingertip);
     assert(margin < menu_right);
-    // The tabs row takes taps a fingertip tall and more, across the gaps around it
     assert(hero_grid_top - hero_bottom >= style.fingertip);
     assert(plain_grid_top - status_height >= style.fingertip);
-    // The list hangs from the margin under the filter's button, each row a fingertip
-    // tall, with room for the tabs and three rows at least under the hero's button above
-    // the pager (list_rect checks each family's fits, across too)
+}
+
+comptime {
     assert(filter_left == margin);
     assert(list_row >= style.fingertip);
     assert(list_tabs >= style.fingertip);
@@ -293,16 +285,15 @@ pub fn page_range(page: u32, books: u32) struct { first: u32, end: u32 } {
 
 pub fn page_count(books: u32) u32 {
     if (books <= grid_size(true)) return 1;
-    const later = books - grid_size(true); // On the pages after the first
-    const result = 1 + div_ceil(u32, later, grid_size(false));
-    // The last page holds the last book, and the page after it would hold none
+    const on_later_pages = books - grid_size(true);
+    const result = 1 + div_ceil(u32, on_later_pages, grid_size(false));
     assert(first_book(result - 1) < books);
     assert(first_book(result) >= books);
     return result;
 }
 
-/// Where the tabs row takes taps: from what's over it (the hero's place, or the status
-/// strip) down to the grid, more than the pills drawn, so a tap just off one still counts.
+/// Where the tabs row takes taps: all the room between what's over it (the hero's place, or
+/// the status strip) and the grid.
 fn tabs_band(hero: bool) struct { top: i32, bottom: i32 } {
     const top: i32 = if (hero) hero_bottom else status_height;
     const bottom = grid_top(hero);
@@ -323,26 +314,23 @@ fn grid_top(hero: bool) i32 {
     return result;
 }
 
-/// What a tap lands on of the notice of a problem, on a page that shows one, whatever is
-/// under it: null for a tap off it.
+/// What a tap lands on of the notice of a problem, on a page that shows one: null for a tap
+/// off it.
 pub fn problem_hit(x: i32, y: i32) ?Hit {
     if (y < problem_pill.taps_top or y >= footer.top) return null;
     if (x < problem_pill.left or x >= problem_pill.right) return null;
     return if (x < problem_pill.close_left) .problem else .problem_close;
 }
 
-/// What a tap on this library page lands on, its notice of a problem apart
-/// (`problem_hit`). While `headed`, the hero's place holds a
-/// heading (a search's, or the hidden books'), and tapping it goes back to all books.
+/// What a tap on this library page lands on, the notice of a problem apart (`problem_hit`).
+/// While `headed`, a heading is in the hero's place, all of it its button.
 pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     const hero = page == 0;
     if (y < status_height) {
         if (x < menu_right) return .menu;
-        // The battery and its percent, with room for a fingertip
         if (x >= style.screen_width - battery_reach) return .battery;
         return .none;
     }
-    // The hero's place takes taps from the status strip down
     if (hero and y < hero_bottom) {
         if (headed) return .heading_button;
         if (x >= hero_dots_left and y < hero_dots_bottom) return .hero_dots;
@@ -357,8 +345,6 @@ pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     };
     if (y >= footer.top and y < footer.bottom) return .none;
     const top = grid_top(hero);
-    // Each cover takes taps to the middle of the gap either side of it, and no further
-    // than that past the first's left and the last's right
     const half_gap = gutter / 2;
     if (y < top or x < margin - half_gap) return .none;
     if (x >= margin + columns * cell_step - half_gap) return .none;
@@ -369,7 +355,6 @@ pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     const index = first + row * columns + column;
     if (index >= books) return .none;
     assert(index - first < grid_size(hero));
-    // A book's actions come from pressing and holding it, so the whole cell is the book
     return .{ .book = index };
 }
 
@@ -383,8 +368,8 @@ fn hit_tabs(x: i32) Hit {
 
 pub const Rect = style.Rect;
 
-/// What a filter needs the family to offer: telling the store's books in the cloud from
-/// those on the device is a store's. Any book is hidden on any device.
+/// What a filter needs the family to offer: a store, to tell the books in its cloud from
+/// those on the device.
 fn filter_needs(f: catalog.Filter) ?Feature {
     return switch (f) {
         .all, .unread, .read, .articles, .hidden => null,
@@ -392,14 +377,15 @@ fn filter_needs(f: catalog.Filter) ?Feature {
     };
 }
 
-/// The most filters a family offers: every one.
 const filters_most: u32 = std.enums.values(catalog.Filter).len;
+
+/// Compile-time branches enough to work out the filters offered for every place in the list.
+const offered_branches_max = 100_000;
 
 /// The filters the list offers, of those the family `offers` has, in their order.
 pub fn filters_offered(comptime offers: Offers) []const catalog.Filter {
     const offered = comptime offered: {
-        // Asked of every place in the list worked out at compile time, each its own turns
-        @setEvalBranchQuota(100_000);
+        @setEvalBranchQuota(offered_branches_max);
         var list: []const catalog.Filter = &.{};
         for (std.enums.values(catalog.Filter)) |f| {
             const needed = filter_needs(f);
@@ -407,7 +393,7 @@ pub fn filters_offered(comptime offers: Offers) []const catalog.Filter {
         }
         break :offered list[0..list.len].*;
     };
-    comptime assert(offered.len > 0); // Every family offers All
+    comptime assert(offered[0] == .all);
     comptime assert(offered.len <= filters_most);
     return &offered;
 }
@@ -461,8 +447,7 @@ pub const Part = enum {
 
 const parts = std.enums.values(Part);
 
-/// The choices part `part` offers, of those the family `offers` has: every order sorts
-/// on any device.
+/// The choices part `part` offers, of those the family `offers` has.
 fn choices_offered(comptime offers: Offers, comptime part: Part) []const Choice {
     const offered = comptime offered: {
         var list: []const Choice = &.{};
@@ -484,19 +469,18 @@ fn choices_offered(comptime offers: Offers, comptime part: Part) []const Choice 
 /// Where the list starts: under the filter's button, on the page with the hero or one
 /// without.
 fn list_top(hero: bool) i32 {
-    const result = tabs_top(hero) + button_top + button_height + list_gap;
+    const result = tabs_top(hero) + button_height + list_gap;
     assert(result > tabs_top(hero));
     return result;
 }
 
-/// The rows the list takes: as many as fit under the first page's button, its tightest,
-/// above the pager, below the headings, inside the pads.
+/// The rows the list has room for under the first page's button, the lowest, over the pager.
 const list_rows: u32 = @divTrunc(
     footer.top - list_top(true) - 2 * list_pad - list_tabs,
     list_row,
 );
 
-/// How many columns a part of `count` choices takes, and how many rows each.
+/// How many columns a part of `count` choices takes: as few as `list_rows` lets.
 fn part_columns(count: u32) u32 {
     assert(count > 0);
     const result = div_ceil(u32, count, list_rows);
@@ -504,6 +488,7 @@ fn part_columns(count: u32) u32 {
     return result;
 }
 
+/// How many rows each of those columns takes, the choices shared out evenly.
 fn part_rows(count: u32) u32 {
     const result = div_ceil(u32, count, part_columns(count));
     assert(result <= list_rows);
@@ -519,9 +504,8 @@ fn part_width(comptime offers: Offers, comptime part: Part) i32 {
     return width;
 }
 
-/// The list's size with the choices the family `offers`: its wider part's columns
-/// across, at least its tabs', and its longest column down, under the tabs, inside the
-/// pads.
+/// The list's size with the choices the family `offers`, the same whichever part shows: as
+/// wide and tall as its larger one takes.
 fn list_size(comptime offers: Offers) struct { w: u32, h: u32 } {
     var rows: u32 = 0;
     var width: i32 = 0;
@@ -533,14 +517,13 @@ fn list_size(comptime offers: Offers) struct { w: u32, h: u32 } {
     }
     width = @max(width, tabs);
     const height = 2 * list_pad + list_tabs + @as(i32, @intCast(rows)) * list_row;
-    // Across the screen between the margins, and above the pager under either button
     assert(filter_left + width <= screen_width - margin);
     assert(list_top(true) + height <= footer.top);
     return .{ .w = @intCast(width), .h = @intCast(height) };
 }
 
-/// Where tab `part` takes taps and is drawn, across the list's top: each its part's
-/// column wide, side by side, under the button of the page with the hero or one without.
+/// Where tab `part` takes taps and is drawn, in the list `list_rect` places: across its top,
+/// each its part's column wide.
 fn tab_cell(comptime offers: Offers, part: Part, hero: bool) Rect {
     var x: i32 = filter_left;
     for (parts) |p| {
@@ -553,13 +536,14 @@ fn tab_cell(comptime offers: Offers, part: Part, hero: bool) Rect {
         .w = @intCast(part.column_width()),
         .h = list_tabs,
     };
-    assert(list_rect(offers, hero).joined(r).w == list_rect(offers, hero).w); // Inside, across
+    const box = list_rect(offers, hero);
+    assert(std.meta.eql(box.joined(r), box));
     assert(r.h >= style.fingertip);
     return r;
 }
 
 /// The list's box, with the choices the family `offers`, under the button of the page
-/// with the hero or one without: what it's drawn in, and shown.
+/// with the hero or one without.
 pub fn list_rect(comptime offers: Offers, hero: bool) Rect {
     const size = comptime list_size(offers);
     const r: Rect = .{ .x = filter_left, .y = @intCast(list_top(hero)), .w = size.w, .h = size.h };
@@ -568,8 +552,8 @@ pub fn list_rect(comptime offers: Offers, hero: bool) Rect {
     return r;
 }
 
-/// Where the `index`th choice of part `part` takes taps and is drawn, in the list under
-/// the button of the page with the hero or one without: down its column, then the next.
+/// Where the `index`th choice of part `part` takes taps and is drawn, in the list `list_rect`
+/// places: down its column, then the next.
 fn choice_cell(comptime offers: Offers, comptime part: Part, hero: bool, index: u32) Rect {
     const count: u32 = @intCast(choices_offered(offers, part).len);
     assert(index < count);
@@ -585,8 +569,7 @@ fn choice_cell(comptime offers: Offers, comptime part: Part, hero: bool, index: 
         .h = list_row,
     };
     const box = list_rect(offers, hero);
-    assert(box.joined(r).w == box.w); // Inside the box, across
-    assert(box.joined(r).h == box.h); // And down
+    assert(std.meta.eql(box.joined(r), box));
     return r;
 }
 
@@ -594,7 +577,7 @@ fn choice_cell(comptime offers: Offers, comptime part: Part, hero: bool, index: 
 pub const ListTap = union(enum) { tab: Part, choice: Choice };
 
 /// What a tap at `x`,`y` lands on in the list, part `shown` under its tabs: null for
-/// anywhere off its tabs and rows, which closes it.
+/// anywhere off its tabs and rows.
 pub fn list_hit(comptime offers: Offers, hero: bool, shown: Part, x: i32, y: i32) ?ListTap {
     const box = list_rect(offers, hero);
     if (!box.contains(x, y)) return null;
@@ -609,11 +592,10 @@ pub fn list_hit(comptime offers: Offers, hero: bool, shown: Part, x: i32, y: i32
             }
         }
     }
-    return null; // A pad, or a column's foot past its last row
+    return null;
 }
 
-/// The middle of tab `part` in the list under the first page's button, for a script
-/// to tap.
+/// The middle of tab `part` in the list under the first page's button, for a script to tap.
 pub fn tab_place(comptime offers: Offers, part: Part) style.Point {
     const r = tab_cell(offers, part, true);
     const point: style.Point = .{ .x = @intCast(r.x + r.w / 2), .y = @intCast(r.y + r.h / 2) };
@@ -621,9 +603,8 @@ pub fn tab_place(comptime offers: Offers, part: Part) style.Point {
     return point;
 }
 
-/// The middle of choice `choice`'s row in the list under the first page's button, with
-/// its part's tab shown (`Part.of`), for a script to tap: null for a filter the family
-/// `offers` no row.
+/// The middle of `choice`'s row in the list under the first page's button, for a script to
+/// tap: null for a filter the family `offers` no row.
 pub fn list_place(comptime offers: Offers, choice: Choice) ?style.Point {
     inline for (parts) |p| {
         for (choices_offered(offers, p), 0..) |c, i| {
@@ -639,13 +620,12 @@ pub fn list_place(comptime offers: Offers, choice: Choice) ?style.Point {
             }
         }
     }
-    assert(choice == .filter); // Every order is offered
+    assert(choice == .filter);
     return null;
 }
 
-/// Draws the list the family `offers` over `page`, under the button of the page with
-/// the hero or one without, part `tab` shown under its tabs, the filter `shown` and the
-/// order `order` marked as in use.
+/// Draws the list the family `offers` over `page`, where `list_rect` places it, part `tab`
+/// under its tabs, the filter `shown` and the order `order` marked as in use.
 pub fn render_list(
     comptime offers: Offers,
     fonts: Fonts,
@@ -657,7 +637,7 @@ pub fn render_list(
 ) !void {
     const box = list_rect(offers, hero);
     assert(box.x == filter_left);
-    draw.box(page, box.x, box.y, box.w, box.h); // Its rounded inside white: over the other tab's
+    draw.box(page, box.x, box.y, box.w, box.h);
     for (parts) |p| {
         const tab_box = tab_cell(offers, p, hero);
         const baseline = fonts.small.centred_baseline(@intCast(tab_box.y), list_tabs);
@@ -665,7 +645,6 @@ pub fn render_list(
         const x: f32 = @floatFromInt(tab_box.x + list_label_pad);
         try draw.choice(fonts, page, x, .left, baseline, p.heading(), p == tab, underline);
     }
-    // A rule under the tabs, so the part's columns read as its own, never a tab's
     const rule_y: u32 = @intCast(list_top(hero) + list_pad + list_tabs);
     const rule_inset = list_label_pad;
     page.fill_rect(box.x + rule_inset, rule_y, box.w - 2 * rule_inset, style.fine_line, style.rule);
@@ -700,9 +679,10 @@ fn render_part(
     }
 }
 
-/// The middle of a control's taps on the library's first page, the hero's: a book's,
-/// of the grid's `book`th; the heading's button's, the hero's place while headed.
+/// The middle of a control's taps on the library's first page: the heading's button's is the
+/// hero's, which it takes the place of.
 pub fn place(h: Hit) style.Point {
+    assert(h != .none);
     const status_middle = status_height / 2;
     const band = tabs_band(true);
     const tabs_middle = @divTrunc(band.top + band.bottom, 2);
@@ -732,7 +712,7 @@ pub fn place(h: Hit) style.Point {
             .x = (problem_pill.close_left + problem_pill.right) / 2,
             .y = (problem_pill.taps_top + footer.top) / 2,
         },
-        .none => unreachable, // Not a control
+        .none => unreachable,
     };
     assert(point.x >= 0);
     assert(point.y < style.screen_height);
@@ -783,20 +763,18 @@ fn percent_badge(font: *Font, page: Page, x: u32, y: u32, percent: u32) !void {
     try draw_badge(font, page, x, foot_middle(y), s);
 }
 
-/// How a book's download is getting on, as its tile says it: a word. When it's next tried,
-/// and why it failed, are its card's to say (ui/book_actions.zig `transfer_note`), so a
-/// tile is drawn again only as its word changes.
+/// How a book's download is getting on, as its tile says it, in a word: its card says the
+/// rest (ui/book_actions.zig `transfer_note`).
 pub const Coming = enum {
     downloading,
     waiting,
     failed,
 
-    /// What the tile says of `transfer`; null for a book only asked for, which stays as the
+    /// What the tile says of `transfer`: null for a book only asked for, which stays as the
     /// catalog lists it.
     pub fn of(transfer: Transfer) ?Coming {
         return switch (transfer) {
             .asked => null,
-            // Till the device's catalog lists it here
             .downloading, .here => .downloading,
             .waiting => .waiting,
             .failed => .failed,
@@ -815,8 +793,7 @@ pub const Coming = enum {
 };
 
 /// How a book's download is getting on, in a white pill across the foot of the cover whose
-/// bottom is at `y`, as the corner badges are drawn. In black and white, as the panel shows
-/// cleanly without a flash.
+/// bottom is at `y`.
 fn coming_badge(font: *Font, page: Page, x: u32, y: u32, coming: Coming) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top + style.cover.height);
@@ -825,7 +802,7 @@ fn coming_badge(font: *Font, page: Page, x: u32, y: u32, coming: Coming) !void {
     const left: f32 = @floatFromInt(x + badge.inset);
     const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
     const w = try font.measure(label);
-    assert(w + 2 * badge.label_pad <= right - left); // Inside its cover, clear of both sides
+    assert(w + 2 * badge.label_pad <= right - left);
     const cy = foot_middle(y);
     page.pill(left + r, right - r, cy, r, style.black);
     page.pill(left + r, right - r, cy, r - style.stroke, style.white);
@@ -840,7 +817,7 @@ fn cloud_badge(page: Page, x: u32, y: u32) void {
     const height: f32 = 2 * badge.radius;
     const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
     const middle = right - icons.cloud_width(height) / 2;
-    assert(middle > @as(f32, @floatFromInt(x + style.cover.width / 2))); // Its right half
+    assert(middle > @as(f32, @floatFromInt(x + style.cover.width / 2)));
     icons.cloud(page, middle, foot_middle(y), height);
 }
 
@@ -859,18 +836,14 @@ const badge = struct {
     const label_pad = style.space.small;
 };
 
-/// The band at a cover's foot its badges are drawn in (the percent read, how its download
-/// is getting on, the cloud), each as tall as a pill, over the band's inset: a cover set in
-/// type keeps its author above it (ui/covers.zig), so none is ever drawn over it.
+/// The band at a cover's foot its badges are drawn in, which a cover set in type keeps its
+/// author above (ui/covers.zig).
 pub const cover_foot = badge.inset + 2 * badge.radius;
-/// The band at a cover's head its badges are drawn in (the series, the tick), each as
-/// tall as a pill, under the band's inset: a cover set in type starts its title under
-/// it (ui/covers.zig), so none is ever drawn over it.
+/// The band at a cover's head its badges are drawn in, which a cover set in type starts its
+/// title under (ui/covers.zig).
 pub const cover_head = badge.inset + 2 * badge.radius;
 
 comptime {
-    // Bands at the cover's head and foot, apart, each with room for a pill at one
-    // corner and a cloud or a tick at the other
     assert(cover_head + cover_foot < style.cover.height);
     assert(4 * (badge.inset + badge.radius) < style.cover.width);
 }
@@ -924,7 +897,7 @@ fn button_outline(page: Page, left: f32, right: f32, top: i32) void {
     assert(right > left);
     assert(left >= margin);
     const r: f32 = button_height / 2;
-    const cy: f32 = @floatFromInt(top + button_top + button_height / 2);
+    const cy: f32 = @floatFromInt(top + button_height / 2);
     page.pill(left + r, right - r, cy, r, style.black);
     page.pill(left + r, right - r, cy, r - style.stroke, style.white);
 }
@@ -976,13 +949,10 @@ fn draw_hero(
     const author_y: i32 = title_y + below_title;
     const has_byline = try draw_hero_byline(fonts, page, e, left_px, author_y, avail);
     const bar_y = hero_top + style.cover.hero_height - hero_text.bar_rise;
-    // The author, even under the longest title, is clear of the bar
     assert(author_y < bar_y);
-    // Under the author (or the title, when there's no author): when it was last read,
-    // and how long in noface, so the card says more than the cover does. Only for a
-    // book really opened, as stock also dates downloads, and only clear of the bar.
     const line_y = if (has_byline) author_y + hero_text.line_step else author_y;
-    if (e.was_opened() and line_y < bar_y - hero_text.bar_clear) {
+    const has_room = line_y < bar_y - hero_text.bar_clear;
+    if (e.was_opened() and has_room) {
         var when_buf: [stats.ago_bytes_max]u8 = undefined;
         if (stats.ago(&when_buf, e.last, today.start_unix, today.utc_offset)) |when| {
             try draw_hero_last_read(fonts, page, e, when, left_px, line_y, avail);
@@ -1000,8 +970,8 @@ fn draw_hero(
 /// The longest progress label: 100%, and the most minutes a u64 holds.
 const progress_label_bytes_max = 47;
 
-/// Under the hero's bar: "62% read", and how long is left, as the reader's footer says
-/// it ("62% read  ·  3 h 20 min left"), or that the book's speed is still being learned.
+/// Under the hero's bar: how much is read, and how long is left, as the reader's footer
+/// says it, or that the book's speed is still being learned.
 fn progress_label(
     buf: *[progress_label_bytes_max]u8,
     percent: u32,
@@ -1025,6 +995,12 @@ test "an empty page says why, by what it shows" {
     try std.testing.expectEqualStrings("No hidden books.", empty_text(.hidden));
 }
 
+test "a book all down is still coming till the catalog lists it, one only asked for isn't" {
+    try std.testing.expectEqual(@as(?Coming, .downloading), Coming.of(.here));
+    const asked: Transfer = .{ .asked = .{ .at_s = 0, .next_s = null } };
+    try std.testing.expectEqual(@as(?Coming, null), Coming.of(asked));
+}
+
 test "the hero's progress says how long is left once it's known" {
     var buf: [progress_label_bytes_max]u8 = undefined;
     try std.testing.expectEqualStrings("62% read", progress_label(&buf, 62, .none));
@@ -1032,7 +1008,10 @@ test "the hero's progress says how long is left once it's known" {
     try std.testing.expectEqualStrings("62% read  \u{b7}  Learning reading speed", learning);
     const both = progress_label(&buf, 62, .{ .minutes = 200 });
     try std.testing.expectEqualStrings("62% read  \u{b7}  3 h 20 min left", both);
-    // The longest it can be fits whole
+}
+
+test "the longest the hero's progress can be fits whole" {
+    var buf: [progress_label_bytes_max]u8 = undefined;
     const longest = progress_label(&buf, 100, .{ .minutes = std.math.maxInt(u64) });
     const whole = "100% read  \u{b7}  307445734561825860 h 15 min left";
     try std.testing.expectEqualStrings(whole, longest);
@@ -1091,7 +1070,6 @@ fn draw_hero_last_read(
     }
     const left: f32 = @floatFromInt(left_px);
     try draw.clipped(fonts.caption, page, left, line_y, line, avail);
-    // Gray, like the author
     fonts.caption.fade(page, left_px, line_y, @intFromFloat(avail), style.faded);
 }
 
@@ -1120,8 +1098,6 @@ fn draw_cell(
             if (e.is_read()) tick_badge(page, x, y);
             if (e.series) |s| try series_badge(fonts.caption, page, x, y, s.index);
         },
-        // Not on the device: its cover faded, and a badge saying where it is, or how its
-        // download is getting on, which a tap on it says more of
         .cloud, .downloading => {
             page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
             if (coming) |c| {
@@ -1138,16 +1114,13 @@ fn draw_cell(
     _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);
 }
 
-/// The status strip along the top of `page`, from `quick` as read now: drawn as a page
-/// is shown and as the status moves on, never kept in a page drawn ahead, so the clock
-/// moving on draws nothing but the strip.
+/// The status strip along the top of `page`, from `quick` as read now, drawn as a page is
+/// shown.
 pub fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !void {
     assert(page.stride >= page.width);
     assert(status_height * page.stride <= page.buf.len);
     @memset(page.buf[0 .. status_height * page.stride], style.white);
     const w: f32 = @floatFromInt(page.width);
-    // One centre line for everything in the strip: the text's capitals centred on it,
-    // the menu's lines from a little over it
     const centre = status_height / 2;
     const baseline = fonts.caption.centred_on(centre);
     assert(baseline < status_height);
@@ -1165,11 +1138,12 @@ pub fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !v
     );
 }
 
+const longest_noun = "article";
 /// How a heading says how many books there are, and the most that takes.
 const heading_count_format = "{d} {s}{s}";
 const heading_count_bytes_max = std.fmt.count(
     heading_count_format,
-    .{ std.math.maxInt(u32), "article", "s" },
+    .{ std.math.maxInt(u32), longest_noun, "s" },
 );
 
 /// A search's words as a heading says them, in quotation marks, and the most that takes:
@@ -1179,16 +1153,19 @@ const quoted_bytes_max = std.fmt.count(quoted_format, .{""}) + search.query_byte
 
 /// What a heading in the hero's place says, as drawn (`heading_text`).
 const HeadingText = struct {
-    kicker: []const u8, // What's shown, quiet, over it
+    kicker: []const u8,
     headline: []const u8,
-    quoted: bool, // The headline in quotation marks: a search's words
-    count: u32, // Books shown
-    noun: []const u8 = "book", // What each is called, one of them
-    button: []const u8, // What its button says: back to all books, or the lists' action
+    /// Whether the headline is in quotation marks, as a search's words are.
+    quoted: bool,
+    /// The books shown.
+    count: u32,
+    /// What one of them is called.
+    noun: []const u8 = "book",
+    /// What its button says.
+    button: []const u8,
 };
 
-/// In the hero's place while a search or the hidden books show: what they are, how
-/// many books there are, and a button back to all books.
+/// In the hero's place: what the page shows, how many books there are, and a button.
 fn draw_heading(fonts: Fonts, page: Page, heading: HeadingText) !void {
     assert(heading.headline.len > 0);
     assert(heading.button.len > 0);
@@ -1206,22 +1183,21 @@ fn draw_heading(fonts: Fonts, page: Page, heading: HeadingText) !void {
     try draw.clipped(fonts.hero, page, left, headline_y, headline, avail);
     var count: [heading_count_bytes_max]u8 = undefined;
     const plural = if (heading.count == 1) "" else "s";
-    assert(heading.noun.len <= "article".len); // Within the count's room
+    assert(heading.noun.len <= longest_noun.len);
     const books = line_of(&count, heading_count_format, .{ heading.count, heading.noun, plural });
     try fonts.small.draw(page, left, hero_top + search_head.count_drop, books);
     const label = heading.button;
     const w = try fonts.small.measure(label);
-    const top: i32 = hero_top + search_head.button_drop - button_top;
-    // The button stays inside the hero's place, where its taps go
+    const top: i32 = hero_top + search_head.button_drop;
     comptime assert(hero_top + search_head.button_drop + button_height <= hero_bottom);
     const pad = search_head.button_pad;
     button_outline(page, left, left + w + 2 * pad, top);
-    const baseline = fonts.small.centred_baseline(top + button_top, button_height);
+    const baseline = fonts.small.centred_baseline(top, button_height);
     try fonts.small.draw(page, left + pad, baseline, label);
 }
 
-/// Whether a choice's name `label` fits its part's `room` in the list, measured in the
-/// bold it's drawn in as the one in use, and in the plain small font otherwise.
+/// Whether a choice's name `label` fits its part's `room` in the list, both in the bold of the
+/// one in use and in the plain font of the rest.
 fn list_label_fits(fonts: Fonts, label: []const u8, room: i32) !bool {
     assert(label.len > 0);
     const bold = try fonts.title.measure(label);
@@ -1231,14 +1207,12 @@ fn list_label_fits(fonts: Fonts, label: []const u8, room: i32) !bool {
     return width <= room;
 }
 
-/// A round button in the tabs row whose top is `top`, centred at `cx`, with `glyph` in
-/// it: outlined, or filled black with the glyph in white while what it stands for is
-/// `on`, like a toggle that's on. `glyph` has `draw(self, page: Page, cx: f32, cy: f32)
-/// !void`, as icons.draw_white takes.
+/// A round button in the tabs row whose top is `top`, centred at `cx`, `glyph` in it as
+/// `icons.draw_white` takes one: outlined, or white on black while `on`.
 fn round_button(page: Page, comptime cx: comptime_int, top: i32, on: bool, glyph: anytype) !void {
     comptime assert(cx - button_height / 2 >= margin);
     comptime assert(cx + button_height / 2 <= screen_width - margin);
-    const cy_px = top + button_top + button_height / 2;
+    const cy_px = top + button_height / 2;
     const cy: f32 = @floatFromInt(cy_px);
     const r: f32 = button_height / 2;
     if (on) {
@@ -1252,33 +1226,32 @@ fn round_button(page: Page, comptime cx: comptime_int, top: i32, on: bool, glyph
 
 fn draw_tabs(page: Page, top: i32, filter: catalog.Filter, searching: bool) !void {
     assert(top == hero_tabs_top or top == plain_tabs_top);
-    const cy: f32 = @floatFromInt(top + button_top + button_height / 2);
+    const cy: f32 = @floatFromInt(top + button_height / 2);
     const r: f32 = button_height / 2;
-    // Filled while a filter other than All shows, and while a search does
     try round_button(page, filter_cx, top, filter != .all, icons.Funnel{});
     try round_button(page, search_cx, top, searching, icons.Magnifier{ .scale = 0.8 });
     button_outline(page, stats_cx - r, stats_cx + r, top);
     icons.bar_chart(page, stats_cx, cy);
 }
 
-/// The books to draw: those on page `index` (`shown`) of the `count` let through, and
-/// the book to continue where this page draws it: page one's, without a heading in its
-/// place (`View.heading`), else null. Resolved once, by whoever reads the page's books.
+/// The books to draw: those on the page (`shown`), of the `count` let through, and the book
+/// to continue on a page that draws it (`View.draws_hero`).
 pub const Books = struct {
     shown: []catalog.Entry,
     hero: ?*catalog.Entry,
     count: u32,
     /// How long the hero has left at its own speed, or that it's still learning it.
     hero_time_left: catalog.TimeLeft = .none,
-    /// How the download of each of `shown` is getting on, in their order; null for a book
-    /// here, or in the cloud with nothing known to be bringing it.
+    /// How the download of each of `shown` is getting on, in their order: null for one nothing
+    /// is known to be bringing.
     coming: [page_books_max]?Coming = @splat(null),
 };
 
 /// What the page says at its foot, between the grid and the pager: one thing at a time.
 pub const Foot = union(enum) {
     none,
-    line: []const u8, // Said once, of what was just done or found; never empty
+    /// Said once, of what was just done or found; never empty.
+    line: []const u8,
     /// What's wrong with the device's syncs or downloads; never `.none`.
     problem: Problem,
 };
@@ -1286,15 +1259,15 @@ pub const Foot = union(enum) {
 /// What the notice of `problem` says.
 fn problem_label(problem: Problem) []const u8 {
     return switch (problem) {
-        .none => unreachable, // `Foot.problem` is one
+        .none => unreachable,
         .sync_failing => "Syncing isn't working",
         .downloads_stuck => "Downloads are stuck",
     };
 }
 
-/// The notice of `problem`, which a tap says more of, and its cross, which puts it away: in
-/// black and white, as the panel shows cleanly without a flash.
+/// The notice of `problem`, which a tap says more of, and its cross, which puts it away.
 fn draw_problem(fonts: Fonts, page: Page, problem: Problem) !void {
+    assert(problem != .none);
     const label = problem_label(problem);
     assert(try fonts.small.measure(label) <= problem_pill.label_width);
     button_outline(page, problem_pill.left, problem_pill.right, problem_pill.top);
@@ -1307,31 +1280,29 @@ fn draw_problem(fonts: Fonts, page: Page, problem: Problem) !void {
 
 /// Which of the library's pages shows, and what's set over it.
 pub const View = struct {
-    index: u32, // Which page: the first, with the hero, is 0
-    /// The filter shown: the hidden books' (each offered to be shown again) or another.
+    /// Which page, from 0: the first has the hero's place.
+    index: u32,
     filter: catalog.Filter,
-    query: []const u8 = "", // The search's words: a search's results show when set
+    /// The search's words, empty for none.
+    query: []const u8 = "",
     foot: Foot = .none,
     today: Day,
-    /// The reading lists' items waiting, and how getting or checking them goes: what
-    /// the Articles' heading says.
+    /// What the Articles' heading says of the reading lists.
     lists: Lists = .{},
     /// The one reading list whose articles alone show, by name; empty for every article.
     list: []const u8 = "",
 
-    /// What the first page has in the hero's place instead of the hero: a search's
-    /// results, or the hidden books; null for the hero, when there is one. The one place
-    /// this is decided, for drawing, for taps, and for which books a page reads.
+    /// What the first page has in the hero's place: null for the hero, when there is one.
     pub fn heading(v: View) ?Heading {
         if (!heads(v.filter, v.query)) return null;
         if (v.query.len > 0) {
-            assert(v.filter != .hidden); // One or the other, as a search looks through every book
+            assert(v.filter != .hidden);
             return .{ .search = v.query };
         }
         return switch (v.filter) {
             .hidden => .hidden,
             .articles => .{ .articles = .{ .lists = v.lists, .list = v.list } },
-            .all, .unread, .read, .downloaded => unreachable, // `heads` takes none of them
+            .all, .unread, .read, .downloaded => unreachable,
         };
     }
 
@@ -1341,9 +1312,8 @@ pub const View = struct {
     }
 };
 
-/// Whether the first page of the library shown with `filter`, searched for `query`
-/// (empty for none), has a heading in the hero's place: a search's, the hidden books',
-/// or the articles'. The one rule, for drawing, taps, and which books a page lists.
+/// Whether the first page shown with `filter`, searched for `query` (empty for none), has a
+/// heading in the hero's place.
 pub fn heads(filter: catalog.Filter, query: []const u8) bool {
     const by_filter = switch (filter) {
         .hidden, .articles => true,
@@ -1360,22 +1330,21 @@ pub const Heading = union(enum) { search: []const u8, hidden, articles: Articles
 /// name, its articles shown; empty for every article.
 pub const Articles = struct { lists: Lists, list: []const u8 };
 
-/// What the Articles' heading says of the reading lists: how many items wait to be got,
-/// and whether they're being got (how far) or the lists checked, as the reader asked.
+/// What the Articles' heading says of the reading lists: how many items wait to be got, how
+/// far getting them is, and whether the lists are being checked.
 pub const Lists = struct {
     waiting: u32 = 0,
     getting: ?struct { done: u32, total: u32 } = null,
     checking: bool = false,
 };
 
-/// Draws library page `view` of `books` whole into `page`, but for its status strip, left
-/// white: that's drawn as the page is shown (`draw_status`), from the status read then.
+/// Draws library page `view` of `books` whole into `page`, its status strip left white for
+/// `draw_status`.
 pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: View) !void {
     const index = view.index;
     const with_hero = index == 0;
     assert(books.shown.len <= grid_size(with_hero));
     assert(books.shown.len <= books.count);
-    // Resolved for this page: the hero only where it's drawn
     if (!view.draws_hero()) assert(books.hero == null);
     @memset(page.buf, style.white);
     if (with_hero) {
@@ -1393,8 +1362,8 @@ pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: 
         const at = cell_origin(@intCast(i), with_hero);
         try draw_cell(pool, fonts, page, e, books.coming[i], at.x, at.y);
     }
-    // Nothing at all shown: the hero, when there is one, is a book here too
-    if (books.count == 0 and books.hero == null) {
+    const has_books = books.count > 0 or books.hero != null;
+    if (!has_books) {
         const empty = empty_text(view.heading());
         try fonts.small.draw(page, margin, @intCast(top + empty_drop), empty);
     }
@@ -1419,9 +1388,10 @@ fn empty_text(heading: ?Heading) []const u8 {
     };
 }
 
-/// What the Articles' button says, and the most that takes.
+/// What the Articles' button says while items are got, the longest it says, and its bytes.
+const getting_format = "Getting {d} of {d}\u{2026}";
 const lists_button_bytes_max = std.fmt.count(
-    "Getting {d} of {d}\u{2026}",
+    getting_format,
     .{ std.math.maxInt(u32), std.math.maxInt(u32) },
 );
 
@@ -1432,11 +1402,11 @@ fn heading_text(
     books: Books,
     button_buffer: *[lists_button_bytes_max]u8,
 ) HeadingText {
-    assert(books.hero == null); // A heading takes the hero's place
+    assert(books.hero == null);
     return switch (heading) {
         .search => |query| search: {
             assert(query.len > 0);
-            assert(query.len <= search.query_bytes_max); // A search's words, typed
+            assert(query.len <= search.query_bytes_max);
             break :search .{
                 .kicker = "Search results",
                 .headline = query,
@@ -1467,8 +1437,8 @@ fn heading_text(
 /// what it's doing.
 fn lists_button(lists: Lists, buffer: *[lists_button_bytes_max]u8) []const u8 {
     if (lists.getting) |getting| {
-        assert(getting.done < getting.total); // One is under way
-        return line_of(buffer, "Getting {d} of {d}\u{2026}", .{ getting.done + 1, getting.total });
+        assert(getting.done < getting.total);
+        return line_of(buffer, getting_format, .{ getting.done + 1, getting.total });
     }
     assert(lists.getting == null);
     if (lists.checking) return "Checking\u{2026}";
@@ -1476,24 +1446,17 @@ fn lists_button(lists: Lists, buffer: *[lists_button_bytes_max]u8) []const u8 {
     return "Check for new";
 }
 
-/// Makes the hero's cover of `books`, if this page draws one, ready in `pool` for
-/// `render`, so drawing the page makes nothing of its own: true when that took making
-/// it, the work a caller paces, as `covers.Pool.prepare_hero` says.
+/// Makes the hero's cover of `books`, if this page draws one, ready in `pool` for `render`:
+/// true when it had to be made (`covers.Pool.prepare_hero`).
 pub fn prepare_hero_cover(pool: *covers.Pool, fonts: Fonts, books: Books) bool {
     assert(books.shown.len <= books.count);
     const h = books.hero orelse return false;
-    assert(h.is_local()); // The book to continue
+    assert(h.is_local());
     return pool.prepare_hero(fonts, .of(h));
 }
 
-/// What a page was drawn from: everything `render` reads, so a page drawn from one is
-/// the same, pixel for pixel, as one drawn now from one the same (`same`). The books
-/// and the view by their contents; each cover by its book's, which says what it's made
-/// from and whether its picture is saved (`covers.Source`, `catalog.Entry.cover`),
-/// never by whether the pool keeps it, as one given back and made again is the same.
-/// The day only on the page whose hero says it. The status strip isn't in it: `render`
-/// leaves it to be drawn as the page is shown, so the clock moving on draws no page
-/// again. The fonts are left out: they're made once, as noface starts.
+/// What a page was drawn from, all that `render` reads of its books and view: from two the
+/// same, it draws the same, pixel for pixel.
 pub const Drawn = struct {
     books_and_view: u64,
 
@@ -1502,29 +1465,28 @@ pub const Drawn = struct {
     }
 };
 
-/// What `render` would draw from, given the same arguments: called just after it drew,
-/// it says what that drawing was drawn from.
+/// The fields `drawn_as` adds of `Books` and of `View`: all of them.
+const books_fields_added = 5;
+const view_fields_added = 7;
+
+/// What `render` draws from, given the same arguments.
 pub fn drawn_as(books: Books, view: View) Drawn {
     assert(books.shown.len <= books.count);
     assert(books.shown.len <= page_books_max);
     if (!view.draws_hero()) assert(books.hero == null);
-    // Each of the books' and the view's fields is added below: one more must be too
-    comptime assert(@typeInfo(Books).@"struct".field_names.len == 5);
-    comptime assert(@typeInfo(View).@"struct".field_names.len == 7);
+    comptime assert(@typeInfo(Books).@"struct".field_names.len == books_fields_added);
+    comptime assert(@typeInfo(View).@"struct".field_names.len == view_fields_added);
     var h = digest.Hasher.init(0);
     digest.add(&h, view.index);
     digest.add(&h, view.filter);
     digest.add(&h, view.query);
     digest.add(&h, view.foot);
-    // Only the Articles' heading says what waits in the reading lists
     if (view.heading()) |heading| {
         if (heading == .articles) {
             digest.add(&h, view.lists);
             digest.add(&h, view.list);
         }
     }
-    // Only the hero says when: every other page, and the first without a book to lead
-    // it, is the same past midnight
     if (books.hero != null) digest.add(&h, view.today);
     digest.add(&h, books.count);
     digest.add(&h, books.hero_time_left);
@@ -1537,8 +1499,7 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     return .{ .books_and_view = h.final() };
 }
 
-/// Where tests tap: the middle of the `slot`th cover on a page, of the filter's button, of
-/// the tabs row, of each pager arrow, and inside the hero's place clear of its dots.
+/// The middle of the `slot`th cover on a page.
 fn test_book(slot: u32, hero: bool) [2]i32 {
     const at = cell_origin(slot, hero);
     return .{ @intCast(at.x + style.cover.width / 2), @intCast(at.y + style.cover.height / 2) };
@@ -1553,11 +1514,11 @@ const test_next_x = draw.Pager.next_left + 1;
 const test_hero_x = margin + style.cover.hero_width;
 const test_hero_y = (hero_top + hero_bottom) / 2;
 const test_dots_x = screen_width - margin - 1;
-const test_books = 79; // More than fill page one
+/// More books than fill the first page.
+const test_books = 79;
 
 test "the current book stays on page one of every view" {
     try std.testing.expectEqual(Hit.hero, hit(test_hero_x, test_hero_y, 0, test_books, false));
-    // The first cover, the first row's last, and page one's last
     for ([_]u32{ 0, columns - 1, grid_size(true) - 1 }) |slot| {
         const at = test_book(slot, true);
         try std.testing.expectEqual(Hit{ .book = slot }, hit(at[0], at[1], 0, test_books, false));
@@ -1576,7 +1537,7 @@ test "later pages lead on from page one's last book" {
 }
 
 test "every control's place is a tap on it" {
-    const books = grid_size(true) + grid_size(false); // A second page, for the pager
+    const two_pages = grid_size(true) + grid_size(false);
     const last_on_page = grid_size(true) - 1;
     const controls = [_]Hit{
         .hero,   .hero_dots, .prev,          .next,   .menu,           .battery,
@@ -1585,7 +1546,7 @@ test "every control's place is a tap on it" {
     for (controls) |h| {
         const p = place(h);
         const searching = h == .heading_button;
-        try std.testing.expectEqual(h, hit(p.x, p.y, 0, books, searching));
+        try std.testing.expectEqual(h, hit(p.x, p.y, 0, two_pages, searching));
     }
 }
 
@@ -1594,8 +1555,8 @@ test "the notice of a problem takes its own taps, a fingertip tall, and leaves t
     const close = place(.problem_close);
     try std.testing.expectEqual(@as(?Hit, .problem), problem_hit(words.x, words.y));
     try std.testing.expectEqual(@as(?Hit, .problem_close), problem_hit(close.x, close.y));
-    // Down to the pager's band and up a fingertip from it; as wide as it's drawn
-    for ([_]i32{ footer.top - 1, footer.top - style.fingertip }) |y| {
+    const taps_foot = footer.top - 1;
+    for ([_]i32{ taps_foot, footer.top - style.fingertip }) |y| {
         try std.testing.expectEqual(@as(?Hit, .problem), problem_hit(problem_pill.left, y));
         const last = problem_pill.right - 1;
         try std.testing.expectEqual(@as(?Hit, .problem_close), problem_hit(last, y));
@@ -1605,7 +1566,10 @@ test "the notice of a problem takes its own taps, a fingertip tall, and leaves t
         try std.testing.expectEqual(@as(?Hit, null), problem_hit(problem_pill.right, y));
     }
     try std.testing.expectEqual(@as(?Hit, null), problem_hit(words.x, footer.top));
-    // Every cover on either kind of page, and its title, is over it
+}
+
+test "the notice of a problem leaves the titles over it their taps, on either kind of page" {
+    const words = place(.problem);
     for ([_]bool{ true, false }) |hero| {
         const at = cell_origin(grid_size(hero) - 1, hero);
         const title_y: i32 = @intCast(at.y + style.cover.height + cell.bar_gap + cell_title_below);
@@ -1657,7 +1621,15 @@ test "the list offers the filters the family has and every order, each row a tap
         const tap: ?ListTap = .{ .choice = .{ .order = o } };
         try std.testing.expectEqual(tap, list_hit(plain, true, .sort, p.x, p.y));
     }
-    // The tabs switch the part shown; right of the box is nothing, which closes it
+}
+
+test "a tap on the list's tabs is on them, and one off its box on nothing" {
+    const every: Offers = .{
+        .has = .full,
+        .device_word = "Kindle",
+        .store_library = "Amazon library",
+        .home_name = "Kindle",
+    };
     for (parts) |part| {
         const p = tab_place(every, part);
         const tab: ?ListTap = .{ .tab = part };
@@ -1667,7 +1639,6 @@ test "the list offers the filters the family has and every order, each row a tap
     const right: i32 = @intCast(box.x + box.w);
     const middle: i32 = @intCast(box.y + box.h / 2);
     try std.testing.expectEqual(@as(?ListTap, null), list_hit(every, true, .show, right, middle));
-    // Under a later page's button too, which sits higher
     const later = list_rect(every, false);
     try std.testing.expect(later.y < box.y);
     try std.testing.expect(later.y + later.h <= footer.top);
@@ -1689,15 +1660,13 @@ test "header and footer controls" {
     try std.testing.expectEqual(Hit.menu, hit(margin, status_height / 2, 0, test_books, false));
     const y = test_tabs_y(true);
     try std.testing.expectEqual(Hit.filter, hit(test_filter_x, y, 0, test_books, false));
-    // Past stats, the row's last
-    const gap_x = stats_cx + button_reach + 1;
-    try std.testing.expectEqual(Hit.none, hit(gap_x, y, 0, test_books, false));
+    const past_stats_x = stats_cx + button_reach + 1;
+    try std.testing.expectEqual(Hit.none, hit(past_stats_x, y, 0, test_books, false));
     try std.testing.expectEqual(Hit.prev, hit(test_prev_x, test_pager_y, 0, test_books, false));
     try std.testing.expectEqual(Hit.next, hit(test_next_x, test_pager_y, 0, test_books, false));
 }
 
-test "tapping past the last book does nothing" {
-    // One book: the cover beside its is empty
+test "a tap on the empty place beside the only book does nothing" {
     const second = test_book(1, true);
     try std.testing.expectEqual(Hit.none, hit(second[0], second[1], 0, 1, false));
 }
@@ -1715,9 +1684,8 @@ test "page count follows the layout" {
 test "search button sits beside the filter, and the search takes the hero's place" {
     const y = test_tabs_y(true);
     try std.testing.expectEqual(Hit.search, hit(search_cx, y, 0, test_books, false));
-    // The gap between the filter's taps and search's
-    const gap_x = filter_cx + button_reach + 1;
-    try std.testing.expectEqual(Hit.none, hit(gap_x, y, 0, test_books, false));
+    const past_filter_x = filter_cx + button_reach + 1;
+    try std.testing.expectEqual(Hit.none, hit(past_filter_x, y, 0, test_books, false));
     try std.testing.expectEqual(Hit.stats, hit(stats_cx, y, 0, test_books, false));
     const search_edge = search_cx + button_reach;
     try std.testing.expectEqual(Hit.search, hit(search_edge, y, 0, test_books, false));
@@ -1736,7 +1704,6 @@ test "a book's title is part of the book, and the hero keeps its dots" {
     try std.testing.expectEqual(Hit{ .book = 0 }, hit(left_x, title_y, 0, test_books, false));
     const dots_y = hero_top + hero_text.dots_drop;
     try std.testing.expectEqual(Hit.hero_dots, hit(test_dots_x, dots_y, 0, test_books, false));
-    // A fingertip tall: from just under the status strip to well under the dots
     const top_hit = hit(test_dots_x, status_height, 0, test_books, false);
     try std.testing.expectEqual(Hit.hero_dots, top_hit);
     const foot_hit = hit(test_dots_x, hero_dots_bottom - 1, 0, test_books, false);
@@ -1745,8 +1712,7 @@ test "a book's title is part of the book, and the hero keeps its dots" {
     try std.testing.expectEqual(Hit.hero, under);
 }
 
-test "the tabs row takes taps just off its buttons, and the filter's across its circle" {
-    // Page one: from the hero's place down to the grid
+test "on page one the tabs row takes taps from the hero's place down to the grid" {
     const all: Hit = .filter;
     const x = test_filter_x;
     try std.testing.expectEqual(all, hit(x, hero_bottom, 0, test_books, false));
@@ -1756,11 +1722,18 @@ test "the tabs row takes taps just off its buttons, and the filter's across its 
     const first_x: i32 = @intCast(first.x);
     const grid_hit = hit(first_x, hero_grid_top, 0, test_books, false);
     try std.testing.expectEqual(Hit{ .book = 0 }, grid_hit);
-    // Later pages: from the status strip down to the grid
+}
+
+test "on a later page the tabs row takes taps from the status strip down to the grid" {
+    const all: Hit = .filter;
+    const x = test_filter_x;
     try std.testing.expectEqual(all, hit(x, status_height, 1, test_books, false));
     try std.testing.expectEqual(all, hit(x, plain_grid_top - 1, 1, test_books, false));
     try std.testing.expectEqual(Hit.menu, hit(margin, status_height - 1, 1, test_books, false));
-    // The circle's sides are part of it, and a fingertip's reach about its middle
+}
+
+test "the filter's circle takes taps from side to side, and a fingertip's reach round it" {
+    const all: Hit = .filter;
     const y = test_tabs_y(true);
     try std.testing.expectEqual(all, hit(filter_left, y, 0, test_books, false));
     try std.testing.expectEqual(all, hit(filter_right, y, 0, test_books, false));
@@ -1773,29 +1746,21 @@ test "a tap between two covers goes to the nearer, and past the grid's sides to 
     const first = cell_origin(0, true);
     const left: i32 = @intCast(first.x);
     const y: i32 = @intCast(first.y + style.cover.height / 2);
-    const right_edge = left + style.cover.width; // Just past the first cover
+    const right_edge = left + style.cover.width;
     const half_gap = gutter / 2;
     try std.testing.expectEqual(Hit{ .book = 0 }, hit(right_edge + half_gap - 1, y, 0, 9, false));
     try std.testing.expectEqual(Hit{ .book = 1 }, hit(right_edge + half_gap, y, 0, 9, false));
     try std.testing.expectEqual(Hit{ .book = 0 }, hit(left - half_gap, y, 0, 9, false));
     try std.testing.expectEqual(Hit.none, hit(left - half_gap - 1, y, 0, 9, false));
-    const last_right = left + columns * cell_step - gutter; // The last column's right edge
+    const grid_right = left + columns * cell_step - gutter;
     const last: Hit = .{ .book = columns - 1 };
-    try std.testing.expectEqual(last, hit(last_right + half_gap - 1, y, 0, 9, false));
-    try std.testing.expectEqual(Hit.none, hit(last_right + half_gap, y, 0, 9, false));
+    try std.testing.expectEqual(last, hit(grid_right + half_gap - 1, y, 0, 9, false));
+    try std.testing.expectEqual(Hit.none, hit(grid_right + half_gap, y, 0, 9, false));
 }
 
-test "a page is drawn from everything it shows: a change to any of it is another drawing" {
-    const alloc = std.testing.allocator;
-    var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
-    var pool: covers.Pool = undefined;
-    try pool.init(&budget);
-    defer budget.allocator().destroy(pool.grid.pixels);
-    defer budget.allocator().destroy(pool.hero.pixels);
-    var test_fonts: covers.TestFonts = undefined;
-    try test_fonts.init();
-    const fonts = test_fonts.fonts();
-    var entries = [_]catalog.Entry{.{
+/// What the tests of `Drawn` start from: one book, on a page without the hero.
+const TestPage = struct {
+    entries: [1]catalog.Entry = .{.{
         .path = "/no/such/book.epub",
         .title = "A Test Title",
         .author = "A Test Author",
@@ -1803,76 +1768,121 @@ test "a page is drawn from everything it shows: a change to any of it is another
         .last = 0,
         .thumbnail = "/no/such/cover",
         .cover = .saved,
-    }};
-    const books: Books = .{ .shown = &entries, .hero = null, .count = entries.len };
-    const day = std.time.s_per_day;
-    const today: Day = .of(day, 0);
-    const view: View = .{ .index = 1, .filter = .all, .today = today };
-    const drawn = drawn_as(books, view);
-    try std.testing.expect(drawn.same(&drawn_as(books, view)));
-    // A page without the hero says nothing of when: the same the next day
-    var later = view;
-    later.today = .of(2 * day, 0);
-    try std.testing.expect(drawn.same(&drawn_as(books, later)));
-    // A notice, and another filter
-    var noticed = view;
-    noticed.foot = .{ .line = "Said once" };
-    try std.testing.expect(!drawn.same(&drawn_as(books, noticed)));
-    noticed.foot = .{ .problem = .sync_failing };
-    const failing = drawn_as(books, noticed);
+    }},
+    view: View = .{ .index = 1, .filter = .all, .today = .of(std.time.s_per_day, 0) },
+
+    fn books(t: *TestPage) Books {
+        return .{ .shown = &t.entries, .hero = null, .count = t.entries.len };
+    }
+
+    fn drawn(t: *TestPage) Drawn {
+        return drawn_as(t.books(), t.view);
+    }
+
+    fn books_with_hero(t: *TestPage) Books {
+        var with_hero = t.books();
+        with_hero.hero = &t.entries[0];
+        return with_hero;
+    }
+};
+
+test "a page without the hero is the same drawing the next day" {
+    var t: TestPage = .{};
+    const drawn = t.drawn();
+    try std.testing.expect(drawn.same(&t.drawn()));
+    t.view.today = .of(2 * std.time.s_per_day, 0);
+    try std.testing.expect(drawn.same(&t.drawn()));
+}
+
+test "a page with another foot or filter is another drawing" {
+    var t: TestPage = .{};
+    const drawn = t.drawn();
+    t.view.foot = .{ .line = "Said once" };
+    try std.testing.expect(!drawn.same(&t.drawn()));
+    t.view.foot = .{ .problem = .sync_failing };
+    const failing = t.drawn();
     try std.testing.expect(!drawn.same(&failing));
-    noticed.foot = .{ .problem = .downloads_stuck };
-    try std.testing.expect(!failing.same(&drawn_as(books, noticed)));
-    var filtered = view;
-    filtered.filter = .unread;
-    try std.testing.expect(!drawn.same(&drawn_as(books, filtered)));
-    // A book read on, or hidden
-    entries[0].percent += 1;
-    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
-    entries[0].percent -= 1;
-    entries[0].hidden = true;
-    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
-    entries[0].hidden = false;
-    try std.testing.expect(drawn.same(&drawn_as(books, view)));
-    // Its download getting on differently
-    var waiting = books;
-    waiting.coming[0] = .waiting;
-    const waited = drawn_as(waiting, view);
-    try std.testing.expect(!drawn.same(&waited));
-    waiting.coming[0] = .failed;
-    try std.testing.expect(!waited.same(&drawn_as(waiting, view)));
-    // Its cover made, or given back by the pool: the same cover, the same drawing
-    _ = try pool.grid_cover(fonts, .of(&entries[0]));
-    try std.testing.expect(drawn.same(&drawn_as(books, view)));
-    pool.clear();
-    try std.testing.expect(drawn.same(&drawn_as(books, view)));
-    // Its picture no longer saved: set in type, another drawing
-    entries[0].cover = .none;
-    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
-    entries[0].cover = .saved;
-    // The first page, and a book to continue on it that wasn't there
-    var first = view;
-    first.index = 0;
-    var with_hero = books;
-    with_hero.hero = &entries[0];
-    const heroed = drawn_as(with_hero, first);
-    try std.testing.expect(!drawn_as(books, first).same(&heroed));
-    // Its hero says when it was last read: drawn again the next day, not later that one
-    var hero_later = first;
-    hero_later.today = .of(day + day / 2, 0);
-    try std.testing.expect(heroed.same(&drawn_as(with_hero, hero_later)));
-    hero_later.today = .of(2 * day, 0);
-    try std.testing.expect(!heroed.same(&drawn_as(with_hero, hero_later)));
-    // Its hero cover made ready as a step of its own, nothing left to make: the drawing
-    // the same, made or not
-    try std.testing.expect(!prepare_hero_cover(&pool, fonts, books));
-    try std.testing.expect(prepare_hero_cover(&pool, fonts, with_hero));
-    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero));
-    try std.testing.expect(heroed.same(&drawn_as(with_hero, first)));
+    t.view.foot = .{ .problem = .downloads_stuck };
+    try std.testing.expect(!failing.same(&t.drawn()));
+    t.view.foot = .none;
+    t.view.filter = .unread;
+    try std.testing.expect(!drawn.same(&t.drawn()));
+}
+
+test "what waits in the reading lists changes the articles' pages alone" {
+    var t: TestPage = .{};
+    const books_page = t.drawn();
+    t.view.lists.waiting = 1;
+    try std.testing.expect(books_page.same(&t.drawn()));
+    t.view.index = 0;
+    t.view.filter = .articles;
+    const one_waits = t.drawn();
+    t.view.lists.waiting = 2;
+    try std.testing.expect(!one_waits.same(&t.drawn()));
+    const every_article = t.drawn();
+    t.view.list = "A List";
+    try std.testing.expect(!every_article.same(&t.drawn()));
+}
+
+test "a page with a book read on, hidden or its download moved on is another drawing" {
+    var t: TestPage = .{};
+    const drawn = t.drawn();
+    t.entries[0].percent += 1;
+    try std.testing.expect(!drawn.same(&t.drawn()));
+    t.entries[0].percent -= 1;
+    t.entries[0].hidden = true;
+    try std.testing.expect(!drawn.same(&t.drawn()));
+    t.entries[0].hidden = false;
+    try std.testing.expect(drawn.same(&t.drawn()));
+    var books = t.books();
+    books.coming[0] = .waiting;
+    const waiting = drawn_as(books, t.view);
+    try std.testing.expect(!drawn.same(&waiting));
+    books.coming[0] = .failed;
+    try std.testing.expect(!waiting.same(&drawn_as(books, t.view)));
+}
+
+test "a page is the same drawing whether the pool keeps its covers, not with a picture gone" {
+    var kept: covers.TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    var t: TestPage = .{};
+    const drawn = t.drawn();
+    _ = try kept.pool.grid_cover(kept.fonts(), .of(&t.entries[0]));
+    try std.testing.expect(drawn.same(&t.drawn()));
+    kept.pool.clear();
+    try std.testing.expect(drawn.same(&t.drawn()));
+    t.entries[0].cover = .none;
+    try std.testing.expect(!drawn.same(&t.drawn()));
+}
+
+test "the hero's page is another drawing the next day, and the same later that day" {
+    var t: TestPage = .{};
+    t.view.index = 0;
+    const heroed = drawn_as(t.books_with_hero(), t.view);
+    try std.testing.expect(!heroed.same(&t.drawn()));
+    const day = std.time.s_per_day;
+    t.view.today = .of(day + day / 2, 0);
+    try std.testing.expect(heroed.same(&drawn_as(t.books_with_hero(), t.view)));
+    t.view.today = .of(2 * day, 0);
+    try std.testing.expect(!heroed.same(&drawn_as(t.books_with_hero(), t.view)));
+}
+
+test "the hero's cover is made ready once, the page the same drawing before and after" {
+    var kept: covers.TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    var t: TestPage = .{};
+    t.view.index = 0;
+    const books = t.books_with_hero();
+    const heroed = drawn_as(books, t.view);
+    try std.testing.expect(!prepare_hero_cover(&kept.pool, kept.fonts(), t.books()));
+    try std.testing.expect(prepare_hero_cover(&kept.pool, kept.fonts(), books));
+    try std.testing.expect(!prepare_hero_cover(&kept.pool, kept.fonts(), books));
+    try std.testing.expect(heroed.same(&drawn_as(books, t.view)));
 }
 
 test "a day starts at local midnight by the offset read, and moves with daylight saving" {
-    // Half past eleven at night in UTC: the same day there, the next an hour east
     const late = 3 * std.time.s_per_day - std.time.s_per_hour / 2;
     const utc: Day = .of(late, 0);
     try std.testing.expectEqual(@as(u64, 2 * std.time.s_per_day), utc.start_unix);
@@ -1905,10 +1915,8 @@ test "a day starts at local midnight, east of UTC and west" {
     const hour = std.time.s_per_hour;
     const noon = 20 * day + 12 * hour;
     try std.testing.expectEqual(@as(u64, 20 * day), Day.of(noon, 0).start_unix);
-    // An hour east, midnight is an hour earlier by UTC; at 23:30 UTC the next day began
     try std.testing.expectEqual(@as(u64, 20 * day - hour), Day.of(noon, hour).start_unix);
     const late = 20 * day + 23 * hour + hour / 2;
     try std.testing.expectEqual(@as(u64, 21 * day - hour), Day.of(late, hour).start_unix);
-    // An hour west: midnight an hour later by UTC
     try std.testing.expectEqual(@as(u64, 20 * day + hour), Day.of(noon, -hour).start_unix);
 }

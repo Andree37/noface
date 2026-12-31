@@ -1,10 +1,7 @@
-//! The Sync & downloads page: how the device's last sync went, with Sync now on the
-//! heading's line; its downloads retried, and its sync services restarted, each a row
-//! with its button; the last restart, if one is known; then the books coming, or that
-//! couldn't, each saying so in the words its card uses (book_actions.zig
-//! `transfer_note`), and the files of books the library doesn't list, told together. In
-//! rows of two lines, a page of them at a time, as a catalog's are (goto.zig
-//! `two_lines`). Only what's known is said, and only what a tap would do is offered.
+//! The Sync & downloads page: how the last sync went, downloads retried and sync services
+//! restarted, the last restart, and the books coming or that couldn't, in rows of two lines
+//! (goto.zig `two_lines`). Only what's known is said, and only what a tap would do is
+//! offered.
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
@@ -31,13 +28,15 @@ pub const Button = enum { sync, retry, restart };
 const Fixed = enum { sync, retry, restart, last_restart };
 
 comptime {
-    assert(list.rows >= std.enums.values(Fixed).len); // All on the first page
+    assert(list.rows >= std.enums.values(Fixed).len);
 }
 
 /// Where the device's sync has got to.
 pub const Syncing = union(enum) {
-    after_restart, // Asked for once its services are back
-    waiting, // For Wi-Fi to connect, to be asked for then
+    /// To be asked for once its services are back.
+    after_restart,
+    /// To be asked for once Wi-Fi connects.
+    waiting,
     last: book_downloads.Sync,
 
     /// Whether one is on its way, so another isn't asked for.
@@ -52,7 +51,7 @@ pub const Syncing = union(enum) {
 /// Some of the books: from the first, up to the end.
 pub const Range = struct { first: u32, end: u32 };
 
-/// What the page says, but for its books: what's known now.
+/// What the page is drawn from, with the books of the page shown: what's known now.
 pub const State = struct {
     sync: Syncing,
     /// What's being restarted, if anything is.
@@ -62,12 +61,13 @@ pub const State = struct {
     problem: sync_health.Problem,
     /// Why what was last tapped wasn't done, if it wasn't.
     refused: ?sync_repair.Refusal,
-    /// How many books are coming, or couldn't come, and how many of them couldn't; and the
-    /// files of books not listed.
+    /// How many books are coming or couldn't come, and how many of those couldn't.
     books: u32 = 0,
     books_failed: u32 = 0,
+    /// The files of books not listed.
     others: sync_health.Health.Unnamed = .{},
-    now: clock.Now, // Every time here is shown by it
+    /// What every time here is shown by.
+    now: clock.Now,
 
     fn fixed_rows(s: *const State) u32 {
         const all: u32 = std.enums.values(Fixed).len;
@@ -113,13 +113,13 @@ pub const State = struct {
         };
     }
 
-    /// What stands in `button`'s place: it, while a tap on it would do what it says; what's
-    /// under way, in its place; or nothing.
+    /// What stands in `button`'s place: it, while a tap on it would do what it says, a word
+    /// for what's under way, or nothing.
     fn button_of(s: *const State, button: Button) goto.Button {
         if (s.restarting != null) assert(s.sync == .after_restart);
         return switch (button) {
             .sync => switch (s.sync) {
-                .after_restart => .none, // Its row says it's next
+                .after_restart => .none,
                 .waiting => .{ .done = "Syncing" },
                 .last => |last| if (last == .under_way)
                     .{ .done = "Syncing" }
@@ -255,16 +255,15 @@ pub fn render(
         shown[filled] = others_entry(s, &labels[labels.len - 1], &others_about);
         filled += 1;
     }
-    assert(filled > 0); // No page is empty
+    assert(filled > 0);
     try goto.render_entries(fonts, page, shown[0..filled], s.rows(), list_page, "");
 }
 
-/// The line under the heading: why what was tapped wasn't done, or what's being restarted;
-/// else what no row says, how it all is: what's wrong, by noface's one rule for it, the
-/// downloads counted, in `line`, or that all's well.
+/// The line under the heading, written in `line` when it counts: why what was tapped wasn't
+/// done, what's being restarted, or how it all is.
 fn about(s: *const State, line: *Line, comptime offers: Offers) []const u8 {
     const device = "the " ++ offers.device_word;
-    if (s.restarting != null) assert(s.restarted == null); // Told once it has ended
+    if (s.restarting != null) assert(s.restarted == null);
     if (s.refused) |refusal| return switch (refusal) {
         .airplane => "Not done: airplane mode is on. It's in the quick panel.",
         .under_way => "It's under way already.",
@@ -274,7 +273,6 @@ fn about(s: *const State, line: *Line, comptime offers: Offers) []const u8 {
         .downloads => "Retrying " ++ device ++ "'s downloads\u{2026}",
         .all => "Restarting " ++ device ++ "'s sync services\u{2026}",
     };
-    // What noface takes to be wrong is the one rule for that (`Health.problem`)
     switch (s.problem) {
         .downloads_stuck => return "Downloads aren't getting through.",
         .sync_failing => return "New books may be missing till a sync works.",
@@ -283,7 +281,6 @@ fn about(s: *const State, line: *Line, comptime offers: Offers) []const u8 {
     const count = s.tally();
     if (count.coming + count.failed > 0) return counted(line, count.coming, count.failed);
     if (s.sync == .last) if (s.sync.last == .worked) return "All is well.";
-    // With no sync known to have worked since, a restart that didn't take is one to say
     const incomplete = if (s.restarted) |last| last.ended.? == .incomplete else false;
     return if (incomplete) "Restarting again may help." else "No problems seen.";
 }
@@ -359,7 +356,7 @@ fn sync_entry(s: *const State, label: *Line, line: *Line, comptime offers: Offer
             .about = as_sentence(line, book_actions.why_failed(failed.reason, offers)),
         },
     };
-    assert(entry.button == .none); // Its button is on the heading's line
+    assert(entry.button == .none);
     assert(entry.label.len > 0);
     return entry;
 }
@@ -367,7 +364,7 @@ fn sync_entry(s: *const State, label: *Line, line: *Line, comptime offers: Offer
 /// Why something failed, worded to end a sentence, as one of its own in `line`.
 fn as_sentence(line: *Line, why: []const u8) []const u8 {
     assert(why.len > 0);
-    assert(std.ascii.isAlphabetic(why[0])); // Its first letter a byte
+    assert(std.ascii.isAlphabetic(why[0]));
     return line_of(line, "{c}{s}", .{ std.ascii.toUpper(why[0]), why[1..] });
 }
 
@@ -380,10 +377,11 @@ fn ended_label(s: *const State, label: *Line, how: []const u8, at_s: u64) []cons
 }
 
 fn restarted_entry(s: *const State, label: *Line) goto.Entry {
-    const last = s.restarted.?; // Its row is there only with one
-    assert(last.cause == .reader or last.what == .all); // As noface's own is
+    const last = s.restarted.?;
+    const noface_restarts: sync_repair.What = .all;
+    assert(last.cause == .reader or last.what == noface_restarts);
     assert(last.ended != null);
-    assert(s.restarting == null); // Its row goes while another is under way
+    assert(s.restarting == null);
     var when_buffer: [clock.Now.when_bytes_max]u8 = undefined;
     const at = s.now.format_when(&when_buffer, last.at_s);
     const entry: goto.Entry = .{
@@ -396,7 +394,7 @@ fn restarted_entry(s: *const State, label: *Line) goto.Entry {
             .downloads_stuck,
             => line_of(label, "noface restarted the services {s}", .{at}),
         },
-        .about = switch (last.ended.?) { // `State.restarted` holds one that has
+        .about = switch (last.ended.?) {
             .restarted => switch (last.cause) {
                 .reader => "All running again.",
                 .sync_failed => "A sync had failed. All running again.",
@@ -412,9 +410,8 @@ fn restarted_entry(s: *const State, label: *Line) goto.Entry {
     return entry;
 }
 
-/// The files of books the library doesn't list: a book just sent, which the device's
-/// catalog has yet to list, comes as two, and a hidden one is named nowhere but among
-/// the hidden books.
+/// The files of books the library doesn't list, told together: a book just sent, not listed
+/// yet, which comes as two, or a hidden one, named nowhere here.
 fn others_entry(s: *const State, label: *Line, line: *Line) goto.Entry {
     const others = &s.others;
     const count = others.coming + others.failed;
@@ -467,9 +464,9 @@ fn with_restarted(
     cause: sync_repair.Cause,
     ended: sync_repair.Ended,
 ) State {
-    assert(cause == .reader or what == .all); // As noface's own is
+    assert(cause == .reader or what == .all);
     var s = quiet;
-    assert(s.restarting == null); // One ended isn't told while another is under way
+    assert(s.restarting == null);
     s.restarted = .{
         .at_s = test_boot_s - std.time.s_per_day,
         .what = what,
@@ -490,12 +487,15 @@ test "each button's place is a tap on it, only while it's offered, and no row's 
             try testing.expectEqual(@as(?Button, null), hit(&restarting, p.x, p.y, 0));
         }
     }
-    // On its row, but not on it; and the same place on a later page, a book's
+}
+
+test "a button's row beside it is no button, nor is its place on a page of books" {
     const retry = place(.retry);
     try testing.expectEqual(@as(?Button, null), hit(&quiet, style.margin, retry.y, 0));
     var many = quiet;
     many.books = 2 * list.rows;
-    try testing.expectEqual(@as(?Button, null), hit(&many, retry.x, retry.y, 1));
+    const page_of_books = 1;
+    try testing.expectEqual(@as(?Button, null), hit(&many, retry.x, retry.y, page_of_books));
 }
 
 test "every row is on one page: the page's own, each book, and the files of others" {
@@ -616,13 +616,19 @@ test "the line under the heading counts what's to come and what failed, or says 
     try testing.expectEqualStrings("No problems seen.", about(&quiet, &line, every));
     const incomplete = with_restarted(.all, .reader, .incomplete);
     try testing.expectEqualStrings("Restarting again may help.", about(&incomplete, &line, every));
+    var synced_since = incomplete;
+    synced_since.sync = .{ .last = .{ .worked = 0 } };
+    try testing.expectEqualStrings("All is well.", about(&synced_since, &line, every));
+}
+
+test "a sync failing is said while it goes on, whatever became of the next one asked" {
+    var line: Line = undefined;
     const failed: book_downloads.Sync = .{ .failed = .{ .reason = .other, .at_s = 0 } };
     const missing = "New books may be missing till a sync works.";
     var s = with_sync(.{ .last = failed });
     s.problem = .sync_failing;
     s.books = 2;
     try testing.expectEqualStrings(missing, about(&s, &line, every));
-    // Failing still, the next asked with no end heard, or never asked
     for ([_]book_downloads.Sync{ .{ .unheard = 0 }, .unconnected }) |sync| {
         s.sync = .{ .last = sync };
         try testing.expectEqualStrings(missing, about(&s, &line, every));

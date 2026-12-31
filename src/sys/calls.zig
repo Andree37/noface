@@ -97,6 +97,9 @@ pub const block_signals = if (is_linux) block_signals_linux else portable.block_
 /// returned them.
 pub const restore_signals = if (is_linux) restore_signals_linux else portable.restore_signals;
 
+/// Whether a mask has a signal.
+pub const has_signal = if (is_linux) linux.sigismember else portable.has_signal;
+
 /// Lets this process live on when it writes to a pipe nobody reads, the write failing: for
 /// a program whose reader may go away before it's done printing.
 pub const ignore_broken_pipe = if (is_linux)

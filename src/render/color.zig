@@ -1,10 +1,7 @@
-//! A PDF's colours as the gray an e-ink panel shows (ISO 32000-1, 8.6): gray as it is,
-//! RGB by its luminance, CMYK by the light each ink leaves, Lab by its lightness L*, a
-//! colour space a page names (ICC by its number of components, an indexed one through
-//! its table, a separation or DeviceN through its tint transform into its alternate
-//! space). Every colour becomes gray by `of_numbers`, a picture's samples too. Patterns
-//! are painted by the page (page.zig); a pattern's space has no gray of its own but the
-//! one a pattern stands in as where it isn't drawn.
+//! A PDF's colours as the gray an e-ink panel shows (ISO 32000-1, 8.6): gray as it is, RGB
+//! by its luminance, CMYK by the light each ink leaves, Lab by its lightness L*, and the
+//! spaces a page names by those they're built on. Every colour becomes gray by
+//! `of_numbers`, a picture's samples too.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -17,23 +14,26 @@ const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
 
-/// The gray a pattern stands in as where it isn't drawn: a pattern space's colour before
-/// one is set, a name no pattern has, a tiling pattern whose tile doesn't fit a page's
-/// memory for them (tile.zig). A shape shows, text over it reads.
+/// The gray a pattern stands in as where it isn't drawn: a shape filled with it shows, and
+/// text over it reads.
 pub const pattern_gray = 0xd8;
 /// The most entries an indexed space's table holds (8.6.6.3).
 const index_max = 256;
+/// The items of `[/Indexed base hival lookup]` (8.6.6.3).
+const indexed_items = 4;
+/// The items of `[/Separation name alternate tintTransform]`, a DeviceN's first ones too
+/// (8.6.6.4, 8.6.6.5).
+const tint_items = 4;
 /// The most components a colour has: a DeviceN space's, its names held to this many
 /// (the most a PDF's implementation limits give, annex C), as many as a function takes.
 pub const components_max = function.values_max;
 /// Lab's lightness L* at its most (8.6.5.4): white.
 const lightness_most = 100;
-/// Lab's a* and b* reach this far either way unless its `/Range` says (8.6.5.4).
+/// Lab's a* and b* reach this far either way by default (8.6.5.4).
 const lab_ab_reach = 100;
 
-/// A space a colour's components are given in directly: the device spaces and those
-/// read as them (ICC by its components, the calibrated ones), and Lab. The spaces a
-/// separation's or DeviceN's tint transform maps onto (8.6.6.4).
+/// A space a colour's components are given in directly: the device spaces and those read as
+/// them (ICC, the calibrated ones), and Lab.
 pub const Device = enum {
     gray,
     rgb,
@@ -82,19 +82,22 @@ pub const Base = union(enum) {
             .tint => |tint| .{ .tint = tint },
             .inks => |count| .{ .inks = count },
         };
-        assert(as_space != .indexed); // Never one: a base reads no other table
+        assert(as_space != .indexed);
         assert(as_space != .pattern);
         return as_space;
     }
 
-    // Assertions: a mapping, every value of which is valid.
     fn of_device(device: Device) Base {
-        return switch (device) {
+        const base: Base = switch (device) {
             .gray => .gray,
             .rgb => .rgb,
             .cmyk => .cmyk,
             .lab => .lab,
         };
+        assert(base != .tint);
+        assert(base != .inks);
+        assert(base.space().components() == device.components());
+        return base;
     }
 };
 
@@ -120,15 +123,13 @@ pub const Space = union(enum) {
             .tint => |tint| tint.count,
             .inks => |count| count,
         };
-        assert(count >= 1); // A DeviceN of no names is made one tint
+        assert(count >= 1);
         assert(count <= components_max);
         return count;
     }
 
-    /// The range component `index` of a picture's sample, or of an indexed table's
-    /// entry, is decoded into (8.9.5.2, table 90's default `/Decode`; 8.6.6.3): L* from
-    /// none to its most, Lab's a* and b* either way as far as they reach, any other
-    /// from 0 to 1. An index isn't decoded through it (8.9.5.2: its own bits' range).
+    /// The range component `index` of a picture's sample, or of an indexed table's entry, is
+    /// decoded into by default (8.9.5.2, table 90; 8.6.6.3).
     pub fn range(space: Space, index: u32) [2]f64 {
         assert(index < space.components());
         assert(space != .indexed);
@@ -148,7 +149,7 @@ pub fn work_of(space: Space) u32 {
         .gray, .rgb, .cmyk, .lab, .inks, .indexed, .pattern => 0,
     };
     if (space != .tint) assert(work == 0);
-    if (space == .tint) assert(work >= 1); // Each output worked out
+    if (space == .tint) assert(work >= 1);
     return work;
 }
 
@@ -163,6 +164,7 @@ pub fn initial(space: Space) u8 {
         .pattern => pattern_gray,
     };
     if (space == .gray) assert(gray == 0);
+    if (space == .pattern) assert(gray == pattern_gray);
     assert(space.components() <= full.len);
     return gray;
 }
@@ -207,21 +209,17 @@ fn device_gray(device: Device, values: []const f64) u8 {
     for (values[0..given], channels[0..given]) |value, *channel| channel.* = value;
     const gray = switch (device) {
         .gray => gray_of(channels[0]),
-        // Each component a byte, made gray as a picture's bytes are, so a colour drawn and
-        // a picture's pixel of it are the one gray
         .rgb => decoded.luma(
             gray_of(channels[0]),
             gray_of(channels[1]),
             gray_of(channels[2]),
         ),
-        // Each ink's light, what it leaves of the paper
         .cmyk => decoded.cmyk_gray(.{
-            gray_of(1 - channels[0]),
-            gray_of(1 - channels[1]),
-            gray_of(1 - channels[2]),
-            gray_of(1 - channels[3]),
+            light_left_by(channels[0]),
+            light_left_by(channels[1]),
+            light_left_by(channels[2]),
+            light_left_by(channels[3]),
         }),
-        // Lightness alone: a* and b* are hue, which a gray panel can't show
         .lab => gray_of(channels[0] / lightness_most),
     };
     assert(given <= channels.len);
@@ -250,6 +248,11 @@ fn inked(values: []const f64) u8 {
     for (values) |value| ink = @max(ink, std.math.clamp(value, 0, 1));
     assert(ink >= 0);
     assert(ink <= 1);
+    return light_left_by(ink);
+}
+
+/// The light `ink`, from 0 to 1 of it, leaves of white paper, as the gray it shows as.
+fn light_left_by(ink: f64) u8 {
     return gray_of(1 - ink);
 }
 
@@ -264,13 +267,12 @@ fn index_of(values: []const f64) u8 {
 /// A lightness from 0 (black) to 1 (white) as the gray byte it shows as.
 pub fn gray_of(lum: f64) u8 {
     const gray: u8 = @intFromFloat(@round(std.math.clamp(lum, 0, 1) * 255));
-    assert(!(lum >= 1) or gray == 255); // White at 1 and past it
+    if (lum >= 1) assert(gray == 255);
     return gray;
 }
 
 /// The colour space a page's `/ColorSpace` resources name, or a device space by name,
 /// what it reads read into `work`, the page's memory.
-// Assertions: it looks up the file's own names, whatever they hold.
 pub fn named(
     doc: *Document,
     work: std.mem.Allocator,
@@ -279,24 +281,24 @@ pub fn named(
     name_object: Object,
 ) pdf_document.Error!Space {
     const name = name_object.as_name() orelse return .gray;
-    if (by_name(name)) |device_space| return device_space;
+    if (by_name(name)) |given_by_name| {
+        assert(given_by_name != .indexed);
+        assert(given_by_name != .tint);
+        return given_by_name;
+    }
     const named_spaces = try doc.dict_of(resources.get("ColorSpace")) orelse return .gray;
     return space_of(doc, work, spaces, named_spaces.get(name) orelse return .gray);
 }
 
-/// The colour spaces a page has read, each read once however often it's set or a
-/// picture names it, by the object that gives it: a space's tint transform or table
-/// is read into the page's memory once, not once for each `cs`.
+/// The colour spaces a page has read, by the object that gives each: its tint transform or
+/// table is read into the page's memory once, however often the page names it.
 pub const Spaces = std.AutoHashMapUnmanaged(SpaceKey, Space);
 
-/// A space as the file gives it: an object by number, or an array in place, by its
-/// address, as the document keeps what it reads. So an array in place is kept by
-/// address only when the document holds it, for the page at least: never an inline
-/// picture's, read into the content's room, which the next operators are read into
-/// (render/picture.zig `draw_inline`).
+/// A space as the file gives it: an object by number, or an array in place by where the
+/// document holds it, for as long as the page is drawn.
 const SpaceKey = union(enum) {
     ref: u32,
-    array: usize, // usize: an address
+    array: [*]const Object,
 };
 
 /// A space by its name alone: a device space, a calibrated one taken as it, or a
@@ -309,9 +311,8 @@ fn by_name(name: []const u8) ?Space {
 
 /// A space whose components are given directly, by its name alone: a device space, or
 /// a calibrated one taken as it, or Lab.
-// Assertions: a lookup of the file's names, each answer valid.
 fn device_by_name(given: []const u8) ?Device {
-    // An inline picture's space may be abbreviated, an indexed one's base too (8.9.7)
+    // ISO 32000-1, 8.9.7, table 94
     const name = inline_keys.space_name(given);
     if (eq(name, "DeviceGray") or eq(name, "CalGray")) return .gray;
     if (eq(name, "DeviceRGB") or eq(name, "CalRGB")) return .rgb;
@@ -320,8 +321,8 @@ fn device_by_name(given: []const u8) ?Device {
     return null;
 }
 
-/// The colour space `given` is, a reference to one or one in place: read once a page
-/// (`Spaces`), but for a name, which reads nothing.
+/// The colour space `given` is, a reference to one or one in place: one by number or an
+/// array read once a page (`Spaces`).
 pub fn space_of(
     doc: *Document,
     work: std.mem.Allocator,
@@ -331,8 +332,7 @@ pub fn space_of(
     const object = try doc.deref(given);
     const key: SpaceKey = switch (given) {
         .ref => |ref| .{ .ref = ref.num },
-        .array => |array| .{ .array = @intFromPtr(array.ptr) },
-        // Nothing kept to read: a device space by name, or no space
+        .array => |array| .{ .array = array.ptr },
         .null, .boolean, .integer, .real, .name, .string, .dict => {
             return read_space(doc, work, object);
         },
@@ -341,35 +341,35 @@ pub fn space_of(
     const space = try read_space(doc, work, object);
     try spaces.put(work, key, space);
     assert(spaces.count() > 0);
+    assert(spaces.contains(key));
     return space;
 }
 
 /// A colour space as an object: a name, or an array whose first item names its family.
-// Assertions: it only reads the file's own object, which may hold anything.
 fn read_space(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document.Error!Space {
     if (object == .name) return by_name(object.name) orelse .gray;
     if (object != .array or object.array.len == 0) return .gray;
     const given = (try doc.deref(object.array[0])).as_name() orelse return .gray;
-    // An inline picture's indexed space may be abbreviated `/I` (8.9.7, table 94)
+    // ISO 32000-1, 8.9.7, table 94
     const family = inline_keys.space_name(given);
-    // `[/Pattern under]`: an uncoloured pattern's colour given in `under` (8.6.6.2)
+    // ISO 32000-1, 8.6.6.2
     if (eq(family, "Pattern")) {
         if (object.array.len < 2) return .{ .pattern = null };
         return .{ .pattern = try base_of(doc, work, try doc.deref(object.array[1])) };
     }
     if (eq(family, "Indexed")) {
-        if (object.array.len < 4) return .gray;
+        if (object.array.len < indexed_items) return .gray;
         const base = try base_of(doc, work, try doc.deref(object.array[1])) orelse return .gray;
-        return indexed(doc, work, base, object.array);
+        const space = try indexed(doc, work, base, object.array);
+        assert(space == .gray or space == .indexed);
+        return space;
     }
     const base = try base_of(doc, work, object) orelse return .gray;
     return base.space();
 }
 
-/// The space an indexed one is built on: null for one that can't be, another indexed
-/// space or a pattern among them. So an indexed space naming itself as its base, or
-/// one naming another that names it back, is never read again.
-// Assertions: it only reads the file's own object, which may hold anything.
+/// The space an indexed one, or an uncoloured pattern's colour, is given in: null for one
+/// that can't be, another indexed space or a pattern among them.
 fn base_of(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document.Error!?Base {
     if (object == .name) return Base.of_device(device_by_name(object.name) orelse return null);
     if (object != .array or object.array.len == 0) return null;
@@ -378,9 +378,6 @@ fn base_of(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document
     if (eq(family, "ICCBased") and object.array.len >= 2) {
         return Base.of_device(try icc(doc, work, object.array[1]));
     }
-    // `[/Separation name alternate tintTransform]`, `[/DeviceN names alternate
-    // tintTransform attributes]`
-    const tint_items = 4;
     if (eq(family, "Separation")) {
         if (object.array.len < tint_items) return .{ .inks = 1 };
         return try tint_of(doc, work, 1, object.array[2], object.array[3]);
@@ -390,15 +387,16 @@ fn base_of(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document
         if (names != .array) return .{ .inks = 1 };
         const given: u8 = @intCast(@min(names.array.len, components_max));
         const count = @max(given, 1);
+        assert(count >= 1);
+        assert(count <= components_max);
         if (object.array.len < tint_items) return .{ .inks = count };
         return try tint_of(doc, work, count, object.array[2], object.array[3]);
     }
-    return null; // Indexed, Pattern, or a family no PDF names
+    return null;
 }
 
-/// A separation or DeviceN of `count` tints, mapped by `transform` into `alternate`:
-/// their tints taken as inks on white when either can't be read, or the transform gives
-/// fewer components than the alternate space has.
+/// A separation or DeviceN of `count` tints, mapped by its transform into its alternate
+/// space, or taken as inks on white where the two can't be read or don't fit.
 fn tint_of(
     doc: *Document,
     work: std.mem.Allocator,
@@ -414,6 +412,8 @@ fn tint_of(
     const transform = try function.Functions.read(doc, work, transform_object, count) orelse
         return inks;
     if (transform.outputs < alternate.components()) return inks;
+    assert(transform.inputs == count);
+    assert(transform.outputs >= alternate.components());
     const tint = try work.create(Tint);
     tint.* = .{ .count = count, .transform = transform, .alternate = alternate };
     return .{ .tint = tint };
@@ -421,7 +421,6 @@ fn tint_of(
 
 /// A separation's or DeviceN's alternate space (8.6.6.4): a device space, a calibrated
 /// one taken as it, Lab, or ICC by its components; null for any other.
-// Assertions: it only reads the file's own object, which may hold anything.
 fn alternate_of(
     doc: *Document,
     work: std.mem.Allocator,
@@ -442,7 +441,10 @@ fn icc(doc: *Document, work: std.mem.Allocator, stream: Object) pdf_document.Err
     if (stream != .ref) return .rgb;
     const icc_stream = try doc.stream(work, stream.ref) orelse return .rgb;
     const components = (icc_stream.dict.get("N") orelse return .rgb).number() orelse return .rgb;
-    return if (components == 1) .gray else if (components == 4) .cmyk else .rgb;
+    const device: Device = if (components == 1) .gray else if (components == 4) .cmyk else .rgb;
+    assert(device != .lab);
+    assert(device.components() == 1 or device.components() == 3 or device.components() == 4);
+    return device;
 }
 
 /// `[/Indexed base hival lookup]`: each index's gray from its colour in `base`, its
@@ -453,7 +455,7 @@ fn indexed(
     base: Base,
     array: []const Object,
 ) pdf_document.Error!Space {
-    assert(array.len >= 4);
+    assert(array.len >= indexed_items);
     const space = base.space();
     const per = space.components();
     assert(per <= components_max);
@@ -462,7 +464,6 @@ fn indexed(
     var bytes: []const u8 = "";
     if (lookup == .string) bytes = lookup.string;
     if (array[3] == .ref) {
-        // A stream that's damaged, or a picture codec's bytes: a lookup of none
         const size_max = components_max * index_max;
         if (try doc.stream_bytes(work, array[3].ref, size_max)) |unpacked| bytes = unpacked.bytes;
     }
@@ -493,38 +494,42 @@ test "colours of each space come out as the gray the panel shows" {
     const half = [_]Object{.{ .real = 0.5 }};
     try std.testing.expectEqual(@as(u8, 255), of(.gray, &one));
     try std.testing.expectEqual(@as(u8, 128), of(.gray, &half));
-    const red = [_]Object{ .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 0 } };
-    // Red's 77 out of 256 of white, its fraction dropped, as a picture's red pixel
-    try std.testing.expectEqual(@as(u8, 76), of(.rgb, &red));
-    try std.testing.expectEqual(decoded.luma(255, 0, 0), of(.rgb, &red));
     const black_ink = [_]Object{
         .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 1 },
     };
     try std.testing.expectEqual(@as(u8, 0), of(.cmyk, &black_ink));
-    // Half of every ink, multiplied: a dark gray, a CMYK JPEG's pixel of it, where adding
-    // the inks made it black
+    try std.testing.expectEqual(@as(u8, 0), of(.{ .inks = 1 }, &one));
+    try std.testing.expectEqual(@as(u8, pattern_gray), of(.{ .pattern = null }, &one));
+}
+
+test "an RGB colour, and a CMYK one, is the gray a picture's pixel of it is" {
+    const red = [_]Object{ .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 0 } };
+    try std.testing.expectEqual(@as(u8, 76), of(.rgb, &red));
+    try std.testing.expectEqual(decoded.luma(255, 0, 0), of(.rgb, &red));
     const half_inks: [4]Object = @splat(.{ .real = 0.5 });
     try std.testing.expectEqual(@as(u8, 64), of(.cmyk, &half_inks));
     try std.testing.expectEqual(decoded.cmyk_gray(@splat(128)), of(.cmyk, &half_inks));
-    try std.testing.expectEqual(@as(u8, 0), of(.{ .inks = 1 }, &one));
-    try std.testing.expectEqual(@as(u8, pattern_gray), of(.{ .pattern = null }, &one));
-    // A DeviceN's sixth ink shows as its first does: every tint is read
+}
+
+test "every ink of a DeviceN shows, its last as its first" {
     const sixth = [_]Object{
         .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 0 },
         .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 1 },
     };
     try std.testing.expectEqual(@as(u8, 0), of(.{ .inks = 6 }, &sixth));
-    // Lab by its lightness alone: L* 50 a mid gray, whatever its hue
-    const lab = [_]Object{ .{ .integer = 50 }, .{ .integer = 80 }, .{ .integer = -30 } };
-    try std.testing.expectEqual(@as(u8, 128), of(.lab, &lab));
 }
 
-test "an indexed space built on itself, or on another built on it, is refused, not read" {
+test "a Lab colour is its lightness alone, whatever its hue" {
+    const mid_gray = [_]Object{ .{ .integer = 50 }, .{ .integer = 0 }, .{ .integer = 0 } };
+    const hued = [_]Object{ .{ .integer = 50 }, .{ .integer = 80 }, .{ .integer = -30 } };
+    try std.testing.expectEqual(@as(u8, 128), of(.lab, &mid_gray));
+    try std.testing.expectEqual(@as(u8, 128), of(.lab, &hued));
+}
+
+test "an indexed space built on itself, on one built on it, or on a pattern is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Object 2 is indexed on itself; 3 on 4, which is indexed on 3; 5 on a pattern.
-    // Once, each was read inside itself until the stack ran out
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog >>",
         "[/Indexed 2 0 R 255 <00>]",
@@ -534,18 +539,19 @@ test "an indexed space built on itself, or on another built on it, is refused, n
         "[/Indexed /DeviceGray 1 <00ff>]",
     });
     var doc = try Document.open_objects(alloc, pdf, "");
-    for (2..6) |num| {
-        const object = try doc.deref(.{ .ref = .{ .num = @intCast(num), .gen = 0 } });
+    const on_itself = 2;
+    const on_each_other = [2]u32{ 3, 4 };
+    const on_a_pattern = 5;
+    for ([_]u32{ on_itself, on_each_other[0], on_each_other[1], on_a_pattern }) |num| {
+        const object = try doc.value(.{ .num = num, .gen = 0 });
         try std.testing.expectEqual(Space.gray, try read_space(&doc, alloc, object));
     }
-    // One built on a base reads its table through it
-    const good = try doc.deref(.{ .ref = .{ .num = 6, .gen = 0 } });
-    const space = try read_space(&doc, alloc, good);
+    const on_gray = 6;
+    const space = try read_space(&doc, alloc, try doc.value(.{ .num = on_gray, .gen = 0 }));
     try std.testing.expectEqual(@as(u8, 255), space.indexed[1]);
 }
 
 test "an inline picture's indexed space abbreviated, its base too, reads its table" {
-    // `[/I /RGB 1 <...>]` (8.9.7, table 94): once, `/I` named no family, read as gray
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -560,12 +566,39 @@ test "an inline picture's indexed space abbreviated, its base too, reads its tab
     try std.testing.expectEqual(@as(u8, 255), space.indexed[1]);
 }
 
+test "an index past the end of its table's data is black" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        "[/Indexed /DeviceGray 2 <80ff>]",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const space = try read_space(&doc, alloc, try doc.value(.{ .num = 2, .gen = 0 }));
+    try std.testing.expectEqualSlices(u8, &.{ 0x80, 0xff, 0 }, space.indexed[0..3]);
+}
+
+test "a DeviceN without a transform is as many inks as it names, one for none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        "[/DeviceN [/A /B]]",
+        "[/DeviceN []]",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const two = try read_space(&doc, alloc, try doc.value(.{ .num = 2, .gen = 0 }));
+    try std.testing.expectEqual(Space{ .inks = 2 }, two);
+    const none = try read_space(&doc, alloc, try doc.value(.{ .num = 3, .gen = 0 }));
+    try std.testing.expectEqual(Space{ .inks = 1 }, none);
+}
+
 test "a separation's tint goes through its transform, and an indexed Lab's table spans L*" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A spot colour mapped to a light CMYK cyan, and a DeviceN of two inks to gray, its
-    // second ink doing nothing; then a table of Lab colours, white and a mid gray
     const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog >>",
         "[/Separation /Spot /DeviceCMYK " ++
@@ -581,14 +614,14 @@ test "a separation's tint goes through its transform, and an indexed Lab's table
     var doc = try Document.open_objects(alloc, pdf, "");
     const separation = try read_space(&doc, alloc, try doc.value(.{ .num = 2, .gen = 0 }));
     try std.testing.expect(separation == .tint);
-    // Full tint, half the cyan ink: as CMYK gives it, never black as an ink of its own
-    const full = [_]Object{.{ .integer = 1 }};
-    try std.testing.expectEqual(decoded.cmyk_gray(.{ 128, 255, 255, 255 }), of(separation, &full));
-    try std.testing.expectEqual(of(separation, &full), initial(separation));
+    const full_tint = [_]Object{.{ .integer = 1 }};
+    const half_cyan = decoded.cmyk_gray(.{ 128, 255, 255, 255 });
+    try std.testing.expectEqual(half_cyan, of(separation, &full_tint));
+    try std.testing.expectEqual(half_cyan, initial(separation));
     const lab = try read_space(&doc, alloc, try doc.value(.{ .num = 3, .gen = 0 }));
     try std.testing.expectEqual(@as(u8, 255), lab.indexed[0]);
     try std.testing.expectEqual(@as(u8, 128), lab.indexed[1]);
     const device_n = try read_space(&doc, alloc, try doc.value(.{ .num = 4, .gen = 0 }));
-    const inks = [_]Object{ .{ .real = 0.25 }, .{ .integer = 1 } };
-    try std.testing.expectEqual(@as(u8, 191), of(device_n, &inks));
+    const quarter_of_the_first = [_]Object{ .{ .real = 0.25 }, .{ .integer = 1 } };
+    try std.testing.expectEqual(@as(u8, 191), of(device_n, &quarter_of_the_first));
 }

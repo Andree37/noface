@@ -1,32 +1,7 @@
-//! Transparency groups and soft masks (ISO 32000-1, 11.4, 11.5 and 11.6) as a page is
-//! drawn in grays. A form that is a transparency group (11.6.6) is drawn into a layer
-//! of its own (painter.zig `Surface`) and put back onto its backdrop as one paint as it
-//! ends, when it's isolated (11.4.5) or painted with a constant alpha below 1, a soft
-//! mask or a blend mode other than Normal: an isolated group's layer, or one blended
-//! otherwise than normally, begun transparent, so what blends inside it blends with its
-//! own content alone, its colour and alpha then laid by the state that painted it; a
-//! non-isolated group's begun as its backdrop, each pixel then moved from the backdrop
-//! toward it by the group's opacity, what compositing it gives for Normal blending
-//! (11.4.8). A non-isolated group painted with none of those is drawn straight onto its
-//! backdrop, which is what putting it back gives. A knockout group (11.4.6) is drawn as
-//! one that isn't, each element over those before it.
-//!
-//! A soft mask (11.6.5.2) asked for by a graphics state has its group drawn into a layer
-//! over the pixels of its box inside the clip: on its backdrop colour, opaque, for a
-//! luminosity mask, or transparent for an alpha one (11.5); its luminosity or its alpha,
-//! through its transfer function, is the mask, kept as a clip's mask is (painter.zig
-//! `Masks`), and past its box, where its group paints nothing, its backdrop's.
-//!
-//! The layers' memory is a room of the page's (page_work.zig `Room`), each layer on top
-//! of the one it's drawn in, let go of as it ends, at most `layer_bytes_max` at once. A
-//! layer that doesn't fit is drawn without: a group straight onto its backdrop, each of
-//! its elements under the alpha, mask and blend mode the group's painted with; a mask's
-//! group drawn nowhere, the state left without a mask.
-//!
-//! The page itself is an isolated group put on white paper once it's drawn (11.4.7): one
-//! whose blending can tell the bare paper from white painted on it (`paper_told`) is
-//! drawn transparent, its pixels' alphas kept, and any other straight on white, which
-//! gives the same.
+//! Transparency groups and soft masks (ISO 32000-1, 11.4, 11.5 and 11.6) as a page is drawn
+//! in grays: which are drawn into a layer of their own (painter.zig `Surface`), and how each
+//! layer is put back onto its backdrop, or made a mask, as it ends. Knockout groups (11.4.6)
+//! are drawn as others are.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -50,12 +25,10 @@ const Laying = painter_mod.Laying;
 /// The most memory a page's layers take at once (page_work.zig's share).
 const layer_bytes_max: u32 = page_work.layer_bytes_max;
 
-/// The work a pixel of a layer takes, made and gone through as it's put back, or made
-/// into a mask.
+/// The work a pixel of a layer takes, made and gone through as it's put back or made a mask.
 const layer_pixel_work = 10;
-/// The work a pixel of an isolated group's layer put back takes, laid plainly; one of
-/// each plane of another's, moved toward it; and one's soft mask read: more than all else
-/// a layer takes, and none for the pixels the group left as they were.
+/// The work a pixel the group painted takes put back: an isolated group's laid plainly, each
+/// plane of another's moved toward it, and a soft mask read.
 const isolated_work = 70;
 const joined_plane_work = 45;
 const masked_work: u32 = 30;
@@ -64,15 +37,15 @@ const byte_full = raster.byte_full;
 const byte_values = raster.byte_values;
 
 comptime {
-    // A layer of the largest device's whole page, its grays and alphas, fits
-    assert(2 * @as(u64, page_work.device_pixels_most) <= layer_bytes_max);
+    const largest_whole_page = 2 * @as(u64, page_work.device_pixels_most);
+    assert(largest_whole_page <= layer_bytes_max);
 }
 
 /// What a soft mask's value is taken from (11.6.5.2, table 144, `/S`): its group's
 /// luminosity over its backdrop, or its group's alpha.
 const MaskKind = enum { luminosity, alpha };
 
-/// A soft mask a graphics state sets (11.6.5.2), until its group is drawn.
+/// A soft mask a graphics state sets (11.6.5.2), its group still to be drawn.
 const Asked = struct {
     kind: MaskKind,
     /// The gray of its backdrop (`/BC`), a luminosity mask's group drawn over it.
@@ -81,8 +54,8 @@ const Asked = struct {
     /// alpha to the mask's.
     transfer: [byte_values]u8,
 
-    /// The mask where its group paints nothing: its backdrop's luminosity, or no alpha,
-    /// through its transfer.
+    /// The mask where its group paints nothing: its backdrop's luminosity, or no alpha, through
+    /// its transfer.
     fn outside(asked: *const Asked) u8 {
         const value = switch (asked.kind) {
             .luminosity => asked.backdrop,
@@ -96,10 +69,8 @@ const Asked = struct {
 /// A soft mask asked for, and its group's form, by reference, for the walk to draw.
 pub const Asking = struct { asked: Asked, group: pdf_object.Ref };
 
-/// A layer being drawn: what was painted on before it began, put back as it ends; its
-/// own surface, in the room from `mark` on, null for none; and what it is: a group, each
-/// pixel's putting back paid for at `pixel_work`, or a soft mask, none when its box
-/// reaches no pixel, and `unfit` when it didn't fit.
+/// A layer being drawn: what was painted on before it, its own surface, null for none, in the
+/// room from `mark` on, and what it is. A mask is `unfit` when the layer it needs didn't fit.
 const Layer = struct {
     under: Surface,
     own: ?Surface,
@@ -116,31 +87,25 @@ pub const Layers = struct {
     room: page_work.Room = .{ .bytes_most = layer_bytes_max },
     stack: [walk.forms_depth_max]Layer = undefined,
     count: u32 = 0,
-    /// The soft mask the last graphics state set asked for, until the walk begins its
-    /// group: never, when the walk refuses it.
+    /// The soft mask the last graphics state set asked for, until the walk begins its group.
     asked: ?Asked = null,
 
-    /// Whether another group or mask may begin inside those begun: as deep as the walk's
-    /// frames go, which an SVG's elements may go past (render/svg.zig).
+    /// Whether another group or mask may begin inside those begun, as deep as the walk's
+    /// frames go: an SVG's elements may go past them (render/svg.zig).
     pub fn holds_another(layers: *const Layers) bool {
         assert(layers.count <= layers.stack.len);
         return layers.count < layers.stack.len;
     }
 
-    /// A transparency group begun (11.6.6): a PDF form the walk begins, whose `/Group`
-    /// says whether it's `isolated_said` (`isolated_flag`), or an SVG element drawn with
-    /// an opacity (SVG 1.1, 14.5), which isn't; in `paint`, its state, clipped to its
-    /// box. Drawn into a layer of its own when it's isolated or painted with any
-    /// transparency, the layer `painter` paints on until it ends, its state's alpha, soft
-    /// mask and blend mode those a group begins with; else, or when its layer doesn't
-    /// fit, drawn straight onto what's below.
+    /// A transparency group begun in `paint`, its state, clipped to its box (11.6.6; SVG 1.1,
+    /// 14.5): in a layer when it's isolated or painted with any transparency, and it fits.
     pub fn group_begun(
         layers: *Layers,
         painter: *Painter,
         paint: *Paint,
         isolated_said: bool,
     ) error{OutOfMemory}!void {
-        assert(layers.count < layers.stack.len); // No deeper than the walk's frames
+        assert(layers.count < layers.stack.len);
         const under = painter.surface;
         const layer = &layers.stack[layers.count];
         layer.* = .{ .under = under, .own = null, .mark = layers.room.used, .kind = .{
@@ -149,11 +114,10 @@ pub const Layers = struct {
         layers.count += 1;
         const isolated = paint.blend != .normal or isolated_said;
         const unmasked = paint.fill_alpha >= 1 and paint.soft_mask == null;
-        // Joined to its backdrop and painted with nothing of transparency: drawn straight,
-        // what putting it back gives
-        if (!isolated and unmasked) return;
+        const same_drawn_straight = !isolated and unmasked;
+        if (same_drawn_straight) return;
         const box = paint.clip.box();
-        if (box.x0 == box.x1 or box.y0 == box.y1) return; // Nothing of it can show
+        if (box.x0 == box.x1 or box.y0 == box.y1) return;
         const planes: u32 = if (isolated or under.alphas != null) 2 else 1;
         const pixel_work: u32 = if (isolated)
             Laying.of(under, paint.fill_alpha, paint).put_work(isolated_work)
@@ -173,17 +137,15 @@ pub const Layers = struct {
         assert(painter.surface.box.x1 <= under.box.x1);
     }
 
-    /// The innermost group begun has ended: its layer, if it had one, put back onto what
-    /// it was painted over as `under`, the state that painted it, lays it, and let go of;
-    /// the page's time given back what was paid for the pixels it left as they were.
+    /// The innermost group begun has ended: its layer, if it had one, put back as `under`, the
+    /// state that painted it, lays it. The work paid for pixels it left alone is given back.
     pub fn group_ended(layers: *Layers, painter: *Painter, under: *const Paint) void {
-        assert(layers.count > 0); // The walk ends only the groups it began
+        assert(layers.count > 0);
         layers.count -= 1;
         const layer = layers.stack[layers.count];
         assert(layer.kind == .group);
         painter.surface = layer.under;
         defer layers.room.rewind(layer.mark);
-        // Put back whatever the page's time left drawn in it, paid for as it was made
         const own = layer.own orelse return;
         const put = if (layer.kind.group.isolated)
             put_isolated(painter.surface, &own, under)
@@ -193,14 +155,11 @@ pub const Layers = struct {
         painter.budget.give_back((own.grays.len - put) * layer.kind.group.pixel_work);
     }
 
-    /// The group of the soft mask asked for last begun by the walk, in `paint`, its
-    /// state, clipped to its box: drawn into a layer over the pixels of its box inside
-    /// the clip, the layer `painter` paints on until it ends, its state's alpha, soft mask
-    /// and blend mode those a group begins with. One whose layer doesn't fit is drawn
-    /// nowhere, its clip emptied.
+    /// The group of the soft mask last asked for begun in `paint`, its state, clipped to its
+    /// box: in a layer over those pixels, or drawn nowhere, its clip emptied, where none fits.
     pub fn mask_begun(layers: *Layers, painter: *Painter, paint: *Paint) Error!void {
-        assert(layers.count < layers.stack.len); // No deeper than the walk's frames
-        const asked = layers.asked.?; // The walk begins only the group asked for
+        assert(layers.count < layers.stack.len);
+        const asked = layers.asked.?;
         layers.asked = null;
         const layer = &layers.stack[layers.count];
         layer.* = .{ .under = painter.surface, .own = null, .mark = layers.room.used, .kind = .{
@@ -209,14 +168,14 @@ pub const Layers = struct {
         layers.count += 1;
         begun_initial(paint);
         const box = paint.clip.box();
-        if (box.x0 == box.x1 or box.y0 == box.y1) return; // Its group paints no pixel
+        if (box.x0 == box.x1 or box.y0 == box.y1) return;
         const planes: u32 = switch (asked.kind) {
             .luminosity => 1,
             .alpha => 2,
         };
         const own = try layers.made(painter, box, planes, 0) orelse {
             layer.kind.mask.unfit = true;
-            paint.clip.x1 = paint.clip.x0; // Drawn nowhere
+            paint.clip.x1 = paint.clip.x0;
             return;
         };
         switch (asked.kind) {
@@ -231,13 +190,10 @@ pub const Layers = struct {
         assert(layer.kind == .mask);
     }
 
-    /// The innermost soft mask's group has ended: its layer's luminosity or alpha made
-    /// the mask through its transfer, `under`'s, the state that asked for it, its
-    /// backdrop's past the layer, and the layer let go of. A group that paints no pixel
-    /// makes a mask of its backdrop's alone; one whose layer didn't fit, drawn nowhere,
-    /// leaves the state without a mask.
+    /// The innermost soft mask's group has ended: its layer made `under`'s mask, of its backdrop
+    /// alone for one of no pixels, and none for one whose layer didn't fit.
     pub fn mask_ended(layers: *Layers, painter: *Painter, under: *Paint) Error!void {
-        assert(layers.count > 0); // The walk ends only the masks it began
+        assert(layers.count > 0);
         layers.count -= 1;
         const layer = layers.stack[layers.count];
         assert(layer.kind == .mask);
@@ -268,12 +224,8 @@ pub const Layers = struct {
         assert(bytes.len == plane.len);
     }
 
-    /// A layer over `box`, `planes` bytes a pixel, its grays and, for two, its alphas,
-    /// from the room, its making, its going through and `putting` for each pixel, the most
-    /// its putting back takes, charged to the page's budget as it's made, so a layer
-    /// begun is always put back: null for one the room, or the page's time, can't hold.
-    /// The room is made, while empty, to hold twice what's asked, so one drawn inside it
-    /// as large fits too; one deeper or larger than that is drawn without its layer.
+    /// A layer over `box`, `planes` bytes a pixel: null for one past the room, or the page's
+    /// time, all its work charged now, `putting` a pixel to put it back, so it always can be.
     fn made(
         layers: *Layers,
         painter: *Painter,
@@ -285,19 +237,18 @@ pub const Layers = struct {
         assert(planes <= 2);
         const width = box.x1 - box.x0;
         const area = @as(u64, width) * (box.y1 - box.y0);
-        assert(area > 0); // A box of pixels, as its maker checks
+        assert(area > 0);
         const size = area * planes;
         if (size > layers.room.bytes_most) return null;
         const room = &layers.room;
         if (size > room.left().len) {
-            // Made with room for one drawn inside it as large again, as a mask set
-            // inside a group is, while nothing's in it to keep it from growing
-            const wanted: u32 = @intCast(@min(room.bytes_most, 2 * size));
+            const with_one_inside_as_large = 2 * size;
+            const wanted: u32 = @intCast(@min(room.bytes_most, with_one_inside_as_large));
             if (!try room.grown(painter.work, wanted)) return null;
         }
-        // The page's time spent
         if (!painter.budget.spend(area * (layer_pixel_work + putting))) return null;
         const bytes = room.take(@intCast(size));
+        assert(bytes.len == size);
         const pixels: u32 = @intCast(area);
         return .{
             .grays = bytes[0..pixels],
@@ -308,20 +259,18 @@ pub const Layers = struct {
     }
 };
 
-/// The soft mask dictionary `given` (11.6.5.2, table 144), what it reads read into
-/// `work`: what its value is taken from, its group's
-/// backdrop in the group's colour space (`/CS`, 11.6.6) and its transfer, and the
-/// group's form; null for `/None`, or one that can't be read.
-// Assertions: it reads the file's own dictionary, which may hold anything.
+/// The soft mask dictionary `given` (11.6.5.2, table 144), what it reads read into `work`:
+/// null for `/None`, or one that can't be read.
 pub fn mask_asked(
     doc: *Document,
     work: std.mem.Allocator,
     spaces: *color.Spaces,
     given: Object,
 ) Error!?Asking {
-    const mask = try doc.dict_of(given) orelse return null; // `/None`, a name
+    assert(doc.is_open());
+    const mask = try doc.dict_of(given) orelse return null;
     const group = mask.get("G") orelse return null;
-    if (group != .ref) return null; // A form is a stream, so given by reference
+    if (group != .ref) return null;
     const kind_given = try doc.deref(mask.get("S") orelse return null);
     const kind_name = kind_given.as_name() orelse return null;
     const kind: MaskKind = if (std.mem.eql(u8, kind_name, "Luminosity"))
@@ -346,8 +295,8 @@ pub fn mask_asked(
     return .{ .asked = asked, .group = group.ref };
 }
 
-/// A soft mask's transfer function (`/TR`) as a table of each byte's output: each the
-/// same for none, `/Identity`, or one that can't be read or gives no output.
+/// A soft mask's transfer function (`/TR`) as a table of each byte's output: each the same
+/// for none, `/Identity`, or one that can't be read or gives no output.
 fn transfer_of(
     doc: *Document,
     work: std.mem.Allocator,
@@ -368,11 +317,10 @@ fn transfer_of(
     return table;
 }
 
-/// The blend mode `/BM` gives (11.6.3): a name, or an array of names, the first a
-/// reader knows taken; `Normal` for none it knows, or once `budget` can't pay for
-/// another name looked at.
-// Assertions: it only reads the file's own object, which may hold anything.
+/// The blend mode `/BM` gives (11.6.3): a name, or the first known of an array of names;
+/// `Normal` for none, or once `budget` can't pay for another name looked at.
 pub fn blend_of(doc: *Document, budget: *Budget, given: Object) Error!painter_mod.Blend {
+    assert(doc.is_open());
     const value = try doc.deref(given);
     const names: []const Object = if (value == .array) value.array else &.{value};
     for (names) |item| {
@@ -387,12 +335,8 @@ pub fn blend_of(doc: *Document, budget: *Budget, given: Object) Error!painter_mo
 /// walk's, which finds and reads its resources as this does.
 const resource_work = walk.turn_work;
 
-/// Whether what a page of `resources` draws onto itself may blend by a mode that tells
-/// its bare paper from white (painter.zig `Blend.tells_paper`): one a graphics state
-/// names in its resources, or in those of a form or a Type 3 font they name, or of one
-/// named in those. Not in an isolated group's, which blends in a layer of its own, nor
-/// in a pattern's cell, drawn in its tile. Each resource is charged to `budget`: false
-/// once it can't pay, the page then drawing nothing either.
+/// Whether a page of `resources` may blend by a mode that tells its bare paper from white
+/// (painter.zig `Blend.tells_paper`), in it or a form or font it names; false past `budget`.
 pub fn paper_told(
     doc: *Document,
     work: std.mem.Allocator,
@@ -404,7 +348,6 @@ pub fn paper_told(
     defer search.seen.deinit(work);
     defer search.waiting.deinit(work);
     try search.waiting.append(work, resources);
-    // Ends: each turn takes one, and what puts one in is looked at once
     while (search.waiting.pop()) |named| {
         if (try search.states_tell(named)) return true;
         for ([_][]const u8{ "XObject", "Font" }) |kind| {
@@ -428,10 +371,9 @@ const PaperSearch = struct {
     seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
     waiting: std.ArrayList(Dict) = .empty,
 
-    /// The dictionary `given` is or refers to; null for none, or for one referred to
-    /// before.
-    // Assertions: it reads the file's own object, which may hold anything.
+    /// The dictionary `given` is or refers to: null for none, or one referred to before.
     fn unseen(search: *PaperSearch, given: ?Object) Error!?Dict {
+        assert(search.doc.is_open());
         const value = given orelse return null;
         if (value == .ref) {
             const slot = try search.seen.getOrPut(search.work, value.ref.num);
@@ -440,11 +382,11 @@ const PaperSearch = struct {
         return search.doc.dict_of(value);
     }
 
-    /// Whether a graphics state `named` names blends by a mode that tells bare paper; the
-    /// font each sets (8.4.5, table 58) looked at too. False once the budget can't pay.
-    // Assertions: it reads the file's own dictionaries, whatever they hold.
+    /// Whether a graphics state `named` names blends by a mode that tells bare paper. The fonts
+    /// they set (8.4.5, table 58) are looked through too. False once the budget can't pay.
     fn states_tell(search: *PaperSearch, named: Dict) Error!bool {
         const doc = search.doc;
+        assert(doc.is_open());
         const states = try search.unseen(named.get("ExtGState")) orelse return false;
         for (states.entries) |entry| {
             if (!search.budget.spend(resource_work)) return false;
@@ -458,10 +400,10 @@ const PaperSearch = struct {
         return false;
     }
 
-    /// The resources of `given`, an external object or a font, wait to be looked through,
-    /// unless it's an isolated group, a layer of its own.
-    // Assertions: it reads the file's own dictionary, whatever it holds.
+    /// The resources of `given`, an external object or a font, wait to be looked through: none
+    /// of an isolated group's, which blends in a layer of its own.
     fn holder_found(search: *PaperSearch, given: Object) Error!void {
+        assert(search.doc.is_open());
         const holder = try search.unseen(given) orelse return;
         if (try walk.transparency_group(search.doc, holder)) |group| {
             if (try isolated_flag(search.doc, group)) return;
@@ -471,15 +413,14 @@ const PaperSearch = struct {
     }
 };
 
-/// Whether a transparency group is isolated (`/I`, 11.6.6, table 147): false unless
-/// it says so.
+/// Whether a transparency group says it's isolated (`/I`, 11.6.6, table 147).
 pub fn isolated_flag(doc: *Document, group: Dict) Error!bool {
     const given = try doc.deref(group.get("I") orelse return false);
     return given == .boolean and given.boolean;
 }
 
-/// A group's state as its content begins (11.6.6): no alpha, soft mask or blend mode of
-/// its own, all those it's painted with applied to it as a whole as it ends.
+/// A group's state as its content begins (11.6.6): the alpha, soft mask and blend mode it's
+/// painted with are applied to it as a whole as it ends.
 fn begun_initial(paint: *Paint) void {
     paint.fill_alpha = 1;
     paint.stroke_alpha = 1;
@@ -491,6 +432,7 @@ fn begun_initial(paint: *Paint) void {
 /// box, their grays and alphas.
 fn copy_planes(own: Surface, under: *const Surface) void {
     assert(own.box.x0 >= under.box.x0);
+    assert(own.box.x1 <= under.box.x1);
     assert((own.alphas == null) == (under.alphas == null));
     const width = own.box.x1 - own.box.x0;
     for (own.box.y0..own.box.y1) |y_index| {
@@ -502,10 +444,8 @@ fn copy_planes(own: Surface, under: *const Surface) void {
     }
 }
 
-/// An isolated group's layer `own` laid onto `surface` as `under`, the state that
-/// painted it, lays a paint (11.4.8): each pixel its own colour, its gray over white
-/// taken back off the white, `alpha` of it, inside the layer's box, its content
-/// clipped already. Returns how many pixels the group painted, each laid.
+/// An isolated group's layer `own` laid onto `surface` as `under`, the state that painted it,
+/// lays a paint (11.4.8), each pixel in its own colour. Returns how many pixels it painted.
 fn put_isolated(surface: Surface, own: *const Surface, under: *const Paint) u64 {
     assert(own.alphas != null);
     const box = own.box;
@@ -520,7 +460,7 @@ fn put_isolated(surface: Surface, own: *const Surface, under: *const Paint) u64 
         const from = own.index(box.x0, y);
         const row_alphas = alphas[from..][0..width];
         for (row_alphas, own.grays[from..][0..width], box.x0..) |alpha_byte, gray, x| {
-            if (alpha_byte == 0) continue; // Nothing of the group here
+            if (alpha_byte == 0) continue;
             const alpha = @as(f32, @floatFromInt(alpha_byte)) / byte_full;
             const over_white = @as(f32, @floatFromInt(gray)) / byte_full;
             const colour = raster.most(1 - (1 - over_white) / alpha, 0);
@@ -533,12 +473,10 @@ fn put_isolated(surface: Surface, own: *const Surface, under: *const Paint) u64 
     return put;
 }
 
-/// A non-isolated group's layer `own`, begun as its backdrop, put back onto `surface`
-/// (11.4.8): each pixel's gray and alpha moved from the backdrop's toward the layer's
-/// by the group's opacity there, `under`'s alpha under its soft mask. Returns how many
-/// pixels the group changed, each moved: one it left as its backdrop is moved nowhere.
+/// A non-isolated group's layer `own` put back onto `surface` (11.4.8): each pixel moved from
+/// the backdrop toward the layer's by the group's opacity. Returns how many it changed.
 fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) u64 {
-    assert(under.blend == .normal); // Blended otherwise, a group is drawn as isolated
+    assert(under.blend == .normal);
     assert((own.alphas == null) == (surface.alphas == null));
     const box = own.box;
     const width = box.x1 - box.x0;
@@ -553,7 +491,7 @@ fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) u64 {
         const own_alphas = if (own.alphas) |all| all[from..][0..width] else null;
         const grays_kept = std.mem.eql(u8, grays, own_grays);
         const alphas_kept = alphas == null or std.mem.eql(u8, alphas.?, own_alphas.?);
-        if (grays_kept and alphas_kept) continue; // Nothing of the group in the row
+        if (grays_kept and alphas_kept) continue;
         for (grays, own_grays, 0..) |*gray, own_gray, column| {
             const alpha_kept = alphas == null or alphas.?[column] == own_alphas.?[column];
             if (gray.* == own_gray and alpha_kept) continue;
@@ -568,5 +506,6 @@ fn put_back(surface: *Surface, own: *const Surface, under: *const Paint) u64 {
             all[column] = raster.moved(all[column], own_alphas.?[column], opacity);
         }
     }
+    assert(put <= own.grays.len);
     return put;
 }

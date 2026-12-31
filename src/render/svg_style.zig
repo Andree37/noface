@@ -1,14 +1,7 @@
-//! An SVG element's style (SVG 1.1 Second Edition, 6): the properties noface draws by,
-//! each from the element's `style` attribute (6.4), else the style sheet's rule that
-//! matches it with the greatest specificity, the later of two alike (6.4, CSS 2.1 6.4.3),
-//! else its presentation attribute (6.4), else inherited from its parent where the
-//! property is inherited (6.15), else its initial value. A style sheet is a `<style>`
-//! element's text (6.4), read by text/css.zig, which passes over what it doesn't support;
-//! a rule declaring nothing noface draws by is passed over here. An SVG written into a
-//! chapter is one document with it, so the chapter's rules come before the SVG's own
-//! (`Sheet`). Colours are made gray as a PDF's RGB colours are (color.zig), so a colour
-//! and a picture's pixel of it are the one gray. Properties of what noface doesn't draw
-//! (filters, masks, markers) aren't read: their elements draw nothing.
+//! An SVG element's style (SVG 1.1 Second Edition, 6): the properties noface draws by, as
+//! its attributes, the style sheets' rules (read by text/css.zig) and its parent give them.
+//! Colours are made gray as a PDF's RGB colours are (color.zig), so a colour and a picture's
+//! pixel of it are the one gray.
 const std = @import("std");
 const assert = std.debug.assert;
 const css = @import("../text/css.zig");
@@ -102,9 +95,7 @@ pub const Painting = union(enum) {
     server: struct { id: []const u8, fallback: ?Color },
 };
 
-/// The family a `font-family` comes to among the faces noface has (stand_in.zig): the
-/// first of its names that's a generic family or names one noface knows the kind of,
-/// sans-serif otherwise, as most drawings set their text in it.
+/// The family a `font-family` comes to among the faces noface has (stand_in.zig).
 pub const Family = text_font.Family;
 
 /// How a text chunk sits on its start (10.9.1, `text-anchor`).
@@ -144,9 +135,8 @@ pub const Style = struct {
     stop_color: Color = black,
     stop_opacity: f32 = 1,
 
-    /// The style an element whose parent is styled `parent` starts with: what's
-    /// inherited (6.15, each property's definition), and the rest initial, but where
-    /// `declared` says `inherit` of one that isn't.
+    /// The style an element starts with in one styled `parent`: what's inherited (6.15), or
+    /// `declared` to `inherit`, and the rest initial.
     fn inherit(parent: *const Style, declared: *const Declared) Style {
         var style = parent.*;
         const initial: Style = .{};
@@ -235,10 +225,10 @@ pub const Names = struct {
 };
 
 /// The rules of a document's style sheets, in the order they're written, source after
-/// source: each source has room of its own, so a chapter's many rules never crowd out
-/// those of an SVG written into it.
+/// source, each source with room of its own (`rules_max`).
 pub const Sheet = struct {
-    selectors: [rules_max * sources_max]css.Selector = undefined, // Each rule's
+    /// Each rule's, as `declarations` are.
+    selectors: [rules_max * sources_max]css.Selector = undefined,
     declarations: [rules_max * sources_max][]const u8 = undefined,
     count: u32 = 0,
     /// The order they apply in, once they're all there (`settle`).
@@ -256,15 +246,13 @@ pub const Sheet = struct {
         assert(sheet.count_most <= sheet.selectors.len);
     }
 
-    /// The rules in a style sheet's `text` added after those before: what isn't a rule of
-    /// selectors read passed over, as is one for none of the elements `names` are of. None
-    /// once `budget` can't pay for reading it.
+    /// The rules in a style sheet's `text` for elements that may have `names`, added after
+    /// those before; none once `budget` can't pay for reading it.
     pub fn add(sheet: *Sheet, text: []const u8, names: *const Names, budget: *Budget) void {
-        assert(sheet.count_most > 0); // A source is begun
+        assert(sheet.count_most > 0);
         assert(sheet.count <= sheet.count_most);
         if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
         var groups: css.Groups = .of(text);
-        // Bounded: each is further through the text
         while (groups.next()) |group| sheet.add_group(&group, names);
         assert(sheet.count <= sheet.count_most);
     }
@@ -277,17 +265,13 @@ pub const Sheet = struct {
         assert(sheet.ordered <= sheet.order.len);
     }
 
-    /// The rules of `group`, one a selector, past the source's `rules_max` none; and none
-    /// for declarations of nothing noface draws by, which most of a chapter's rules are,
-    /// set for its text.
-    // Assertions: it reads the file's own style, which may hold anything.
+    /// The rules of `group`, one a selector, as far as the source's room goes: none when it
+    /// declares nothing noface draws by.
     fn add_group(sheet: *Sheet, group: *const css.Group, names: *const Names) void {
         if (sheet.count == sheet.count_most) return;
         var read: Declared = .{};
         read.from_text(group.declarations);
-        for (read.values) |value| {
-            if (value != null) break;
-        } else return; // Nothing drawn by
+        if (!read.any()) return;
         var selectors = group.each();
         while (selectors.next()) |selector| {
             if (sheet.count == sheet.count_most) return;
@@ -301,15 +285,13 @@ pub const Sheet = struct {
     }
 };
 
-/// The declared value of each property an element sets, by its rules' order: its
-/// presentation attributes, the sheet's rules from the least specific, then its
-/// `style` attribute, each over the one before.
+/// The declared value of each property an element sets: by its presentation attributes, the
+/// sheet's rules from the least specific, then its `style` attribute, each over the last.
 pub const Declared = struct {
     values: [property_count]?[]const u8 = @splat(null),
 
-    /// `element`'s, in `ancestors`, the outermost first, the reading of the rules that
-    /// match it charged to `budget`: once it's spent, those left aren't read, as nothing
-    /// more is drawn.
+    /// `element`'s, in `ancestors`, the outermost first, the rules that match it charged to
+    /// `budget` as they're read: none more once it's spent.
     pub fn of(
         element: css.Element,
         ancestors: []const css.Element,
@@ -337,7 +319,7 @@ pub const Declared = struct {
         budget: *Budget,
     ) void {
         assert(sheet.count <= sheet.selectors.len);
-        assert(sheet.ordered == sheet.count); // It's settled
+        assert(sheet.ordered == sheet.count);
         var matching: css.Matching = .{
             .selectors = sheet.selectors[0..sheet.count],
             .order = sheet.order[0..sheet.count],
@@ -352,6 +334,12 @@ pub const Declared = struct {
             declared.from_text(text);
         }
         _ = budget.spend(@as(u64, work - matching.work_left) * rule_work);
+    }
+
+    /// Whether any property is declared.
+    fn any(declared: *const Declared) bool {
+        for (declared.values) |value| if (value != null) return true;
+        return false;
     }
 
     /// `text`'s declarations (`name: value; ...`), each over what was declared before.
@@ -387,8 +375,6 @@ fn property_named(name: []const u8) ?Property {
 /// lengths' percentages of `viewport`.
 pub fn computed(parent: *const Style, declared: *const Declared, viewport: Viewport) Style {
     var style = Style.inherit(parent, declared);
-    // `currentColor` is the element's own colour, and an `em` its own font's size: so
-    // those come first
     if (declared.get(.color)) |value| {
         style.color = color_of(value, parent.color) orelse style.color;
     }
@@ -432,7 +418,7 @@ fn lines_of(style: *Style, declared: *const Declared, viewport: Viewport) void {
     if (declared.get(.stroke_linecap)) |value| style.cap = cap_of(value) orelse style.cap;
     if (declared.get(.stroke_linejoin)) |value| style.join = join_of(value) orelse style.join;
     if (declared.get(.stroke_miterlimit)) |value| {
-        // Less than 1 is an error (11.4): the limit's kept as it was
+        // SVG 1.1, 11.4
         if (numbers.number_of(value)) |limit| {
             if (limit >= 1) style.miter_limit = limit;
         }
@@ -449,11 +435,9 @@ fn lines_of(style: *Style, declared: *const Declared, viewport: Viewport) void {
 
 fn fonts_of(style: *Style, parent: *const Style, declared: *const Declared) void {
     if (declared.get(.font_size)) |value| sized: {
-        // A percentage, or an em, of the parent's size (CSS 2.1, 15.7); past a float,
-        // no size at all
+        // CSS 2.1, 15.7
         const size = numbers.length_of(value) orelse break :sized;
         const px = size.px(parent.font_size, parent.font_size) orelse break :sized;
-        // Less than none is an error (CSS 2.1, 15.7)
         if (px >= 0) style.font_size = px;
     }
     if (declared.get(.font_family)) |value| style.family = family_of(value);
@@ -466,8 +450,8 @@ fn fonts_of(style: *Style, parent: *const Style, declared: *const Declared) void
     assert(std.math.isFinite(style.font_size));
 }
 
-/// A dash array (11.4): lengths, an odd count of them given twice over; `none`, a
-/// negative length or lengths all none leaves the line solid.
+/// A dash array (11.4): lengths, an odd count of them given twice over. Solid for `none`, a
+/// negative length, lengths all none, or more than `dash_given_max`.
 fn dashes_of(style: *Style, value: []const u8, font: f32, diagonal: f32) void {
     style.dash_count = 0;
     var s: numbers.Scanner = .{ .text = value };
@@ -476,9 +460,8 @@ fn dashes_of(style: *Style, value: []const u8, font: f32, diagonal: f32) void {
     var sum: f32 = 0;
     for (0..dash_given_max + 1) |_| {
         if (s.done()) break;
-        if (count == dash_given_max) return; // More than a pattern holds: drawn solid
+        if (count == dash_given_max) return;
         const length = s.length() orelse return;
-        // A length past a float is as much an error as one less than none
         const px = length.px(font, diagonal) orelse return;
         if (px < 0) return;
         given[count] = px;
@@ -537,8 +520,8 @@ fn bold_of(value: []const u8) bool {
     return weight >= bold_least;
 }
 
-/// The family of the first name in a `font-family` list noface knows the kind of.
-// Assertions: it reads the file's own style, which may hold anything.
+/// The family of the first name in a `font-family` list noface knows the kind of: sans for
+/// none, as most drawings set their text in it.
 fn family_of(value: []const u8) Family {
     const known = [_]struct { []const u8, Family }{
         .{ "serif", .serif },            .{ "sans-serif", .sans }, .{ "monospace", .mono },
@@ -558,11 +541,10 @@ fn family_of(value: []const u8) Family {
 
 /// A paint (11.2): `none`, a colour, or `url(#id)` with what follows it as the colour
 /// to use when the server isn't found; null for what isn't one.
-// Assertions: it reads the file's own style, which may hold anything.
 fn painting_of(value: []const u8, current: Color) ?Painting {
     if (std.mem.eql(u8, value, "none")) return .none;
     if (url_id(value)) |id| {
-        const close = std.mem.indexOfScalar(u8, value, ')').?; // As `url_id` found it
+        const close = std.mem.indexOfScalar(u8, value, ')').?;
         const rest = std.mem.trim(u8, value[close + 1 ..], css.whitespace);
         const fallback = if (std.mem.eql(u8, rest, "none")) null else color_of(rest, current);
         return .{ .server = .{ .id = id, .fallback = fallback } };
@@ -572,7 +554,6 @@ fn painting_of(value: []const u8, current: Color) ?Painting {
 }
 
 /// The id a local IRI reference names (`url(#id)`, 5.3.2): null for anything else.
-// Assertions: it reads the file's own style, which may hold anything.
 fn url_id(value: []const u8) ?[]const u8 {
     const prefix = "url(";
     if (!std.mem.startsWith(u8, value, prefix)) return null;
@@ -584,10 +565,8 @@ fn url_id(value: []const u8) ?[]const u8 {
     return inside;
 }
 
-/// A colour as SVG writes one (4.2, CSS 2.1 4.3.6): a keyword (SVG 1.1's colour
-/// keywords, 4.4), `#rgb`, `#rrggbb`, `rgb()` or `rgba()` of numbers or percentages,
-/// `transparent`, or `currentColor`, `current`; null for anything else.
-// Assertions: it reads the file's own style, which may hold anything.
+/// A colour as SVG writes one (4.2, 4.4, CSS 2.1 4.3.6), `current` for `currentColor`, with
+/// CSS Color 4's `rgba()` and `transparent`: null for anything else.
 fn color_of(value: []const u8, current: Color) ?Color {
     if (std.ascii.eqlIgnoreCase(value, "currentColor")) return current;
     if (std.ascii.eqlIgnoreCase(value, "transparent")) return .{ .gray = 0, .alpha = 0 };
@@ -600,7 +579,6 @@ fn color_of(value: []const u8, current: Color) ?Color {
 }
 
 /// `rrggbb` or `rgb` (each digit doubled) in hexadecimal.
-// Assertions: it reads the file's own style, which may hold anything.
 fn hex_color(digits: []const u8) ?Color {
     if (digits.len != 3 and digits.len != 6) return null;
     const value = std.fmt.parseInt(u24, digits, 16) catch return null;
@@ -612,7 +590,6 @@ fn hex_color(digits: []const u8) ?Color {
 }
 
 /// `rgb(r, g, b)` or `rgba(r, g, b, a)`: each channel a number to 255 or a percentage.
-// Assertions: it reads the file's own style, which may hold anything.
 fn functional_color(value: []const u8) ?Color {
     const open = std.mem.indexOfScalar(u8, value, '(') orelse return null;
     const close = std.mem.lastIndexOfScalar(u8, value, ')') orelse return null;
@@ -730,7 +707,9 @@ const named_colors = [_]struct { []const u8, u24 }{
 };
 
 comptime {
-    assert(named_colors.len == 148); // SVG 1.1's 147, and rebeccapurple
+    const svg_keywords = 147;
+    const css_keywords_added = 1;
+    assert(named_colors.len == svg_keywords + css_keywords_added);
 }
 
 test "colours are read in every way SVG writes them, made gray as RGB is" {
@@ -768,12 +747,15 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
     const declared = Declared.of(element, &.{}, &sheet, &budget);
     const style = computed(&parent, &declared, .{ .width = 100, .height = 100 });
     const red = color_of("red", black).?;
-    try std.testing.expectEqual(red.gray, style.fill.color.gray); // The rule over the attribute
+    try std.testing.expectEqual(red.gray, style.fill.color.gray);
     try std.testing.expectEqual(color_of("blue", black).?.gray, style.stroke.color.gray);
-    try std.testing.expectEqual(@as(f32, 5), style.stroke_width); // The style attribute last
+    try std.testing.expectEqual(@as(f32, 5), style.stroke_width);
     try std.testing.expectEqual(@as(f32, 0.5), style.opacity);
-    try std.testing.expectEqual(raster.Rule.even_odd, style.fill_rule); // Inherited
-    // Not inherited: a child's opacity starts whole
+    try std.testing.expectEqual(raster.Rule.even_odd, style.fill_rule);
+}
+
+test "a child inherits its parent's style, though not how opaque it is" {
+    const style: Style = .{ .opacity = 0.5, .stroke_width = 5 };
     const child = computed(&style, &.{}, .{ .width = 100, .height = 100 });
     try std.testing.expectEqual(@as(f32, 1), child.opacity);
     try std.testing.expectEqual(@as(f32, 5), child.stroke_width);
@@ -786,7 +768,8 @@ test "paints, dashes and fonts are read as SVG gives them" {
     const style = computed(&.{}, &declared, .{ .width = 10, .height = 10 });
     try std.testing.expectEqualStrings("grad", style.fill.server.id);
     try std.testing.expect(style.fill.server.fallback != null);
-    try std.testing.expectEqual(@as(u32, 6), style.dash_count); // An odd count given twice
+    const odd_count = 3;
+    try std.testing.expectEqual(@as(u32, 2 * odd_count), style.dash_count);
     try std.testing.expectEqual(@as(f32, 5), style.dashes[3]);
     try std.testing.expectEqual(Family.serif, style.family);
     try std.testing.expect(style.bold);
@@ -795,10 +778,38 @@ test "paints, dashes and fonts are read as SVG gives them" {
     negative.from_text("stroke-dasharray: 5 -1; fill: inherit");
     const solid = computed(&style, &negative, .{ .width = 10, .height = 10 });
     try std.testing.expectEqual(@as(u32, 0), solid.dash_count);
-    try std.testing.expectEqualStrings("grad", solid.fill.server.id); // Inherited
+    try std.testing.expectEqualStrings("grad", solid.fill.server.id);
 }
 
-test "a source's rules past its room are passed over, never the next source's" {
+test "a font's size and a colour are the element's own to its lengths and `currentColor`" {
+    var declared: Declared = .{};
+    declared.from_text("stroke: currentColor; stroke-width: 2em; font-size: 50%; color: white");
+    const parent: Style = .{ .font_size = 40 };
+    const style = computed(&parent, &declared, .{ .width = 10, .height = 10 });
+    try std.testing.expectEqual(@as(f32, 20), style.font_size);
+    try std.testing.expectEqual(@as(f32, 40), style.stroke_width);
+    try std.testing.expectEqual(@as(u8, 255), style.stroke.color.gray);
+}
+
+test "a value out of its property's range leaves it as the parent's, a dash array solid" {
+    const parent: Style = .{ .font_size = 20, .miter_limit = 3, .dash_count = 2 };
+    const dashes: [dash_given_max + 1][2]u8 = comptime @splat("1 ".*);
+    const long = comptime std.mem.sliceAsBytes(&dashes);
+    const texts = [_][]const u8{
+        "font-size: -1px; stroke-miterlimit: 0.5; stroke-dasharray: 1e38in",
+        "font-size: 1e38in; stroke-miterlimit: -1; stroke-dasharray: " ++ long,
+    };
+    for (texts) |text| {
+        var declared: Declared = .{};
+        declared.from_text(text);
+        const style = computed(&parent, &declared, .{ .width = 10, .height = 10 });
+        try std.testing.expectEqual(parent.font_size, style.font_size);
+        try std.testing.expectEqual(parent.miter_limit, style.miter_limit);
+        try std.testing.expectEqual(@as(u32, 0), style.dash_count);
+    }
+}
+
+test "a source's rules past its room are passed over, never the next's, a later one's last" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var text: std.ArrayList(u8) = .empty;
@@ -807,17 +818,17 @@ test "a source's rules past its room are passed over, never the next source's" {
     var sheet: Sheet = .{};
     sheet.source_begun();
     sheet.add(text.items, &any_names, &budget);
-    try std.testing.expectEqual(@as(u32, rules_max), sheet.count); // No margin's among them
+    try std.testing.expectEqual(@as(u32, rules_max), sheet.count);
     sheet.source_begun();
     sheet.add("p { fill: white }", &any_names, &budget);
     try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
     sheet.settle();
     const declared: Declared = .of(.of("p", ""), &.{}, &sheet, &budget);
     const style = computed(&.{}, &declared, .{ .width = 1, .height = 1 });
-    try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray); // Of two alike, the later
+    try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray);
 }
 
-test "reading a rule's declarations stops once the picture's time is spent" {
+test "declarations and sheets are no longer read once the picture's time is spent" {
     var sheet: Sheet = .{};
     sheet.source_begun();
     const rules = "p { fill: white } p { fill: red; stroke: red }";
@@ -831,6 +842,6 @@ test "reading a rule's declarations stops once the picture's time is spent" {
     try std.testing.expect(declared.get(.stroke) == null);
     try std.testing.expectEqual(@as(u64, 0), budget.left);
     sheet.source_begun();
-    sheet.add(rules, &any_names, &budget); // Nothing left to read another sheet with
+    sheet.add(rules, &any_names, &budget);
     try std.testing.expectEqual(@as(u32, 2), sheet.count);
 }

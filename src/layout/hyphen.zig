@@ -1,9 +1,6 @@
-//! Where a word may break across lines, by Liang's algorithm (the one TeX uses) with
-//! the standard TeX patterns for English and Portuguese, in hyphen/. Also breaks after
-//! a dash already in the word, as in "fusion—and".
-//!
-//! Works on bytes: patterns only ever separate whole characters, and accented
-//! Latin letters are two bytes, which counts close enough for the minimum lengths.
+//! Where a word may break across lines, by Liang's algorithm (the one TeX uses) with the
+//! standard TeX patterns for English and Portuguese, in hyphen/, or after a dash already in
+//! the word, as in "fusion—and". Lengths are counted in bytes, an accented Latin letter two.
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("../model/book.zig");
@@ -11,16 +8,17 @@ const unicode = @import("../text/unicode.zig");
 
 pub const Lang = enum { english, portuguese };
 
+/// A language's patterns, the words that break elsewhere than they say, and TeX's own
+/// fewest letters before a break and after it, counted here in bytes.
 const Source = struct {
     patterns: []const u8,
     exceptions: []const u8,
-    left: u32, // The fewest bytes before a break
-    right: u32, // The fewest bytes after one
+    left: u32,
+    right: u32,
 };
 
 fn source(lang: Lang) Source {
     const chosen: Source = switch (lang) {
-        // TeX's own minimums for each language
         .english => .{
             .patterns = @embedFile("hyphen/hyph-en-us.pat.txt"),
             .exceptions = @embedFile("hyphen/hyph-en-us.hyp.txt"),
@@ -35,7 +33,7 @@ fn source(lang: Lang) Source {
         },
     };
     assert(chosen.patterns.len > 0);
-    assert(chosen.left > 0); // A break never leaves a part empty
+    assert(chosen.left > 0);
     assert(chosen.right > 0);
     return chosen;
 }
@@ -43,13 +41,10 @@ fn source(lang: Lang) Source {
 /// The longest word worth hyphenating, in bytes. Longer runs are URLs and the like.
 const word_length_max = 48;
 
-/// The longest pattern, in letters, in the files in hyphen/. A word and its two dots
-/// hold any of them.
+/// The longest pattern, in letters, in the files in hyphen/.
 const pattern_length_max = 12;
 
-/// The most breaks `breaks` finds in a word: a pattern's points fall between the
-/// letters of a word no longer than `word_length_max`, and a word's dashes past that
-/// many are a URL's or the like, its first breaks kept.
+/// The most breaks `breaks` finds in a word, the first kept.
 pub const breaks_max = word_length_max;
 
 /// Liang's values for a word and the dots either side: one before, between and after
@@ -57,46 +52,51 @@ pub const breaks_max = word_length_max;
 const Values = [word_length_max + 3]u8;
 
 comptime {
-    assert(pattern_length_max <= word_length_max + 2);
-    // A break's offset in a word fits the bytes exceptions keep them in
-    assert(word_length_max <= std.math.maxInt(u8));
+    const word_and_dots_max = word_length_max + 2;
+    assert(pattern_length_max <= word_and_dots_max);
+    assert(word_length_max <= std.math.maxInt(ExceptionBreak));
 }
 
+/// Where a word of the exceptions breaks, in its bytes.
+const ExceptionBreak = u8;
+
 pub const Hyphenator = struct {
-    lang: Lang, // Whose patterns: page breaks are kept by it (screens/reader/page_store.zig)
+    /// Whose patterns: page breaks are kept by it (screens/reader/page_store.zig).
+    lang: Lang,
     arena: std.heap.ArenaAllocator,
     patterns: Patterns,
-    // A word, to its breaks: "as-so-ciate" is "associate" -> 2,4
-    exceptions: std.StringHashMapUnmanaged([]const u8) = .empty,
+    /// A word, to where it breaks: "as-so-ciate" is "associate" -> 2, 4.
+    exceptions: Exceptions,
     left: u32,
     right: u32,
 
+    const Exceptions = std.StringHashMapUnmanaged([]const ExceptionBreak);
+
     pub fn init(child: std.mem.Allocator, lang: Lang) !Hyphenator {
         const chosen = source(lang);
-        var h = Hyphenator{
+        var arena: std.heap.ArenaAllocator = .init(child);
+        errdefer arena.deinit();
+        const patterns: Patterns = try .read(arena.allocator(), child, chosen.patterns);
+        assert(patterns.longest > 0);
+        assert(patterns.longest <= pattern_length_max);
+        const exceptions = try read_exceptions(arena.allocator(), chosen.exceptions);
+        return .{
             .lang = lang,
-            .arena = std.heap.ArenaAllocator.init(child),
-            .patterns = undefined, // Read below, into the arena in its place
+            .arena = arena,
+            .patterns = patterns,
+            .exceptions = exceptions,
             .left = chosen.left,
             .right = chosen.right,
         };
-        errdefer h.arena.deinit();
-        // Through the arena `h` holds, never a copy of it, which `deinit` wouldn't free
-        h.patterns = try Patterns.read(h.arena.allocator(), child, chosen.patterns);
-        try h.init_exceptions(chosen.exceptions);
-        // The patterns are ours, built in: there are some, and none too long
-        assert(h.patterns.longest > 0);
-        assert(h.patterns.longest <= pattern_length_max);
-        return h;
     }
 
-    fn init_exceptions(h: *Hyphenator, text: []const u8) !void {
-        assert(h.exceptions.count() == 0);
-        const alloc = h.arena.allocator();
+    /// The words of `text`, each with its breaks marked by hyphens, as `exceptions` has them.
+    fn read_exceptions(alloc: std.mem.Allocator, text: []const u8) !Exceptions {
+        var exceptions: Exceptions = .empty;
         var words = std.mem.tokenizeAny(u8, text, " \n\r\t");
         while (words.next()) |word| {
             const plain = try alloc.alloc(u8, word.len);
-            const at = try alloc.alloc(u8, word.len);
+            const at = try alloc.alloc(ExceptionBreak, word.len);
             var plain_count: u32 = 0;
             var at_count: u32 = 0;
             for (word) |c| {
@@ -109,12 +109,14 @@ pub const Hyphenator = struct {
                 }
             }
             assert(plain_count + at_count == word.len);
-            try h.exceptions.put(alloc, plain[0..plain_count], at[0..at_count]);
+            assert(plain_count <= word_length_max);
+            try exceptions.put(alloc, plain[0..plain_count], at[0..at_count]);
         }
+        return exceptions;
     }
 
     pub fn deinit(h: *Hyphenator) void {
-        assert(h.patterns.longest > 0); // Made by `init`
+        assert(h.patterns.longest > 0);
         h.arena.deinit();
     }
 
@@ -134,11 +136,11 @@ pub const Hyphenator = struct {
         }
         var values: Values = @splat(0);
         h.points_values(word, &values);
-        // A break before word[p] is values[p + 1], counting the leading dot
+        const leading_dot = 1;
         var p = h.left;
         while (p + h.right <= word.len) : (p += 1) {
-            if (values[p + 1] % 2 == 0) continue;
-            if (unicode.inside_character(word[p])) continue; // Inside a two-byte letter
+            if (values[leading_dot + p] % 2 == 0) continue;
+            if (unicode.inside_character(word[p])) continue;
             if (count == out.len) break;
             out[count] = p;
             count += 1;
@@ -160,7 +162,6 @@ pub const Hyphenator = struct {
         padded[word.len + 1] = '.';
         const padded_len: u32 = @intCast(word.len + 2);
         for (0..padded_len) |i| {
-            // Along the patterns that start with the letter at `i`, as long as one goes on
             const p = &h.patterns;
             var node: u32 = Patterns.root;
             var end = i;
@@ -168,28 +169,27 @@ pub const Hyphenator = struct {
                 node = p.child_of(node, padded[end]) orelse break;
                 for (p.nodes[node].values, 0..) |v, k| values[i + k] = @max(values[i + k], v);
             }
-            assert(end - i <= p.longest); // No path is longer than a pattern
+            assert(end - i <= p.longest);
         }
     }
 };
 
-/// The patterns as a trie: each a path of letters from the root to the node holding
-/// the values between and around them ("1b2l" is b, l -> 1,2,0). A word is matched
-/// from each of its letters along the path its letters take, so a start no pattern
-/// begins with ends at once. The nodes are laid out level by level, each one's
-/// children side by side and in order of their byte, so finding one reads a few
-/// neighbours; the root's, which every walk starts from and which are the most, by
-/// their byte directly.
+/// The patterns as a trie, each a path of letters from the root to the node holding the
+/// values between and around them ("1b2l" is b, l -> 1,2,0), laid out level by level.
 const Patterns = struct {
     nodes: []const Node,
-    starts: [256]u32, // The root's children by their byte: `none` for no pattern's start
-    longest: u32, // The most letters in a pattern
+    /// The root's children by their byte, which every walk starts from and which are the
+    /// most: `none` where no pattern starts.
+    starts: [256]u32,
+    /// The most letters in a pattern.
+    longest: u32,
 
-    /// A letter on a pattern's path: the values of the pattern that ends with it, if
-    /// one does, and where the letters that can follow it are.
+    /// A letter on a pattern's path: the values of the pattern that ends with it, and its
+    /// children, `count` of them side by side from `first`, in order of their byte.
     const Node = struct { values: []const u8 = &.{}, first: u32 = 0, count: u32 = 0, byte: u8 };
     const root = 0;
-    const none = 0; // The root is no one's child
+    /// The root's own place, as it's no node's child.
+    const none = root;
 
     /// The node for `byte` after `node`, or null when no pattern goes on that way.
     fn child_of(p: *const Patterns, node: u32, byte: u8) ?u32 {
@@ -199,7 +199,6 @@ const Patterns = struct {
             return if (start == none) null else start;
         }
         const n = p.nodes[node];
-        // In order of their byte: past it, it isn't there
         for (p.nodes[n.first..][0..n.count], n.first..) |c, at| {
             if (c.byte == byte) return @intCast(at);
             if (c.byte > byte) return null;
@@ -207,20 +206,21 @@ const Patterns = struct {
         return null;
     }
 
-    /// The patterns in `text` ("1b2l" and the like, one a line), in `arena`; `scratch`
-    /// holds the trie as it's read, given back once it's laid out.
+    /// The patterns in `text` ("1b2l" and the like, one a line), in `arena`: `scratch` holds
+    /// the trie only as it's read.
     fn read(arena: std.mem.Allocator, scratch: std.mem.Allocator, text: []const u8) !Patterns {
         assert(text.len > 0);
         var reading = std.heap.ArenaAllocator.init(scratch);
         defer reading.deinit();
         var tree = Tree{};
-        try tree.links.append(reading.allocator(), .{ .byte = 0 }); // The root
+        const root_link: Tree.Link = .{ .byte = 0 };
+        try tree.links.append(reading.allocator(), root_link);
         var longest: u32 = 0;
         var lines = std.mem.tokenizeAny(u8, text, " \n\r\t");
         while (lines.next()) |pattern| {
-            // A pattern's letters and digits: twice its letters, which fit a word
-            if (pattern.len > 2 * pattern_length_max + 1) return error.PatternTooLong;
-            var letters: [2 * pattern_length_max + 1]u8 = undefined;
+            const letters_and_values_max = 2 * pattern_length_max + 1;
+            if (pattern.len > letters_and_values_max) return error.PatternTooLong;
+            var letters: [letters_and_values_max]u8 = undefined;
             const values = try arena.alloc(u8, pattern.len + 1);
             @memset(values, 0);
             var count: u32 = 0;
@@ -241,7 +241,8 @@ const Patterns = struct {
     /// The trie as it's read: each node linked to its first child and its next sibling.
     const Tree = struct {
         links: std.ArrayList(Link) = .empty,
-        starts: [256]u32 = @splat(none), // The root's children by their byte, as read
+        /// The root's children by their byte.
+        starts: [256]u32 = @splat(none),
 
         const Link = struct {
             byte: u8,
@@ -254,7 +255,6 @@ const Patterns = struct {
             assert(node < t.links.items.len);
             if (node == root) return if (t.starts[byte] == none) null else t.starts[byte];
             var at = t.links.items[node].child;
-            // Bounded by the letters that can follow one
             while (at != none) : (at = t.links.items[at].sibling) {
                 if (t.links.items[at].byte == byte) return at;
             }
@@ -287,33 +287,35 @@ const Patterns = struct {
             longest: u32,
         ) !Patterns {
             const total = t.links.items.len;
-            assert(total > 1); // A root and a pattern at least
+            const root_and_a_pattern = 2;
+            assert(total >= root_and_a_pattern);
             const nodes = try arena.alloc(Node, total);
-            const of = try gpa.alloc(u32, total); // Each laid-out node's link
+            const link_of = try gpa.alloc(u32, total);
             nodes[root] = .{ .byte = 0 };
-            of[root] = root;
+            link_of[root] = root;
             var placed: u32 = 1;
-            var next: u32 = 0; // The next laid-out node whose children to place
-            while (next < placed) : (next += 1) {
-                var children: [256]u32 = undefined; // At most one per byte
+            var parent: u32 = 0;
+            while (parent < placed) : (parent += 1) {
+                const one_per_byte = 256;
+                var children: [one_per_byte]u32 = undefined;
                 var count: u32 = 0;
-                var at = t.links.items[of[next]].child;
+                var at = t.links.items[link_of[parent]].child;
                 while (at != none) : (at = t.links.items[at].sibling) {
                     children[count] = at;
                     count += 1;
                 }
                 const sorted = children[0..count];
                 std.mem.sortUnstable(u32, sorted, t, by_byte);
-                nodes[next].first = placed;
-                nodes[next].count = count;
+                nodes[parent].first = placed;
+                nodes[parent].count = count;
                 for (sorted) |link| {
                     const l = t.links.items[link];
                     nodes[placed] = .{ .byte = l.byte, .values = l.values };
-                    of[placed] = link;
+                    link_of[placed] = link;
                     placed += 1;
                 }
             }
-            assert(placed == total); // Every node placed once
+            assert(placed == total);
             var starts: [256]u32 = @splat(none);
             const r = nodes[root];
             for (nodes[r.first..][0..r.count], r.first..) |c, at| starts[c.byte] = @intCast(at);
@@ -339,71 +341,75 @@ fn is_letter_start(word: []const u8, i: u32) bool {
 const en_dash = 0x2013;
 const em_dash = 0x2014;
 
-/// How many bytes the dash at `word[i]` takes, or 0 when there's none there.
-fn is_dash_at(word: []const u8, i: u32) u32 {
+/// How many bytes the dash at `word[i]` takes: 0 for none there, or for a long dash with
+/// nothing after it to break before.
+fn dash_bytes_at(word: []const u8, i: u32) u32 {
     assert(i < word.len);
     if (word[i] == '-') return 1;
     const c = unicode.character_at(word, i) orelse return 0;
     const dash = c.cp == en_dash or c.cp == em_dash;
-    // With something after it to break before
     if (dash and i + c.len < word.len) return c.len;
     return 0;
 }
 
-/// Every place `word`, as it stands in the text, may break, shortest first. After a
-/// dash it breaks as it is; inside the letters of a word it takes a hyphen. Leading
-/// and trailing punctuation stay with the word.
+/// Every place `word`, as it stands in the text, may break, shortest first: after a dash as
+/// it is, or inside the letters of a word without one, with a hyphen.
 pub fn breaks(h: ?*const Hyphenator, word: []const u8, out: *[breaks_max]Break) []Break {
+    if (breaks_after_dashes(word, out)) |found| return found;
+    const hyphenator = h orelse return out[0..0];
+    const inner = letters_of(word);
+    const letters = word[inner.start..inner.end];
+    if (letters.len == 0 or letters.len > word_length_max) return out[0..0];
+    var lower: [word_length_max]u8 = undefined;
+    if (!breaks_lowered(letters, &lower)) return out[0..0];
+    var at: [word_length_max]u32 = undefined;
+    const points = hyphenator.points(lower[0..letters.len], &at);
+    for (points, out[0..points.len]) |p, *b| {
+        b.* = .{ .at = inner.start + p, .hyphen = true };
+        assert(b.at > 0);
+        assert(b.at < word.len);
+    }
+    return out[0..points.len];
+}
+
+/// The breaks after the dashes in `word`, with two bytes at least on either side of each:
+/// null when it has no dash.
+fn breaks_after_dashes(word: []const u8, out: *[breaks_max]Break) ?[]Break {
+    const side_bytes_min = 2;
     var count: u32 = 0;
-    // After dashes already in the word, keeping at least two bytes either side
     var has_dash = false;
     var i: u32 = 0;
     while (i < word.len) {
-        const dash = is_dash_at(word, i);
-        if (dash > 0) {
-            has_dash = true;
-            const at = i + dash;
-            if (at >= 2 and at + 2 <= word.len and count < out.len) {
-                out[count] = .{ .at = at, .hyphen = false };
-                count += 1;
-            }
-            i = at;
-        } else i += 1;
+        const dash_bytes = dash_bytes_at(word, i);
+        i += @max(dash_bytes, 1);
+        if (dash_bytes == 0) continue;
+        has_dash = true;
+        if (i < side_bytes_min or i + side_bytes_min > word.len) continue;
+        if (count == out.len) continue;
+        out[count] = .{ .at = i, .hyphen = false };
+        count += 1;
     }
-    const hyphenator = h orelse return out[0..count];
-    if (has_dash) return out[0..count];
-    // The letters in the middle, between any quotes or punctuation
+    assert(i == word.len);
+    return if (has_dash) out[0..count] else null;
+}
+
+/// Where the letters of `word` are, between any quotes or punctuation round them.
+fn letters_of(word: []const u8) struct { start: u32, end: u32 } {
     var start: u32 = 0;
     while (start < word.len and !is_letter_start(word, start)) start += 1;
     var end: u32 = @intCast(word.len);
     while (end > start) {
-        // Back to where the last character starts, over its continuation bytes
-        const lead = @max(start, unicode.start_at_or_before(word, end - 1));
-        assert(end - lead <= 4); // A character takes four bytes at most
-        if (is_letter_start(word, lead)) break;
-        end = lead;
+        const last_character = @max(start, unicode.start_at_or_before(word, end - 1));
+        const utf8_bytes_max = 4;
+        assert(end - last_character <= utf8_bytes_max);
+        if (is_letter_start(word, last_character)) break;
+        end = last_character;
     }
-    const core = word[start..end];
-    if (core.len == 0 or core.len > word_length_max) return out[0..count];
-    var lower: [word_length_max]u8 = undefined;
-    if (!breaks_lowered(core, &lower)) return out[0..count]; // Left whole
-    var at: [word_length_max]u32 = undefined;
-    const points = hyphenator.points(lower[0..core.len], &at);
-    assert(count == 0); // A word with a dash has returned already
-    assert(points.len <= out.len); // Points fall between a word's letters, as many at most
-    for (points) |p| {
-        out[count] = .{ .at = start + p, .hyphen = true };
-        count += 1;
-    }
-    // Every break leaves something on either side
-    for (out[0..count]) |b| assert(b.at > 0);
-    for (out[0..count]) |b| assert(b.at < word.len);
-    return out[0..count];
+    return .{ .start = start, .end = end };
 }
 
-/// `core` in lowercase, into `lower`, byte for byte where `core` has it, so a break
-/// found in `lower` is one in `core`. False for a word with digits, apostrophes and the
-/// like, or a letter whose lowercase takes another number of bytes: left whole.
+/// `core` in lowercase, into `lower`, byte for byte where `core` has it: false for one with
+/// anything but letters in it, or one whose lowercase takes another number of bytes.
 fn breaks_lowered(core: []const u8, lower: *[word_length_max]u8) bool {
     assert(core.len > 0);
     assert(core.len <= lower.len);
@@ -426,18 +432,16 @@ fn breaks_lowered(core: []const u8, lower: *[word_length_max]u8) bool {
 const detect_paragraphs_max = 300;
 /// How many common words of a language make a book clearly in it.
 const detect_words_min = 20;
-/// How many, leading the other language's (`leading`), settle it before the paragraphs
-/// run out: a PDF's paragraph is a whole page, and reading 300 of them took a sixth of
-/// opening one again.
+/// How many, leading the other language's, settle it before the paragraphs run out: a PDF's
+/// are whole pages, and reading 300 took a sixth of opening one again.
 const detect_words_settled = 10 * detect_words_min;
 
-/// The language most of a book is in, from how often a few common words turn up in
-/// its first paragraphs. Null when neither is clear, and then nothing hyphenates.
+/// The language most of a book is in, by how often a few common words turn up in its first
+/// paragraphs: null when neither is clear.
 pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
-    const english = [_][]const u8{ "the", "and", "of", "was", "that" };
-    const portuguese = [_][]const u8{ "que", "não", "uma", "de", "os" };
-    // As many words each, so neither language is favoured
-    comptime assert(english.len == portuguese.len);
+    const Common = [5][]const u8;
+    const english: Common = .{ "the", "and", "of", "was", "that" };
+    const portuguese: Common = .{ "que", "não", "uma", "de", "os" };
     var en: u32 = 0;
     var pt: u32 = 0;
     var seen: u32 = 0;
@@ -445,7 +449,6 @@ pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
         if (!p.flows() or p.image != null) continue;
         var words = std.mem.tokenizeAny(u8, p.text, " \n,.;:!?\"'()");
         while (words.next()) |w| {
-            // By Unicode's case, so "NÃO" in a heading counts as "não"
             for (english) |e| {
                 if (unicode.eql_ignoring_case(w, e)) en += 1;
             }
@@ -462,11 +465,11 @@ pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
     return leading(en, pt);
 }
 
-/// How many times the other language's count one's must be past to be the book's.
+/// How many times the other language's count one's must be past.
 const detect_lead_factor = 2;
 
-/// The language whose common words outnumber the other's `detect_lead_factor` times
-/// over, as `detect` decides: null when neither does.
+/// The language whose common words outnumber the other's `detect_lead_factor` times over:
+/// null when neither's do.
 fn leading(en: u32, pt: u32) ?Lang {
     assert(en <= std.math.maxInt(u32) / detect_lead_factor);
     assert(pt <= std.math.maxInt(u32) / detect_lead_factor);
@@ -475,7 +478,7 @@ fn leading(en: u32, pt: u32) ?Lang {
     return null;
 }
 
-/// `word` with its breaks marked, '-' for a hyphen and '|' for none: for the tests.
+/// `word` with its breaks marked, '-' for a hyphen and '|' for none.
 fn joined(h: *const Hyphenator, word: []const u8, buf: []u8) []const u8 {
     var at: [breaks_max]Break = undefined;
     const found = breaks(h, word, &at);
@@ -530,8 +533,21 @@ test "English words break where TeX breaks them" {
     const commander = joined(&h, "\u{201c}Commander,", &buf);
     try std.testing.expectEqualStrings("\u{201c}Com-man-der,", commander);
     try std.testing.expectEqualStrings("the", joined(&h, "the", &buf));
-    // Left whole
+}
+
+test "a word with an apostrophe is left whole" {
+    var h = try Hyphenator.init(std.testing.allocator, .english);
+    defer h.deinit();
+    var buf: [96]u8 = undefined;
     try std.testing.expectEqualStrings("we\u{2019}ve", joined(&h, "we\u{2019}ve", &buf));
+}
+
+test "a letter whose lowercase takes more bytes leaves its word whole" {
+    var lower: [word_length_max]u8 = undefined;
+    try std.testing.expect(breaks_lowered("ABC", &lower));
+    try std.testing.expectEqualStrings("abc", lower[0..3]);
+    try std.testing.expect(!breaks_lowered("A\u{023a}", &lower));
+    try std.testing.expect(!breaks_lowered("a1", &lower));
 }
 
 test "words break after a dash, without another hyphen" {
@@ -541,6 +557,14 @@ test "words break after a dash, without another hyphen" {
     const fusion = joined(&h, "fusion\u{2014}and", &buf);
     try std.testing.expectEqualStrings("fusion\u{2014}|and", fusion);
     try std.testing.expectEqualStrings("well-|known", joined(&h, "well-known", &buf));
+}
+
+test "a word with a dash breaks there alone, and not with a letter by itself after it" {
+    var h = try Hyphenator.init(std.testing.allocator, .english);
+    defer h.deinit();
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("vitamin-c", joined(&h, "vitamin-c", &buf));
+    try std.testing.expectEqualStrings("hyphenation-", joined(&h, "hyphenation-", &buf));
 }
 
 test "Portuguese words break, accents and all" {
@@ -558,9 +582,11 @@ test "language comes from common words" {
     var pt: [30]book_model.Paragraph = undefined;
     for (&pt) |*p| p.* = .{ .text = "o gato que não tem uma casa de os" };
     try std.testing.expectEqual(Lang.portuguese, detect(&pt).?);
-    // In capitals, its accented letters too: no other common word to go by
-    for (&pt) |*p| p.* = .{ .text = "NÃO, NÃO" };
-    try std.testing.expectEqual(Lang.portuguese, detect(&pt).?);
     const none = [_]book_model.Paragraph{.{ .text = "hello" }};
     try std.testing.expect(detect(&none) == null);
+}
+
+test "a language's words in capitals count, their accented letters too" {
+    const pt: [30]book_model.Paragraph = @splat(.{ .text = "NÃO, NÃO" });
+    try std.testing.expectEqual(Lang.portuguese, detect(&pt).?);
 }

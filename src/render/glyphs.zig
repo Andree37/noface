@@ -1,10 +1,7 @@
-//! A PDF font's glyphs as outlines (ISO 32000-1, 9.6.6 and 9.7.4): its embedded font
-//! program found (TrueType, bare CFF, OpenType or Type 1), and each code's glyph in it,
-//! by the rules a font of each kind follows. A font with no program noface draws (one
-//! not embedded, or one too damaged to read) is drawn in a stand-in face chosen for it
-//! (stand_in.zig), by the characters its codes stand for.
-//! A Type 3 font's glyphs are content streams (9.6.5), each code's found by its glyph
-//! name, which the page's walk runs (pdf/walk.zig).
+//! A PDF font's glyphs (ISO 32000-1, 9.6.6 and 9.7.4): its embedded font program, or a face
+//! standing in for it (stand_in.zig), and each code's glyph in it, by the rules a font of
+//! each kind follows. A Type 3 font's glyphs are content streams (9.6.5), which the page's
+//! walk runs (pdf/walk.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -33,9 +30,11 @@ const program_size_max = 16 << 20;
 const flag_symbolic = 1 << 2;
 
 const Outlines = union(enum) {
-    sfnt: truetype.Info, // TrueType, or OpenType with CFF outlines
-    cff: cff.Font, // A bare CFF font
-    type1: type1.Font, // A Type 1 font
+    /// TrueType, or OpenType with CFF outlines.
+    sfnt: truetype.Info,
+    /// A bare CFF font.
+    cff: cff.Font,
+    type1: type1.Font,
     /// The stand-in face chosen for a font with no program noface draws: its glyphs
     /// found by the characters the codes stand for. noface's own, never copied.
     stand_in: truetype.Info,
@@ -44,10 +43,8 @@ const Outlines = union(enum) {
     none,
 };
 
-/// A Type 3 font's glyphs (9.6.5): its `/CharProcs`, each glyph a content stream, a code's
-/// glyph the place of its entry there, one past it so that none is 0 (`Program.by_code`);
-/// its glyph space; and its own resources, null for none. All the document's own,
-/// read into its memory, so kept fonts keep them as they are.
+/// A Type 3 font's glyphs (9.6.5): its `/CharProcs`, its glyph space and its own resources,
+/// all the document's own. A glyph is one past the place of its entry, 0 being none.
 pub const Procs = struct {
     char_procs: Dict,
     matrix: Matrix,
@@ -56,10 +53,10 @@ pub const Procs = struct {
     /// Glyph `glyph`'s description, for the walk to run; null for an entry that names
     /// no stream.
     pub fn description(procs: *const Procs, glyph: u32) ?walk.GlyphDescription {
-        assert(glyph > 0); // `.notdef`, 0, has none
+        assert(glyph > 0);
         assert(glyph <= procs.char_procs.entries.len);
         const given = procs.char_procs.entries[glyph - 1].value;
-        if (given != .ref) return null; // A stream is given by reference alone
+        if (given != .ref) return null;
         return .{ .ref = given.ref, .matrix = procs.matrix, .resources = procs.resources };
     }
 };
@@ -77,13 +74,11 @@ pub const Program = struct {
     /// A stand-in face's glyphs in the forms of the region a font of CJK text writes
     /// (truetype.zig `Localized`): none for any other.
     localized: truetype.Localized = .none,
-    /// The space every glyph is drawn from to text space (`glyph_matrix`), worked out
-    /// once as the program is read: but a CID-keyed CFF font's, whose font dictionaries
-    /// may each give their own (`font_dict_matrices`).
+    /// The space glyphs are drawn from to text space (`glyph_matrix`), worked out once as the
+    /// program is read.
     matrix: Matrix = text_font.glyph_space_default,
-    /// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick,
-    /// worked out once as the program is read (`cff_matrices`), so a glyph's is found
-    /// without reading the font's dictionaries again: null for any other font.
+    /// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick
+    /// (`cff_matrices`), worked out once as the program is read: null for any other font.
     font_dict_matrices: ?[]const Matrix = null,
 
     /// The program for font `dict`, whose text `read_font` already read; for one with
@@ -130,7 +125,7 @@ pub const Program = struct {
             },
         }
         assert(font_program.composite == composite);
-        if (font_program.outlines == .none) assert(stand_in == null); // Else one's chosen
+        if (font_program.outlines == .none) assert(stand_in == null);
         font_program.matrix = font_program.program_matrix();
         font_program.font_dict_matrices = switch (font_program.outlines) {
             .cff => |*font| if (cff.cid_keyed(font))
@@ -142,9 +137,8 @@ pub const Program = struct {
         return font_program;
     }
 
-    /// The program with its bytes and maps copied into `alloc`, so it outlasts the
-    /// page's memory it was unpacked into, what was read of them moved onto the copy.
-    /// A stand-in face is the caller's, never copied.
+    /// The program with its bytes and maps copied into `alloc`, what was read of them moved
+    /// onto the copy. A stand-in face is the caller's, never copied.
     pub fn copy(font_program: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
         var kept = font_program.*;
         if (font_program.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
@@ -166,11 +160,8 @@ pub const Program = struct {
         return kept;
     }
 
-    /// Glyph `glyph_index`'s space to text space: its program's FontMatrix (a Type 1 font's,
-    /// Adobe Type 1 Font Format 5.3; a CFF font's, 5176 table 9, a CID-keyed one's font
-    /// dictionary's concatenated with its top dictionary's, 18), or a TrueType font's em
-    /// (its head table's units). Thousandths for a program that gives none (9.2.4), or
-    /// one no glyph can be drawn through (pdf/text_font.zig `glyph_space`).
+    /// Glyph `glyph_index`'s space to text space: a FontMatrix (Adobe Type 1 Font Format, 5.3;
+    /// 5176, 9 and 18) or an em's units, thousandths for a program giving neither (9.2.4).
     pub fn glyph_matrix(font_program: *const Program, glyph_index: u32) Matrix {
         const top = font_program.matrix;
         const matrix = if (font_program.font_dict_matrices) |matrices|
@@ -182,9 +173,8 @@ pub const Program = struct {
         return matrix;
     }
 
-    /// The program's own space to text space, as `glyph_matrix` gives it for any glyph
-    /// but a CID-keyed CFF font's: its em, or its FontMatrix (a CFF font's top
-    /// dictionary's).
+    /// The program's own space to text space, that of all its glyphs but a CID-keyed CFF
+    /// font's: its em, or its FontMatrix.
     fn program_matrix(font_program: *const Program) Matrix {
         const matrix = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| em_matrix(truetype.units_per_em(info)),
@@ -197,12 +187,8 @@ pub const Program = struct {
         return matrix;
     }
 
-    /// The glyph drawn for `text_glyph`: by a simple font's code, a composite font's CID.
-    /// One the font's own program has none for is its `.notdef`, glyph 0, drawn as the
-    /// program draws it (9.6.6.4, 9.7.6.3). Null where there's no such glyph: a stand-in
-    /// face's `.notdef` isn't the font's, a Type 3 font has none (9.6.5), and a font
-    /// nothing is drawn from has no glyphs.
-    // Assertions: a lookup in the maps `of` made; `outline` bounds the glyph it gives.
+    /// The glyph drawn for `text_glyph`, by a simple font's code or a composite font's CID: a
+    /// font's own `.notdef`, 0, for one it hasn't (9.6.6.4, 9.7.6.3), and null for none.
     pub fn glyph(
         font_program: *const Program,
         text_glyph: text_font.Glyph,
@@ -216,7 +202,6 @@ pub const Program = struct {
     }
 
     /// The glyph the font's maps give `text_glyph`, 0 for none.
-    // Assertions: a lookup in the maps `of` made; `outline` bounds the glyph it gives.
     fn glyph_mapped(
         font_program: *const Program,
         text_glyph: text_font.Glyph,
@@ -249,9 +234,8 @@ pub const Program = struct {
         glyph_index: u32,
         vertices_max: u32,
     ) error{OutOfMemory}![]Vertex {
-        // A glyph the font hasn't: nothing drawn
         if (glyph_index >= font_program.glyph_count()) return &.{};
-        assert(font_program.outlines != .none); // Which has none
+        assert(font_program.outlines != .none);
         assert(glyph_index < cff.glyphs_max);
         return switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| truetype.glyph_shape(
@@ -276,8 +260,7 @@ pub const Program = struct {
                 glyph_index,
                 vertices_max,
             ),
-            .procs => unreachable, // Run by the walk, never traced (text_draw.zig `draw`)
-            .none => unreachable, // Of no glyphs, as just checked
+            .procs, .none => unreachable,
         };
     }
 
@@ -287,21 +270,16 @@ pub const Program = struct {
             .sfnt, .stand_in => |*info| info.glyph_count,
             .cff => |*font| cff.glyphs_of(font).count,
             .type1 => |*font| type1.glyph_count(font),
-            // One past each entry, as `by_code` gives them: as many as a code may name
             .procs => |*procs| @min(procs.char_procs.entries.len + 1, cff.glyphs_max),
             .none => 0,
         };
-        assert(count <= cff.glyphs_max); // Counted in 16 bits by every kind
+        assert(count <= cff.glyphs_max);
         if (font_program.outlines == .none) assert(count == 0);
         return count;
     }
 
-    /// A simple font's code to glyph: a TrueType font's by its maps (`SfntMaps`), a
-    /// CFF or Type 1 font's by its glyphs' names (`cff_map`, `type1_map`), the stand-in
-    /// face's by the character the code's glyph name stands for, else by its `ToUnicode`
-    /// character: the encoding names the glyph the font draws, where `ToUnicode` only
-    /// says what it means as text, which may be another letter altogether.
-    /// A Type 3 font's by the name its encoding gives the code (9.6.5).
+    /// Gives each of a simple font's codes its glyph: by a TrueType font's maps, the names of
+    /// a CFF, Type 1 or Type 3 font's glyphs, or the character a stand-in face draws for it.
     fn simple_map(
         font_program: *Program,
         alloc: std.mem.Allocator,
@@ -322,13 +300,8 @@ pub const Program = struct {
             .cff => |*font| try cff_map(font_program, alloc, font, encoding, symbolic),
             .type1 => |*font| try type1_map(font_program, alloc, font, encoding),
             .stand_in => for (&font_program.by_code, 0..) |*slot, code| {
-                // A symbolic font naming no encoding has its program's own, unknown
-                // here: its `ToUnicode` says more than Standard's guess at it
                 const wanted = Wanted.of(read_font, encoding, symbolic, @intCast(code));
-                const guess = read_font.kind.simple.chars[code];
-                const char = if (wanted.char != 0)
-                    wanted.char
-                else if (wanted.text != 0) wanted.text else guess;
+                const char = wanted.char_drawn(read_font.kind.simple.chars[code]);
                 slot.* = if (char == 0) 0 else font_program.stand_in_glyph(char);
             },
             .procs => |*procs| {
@@ -344,15 +317,14 @@ pub const Program = struct {
 
 /// A TrueType font's glyph space: `units` to an em.
 fn em_matrix(units: u16) Matrix {
-    assert(units > 0); // As truetype.zig `units_per_em` reads it
+    assert(units > 0);
     const em = 1 / @as(f32, @floatFromInt(units));
-    assert(em <= 1); // A unit no larger than the em
+    assert(em <= 1);
     return .{ .a = em, .d = em };
 }
 
-/// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick (5176,
-/// table 9 and 18): the dictionary's, through the top dictionary's when that gives one,
-/// else `top`, the top dictionary's as `Program.program_matrix` gives it.
+/// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick (5176, 9 and
+/// 18): the dictionary's own, through the top dictionary's given one, or `top`.
 fn cff_matrices(
     alloc: std.mem.Allocator,
     font: *const cff.Font,
@@ -373,9 +345,8 @@ fn cff_matrices(
     return matrices;
 }
 
-/// The matrix of glyph `glyph` of CID-keyed CFF font `font`: that of the font dictionary
-/// its FDSelect picks, among `matrices` (`cff_matrices`); `top` for a glyph it picks
-/// none for, or a dictionary the font hasn't.
+/// The matrix of glyph `glyph` of CID-keyed CFF font `font`: its font dictionary's, among
+/// `matrices` (`cff_matrices`), or `top` where the font gives it none.
 fn cff_glyph_matrix(
     font: *const cff.Font,
     matrices: []const Matrix,
@@ -401,13 +372,8 @@ fn matrix_of(numbers: ?[6]f32) ?Matrix {
     };
 }
 
-/// The character a composite font's CID stands for, to find it in the stand-in face:
-/// the one it names in the font's Chinese, Japanese or Korean collection (9.7.3: the
-/// CID is the glyph, whatever its text is said to be); else its `ToUnicode`
-/// character; else, for CIDs that are TrueType glyph numbers (through its
-/// `/CIDToGIDMap`), the character of the glyph's standard Macintosh name. A TrueType
-/// font numbers its first glyphs in that order (Apple's 'post' table, format 1), as the
-/// fonts such a file leaves out (Windows' Arial, Times New Roman) keep. 0 for none.
+/// The character a composite font's CID is drawn as in the stand-in face: the one its CJK
+/// collection names (9.7.3), its `ToUnicode` one, or its glyph's (`cids_are_glyphs`); 0 for none.
 fn stand_in_cid_char(
     font_program: *const Program,
     text_glyph: text_font.Glyph,
@@ -430,11 +396,12 @@ fn stand_in_cid_char(
     return text_font.from_glyph_name(mac_glyph_names.names[glyph_number]);
 }
 
-/// Type 3 font `dict`'s glyphs, null for a font of any other kind: its `/CharProcs`,
-/// which it must have to be drawn (9.6.5, table 112), its matrix and its resources.
-// Assertions: it reads the file's own dictionary, whatever it holds.
+/// Type 3 font `dict`'s glyphs, null for a font of any other kind, or one with no
+/// `/CharProcs` to draw (9.6.5, table 112).
 fn procs_of(doc: *Document, dict: Dict) error{OutOfMemory}!?Procs {
+    assert(doc.is_open());
     const matrix = try text_font.type3_matrix(doc, dict) orelse return null;
+    assert(matrix.inverted() != null);
     const char_procs = try doc.dict_of(dict.get("CharProcs")) orelse return null;
     return .{
         .char_procs = char_procs,
@@ -447,7 +414,6 @@ fn procs_of(doc: *Document, dict: Dict) error{OutOfMemory}!?Procs {
 /// `/CharProcs`, 0 for none.
 fn procs_glyph(procs: *const Procs, name: []const u8) u32 {
     const entries = procs.char_procs.entries;
-    // As many as a glyph, past them, may number: 16 bits, as the font's count is
     const count = @min(entries.len, cff.glyphs_max - 1);
     assert(count < cff.glyphs_max);
     assert(count <= entries.len);
@@ -457,12 +423,10 @@ fn procs_glyph(procs: *const Procs, name: []const u8) u32 {
     return 0;
 }
 
-/// Whether composite font `descendant`'s CIDs are glyph numbers of a TrueType program
-/// (through its `/CIDToGIDMap`, 9.7.4.2) numbering its first glyphs in the standard
-/// Macintosh order: a `CIDFontType2` of the `Identity` character collection (a CJK
-/// collection's CIDs are its own characters), of a family known to keep that order.
-// Assertions: it reads the font's dictionaries, data from outside the code.
+/// Whether composite font `descendant`'s CIDs number the glyphs of a TrueType program (9.7.4.2)
+/// in the standard Macintosh order: a `CIDFontType2` of no CJK collection, of a family known to.
 fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
+    assert(doc.is_open());
     const subtype = try doc.deref(descendant.get("Subtype") orelse .null);
     if (!std.mem.eql(u8, subtype.as_name() orelse "", "CIDFontType2")) return false;
     const ordering = try text_font.ordering_of(doc, descendant) orelse return false;
@@ -470,20 +434,15 @@ fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
     const base_font = try doc.deref(descendant.get("BaseFont") orelse .null);
     var compact_bytes: [text_font.name_compact_max]u8 = undefined;
     const name = text_font.name_compact(base_font.as_name() orelse "", &compact_bytes);
+    assert(name.len <= compact_bytes.len);
     for (mac_ordered_families) |family| {
         if (std.mem.startsWith(u8, name, family)) return true;
     }
-    return false; // A family whose order isn't known: no glyph guessed
+    return false;
 }
 
-/// The families, their names as `text_font.name_compact` writes them, known to number
-/// their first 258 glyphs in the standard Macintosh order (Apple's 'post' table,
-/// format 1): Windows' core TrueType fonts, as the pdf.js corpus
-/// shows them, each file's CIDs drawing its reference's letters read that way (Arial:
-/// issue15441, issue15977_reduced, Arial Black issue5801; Times New Roman:
-/// issue11578_reduced, issue12418_reduced; Courier New: issue11915; Verdana:
-/// issue11242_reduced; Century Gothic: issue4722). Calibri, for one, keeps another
-/// (its A is its fifth glyph), so no family is taken to keep it unknown.
+/// Windows' core TrueType fonts, by the names `text_font.name_compact` writes, known to number
+/// their first 258 glyphs in the standard Macintosh order (Apple's 'post' table, format 1).
 const mac_ordered_families = [_][]const u8{
     "Arial", "TimesNewRoman", "CourierNew", "Verdana", "CenturyGothic",
 };
@@ -497,19 +456,16 @@ fn text_char(read_font: *const text_font.Font, code: u32) u21 {
     return chars.code_points[0];
 }
 
-/// What a simple font's code is looked up by: the code, the character its glyph name
-/// stands for (0 for a name that says none, or a symbolic font's, whose names aren't
-/// read), the name its `/Differences` give it, and the character its `ToUnicode` map
-/// gives it.
+/// What a simple font's code is looked up by: the code, the character its glyph name stands
+/// for, the name its `/Differences` give it, and its `ToUnicode` character, 0 or null for none.
 const Wanted = struct {
     code: u8,
     char: u21,
     name: ?[]const u8,
     text: u21,
 
-    /// Code `code` of simple font `read_font`: its name's character read when the font
-    /// isn't symbolic, or names the code's glyph in its encoding all the same; a
-    /// symbolic font's encoding is ignored (9.6.6.4).
+    /// Code `code` of simple font `read_font`. A symbolic font's glyph names are read only
+    /// where its dictionary gives them (9.6.6.4).
     fn of(
         read_font: *const text_font.Font,
         encoding: *const text_font.Encoding,
@@ -524,8 +480,15 @@ const Wanted = struct {
             .name = encoding.differences[code],
             .text = text_char(read_font, code),
         };
-        assert(named or wanted.char == 0); // An ignored encoding says no character
+        assert(named or wanted.char == 0);
         return wanted;
+    }
+
+    /// The character a stand-in face draws for it: its name's, its `ToUnicode` one, or
+    /// `standard`, what the code is in the standard encoding.
+    fn char_drawn(wanted: *const Wanted, standard: u21) u21 {
+        if (wanted.char != 0) return wanted.char;
+        return if (wanted.text != 0) wanted.text else standard;
     }
 };
 
@@ -551,18 +514,8 @@ const SfntMaps = struct {
         return maps;
     }
 
-    /// The glyph for `wanted`, the first of: its name's character in the Unicode map,
-    /// or that character's Mac Roman code in the Mac map; its code in the symbol map,
-    /// as 0xF000 more (where a symbol font's codes are) or as itself; its name in the
-    /// post table; its `ToUnicode` character in the Unicode map, for a name the maps
-    /// don't know; its code in the Mac map. Else, by the mappings of a reader's own
-    /// choice the spec allows for a code none of its ways maps (9.6.6.4, its last
-    /// paragraph): its code in the Unicode map, the one map a subset made for a PDF may
-    /// give its codes in, as it would in a symbol map (pdf.js corpus: issue5501, whose
-    /// only map is a (0 0) one of its codes); else its code is its glyph, as a subset
-    /// numbering its glyphs by its codes needs (issue5701, whose (3 1) map gives each
-    /// code itself; issue13107). 0 for none.
-    // Assertions: past its code, it reads the font's own maps, data from outside the code.
+    /// The glyph for `wanted`: by its name's character, its code in a symbol font's map, its
+    /// name, its `ToUnicode` character (9.6.6.4), or its code alone (`glyph_of_code`).
     fn glyph(maps: *const SfntMaps, wanted: *const Wanted) u32 {
         assert(maps.info.glyph_count <= cff.glyphs_max);
         const info = maps.info;
@@ -580,6 +533,13 @@ const SfntMaps = struct {
         const by_char = maps.names.of_char(wanted.char);
         if (by_char != 0) return by_char;
         if (in(info, maps.unicode, wanted.text)) |found| return found;
+        return maps.glyph_of_code(code);
+    }
+
+    /// The glyph of a code none of the ways of 9.6.6.4 maps: the one the Mac or the Unicode
+    /// map gives the code itself, or the glyph it numbers, as subsets made for a PDF need.
+    fn glyph_of_code(maps: *const SfntMaps, code: u32) u32 {
+        const info = maps.info;
         if (in(info, maps.mac, code)) |found| return found;
         if (in(info, maps.unicode, code)) |found| return found;
         return if (code < info.glyph_count) code else 0;
@@ -601,17 +561,15 @@ fn in(info: *const truetype.Info, map: ?u32, code_point: u32) ?u32 {
 /// The code of `char` in Mac OS's Roman encoding, a Mac map's own (9.6.6.4), 0 for a
 /// character it has none for.
 fn mac_roman_code(char: u21) u8 {
-    assert(encodings.mac_os_roman[0x41] == 0x41); // A Unicode table, ASCII where it is
+    assert(encodings.mac_os_roman['A'] == 'A');
     for (encodings.mac_os_roman, 0..) |mac_char, code| {
         if (mac_char == char) return @intCast(code);
     }
     return 0;
 }
 
-/// A bare CFF font's code to glyph (9.6.6.2), by its glyphs' names, each found in its
-/// charset (`named_map`). Where the font's dictionary names no base encoding, the base
-/// is, for a symbolic font, the program's own encoding, and Standard for a nonsymbolic
-/// one, whose glyphs are the standard Latin set (9.8.2) that encoding names.
+/// Gives each code of a bare CFF font its glyph (9.6.6.2) by its name in the charset
+/// (`named_map`), over the program's own encoding, or Standard for a nonsymbolic font (9.8.2).
 fn cff_map(
     font_program: *Program,
     alloc: std.mem.Allocator,
@@ -632,14 +590,13 @@ fn cff_map(
         for (&base, own) |*slot, own_glyph| slot.* = own_glyph;
     } else if (cff.predefined_encoding(glyph_set)) |predefined| {
         for (&base, predefined) |*slot, sid| slot.* = names.named(cff_strings.names[sid]);
-    } // Else its own, past its end: a damaged font's codes have no glyphs
+    }
     named_map(&font_program.by_code, &names, encoding, &base);
     assert(sids.len == glyph_set.count);
 }
 
-/// A Type 1 font's code to glyph (9.6.6.2), by its glyphs' names in its `/CharStrings`
-/// (`named_map`). Where the font's dictionary names no base encoding, the base is the
-/// program's own encoding, as an embedded font's is (9.6.6.1, table 114).
+/// Gives each code of a Type 1 font its glyph (9.6.6.2) by its name in `/CharStrings`
+/// (`named_map`), over the program's own encoding (9.6.6.1, table 114).
 fn type1_map(
     font_program: *Program,
     alloc: std.mem.Allocator,
@@ -661,9 +618,8 @@ fn type1_map(
 /// The codes a simple font's encoding gives glyphs: a byte's.
 const simple_codes = 256;
 
-/// A simple font's code to glyph by its glyphs' names (9.6.6.1, 9.6.6.2): the names of
-/// the base encoding the font's dictionary names, else `base`, the glyph its program's
-/// base gives each code; then the names its `/Differences` give over them.
+/// Gives each code its glyph by name (9.6.6.1, 9.6.6.2): the names of the base encoding the
+/// font's dictionary gives, or `base`'s glyphs, then those of its `/Differences` over them.
 fn named_map(
     by_code: *[simple_codes]u32,
     names: *const GlyphNames,
@@ -671,7 +627,6 @@ fn named_map(
     base: *const [simple_codes]u32,
 ) void {
     if (encoding.base) |named| {
-        // Standard's names are CFF's standard strings; the others' known by character
         for (by_code, named.table(), cff.standard_encoding) |*slot, char, sid| {
             slot.* = switch (named) {
                 .standard => names.named(cff_strings.names[sid]),
@@ -700,9 +655,8 @@ fn cff_glyph_names(
     return names;
 }
 
-/// A font's glyphs by name (a CFF font's charset, a TrueType font's post table), and
-/// by the character each name stands for (the Adobe Glyph List's): the first glyph of
-/// each.
+/// A font's glyphs by name, and by the character each name stands for (the Adobe Glyph
+/// List's): the first glyph of each.
 const GlyphNames = struct {
     by_name: std.StringHashMapUnmanaged(u16) = .empty,
     by_char: std.AutoHashMapUnmanaged(u21, u16) = .empty,
@@ -714,8 +668,8 @@ const GlyphNames = struct {
         const count: u32 = @intCast(glyph_names.len);
         try names.by_name.ensureTotalCapacity(alloc, count);
         try names.by_char.ensureTotalCapacity(alloc, count);
-        // Glyph 0 is `.notdef`, never a code's
-        for (glyph_names[@min(1, glyph_names.len)..], 1..) |name, glyph| {
+        const past_notdef = @min(1, glyph_names.len);
+        for (glyph_names[past_notdef..], 1..) |name, glyph| {
             if (name.len == 0) continue;
             const at_name = names.by_name.getOrPutAssumeCapacity(name);
             if (!at_name.found_existing) at_name.value_ptr.* = @intCast(glyph);
@@ -733,7 +687,7 @@ const GlyphNames = struct {
     /// 0 for none.
     fn named(names: *const GlyphNames, name: []const u8) u32 {
         if (names.by_name.get(name)) |glyph| return glyph;
-        return names.of_char(text_font.from_glyph_name(name)); // `.notdef`'s is none
+        return names.of_char(text_font.from_glyph_name(name));
     }
 
     /// The first glyph whose name stands for `char`; 0 for none.
@@ -743,9 +697,8 @@ const GlyphNames = struct {
     }
 };
 
-/// A composite font's CID to glyph: its `/CIDToGIDMap` stream for TrueType (and for a
-/// font drawn in the stand-in face, whose glyph numbers name its characters), its
-/// charset inverted for a CID-keyed CFF font, the identity otherwise.
+/// A composite font's CID to glyph: its `/CIDToGIDMap` stream, or a CID-keyed CFF font's
+/// charset inverted; null for the identity.
 fn cid_map(
     doc: *Document,
     work: std.mem.Allocator,
@@ -765,11 +718,12 @@ fn cid_map(
         },
         .sfnt, .stand_in => {
             const map_object = descendant.get("CIDToGIDMap") orelse return null;
-            if (map_object != .ref) return null; // `/Identity`
+            const identity = map_object != .ref;
+            if (identity) return null;
             const map_stream = try doc.stream(work, map_object.ref) orelse return null;
             const map_decoded = doc.decoded(work, map_stream, 2 * cff.glyphs_max) catch |err| {
                 try pdf_document.pass_over(err);
-                return null; // Damaged: no map, as with none given
+                return null;
             };
             const bytes = map_decoded.bytes;
             const map = try work.alloc(u16, bytes.len / 2);
@@ -779,19 +733,19 @@ fn cid_map(
             }
             return map;
         },
-        .type1, .procs, .none => return null, // A Type 1 program is a simple font's
+        .type1, .procs, .none => return null,
     }
 }
 
 /// The font's embedded program (9.9): `FontFile2` TrueType, `FontFile3` CFF or OpenType,
 /// `FontFile` Type 1.
-// Assertions: it finds the font's program in the file, data from outside the code.
 fn embedded(doc: *Document, work: std.mem.Allocator, descriptor: Dict) pdf_document.Error!Outlines {
+    assert(doc.is_open());
     if (try program(doc, work, descriptor, "FontFile2")) |bytes| {
         if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info };
     }
     if (try program(doc, work, descriptor, "FontFile3")) |bytes| {
-        if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info }; // OpenType
+        if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info };
         if (cff.init(bytes, 0)) |font| return .{ .cff = font };
     }
     if (try program(doc, work, descriptor, "FontFile")) |bytes| {
@@ -800,23 +754,22 @@ fn embedded(doc: *Document, work: std.mem.Allocator, descriptor: Dict) pdf_docum
     return .none;
 }
 
-// Assertions: it reads a stream of the file, data from outside the code.
 fn program(
     doc: *Document,
     work: std.mem.Allocator,
     descriptor: Dict,
     key: []const u8,
 ) pdf_document.Error!?[]const u8 {
+    assert(doc.is_open());
+    assert(key.len > 0);
     const ref = descriptor.get(key) orelse return null;
     if (ref != .ref) return null;
     const unpacked = try doc.stream_bytes(work, ref.ref, program_size_max) orelse return null;
     return unpacked.bytes;
 }
 
-/// What font `holder` (a simple font, or a composite one's descendant) says of itself
-/// that a stand-in face is chosen by: its name and descriptor (pdf/text_font.zig
-/// `Described`), whether its widths differ, and the collection its CIDs are of, as
-/// `read_font` read them.
+/// What font `holder` (a simple font, or a composite one's descendant) says of itself that a
+/// stand-in face is chosen by, its widths and collection as `read_font` read them.
 fn described_by(
     doc: *Document,
     holder: Dict,
@@ -832,15 +785,13 @@ fn described_by(
             .simple => null,
         },
     };
-    // A name is the file's, or an unpacked object stream's, which may be longer than
-    // the file: bounded only by what the lexer reads
     assert(described.font.name.len <= lexer.file_size_max);
     if (read_font.kind == .simple) assert(described.ordering == null);
     return described;
 }
 
-/// A glyph's outline in a font of charstrings, a bare CFF font's or a Type 1 font's,
-/// each run by `run`: counted then drawn, as gfx/truetype.zig reads one.
+/// A glyph's outline in a font of charstrings, each run by `run`: counted then drawn. None
+/// for one of more than `vertices_max` vertices, or damaged.
 fn charstring_shape(
     comptime Charstrings: type,
     comptime run: fn (*const Charstrings, u32, *cff.Context) bool,
@@ -851,7 +802,7 @@ fn charstring_shape(
 ) error{OutOfMemory}![]Vertex {
     var counting: cff.Context = .{ .out = .{ .bounds = null } };
     if (!run(font, glyph_index, &counting)) return &.{};
-    if (counting.vertex_count > vertices_max) return &.{}; // Refused before it's read
+    if (counting.vertex_count > vertices_max) return &.{};
     const vertices = try alloc.alloc(Vertex, counting.vertex_count);
     var drawing: cff.Context = .{ .out = .{ .vertices = vertices } };
     if (!run(font, glyph_index, &drawing)) return &.{};
@@ -860,19 +811,18 @@ fn charstring_shape(
     return vertices;
 }
 
-test "a symbolic TrueType font's code is found in a Unicode map its codes are given in" {
+test "a code is found in a Unicode map it's given in, and is its glyph's number with no map" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Its only map is a (0 0) one, giving code 'A' glyph 1, past which it has no glyph
     const data = try truetype.test_font(alloc, &.{ "", "", "" });
     const info = truetype.init_embedded(data).?;
     const maps = try SfntMaps.of(alloc, &info);
     const symbolic: Wanted = .{ .code = 'A', .char = 0, .name = null, .text = 0 };
-    try std.testing.expect(symbolic.code >= info.glyph_count); // Not its own glyph
+    try std.testing.expect(symbolic.code >= info.glyph_count);
     try std.testing.expectEqual(@as(u32, 1), maps.glyph(&symbolic));
     const unmapped: Wanted = .{ .code = 2, .char = 0, .name = null, .text = 0 };
-    try std.testing.expectEqual(@as(u32, 2), maps.glyph(&unmapped)); // Its code its glyph
+    try std.testing.expectEqual(@as(u32, 2), maps.glyph(&unmapped));
 }
 
 test "a font's name in an object stream may be longer than the file it was unpacked from" {
@@ -884,7 +834,6 @@ test "a font's name in an object stream may be longer than the file it was unpac
         "<< /Type /Pages /Kids [] /Count 0 >>",
     });
     var doc = try Document.open_objects(alloc, pdf, "");
-    // Read as an object stream's is, from bytes beside the file's, as long as they are
     var unpacked: std.ArrayList(u8) = .empty;
     try unpacked.appendSlice(alloc, "<< /Type /Font /Subtype /TrueType /BaseFont /");
     try unpacked.appendNTimes(alloc, 'A', pdf.len * 2);
@@ -927,9 +876,40 @@ test "a code an embedded font has no glyph for draws its `.notdef`, a stand-in f
     try std.testing.expectEqual(@as(?u32, null), stand_in_font.glyph(unmapped, &simple));
 }
 
-test "MacRomanEncoding's currency sign and a Mac map's euro are one code" {
-    // Annex D gives 333 (octal) the currency sign, table 115 the euro
+test "code 333 is the currency sign in annex D and the euro in a Mac map (table 115)" {
     try std.testing.expectEqual(@as(u21, 0x00A4), encodings.mac_roman[0o333]);
     try std.testing.expectEqual(@as(u8, 0o333), mac_roman_code(0x20AC));
     try std.testing.expectEqual(@as(u8, 0), mac_roman_code(0x00A4));
+}
+
+test "CIDs number glyphs in the Macintosh order in a family known to, and no other" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const Case = struct { ordering: []const u8, family: []const u8, mac_ordered: bool };
+    const cases = [_]Case{
+        .{ .ordering = "Identity", .family = "ArialMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "ABCDEF+Arial-Black", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "TimesNewRomanPSMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "CourierNewPSMT", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "Verdana", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "CenturyGothic", .mac_ordered = true },
+        .{ .ordering = "Identity", .family = "Calibri", .mac_ordered = false },
+        .{ .ordering = "Japan1", .family = "ArialMT", .mac_ordered = false },
+    };
+    for (cases) |case| {
+        const text = try std.fmt.allocPrint(
+            alloc,
+            "<< /Subtype /CIDFontType2 /BaseFont /{s} /CIDSystemInfo << /Ordering ({s}) >> >>",
+            .{ case.family, case.ordering },
+        );
+        var tokens = lexer.Lexer.init(text, 0);
+        const descendant = (try pdf_object.parse(alloc, &tokens)).dict;
+        try std.testing.expectEqual(case.mac_ordered, try cids_are_glyphs(&doc, descendant));
+    }
 }

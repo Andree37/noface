@@ -1,14 +1,7 @@
 //! A tiling pattern (ISO 32000-1, 8.7.3.2; an SVG's `pattern`, svg_pattern.zig) as it's
-//! painted: its cell drawn once into a tile of the device's pixels, through the walk of
-//! whoever paints in it (page.zig, svg.zig), and each pixel a shape paints in it looked
-//! up through the pattern's matrix, modulo its steps. The tile
-//! lies square to the pattern's space, at the device's pixels along each of its axes, so
-//! a turned or slanted pattern is sampled through its inverse, the nearest pixel taken.
-//! Where the steps are shorter than the cell's box the cells overlap: the cell is drawn
-//! whole and folded into one step's tile, each later cell over the ones before. Where
-//! they're longer, the tile holds only the part of the cell the clip lets show, as
-//! everything painted in the pattern is inside the clip it's set under. TilingType 2 and
-//! 3 are drawn as 1 is: their spacing differs from it by less than a device pixel.
+//! painted: its cell drawn once into a tile of the device's pixels, square to the pattern's
+//! space, and each pixel a shape paints in it looked up through the pattern's matrix,
+//! modulo its steps.
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;
@@ -17,19 +10,18 @@ const raster = @import("../gfx/raster.zig");
 const Page = @import("../gfx/page.zig").Page;
 const page_work = @import("page_work.zig");
 
-/// The memory a page's tiles take at most (page_work.zig's share): a pattern whose tile
-/// doesn't fit what's left stands in as the pattern gray (color.zig `pattern_gray`).
+/// The memory a page's tiles take at most (page_work.zig's share).
 const tile_bytes_max: u32 = page_work.tile_bytes_max;
 
-/// How often a cell is drawn: on white, and a coloured one on black too, so where it
-/// paints and the grays it paints there are told apart (`Tile.finish`).
+/// How often a cell is drawn: on white, and a coloured one on black too, which tells apart
+/// where it paints and the grays it paints there (`Tile.finish`).
 const runs_max = 2;
 
 /// The work a pixel of each of a cell's runs takes made into its shares and grays
 /// (`Tile.finish`).
 const finished_pixel_work = 20;
-/// The work finding a pixel a pattern paints in its tile takes (`Cursor`), and laying it
-/// alone when the tile has ink there, as no run of them is one gray.
+/// The work finding a pixel a pattern paints in its tile takes (`Cursor`), and laying it by
+/// itself when the tile has ink there.
 const found_pixel_work = 62;
 const inked_pixel_work = 40;
 const byte_full = raster.byte_full;
@@ -37,44 +29,34 @@ const byte_full = raster.byte_full;
 /// What a gray and how much of a pixel a pattern paints there.
 pub const Dab = struct { gray: u8, share: f32 };
 
-/// One of the tile's axes, the pattern space's x or y: the cells repeat along it every
-/// `step` units (`/XStep`, `/YStep`, either way); the tile starts `from` units from
-/// the box's lower edge and holds `pixels` pixels, `scale` a unit; the cell is drawn
-/// in `cell_pixels`, `cell_scale` a unit, more than the tile's where cells overlap and
-/// are folded into it.
+/// One of the tile's axes, the pattern space's x or y: the cells repeat along it every `step`
+/// units. The cell is drawn in more pixels than the tile's where cells overlap.
 const Axis = struct {
     step: f32,
+    /// Where the tile starts, in units from the box's lower edge.
     from: f32,
+    /// The tile's pixels a unit, and in all.
     scale: f32,
     pixels: u32,
+    /// The pixels a unit the cell is drawn at, and in all.
     cell_scale: f32,
     cell_pixels: u32,
 
-    /// The axis of a box `extent` long, cells `step` apart, the device's `scale` pixels
-    /// a unit, of which `seen` may show (from the box's lower edge, unwrapped): nothing
-    /// when none of it shows, too large when its pixels pass `pixels_most`.
+    /// The axis of a box `extent` long, cells `step` apart, at the device's `scale` pixels a
+    /// unit, of which `seen` may show, in units from the box's lower edge, unwrapped.
     fn of(extent: f64, step: f64, scale: f64, seen: [2]f64, pixels_most: u32) Planned(Axis) {
         assert(extent > 0);
         assert(step > 0);
-        // Cells a pixel or more apart are drawn a whole number of pixels a step, so they
-        // meet on pixels' edges; closer, a step is folded into one pixel, the cell drawn
-        // at the device's scale
-        const per_step = @round(step * scale);
-        const tile_scale = @max(per_step, 1) / step;
-        const cell_scale = if (per_step >= 1) tile_scale else scale;
-        var from: f64 = 0;
-        var to: f64 = extent;
-        // Cells apart: what of one shows, the rest of it never drawn
-        if (step >= extent and per_step >= 1 and seen[1] - seen[0] < step) {
-            const low = seen[0] - @floor(seen[0] / step) * step;
-            const high = low + (seen[1] - seen[0]);
-            // Less than a step is seen, so of two cells at most: the one `low` falls in,
-            // from there on, and the next, from its start. Of both, all between
-            const first_seen = low < extent;
-            const next_seen = high > step;
-            from = if (next_seen) 0 else @floor(low * tile_scale) / tile_scale;
-            to = @min(if (first_seen) high else high - step, extent);
-        }
+        const pixels_a_step = @round(step * scale);
+        const whole_pixels_apart = pixels_a_step >= 1;
+        const tile_scale = @max(pixels_a_step, 1) / step;
+        const cell_scale = if (whole_pixels_apart) tile_scale else scale;
+        const cells_apart = step >= extent and whole_pixels_apart;
+        const less_than_a_step_seen = seen[1] - seen[0] < step;
+        const from, const to = if (cells_apart and less_than_a_step_seen)
+            part_seen(extent, step, tile_scale, seen)
+        else
+            .{ 0, extent };
         if (!(from < to)) return .nothing;
         const pixels = @max(1, @ceil(@min(step, to - from) * tile_scale));
         const cell_pixels = @max(pixels, @ceil((to - from) * cell_scale));
@@ -87,35 +69,45 @@ const Axis = struct {
             .cell_scale = @floatCast(cell_scale),
             .cell_pixels = @intFromFloat(cell_pixels),
         };
-        // Placed so small or large its scales leave a 32-bit float's range: none of it
         const scales_held = axis.scale > 0 and axis.cell_scale > 0 and axis.step > 0;
         if (!(scales_held and std.math.isFinite(axis.scale * axis.cell_scale))) return .nothing;
         assert(axis.pixels >= 1);
         assert(axis.pixels <= axis.cell_pixels);
         return .{ .planned = axis };
     }
+    /// The part of the cells in `seen`, a stretch shorter than a step, in units from a cell's
+    /// lower edge: of the cell it starts in, of the next, or all between where it's in both.
+    fn part_seen(extent: f64, step: f64, tile_scale: f64, seen: [2]f64) [2]f64 {
+        assert(step >= extent);
+        assert(seen[1] - seen[0] < step);
+        const low = seen[0] - @floor(seen[0] / step) * step;
+        const high = low + (seen[1] - seen[0]);
+        const first_seen = low < extent;
+        const next_seen = high > step;
+        const from = if (next_seen) 0 else @floor(low * tile_scale) / tile_scale;
+        const to = @min(if (first_seen) high else high - step, extent);
+        return .{ from, to };
+    }
 
-    /// Where `at` units from the box's lower edge falls within a step, the cells
-    /// repeated along the axis every step: at once for a place a step or less outside,
-    /// as a row's next pixel is.
+    /// Where `at` units from the box's lower edge falls within a step, found with no division
+    /// for a place a step or less outside.
     inline fn in_step(axis: Axis, at: f32) f32 {
         assert(axis.step > 0);
         const step = axis.step;
         const near = if (at < 0) at + step else if (at >= step) at - step else at;
         const within = if (near >= 0 and near < step) near else at - @floor(at / step) * step;
-        // Rounding may land on the step's end, or just before its start: its start
-        const placed = if (within >= 0 and within < step) within else 0;
+        const rounded_in = within >= 0 and within < step;
+        const placed = if (rounded_in) within else 0;
         assert(placed >= 0);
         assert(placed < step);
         return placed;
     }
 
-    /// `within` a step moved on `by`, itself within a step (`in_step`): wrapped at the
-    /// step's end once at most, as a row's next pixel is.
+    /// `within` a step moved on `by`, itself within a step (`in_step`), wrapped at the step's
+    /// end once at most.
     inline fn moved(axis: Axis, within: f32, by: f32) f32 {
         const on = within + by;
         const wrapped = if (on >= axis.step) on - axis.step else on;
-        // Rounding may land on the step's end: its start, the same place
         return if (wrapped < axis.step) wrapped else 0;
     }
 
@@ -147,14 +139,12 @@ const Axis = struct {
     }
 };
 
-/// What a tiling pattern paints in for one operator: a tile that holds what it
-/// reaches, the pattern gray where its tile doesn't fit the page's memory, or nothing
-/// where none of it shows.
+/// What a tiling pattern paints in for one operator: a tile that holds what it reaches, the
+/// pattern gray where no tile fits the page's memory, or nothing where none of it shows.
 pub const Ready = union(enum) { tiled: Tiled, gray: u8, nothing };
 
-/// A pattern's cell as its tile is planned from: its box, its lower corner and how far
-/// it goes from there, how far apart the cells lie, all in the pattern's space, and
-/// whether it paints colours of its own.
+/// A pattern's cell as its tile is planned from, in the pattern's space: its box, by its lower
+/// corner and extent, how far apart cells lie, and whether it paints colours of its own.
 pub const Cell = struct {
     low: [2]f64,
     extent: [2]f64,
@@ -182,9 +172,8 @@ pub const Plan = struct {
     /// The device pixels it was planned to hold (`of`'s `seen`).
     seen: raster.Box,
 
-    /// Pattern `pattern`, its cell `cell`, placed by `to_device`, which already holds
-    /// the pattern's own matrix, as seen through the device pixels of `seen`: nothing
-    /// for a placing that squashes it flat; too large for a tile past `tile_bytes_max`.
+    /// Pattern `pattern`, its cell `cell`, placed by `to_device`, the pattern's own matrix in
+    /// it, as seen through the device pixels of `seen`: nothing for a placing that flattens it.
     pub fn of(
         pattern: u32,
         cell: *const Cell,
@@ -199,10 +188,8 @@ pub const Plan = struct {
         const shift: Matrix = .{ .e = @floatCast(-low_x), .f = @floatCast(-low_y) };
         const to_cell = from_device.then(shift);
         const seen_x, const seen_y = seen_range(to_cell, seen);
-        // Pixels a unit along each of the pattern's axes, as the device lays them
         const scale_x = std.math.hypot(@as(f64, to_device.a), @as(f64, to_device.b));
         const scale_y = std.math.hypot(@as(f64, to_device.c), @as(f64, to_device.d));
-        // Each axis no longer than the memory, so the tile's size is worked out unbroken
         const x = switch (Axis.of(cell.extent[0], cell.step[0], scale_x, seen_x, bytes_most)) {
             .planned => |axis| axis,
             .nothing => return .nothing,
@@ -276,10 +263,8 @@ pub const Plan = struct {
     }
 };
 
-/// The device pixels a pattern's tile grown from its `last` is planned to hold, for an
-/// operator reaching `seen`: both, twice as wide and high, inside the page `width` by
-/// `height`. So each tile grown for a pattern placed alike holds at least twice the
-/// last's sides, or the page's.
+/// The device pixels a tile grown from its `last` is planned to hold, for an operator reaching
+/// `seen`: both, and half as much again each way, inside the page `width` by `height`.
 pub fn grown_reach(last: raster.Box, seen: raster.Box, width: u32, height: u32) raster.Box {
     assert(last.x0 <= last.x1);
     assert(seen.x0 <= seen.x1);
@@ -316,9 +301,8 @@ fn seen_range(to_cell: Matrix, seen: raster.Box) [2][2]f64 {
     return .{ .{ bounds.x0, bounds.x1 }, .{ bounds.y0, bounds.y1 } };
 }
 
-/// A pattern's tile: each pixel's share of it the cell covers, and for a coloured cell
-/// the gray it paints there, top row first; made in the pages its cell's runs are
-/// drawn into, or apart from them where the cells overlap and are folded.
+/// A pattern's tile: each pixel's share of it the cell covers, and for a coloured cell the
+/// gray it paints there, top row first.
 pub const Tile = struct {
     plan: Plan,
     /// How much of each pixel the cell covers, 0 none to 255 whole.
@@ -329,8 +313,8 @@ pub const Tile = struct {
     /// The pages its cell is drawn into, one a run, each the cell's pixels: on white,
     /// and a coloured cell's on black.
     runs: [runs_max][]u8,
-    /// Whether its runs are drawn and its shares and grays worked out from them: until
-    /// then it paints nothing, as a pattern drawn inside its own cell does.
+    /// Whether its shares and grays are worked out from its runs: until then it paints
+    /// nothing, as a pattern drawn inside its own cell does.
     made: bool = false,
     /// How many of its pixels have ink, once it's made.
     inked: u32 = 0,
@@ -338,7 +322,7 @@ pub const Tile = struct {
     block: []u8,
     /// The operator it was last found or made for (`Tiles.operator`).
     used: u32,
-    /// The next tile of the same pattern, placed otherwise (`Tiles`).
+    /// The next tile of the same pattern, in another place (`Tiles`).
     next: ?*Tile = null,
 
     /// A tile for `plan`, first used by `operator`, its planes in `memory`, which holds
@@ -360,7 +344,6 @@ pub const Tile = struct {
             run.* = block[0..cell_size];
             block = block[cell_size..];
         }
-        // Folded: planes of the tile's own, nothing covered until the cells are
         if (plan.folds()) {
             tile.shares = block[0..tile_size];
             @memset(tile.shares, 0);
@@ -389,16 +372,14 @@ pub const Tile = struct {
         return page;
     }
 
-    /// Its shares and grays from its runs: each pixel's share what turned it from white
-    /// and from black alike, its gray what the black showed of it; folded into the
-    /// tile where the cells overlap. Charged to `budget`: past it, never made.
+    /// Its shares and grays worked out from its runs, in their place, and folded where the
+    /// cells overlap. Charged to `budget`: past it, never made.
     pub fn finish(tile: *Tile, budget: *Budget) void {
         assert(!tile.made);
         const coloured = tile.plan.coloured;
         const cell_size: u64 = tile.runs[0].len;
         const finishing = cell_size * tile.plan.run_count() * finished_pixel_work;
-        if (!budget.spend(finishing)) return; // The page's time spent
-        // In place: the white run's page becomes the shares, the black run's the grays
+        if (!budget.spend(finishing)) return;
         for (tile.runs[0], 0..) |*share, index| {
             const on_white: f32 = @floatFromInt(share.*);
             const on_black: f32 = if (coloured) @floatFromInt(tile.runs[1][index]) else 0;
@@ -425,18 +406,14 @@ pub const Tile = struct {
         return found_pixel_work + @as(u32, @intCast(laid));
     }
 
-    /// The cell, its shares and grays worked out, folded into the tile: each of its
-    /// pixels put over the tile's where its place falls a whole number of steps away,
-    /// in the order the cells are painted, row by row of cells from the bottom, each
-    /// row from the left, so a later cell's paint lies over an earlier one's.
+    /// The cell folded into the tile, each cell painted over those below it and to its left
+    /// (8.7.3.1): its top rows lie in the cells furthest up, so they're put from the top right.
     fn fold(tile: *Tile) void {
         const plan = tile.plan;
         assert(plan.folds());
         assert(tile.shares.ptr != tile.runs[0].ptr);
         const width = plan.x.cell_pixels;
         const height = plan.y.cell_pixels;
-        // The cell's top rows lie in the cells furthest up, its right columns in those
-        // furthest right: painted first, so its rows from the top, each from the right
         for (0..height) |row_index| {
             const row: u32 = @intCast(row_index);
             const tile_up = plan.y.folded(height - 1 - row) orelse continue;
@@ -497,7 +474,6 @@ pub const Tiled = struct {
         if (tiled.gray == null) assert(plan.coloured);
         const centre_x = @as(f32, @floatFromInt(x)) + 0.5;
         const at = plan.to_cell.apply(centre_x, @as(f32, @floatFromInt(y)) + 0.5);
-        // A pixel's way taken within a step, so each move wraps once at most
         const cursor: Cursor = .{
             .tiled = tiled,
             .within = .{ plan.x.in_step(at[0]), plan.y.in_step(at[1]) },
@@ -508,9 +484,8 @@ pub const Tiled = struct {
     }
 };
 
-/// The pixels of a row a pattern paints, found one after another: where each falls in
-/// a step along each axis moved on by a pixel's way through the pattern's matrix, so
-/// each is found by an add and a compare, not a division.
+/// The pixels of a row a pattern paints, found one after another, each by an add and a compare
+/// along each axis from the one before.
 const Cursor = struct {
     tiled: *const Tiled,
     /// Where the next pixel's centre falls within a step along each axis.
@@ -540,17 +515,15 @@ const Cursor = struct {
 };
 
 /// The tiles a page has made, by pattern: each the head of its pattern's tiles, the
-/// pattern placed otherwise or more of it seen in each.
+/// pattern in another place, or more of it seen in each.
 pub const Tiles = struct {
     heads: std.AutoHashMapUnmanaged(u32, *Tile) = .empty,
     /// How many tiles it holds, all patterns'.
     count: u32 = 0,
     /// The memory its tiles may still take (`tile_bytes_max`).
     bytes_left: u64 = tile_bytes_max,
-    /// The operator of the page's own content painting now, counted from its first: the
-    /// tiles found or made for it, and for the operators of the cells it draws, are in
-    /// use, those still being drawn among them; any other may give its memory up
-    /// (`given_up`), one never made as its page's time ran out as much as any.
+    /// The operator of the page's own content painting now, counted from its first. The tiles
+    /// used for it, and for the cells it draws, are in use.
     operator: u32 = 0,
 
     /// The tile made for `plan`'s pattern that serves it, if any, in use from now on.
@@ -558,7 +531,6 @@ pub const Tiles = struct {
         assert(tiles.bytes_left <= tile_bytes_max);
         assert(tiles.heads.count() <= tiles.count);
         var at = tiles.heads.get(plan.pattern);
-        // Each tile of the pattern once: its list holds no more than all the tiles
         for (0..tiles.count + 1) |_| {
             const tile = at orelse return null;
             if (tile.plan.serves(plan)) {
@@ -566,7 +538,7 @@ pub const Tiles = struct {
                 return tile;
             }
             at = tile.next;
-        } else unreachable; // A list ends: each tile is put at a head once
+        } else unreachable;
     }
 
     /// The tiles made for `plan`'s pattern placed as `plan` places it, however much of
@@ -575,8 +547,6 @@ pub const Tiles = struct {
         assert(tiles.heads.count() <= tiles.count);
         var found: ?Placed = null;
         var at = tiles.heads.get(plan.pattern);
-        // Each tile of the pattern once, the last made first: its list holds no more
-        // than all the tiles
         for (0..tiles.count + 1) |_| {
             const tile = at orelse break;
             if (std.meta.eql(tile.plan.to_device, plan.to_device)) {
@@ -585,7 +555,7 @@ pub const Tiles = struct {
                 } else found = .{ .last = tile, .bytes = tile.plan.bytes() };
             }
             at = tile.next;
-        } else unreachable; // A list ends: each tile is put at a head once
+        } else unreachable;
         if (found) |so_far| assert(so_far.bytes >= so_far.last.plan.bytes());
         return found;
     }
@@ -593,10 +563,8 @@ pub const Tiles = struct {
     /// What `placed` finds.
     pub const Placed = struct { last: *const Tile, bytes: u64 };
 
-    /// A tile for `plan`, made in `work` and kept, its memory taken from what's left, or
-    /// from a tile no longer in use; null when neither holds it. So any number of
-    /// patterns painted in turn, their tiles no larger than those before, are all drawn;
-    /// one larger than every tile given up isn't, as their blocks are never joined.
+    /// A tile for `plan`, made in `work` and kept, its memory taken from what's left, or from
+    /// one tile no longer in use: null when neither holds it.
     pub fn make(tiles: *Tiles, work: std.mem.Allocator, plan: Plan) error{OutOfMemory}!?*Tile {
         const size = plan.bytes();
         assert(size > 0);
@@ -628,7 +596,7 @@ pub const Tiles = struct {
         var lists = tiles.heads.valueIterator();
         while (lists.next()) |head| {
             var at: ?*Tile = head.*;
-            while (at) |tile| : (at = tile.next) { // A list ends, as in `find`
+            while (at) |tile| : (at = tile.next) {
                 if (tile.used == tiles.operator) continue;
                 if (tile.block.len < size) continue;
                 const so_far = best orelse {
@@ -656,8 +624,31 @@ pub const Tiles = struct {
         var before = head.*;
         for (0..tiles.count) |_| {
             if (before.next == tile) break;
-            before = before.next.?; // It's in the list, as every tile kept is
+            before = before.next.?;
         } else unreachable;
         before.next = tile.next;
     }
 };
+
+test "where cells overlap, each is painted over those below it and to its left" {
+    const cell: Cell = .{
+        .low = .{ 0, 0 },
+        .extent = .{ 2, 2 },
+        .step = .{ 1, 1 },
+        .coloured = true,
+    };
+    const seen: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = 8, .y1 = 8 };
+    const planned = Plan.of(1, &cell, .{ .d = -1, .f = 8 }, seen);
+    const plan = planned.planned;
+    var memory: [16]u8 = undefined;
+    var tile: Tile = .init(&memory, plan, 0);
+    const top_left, const top_right, const bottom_left, const bottom_right = .{ 10, 20, 30, 40 };
+    const opaque_grays = [_]u8{ top_left, top_right, bottom_left, bottom_right };
+    for (0..plan.run_count()) |run| {
+        @memcpy(tile.run_page(@intCast(run)).buf, &opaque_grays);
+    }
+    var budget: Budget = .unlimited;
+    tile.finish(&budget);
+    try std.testing.expectEqualSlices(u8, &.{byte_full}, tile.shares);
+    try std.testing.expectEqualSlices(u8, &.{bottom_left}, tile.grays);
+}

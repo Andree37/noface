@@ -1,15 +1,7 @@
-//! An SVG element's geometry as a path (SVG 1.1 Second Edition, 8 and 9): its path
-//! data in full (8.3: moves, lines, cubic and quadratic curves with their smooth forms,
-//! elliptical arcs, closes, absolute and relative, a command repeated by its numbers
-//! alone), and the basic shapes (9: rectangles, rounded or not, circles, ellipses, lines,
-//! polylines and polygons), each turned into the moves, lines and cubic curves the
-//! renderer's path takes (path.zig), through the element's transform (7.4, 7.6). Path
-//! data is drawn as far as it reads, as an error in it asks (F.2: "render up to and
-//! including the last correct path data command"), and no more commands than its path
-//! holds points; a quadratic curve is the cubic that draws it, an arc the cubics of its
-//! quarters at most (F.6.5's centre found from its ends, its radii made large enough as
-//! F.6.6 asks). The box the points reach is kept, the element's bounding box (7.11) a
-//! gradient's `objectBoundingBox` units are of (13.2.2).
+//! An SVG element's geometry as a path (SVG 1.1 Second Edition, 8 and 9): its path data, as
+//! far as it reads (F.2), or a basic shape, made the moves, lines and cubic curves of the
+//! renderer's path (path.zig) through the element's transform (7.4, 7.6); and the box its
+//! points reach (7.11).
 const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
@@ -25,7 +17,7 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 /// The most commands one path data's commands may give: as many as its path holds
 /// points, each command a point at least, so past it nothing more could be drawn.
 const commands_max: u32 = painter_mod.path_room.points;
-/// The most functions a transform list gives (7.6): more than a drawing program writes.
+/// A transform list of this many functions (7.6) or more is taken for damage.
 const transforms_max = 64;
 /// The longest a curve's quarter turns: an arc is cut into cubics of no more.
 const quarter_turn = std.math.pi / 2.0;
@@ -33,9 +25,8 @@ const quarter_turn = std.math.pi / 2.0;
 /// circle it draws, of the radius: 4/3 tan(θ/4) for θ a quarter turn.
 const quarter_control = 4.0 / 3.0 * @tan(quarter_turn / 4.0);
 
-/// Draws an element's geometry into a path, each point through `ctm` as it's added.
-/// The geometry's functions here take it, or `Bounds`, alike: each has the current
-/// point and its subpath's start in user space, and the same four ways to go on.
+/// Draws an element's geometry into a path, each point through `ctm`. The geometry's
+/// functions here take it, or `Bounds`, alike.
 pub const Pen = struct {
     path: *path_mod.Path,
     /// What its curves' cutting is charged to: the page's.
@@ -74,9 +65,8 @@ pub const Pen = struct {
     }
 };
 
-/// Takes an element's geometry as `Pen` does, keeping only the box its points reach
-/// in user space, their control points' too: its bounding box (7.11), as near as
-/// control points keep to their curves.
+/// Takes an element's geometry as `Pen` does, keeping the box its points and its curves'
+/// control points reach in user space, its bounding box (7.11).
 pub const Bounds = struct {
     at: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
@@ -135,32 +125,36 @@ const Reading = struct {
 
 /// Path data `d` (8.3) drawn with `pen`, as far as it reads, no more than
 /// `commands_max` commands.
-// Assertions: it reads the file's own path data, which may hold anything.
 pub fn path_data(pen: anytype, d: []const u8) void {
+    assert(d.len <= std.math.maxInt(u32));
     var s: numbers.Scanner = .{ .text = d };
     var reading: Reading = .{};
     for (0..commands_max) |_| {
+        const before = s.at;
         const next = s.peek() orelse return;
         if (std.ascii.isAlphabetic(next)) {
             s.at += 1;
             reading.command = next;
         } else if (reading.command == 0 or std.ascii.toLower(reading.command) == 'z') {
-            return; // A number without a command for it: the data's in error from here
+            return;
         } else if (reading.command == 'M') {
-            reading.command = 'L'; // A move's further pairs are lines (8.3.2)
+            // SVG 1.1, 8.3.2
+            reading.command = 'L';
         } else if (reading.command == 'm') {
             reading.command = 'l';
         }
         if (!command(pen, &s, &reading)) return;
+        assert(s.at > before);
         s.skip_separator();
     }
 }
 
 /// One command's segment, its numbers read from `s`: false where they don't read, or
 /// it's no command.
-// Assertions: it reads the file's own path data, which may hold anything.
 fn command(pen: anytype, s: *numbers.Scanner, reading: *Reading) bool {
     const letter = reading.command;
+    assert(std.ascii.isAlphabetic(letter));
+    assert(s.at <= s.text.len);
     const relative = std.ascii.isLower(letter);
     const origin: [2]f32 = if (relative) pen.at else .{ 0, 0 };
     var curve: @TypeOf(reading.control_of) = .none;
@@ -191,7 +185,7 @@ fn command(pen: anytype, s: *numbers.Scanner, reading: *Reading) bool {
         },
         'a' => if (!arc_command(pen, s, origin)) return false,
         'z' => pen.close(),
-        else => return false, // No command: the data's in error from here
+        else => return false,
     }
     reading.control_of = curve;
     return true;
@@ -218,8 +212,7 @@ fn cubic(pen: anytype, s: *numbers.Scanner, reading: *Reading, origin: [2]f32) b
 }
 
 /// `Q` or `T` (8.3.7): a quadratic curve, a smooth one's control point the last
-/// quadratic's reflected, drawn as the cubic whose control points are two thirds of the
-/// way from its ends to it.
+/// quadratic's reflected, drawn as the cubic that's the same curve.
 fn quadratic(pen: anytype, s: *numbers.Scanner, reading: *Reading, origin: [2]f32) bool {
     const letter = std.ascii.toLower(reading.command);
     assert(letter == 'q' or letter == 't');
@@ -269,7 +262,6 @@ const Arc = struct {
     to: [2]f32,
 };
 
-// Assertions: it reads the file's own path data, which may hold anything.
 fn arc_command(pen: anytype, s: *numbers.Scanner, origin: [2]f32) bool {
     const radii = pair(s, .{ 0, 0 }) orelse return false;
     s.skip_separator();
@@ -282,15 +274,16 @@ fn arc_command(pen: anytype, s: *numbers.Scanner, origin: [2]f32) bool {
     const to = pair(s, origin) orelse return false;
     arc(pen, .{ .radii = radii, .turn = turn, .large = large, .sweep = sweep, .to = to });
     assert(pen.at[0] == to[0]);
+    assert(pen.at[1] == to[1]);
     return true;
 }
 
-/// An elliptical arc from the current point (F.6): its centre and angles found from its
-/// ends (F.6.5), its radii grown as F.6.6 asks when they can't reach; a line where a
-/// radius is none, nothing where its ends are one point (F.6.2).
-// Assertions: arithmetic on the file's own numbers, which may be anything.
+/// An elliptical arc from the current point (F.6): a line where a radius is none, nothing
+/// where its ends are one point (F.6.2).
 fn arc(pen: anytype, given: Arc) void {
     const from = pen.at;
+    assert(!std.math.isNan(from[0]));
+    assert(!std.math.isNan(from[1]));
     if (from[0] == given.to[0] and from[1] == given.to[1]) return;
     var rx: f64 = @abs(given.radii[0]);
     var ry: f64 = @abs(given.radii[1]);
@@ -298,25 +291,25 @@ fn arc(pen: anytype, given: Arc) void {
     const turn = @as(f64, given.turn) * std.math.pi / 180;
     const cos = @cos(turn);
     const sin = @sin(turn);
-    // F.6.5.1: the start in the space of the ellipse's axes, centred between the ends
+    // SVG 1.1, F.6.5.1
     const hx = (@as(f64, from[0]) - given.to[0]) / 2;
     const hy = (@as(f64, from[1]) - given.to[1]) / 2;
     const x1 = cos * hx + sin * hy;
     const y1 = -sin * hx + cos * hy;
-    // F.6.6.2: radii too small to reach both ends scaled up until they just do
+    // SVG 1.1, F.6.6.2
     const reach = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
     if (reach > 1) {
         rx *= @sqrt(reach);
         ry *= @sqrt(reach);
     }
-    // F.6.5.2: the centre in the axes' space, on the side the flags choose
+    // SVG 1.1, F.6.5.2
     const numerator = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
     const denominator = rx * rx * y1 * y1 + ry * ry * x1 * x1;
     const sign: f64 = if (given.large != given.sweep) 1 else -1;
     const root = sign * @sqrt(@max(0, numerator / denominator));
     const cx1 = root * rx * y1 / ry;
     const cy1 = -root * ry * x1 / rx;
-    // F.6.5.3 and F.6.5.4: the centre, and the angles from it of the start and the sweep
+    // SVG 1.1, F.6.5.3 and F.6.5.4
     const centre: [2]f64 = .{
         cos * cx1 - sin * cy1 + (@as(f64, from[0]) + given.to[0]) / 2,
         sin * cx1 + cos * cy1 + (@as(f64, from[1]) + given.to[1]) / 2,
@@ -328,7 +321,7 @@ fn arc(pen: anytype, given: Arc) void {
     if (given.sweep and sweep < 0) sweep += 2 * std.math.pi;
     const ellipse: Ellipse = .{ .centre = centre, .radii = .{ rx, ry }, .cos = cos, .sin = sin };
     arc_cubics(pen, &ellipse, start, sweep);
-    pen.at = given.to; // Exactly the end, as written
+    pen.at = given.to;
 }
 
 /// An ellipse: its centre, radii, and its x axis's turn as a cosine and a sine.
@@ -340,7 +333,6 @@ const Ellipse = struct {
 
     /// A point of the unit circle's plane, `unit`, on the ellipse's: scaled by its
     /// radii, turned, and moved to its centre.
-    // Assertions: arithmetic on the file's own numbers, which may be anything.
     fn point(ellipse: *const Ellipse, unit: [2]f64) [2]f32 {
         const x = ellipse.radii[0] * unit[0];
         const y = ellipse.radii[1] * unit[1];
@@ -390,7 +382,7 @@ pub fn rectangle(pen: anytype, corner: [2]f32, size: [2]f32, radii: [2]f32) void
         pen.close();
         return;
     }
-    // Clockwise from the top edge's start, each corner a quarter of an ellipse
+    // SVG 1.1, 9.2
     const k_x = rx * quarter_control;
     const k_y = ry * quarter_control;
     pen.move_to(x0 + rx, y0);
@@ -430,7 +422,6 @@ pub fn polygon(pen: anytype, points: []const u8) void {
 
 /// A polyline (9.6): its points joined by lines, pairs of numbers, a last odd one
 /// passed over (F.2's error drawn up to). How many points there were.
-// Assertions: it reads the file's own points, which may hold anything.
 pub fn polyline(pen: anytype, points: []const u8) u32 {
     var s: numbers.Scanner = .{ .text = points };
     var count: u32 = 0;
@@ -441,6 +432,7 @@ pub fn polyline(pen: anytype, points: []const u8) u32 {
         s.skip_separator();
     }
     assert(count <= commands_max);
+    assert(s.at <= s.text.len);
     return count;
 }
 
@@ -449,10 +441,8 @@ pub fn placement_matrix(placed: svg_header.Placement) Matrix {
     return .{ .a = placed.scale_x, .d = placed.scale_y, .e = placed.move_x, .f = placed.move_y };
 }
 
-/// A transform list (7.6): each function, the first outermost, made one matrix that
-/// takes a point through the last first; null for a list that doesn't read, which
-/// leaves the element as untransformed.
-// Assertions: it reads the file's own transform list, which may hold anything.
+/// A transform list (7.6) as one matrix, which takes a point through its last function
+/// first: null for one that doesn't read, or gives as many as `transforms_max`.
 pub fn transform_of(text: []const u8) ?Matrix {
     var s: numbers.Scanner = .{ .text = text };
     var matrix: Matrix = .{};
@@ -476,12 +466,11 @@ pub fn transform_of(text: []const u8) ?Matrix {
         const one = function_matrix(name, values[0..count]) orelse return null;
         matrix = one.then(matrix);
     }
-    return null; // More functions than any drawing writes: damage
+    return null;
 }
 
 /// One transform function's matrix (7.6), null for a name or a count of numbers it
 /// doesn't take.
-// Assertions: it reads the file's own numbers, which may be anything.
 fn function_matrix(name: []const u8, values: []const f32) ?Matrix {
     assert(values.len <= 6);
     const count = values.len;
@@ -510,7 +499,6 @@ fn function_matrix(name: []const u8, values: []const f32) ?Matrix {
 
 /// A turn of `degrees` about `about` (7.6, `rotate(a cx cy)`: moved there, turned, moved
 /// back).
-// Assertions: arithmetic on the file's own numbers, which may be anything.
 fn rotation(degrees: f32, about: [2]f32) Matrix {
     const radians = degrees * std.math.pi / 180;
     const cos = @cos(radians);
@@ -547,32 +535,33 @@ test "path data reads every command, relative and repeated, as far as it's right
     path_data(&bounds, d);
     const box = bounds.box().?;
     try std.testing.expectEqual(@as(f32, 10), box.x0);
-    try std.testing.expectApproxEqAbs(@as(f32, 35), box.x1, 1e-4); // The arc's end
-    // A close puts the current point back at its subpath's start
-    try std.testing.expectEqual(@as(f32, 15), pen.at[0]);
-    // An error stops the drawing there: the second move is never made
-    t.path.clear();
+    const arc_end = 35;
+    try std.testing.expectApproxEqAbs(@as(f32, arc_end), box.x1, 1e-4);
+    const closed_at = pen.start[0];
+    try std.testing.expectEqual(@as(f32, 15), closed_at);
+    try std.testing.expectEqual(closed_at, pen.at[0]);
+}
+
+test "path data is drawn up to its error, and not at all when that comes first" {
+    var t = try TestPath.init();
+    defer t.deinit();
     var stopped: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
     path_data(&stopped, "M0 0 L10 10 L20 M30 30 L40 40");
     try std.testing.expectEqual(@as(usize, 1), t.path.contours.items.len);
     try std.testing.expectEqual(@as(f32, 10), stopped.at[0]);
-    // Numbers with no command first draw nothing
     var none: Bounds = .{};
     path_data(&none, "10 10 L5 5");
     try std.testing.expect(none.box() == null);
 }
 
 test "an arc's centre is found from its ends, its radii grown to reach" {
-    // A half circle of radius 5 drawn with radii far too small: grown to 5
-    var bounds: Bounds = .{};
-    path_data(&bounds, "M0,0 A1,1 0 0,1 10,0");
-    const box = bounds.box().?;
+    var above: Bounds = .{};
+    path_data(&above, "M0,0 A1,1 0 0,1 10,0");
+    const box = above.box().?;
     try std.testing.expectApproxEqAbs(@as(f32, 10), box.x1, 1e-4);
-    try std.testing.expectEqual(@as(f32, 10), bounds.at[0]);
-    // Swept the positive way from the left end: above the line, y down being positive
+    try std.testing.expectEqual(@as(f32, 10), above.at[0]);
     try std.testing.expect(box.y0 < -4);
     try std.testing.expect(!(box.y1 > 1e-3));
-    // The large arc of the same ends, swept the other way: below
     var below: Bounds = .{};
     path_data(&below, "M0,0 A5,5 0 1,0 10,0");
     try std.testing.expect(below.box().?.y1 > 4);
@@ -584,7 +573,8 @@ test "shapes and transforms are drawn where SVG puts them" {
     const moved = transform_of("translate(10) scale(2, 3)").?;
     var pen: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = moved };
     rectangle(&pen, .{ 1, 1 }, .{ 2, 2 }, .{ 0, 0 });
-    try std.testing.expectEqual(@as(f32, 12), t.path.points.items[0].x); // Scaled, then moved
+    const scaled_then_moved = 1 * 2 + 10;
+    try std.testing.expectEqual(@as(f32, scaled_then_moved), t.path.points.items[0].x);
     try std.testing.expectEqual(@as(f32, 3), t.path.points.items[0].y);
     const turned = transform_of("rotate(90 5 5)").?;
     const at = turned.apply(10, 5);
@@ -593,10 +583,15 @@ test "shapes and transforms are drawn where SVG puts them" {
     try std.testing.expect(transform_of("scale(1,2,3)") == null);
     try std.testing.expect(transform_of("translate(1") == null);
     try std.testing.expectEqual(Matrix{}, transform_of(" ").?);
+    const too_many: [transforms_max]["scale(1)".len]u8 = @splat("scale(1)".*);
+    try std.testing.expect(transform_of(std.mem.sliceAsBytes(too_many[1..])) != null);
+    try std.testing.expect(transform_of(std.mem.sliceAsBytes(&too_many)) == null);
     t.path.clear();
     var round: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
-    rectangle(&round, .{ 0, 0 }, .{ 10, 4 }, .{ 9, 1 }); // Held to half its side
-    try std.testing.expectEqual(@as(f32, 5), t.path.points.items[0].x);
+    const width = 10;
+    rectangle(&round, .{ 0, 0 }, .{ width, 4 }, .{ 9, 1 });
+    const widest_radius = width / 2;
+    try std.testing.expectEqual(@as(f32, widest_radius), t.path.points.items[0].x);
     var circle: Bounds = .{};
     ellipse_shape(&circle, .{ 0, 0 }, .{ 5, 5 });
     try std.testing.expectApproxEqAbs(@as(f32, -5), circle.box().?.x0, 1e-4);

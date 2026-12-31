@@ -19,10 +19,11 @@ const icons = @import("icons.zig");
 const top = toolbar.top_height;
 const tabs_height = style.fingertip;
 const tabs_gap = style.space.snug;
-/// A tab's label, centred in the tabs' row: the line under the open one, below its
-/// baseline, and the others faded, in from each side of their cell.
+/// A tab's label, centred in the tabs' row.
 const tab_label = struct {
+    /// The line under the open tab, below its label's baseline.
     const underline_below = style.space.snug;
+    /// The others' fading, in from each side of their cell.
     const tint_inset = style.space.tiny;
 };
 /// Under a tab's last control, before the sheet's edge.
@@ -46,8 +47,8 @@ fn content_foot(tab: Tab) u32 {
     return result;
 }
 
-/// The foot of the last switch's taps on `tab`: room for every switch any family shows
-/// there, so the sheet is one height on every family's, its switches fewer or not.
+/// The foot of the last switch's taps on `tab`, with every switch any family shows there, so
+/// the sheet is one height on every family's.
 fn last_switch_foot(tab: Tab) u32 {
     var count: u32 = 0;
     for (switches) |sw| count += @intFromBool(sw.tab == tab);
@@ -77,13 +78,17 @@ pub const Hit = union(enum) {
     none,
     tab: Tab,
     theme: u32,
-    family: u32, // Which typeface, of all offered: one shown on the grid's page
-    more_families, // The cell that turns the typefaces' grid to its next page
+    /// Which typeface, of all offered.
+    family: u32,
+    /// The cell that turns the typefaces' grid to its next page.
+    more_families,
     text_size,
     spacing,
     margins,
-    toggle: u32, // Which of `switches`
-    running, // Running mode on or off (screens/reader/run.zig)
+    /// Which of `switches`.
+    toggle: u32,
+    /// Running mode on or off (screens/reader/run.zig).
+    running,
 };
 
 /// What else a switch changes when flipped: the pages, laid out again; the footer
@@ -101,11 +106,11 @@ pub const Switch = struct {
     tab: Tab,
     field: Setting,
     label: []const u8,
-    inverted: bool = false, // On means the field is false ("Justify text" is !left_align)
+    /// Whether the switch is on while the field is false, as "Justify text" is `left_align`'s.
+    inverted: bool = false,
     effect: Effect,
     guard: Guard = .none,
-    /// The feature the switch is for, shown only where the device family offers it;
-    /// null for one every family has.
+    /// The feature the switch is for, shown only where the family offers it: null for none.
     needs: ?Feature = null,
 };
 
@@ -113,9 +118,8 @@ pub const Switch = struct {
 /// name (model/offers.zig `worded`).
 pub const start_at_boot_label = "Open noface when the {device} starts";
 
-/// Every switch, in the order shown on each tab. Adding one is a line here: the
-/// sheet places it under the ones before it a family shows (`switch_shown`), and taps and
-/// drawing follow. A label names the device as `worded` puts it in.
+/// Every switch, in the order shown on each tab, its label naming the device as `worded`
+/// puts it in. Placing, taps and drawing follow from its line here.
 pub const switches = [_]Switch{
     .{ .tab = .font, .field = .bold, .label = "Bold", .effect = .relayout },
     .{ .tab = .font, .field = .bold_starts, .label = "Bold word starts", .effect = .relayout },
@@ -155,12 +159,9 @@ pub const switches = [_]Switch{
 };
 
 comptime {
-    // Each flips a setting that's on or off, and only one switch flips it
     for (switches, 0..) |sw, i| {
         assert(@FieldType(settings_model.Settings, @tagName(sw.field)) == bool);
         for (switches[i + 1 ..]) |other| assert(other.field != sw.field);
-        // A switch that moves page breaks lays the book out again as it's flipped: one
-        // that only said `footer` or `nothing` would leave the book on its old pages
         const moves = settings_model.moves_breaks(@tagName(sw.field));
         assert(moves == (sw.effect == .relayout));
     }
@@ -201,24 +202,24 @@ pub fn switch_for(comptime field: Setting) u32 {
     @compileError("aa: no switch for " ++ @tagName(field));
 }
 
-/// Where a tab's switches start: under its other controls.
+/// Where a tab's switches start: under its other controls, its first's taps where theirs
+/// end.
 fn switches_top(tab: Tab) u32 {
     const result: u32 = switch (tab) {
-        .themes => content_top, // It has none
-        .font => family_top + family_rows * family_height + family_gap, // Under the typefaces
-        // Under the two sliders, its taps starting where theirs end
+        .themes => content_top,
+        .font => family_top + family_rows * family_height + family_gap,
         .layout => margin_row.top + row_height + toggle_reach,
         .more => content_top + more_gap,
     };
-    // Each switch ending inside its tab's sheet is checked once, at comptime below
     assert(result >= content_top);
     return result;
 }
 
-const switch_step = style.fingertip; // A switch's taps, and so the next one's place
-/// Between the typefaces' grid and the switches under it, the first switch's reach so
-/// the grid's taps end where the switch's begin; and above More's switches.
+/// From a switch to the next: its taps' height.
+const switch_step = style.fingertip;
+/// Between the typefaces' grid and the first switch under it: that one's reach.
 const family_gap = toggle_reach;
+/// Above More's switches.
 const more_gap = style.space.tiny;
 
 /// Where the switch in place `slot` of `tab` sits: a step under the one before.
@@ -248,7 +249,6 @@ pub const Row = struct { slider: Slider, label: []const u8, top: u32, steps: u32
 pub const size_row = Row{
     .slider = .text_size,
     .label = "Text size",
-    // Under the Font tab's switches, where the last one's taps end
     .top = last_switch_foot(.font),
     .steps = settings_model.sizes.len,
 };
@@ -267,7 +267,7 @@ pub const spacing_row = Row{
 pub const margin_row = Row{
     .slider = .margins,
     .label = "Margins",
-    .top = content_top + row_height, // Under the spacing's row
+    .top = content_top + row_height,
     .steps = settings_model.margins.len,
 };
 pub const row_height = style.space.tall;
@@ -279,25 +279,27 @@ fn slider_tab(s: Slider) Tab {
         .spacing, .margins => .layout,
     };
 }
-const row_baseline = style.space.wide; // From a slider row's top to its label's baseline
-const row_bar = style.space.band; // From a slider row's top to its bar
+/// From a slider row's top to its label's baseline.
+const row_baseline = style.space.wide;
+/// From a slider row's top to its bar.
+const row_bar = style.space.band;
 
 const family_top = content_top;
 const family_height = style.fingertip;
 /// The first row's taps reach up this far into the gap under the tabs.
 const family_reach_above = style.space.small;
-/// A typeface's name, centred in its cell in its own typeface, and the line under the
-/// chosen one, below its baseline; the room kept right of a name, so long ones stop short
-/// of the next cell.
+/// The line under the chosen typeface's name, below its baseline.
 const family_underline_below = style.space.small;
+/// The least room right of a typeface's name, before the next cell.
 const family_name_gap = style.space.medium;
-/// The pager's arrow: in from the end of its label, and how big its two strokes are.
+/// From the pager's label to the middle of its arrow.
 const pager_arrow_gap = style.space.roomy;
+/// How far each way from its middle the arrow reaches across, and twice that down.
 const pager_arrow_half = style.space.tiny;
 const pager_arrow_stroke = style.space.hair;
 const family_columns_builtin = 2;
 const family_columns_with_own = family_columns_builtin + 1;
-/// As many rows as the device's typefaces fill, two to a row.
+/// As many rows as the device's typefaces fill, `family_columns_builtin` to a row.
 const family_rows: u32 =
     div_ceil(u32, settings_model.builtin_families.len, family_columns_builtin);
 
@@ -313,18 +315,17 @@ fn family_columns(families: Families) u32 {
 /// The most cells the typefaces' grid has.
 pub const family_cells_max = family_columns_with_own * family_rows;
 
-/// What the Aa sheet keeps from one book to the next, in the App: set as noface starts
-/// to the chosen typeface's page (setup.zig), then the reader's controls change the tab
-/// and the page turned to and draw from them (screens/reader/controls.zig), and the
-/// reader reads the tab open (`Reader.sheet`).
+/// What the Aa sheet keeps from one book to the next, in the App: the tab open, and the page
+/// of typefaces turned to.
 pub const Kept = struct {
     tab: Tab = .font,
-    family_first: u32 = 0, // The first typeface on the sheet's page of them
+    /// The first typeface on the sheet's page of them.
+    family_first: u32 = 0,
     family_sample_ptrs: [family_cells_max]?*Font = @splat(null),
 };
 
-/// Whether there are more typefaces than the grid has cells: then its last cell
-/// turns it to the next page of them.
+/// Whether there are more typefaces than the grid has cells, its last cell then turning it to
+/// the next page of them.
 fn families_paged(families: Families) bool {
     const cells = family_columns(families) * family_rows;
     assert(cells <= family_cells_max);
@@ -367,9 +368,9 @@ fn family_width(families: Families) u32 {
     assert(result * family_columns(families) <= screen_width - 2 * margin);
     return result;
 }
-const toggle_height = style.fingertip - 2 * toggle_reach; // Its taps a fingertip
-/// A switch's parts: its pill's middle, down from its top, which its label is centred
-/// on; and the pill's size.
+/// A switch's drawn height, a fingertip with its reach either side.
+const toggle_height = style.fingertip - 2 * toggle_reach;
+/// A switch's pill, its middle down from the switch's top, where its label is centred too.
 const toggle = struct {
     const middle_drop = toggle_height / 2;
     const width = style.space.band;
@@ -382,57 +383,56 @@ const toggle_reach = style.space.snug;
 const theme_count: comptime_int = themes.len;
 const theme_width = (screen_width - 2 * margin - (theme_count - 1) * theme_gap) / theme_count;
 const theme_gap = style.space.roomy;
-/// A theme's tile, down from its top: the band its sample lines fill, its label's
-/// baseline; the tick's middle in from its corner; and its lines' gap, margin and
-/// thickness before a step of spacing, margins or size adds to them.
+/// A theme's tile, down from its top: its sample lines, then its label's baseline, with a
+/// tick in its corner.
 const tile = struct {
     const lines_top = style.space.wide;
     const lines_bottom = 2 * style.space.band;
     const label_drop = theme_height - style.space.roomy;
+    /// The tick's middle, in from the corner.
     const tick_inset = style.space.small + style.space.medium;
+    /// Between the lines, in from the sides, and their thickness, each with what a step of
+    /// spacing or margins adds.
     const line_gap = style.space.snug;
     const line_gap_step = style.space.tiny;
     const lines_inset = style.space.medium;
     const lines_inset_step = style.space.snug;
     const line_thick = style.space.hair;
-    /// The largest theme's text size, whose lines are twice as thick: each smaller
-    /// grows them by its share of that, so the sample keeps its shape on any screen
-    const size_largest = largest: {
-        var most: u32 = 1;
-        for (themes) |t| most = @max(most, t.size);
-        break :largest most;
-    };
+    /// The largest theme's text size, whose lines are twice as thick as `line_thick`: each other
+    /// grows them by its share of it.
+    const size_largest = themes[themes.len - 1].size;
 };
 const theme_top = content_top + theme_gap_above;
-const theme_gap_above = style.space.snug; // Between the tabs and the tiles
+/// Between the tabs and the tiles.
+const theme_gap_above = style.space.snug;
 const theme_height = 2 * style.space.tall + style.space.roomy;
-/// The note under the tiles when none is in use, faded: its baseline, down from the
-/// tiles' foot.
+/// From the tiles' foot to the baseline of the note shown when none is in use.
 const theme_note_drop = style.space.wide;
 const theme_note_baseline = theme_top + theme_height + theme_note_drop;
 /// The Running button, across the sheet under the tiles and their note.
 const running_top = theme_note_baseline + running_gap;
-const running_gap = style.space.medium; // Between the note's baseline and the Running button
+/// Between the note's baseline and the Running button.
+const running_gap = style.space.medium;
 /// The tiles side by side, from the left margin.
 const themes_width = themes.len * theme_width + (themes.len - 1) * theme_gap;
-/// Its two lines, and under the second as much room as its text has from its left: the
-/// height comes from what's in it.
+/// Its two lines, and as much room under the second as its text has from its left.
 const running_height = running_note_drop + running_text_inset;
-/// A tile's or the Running button's edge when it's what's in use, and the sheet's black
-/// edge along its foot.
+/// The edge of a tile, or of the Running button, that's in use.
 const chosen_edge = 2 * style.border;
+/// The sheet's black edge along its foot.
 const sheet_edge = style.space.hair;
-/// The Running button's label and the line under it: in from its left, and their
-/// baselines down from its top.
+/// The Running button's label and the line under it: in from its left, and their baselines
+/// down from its top.
 const running_text_inset = style.space.roomy;
 const running_label_drop = style.space.wide;
 const running_note_drop = style.space.band;
 
+/// A theme, as steps of the reader's own scales (model/settings.zig).
 pub const Theme = struct { label: []const u8, size: u32, spacing: u32, margin: u32 };
+/// The themes, from the smallest text to the largest.
 pub const themes = [_]Theme{
     .{ .label = "Compact", .size = 1, .spacing = 0, .margin = 0 },
     .{ .label = "Standard", .size = 2, .spacing = 1, .margin = 1 },
-    // The steps of the reader's own scales (model/settings.zig)
     .{ .label = "Large", .size = 4, .spacing = 2, .margin = 2 },
 };
 
@@ -443,53 +443,57 @@ comptime {
     assert(row_height >= style.fingertip);
     assert(row_baseline < row_bar);
     assert(row_bar < row_height);
-    // A switch takes a fingertip, and the next one starts where its taps end
+}
+
+comptime {
     assert(toggle_height + 2 * toggle_reach >= style.fingertip);
-    assert(2 * toggle.radius <= toggle_height); // The pill inside its taps' middle
+    assert(2 * toggle.radius <= toggle_height);
     assert(toggle_height + 2 * toggle_reach <= switch_step);
-    // Every row of controls takes a fingertip's taps
+}
+
+comptime {
     assert(tabs_height >= style.fingertip);
     assert(family_height >= style.fingertip);
-    // The typefaces' first row reaches up into the gap under the tabs, not into them
     assert(family_reach_above <= tabs_gap);
-    // Each tab's controls, top to bottom, end above its switches' taps
     assert(family_top + family_rows * family_height <= switches_top(.font) - toggle_reach);
     assert(spacing_row.top + row_height <= margin_row.top);
     assert(margin_row.top + row_height <= switches_top(.layout));
-    // And everything ends inside the sheet
     assert(size_row.top + row_height <= height_for(.font));
     assert(theme_note_baseline < height_for(.themes));
-    // The Running button is a fingertip and more, under the note, above the sheet's edge
     assert(running_height >= style.fingertip);
     assert(running_top + running_height + sheet_edge <= height_for(.themes));
-    // Every place a switch may sit, whichever a family shows
+}
+
+comptime {
     for (switches, 0..) |sw, i| {
         var slot: u32 = 0;
         for (switches[0..i]) |before| slot += @intFromBool(before.tab == sw.tab);
         const at = slot_top(sw.tab, slot);
         assert(at + toggle_height + toggle_reach <= height_for(sw.tab));
-        // A slider row and a switch never take the same taps: `hit` asks sliders first
         const taps_top = at - toggle_reach;
         const taps_end = at + toggle_height + toggle_reach;
         for ([_]Row{ size_row, spacing_row, margin_row }) |row| {
-            if (sw.tab == slider_tab(row.slider)) {
-                assert(taps_end <= row.top or row.top + row_height <= taps_top);
-            }
+            const apart = taps_end <= row.top or row.top + row_height <= taps_top;
+            if (sw.tab == slider_tab(row.slider)) assert(apart);
         }
     }
     for (std.enums.values(Tab)) |tab| assert(height_for(tab) <= max_height);
-    // The themes side by side between the margins, each a choice the sliders can make
+}
+
+comptime {
     assert(margin + themes_width <= screen_width - margin);
     for (themes) |t| {
         assert(t.size < settings_model.sizes.len);
         assert(t.spacing < settings_model.spacings.len);
         assert(t.margin < settings_model.margins.len);
     }
-    // No two themes alike, so at most one is ever in use
-    for (themes[0 .. themes.len - 1], themes[1..]) |a, b| assert(a.size != b.size);
+    for (themes[0 .. themes.len - 1], themes[1..]) |smaller, larger| {
+        assert(smaller.size < larger.size);
+    }
     assert(margin_names.len == settings_model.margins.len);
-    // The device's typefaces fill the rows of two columns, the last at least partly, and
-    // a page of three columns shows one more
+}
+
+comptime {
     assert(family_columns_builtin * family_rows >= settings_model.builtin_families.len);
     assert(family_columns_builtin * (family_rows - 1) < settings_model.builtin_families.len);
     assert(family_cells_max - 1 > settings_model.builtin_families.len);
@@ -521,9 +525,8 @@ fn slider_hit(s: Slider) Hit {
     };
 }
 
-/// The middle of the typefaces' grid's cell `cell`, counted from its page's first, on
-/// the Font tab: with `families` that page, the cell after a page's last typeface turns
-/// the grid to its next page.
+/// The middle of the typefaces' grid's cell `cell`, counted from its page's first, on the
+/// Font tab, with `families` on it.
 pub fn family_place(families: Families, cell: u32) style.Point {
     const grid: Grid = .{ .families = families };
     const cols = family_columns(families);
@@ -555,16 +558,14 @@ fn within(y: i32, from: i32, size: i32) bool {
     return y >= from and y < from + size;
 }
 
-/// A switch row's taps: its drawn height grown to a fingertip, half
-/// above and half below.
+/// Whether `y` is in the taps of the switch drawn from `toggle_top`: a fingertip about it.
 fn on_toggle(y: i32, toggle_top: i32) bool {
     assert(toggle_top >= content_top);
     return within(y, toggle_top - toggle_reach, toggle_height + 2 * toggle_reach);
 }
 
-/// The middle of a control's taps on tab `tab` of the sheet, as a family with `offers`
-/// shows it: its tabs, on any of them, the themes and the Running button, on Themes,
-/// and a switch, on its own tab.
+/// The middle of a tab's taps, a theme's, a switch's or Running's, on tab `tab` as a family
+/// with `offers` shows it. `family_place` and `step_place` place the rest.
 pub fn place(comptime offers: Offers, tab: Tab, h: Hit) style.Point {
     const point: style.Point = switch (h) {
         .tab => |t| tab: {
@@ -573,38 +574,36 @@ pub fn place(comptime offers: Offers, tab: Tab, h: Hit) style.Point {
             break :tab .{ .x = index * cell + @divTrunc(cell, 2), .y = top + tabs_height / 2 };
         },
         .running => running: {
-            assert(tab == .themes); // Only that tab has it
+            assert(tab == .themes);
             const y = running_top + running_height / 2;
             break :running .{ .x = margin + themes_width / 2, .y = y };
         },
         .theme => |i| theme: {
-            assert(tab == .themes); // Only that tab has them
+            assert(tab == .themes);
             assert(i < themes.len);
             const left: i32 = margin + @as(i32, @intCast(i)) * (theme_width + theme_gap);
             break :theme .{ .x = left + theme_width / 2, .y = theme_top + theme_height / 2 };
         },
         .toggle => |i| toggle_place: {
             assert(switch_shown(offers, i));
-            assert(switches[i].tab == tab); // On the tab it's on
+            assert(switches[i].tab == tab);
             const y: i32 = @intCast(switch_top(offers, i) + toggle_height / 2);
             break :toggle_place .{ .x = screen_width / 2, .y = y };
         },
-        // Placed by tests of their own, where they're laid out for typefaces and sizes
         .none, .family, .more_families, .text_size, .spacing, .margins => unreachable,
     };
     assert(std.meta.eql(hit(offers, tab, .{}, point.x, point.y, false), h));
     return point;
 }
 
-/// The typefaces offered, and the first of them the grid's page shows: what a tap on
-/// the grid is measured against.
+/// The typefaces offered, and the first of them the grid's page shows.
 pub const Grid = struct {
     families: Families = .{},
     first: u32 = 0,
 };
 
-/// What a tap at `x`, `y` on tab `tab` is on, as a family with `offers` shows the sheet.
-/// A book laid out by its file (`fixed`) has nothing to tap on the tabs its file keeps.
+/// What a tap at `x`, `y` on tab `tab` is on, as a family with `offers` shows the sheet for
+/// a book laid out by its file (`fixed`), or one that isn't.
 pub fn hit(comptime offers: Offers, tab: Tab, grid: Grid, x: i32, y: i32, fixed: bool) Hit {
     if (y >= top + tabs_height and kept_by_file(tab, fixed)) return .none;
     if (control_hit(tab, grid, x, y)) |h| return h;
@@ -617,8 +616,8 @@ pub fn hit(comptime offers: Offers, tab: Tab, grid: Grid, x: i32, y: i32, fixed:
     return .none;
 }
 
-/// What a tap at `x`, `y` on tab `tab` is on besides a switch: null where it's left to
-/// the switches, which every row of a tab's other controls is not.
+/// What a tap at `x`, `y` on tab `tab` is on besides a switch: null for one left to the
+/// switches, under every other control.
 fn control_hit(tab: Tab, grid: Grid, x: i32, y: i32) ?Hit {
     if (y < top + tabs_height) {
         const cell: i32 = screen_width / tab_labels.len;
@@ -640,7 +639,6 @@ fn control_hit(tab: Tab, grid: Grid, x: i32, y: i32) ?Hit {
             }
         },
         .font => {
-            // The first row reaches up to the tabs, so both rows take a full fingertip
             const reach = family_reach_above;
             if (within(y, family_top - reach, family_rows * family_height + reach)) {
                 return hit_family(grid, x, y);
@@ -656,12 +654,12 @@ fn control_hit(tab: Tab, grid: Grid, x: i32, y: i32) ?Hit {
     return null;
 }
 
-/// Which typeface a tap on the grid is on, if one shows there, or the cell that turns
-/// it to the next page.
+/// Which typeface a tap on the grid is on, or the cell that turns it to the next page: none
+/// for a cell left empty.
 fn hit_family(grid: Grid, x: i32, y: i32) Hit {
     const families = grid.families;
     assert(grid.first < families.count());
-    assert(grid.first % families_per_page(families) == 0); // A page's first
+    assert(grid.first % families_per_page(families) == 0);
     const below_top: i32 = @max(y - family_top, 0);
     const row_reached: u32 = @intCast(@divTrunc(below_top, family_height));
     const row = @min(row_reached, family_rows - 1);
@@ -672,31 +670,29 @@ fn hit_family(grid: Grid, x: i32, y: i32) Hit {
     assert(col < cols);
     const i = row * cols + col;
     if (families_paged(families) and i == families_per_page(families)) return .more_families;
-    // The last page may show fewer typefaces than it has cells
     const shown = @min(families_per_page(families), families.count() - grid.first);
     return if (i < shown) .{ .family = grid.first + i } else .none;
 }
 
+/// A switch, drawn from `y` down: its pill filled, a white knob at its right, while `on`,
+/// or outlined, a black knob at its left.
 fn draw_toggle(fonts: Fonts, page: Page, y: u32, label: []const u8, on: bool) !void {
     assert(y >= content_top);
     assert(y + toggle_height <= max_height);
     const baseline = fonts.small.centred_on(@intCast(y + toggle.middle_drop));
     try fonts.small.draw(page, margin, baseline, label);
-    // A rounded switch: filled with a white knob on the right when on, outlined with a
-    // black knob on the left when off
     const w: f32 = toggle.width;
     const r: f32 = toggle.radius;
     const right: f32 = @floatFromInt(page.width - margin);
     const ends = [2]f32{ right - w + r, right - r };
     const cy: f32 = @floatFromInt(y + toggle.middle_drop);
-    // Cleared first: a knob's smooth edge outside the pill, and some slack each side
-    const slack = style.stroke;
-    const clear_top = y + toggle.middle_drop - @as(u32, @intFromFloat(r)) - slack;
-    const clear_height: u32 = @intFromFloat(2 * r + 2 * slack);
-    const clear_left: u32 = @intFromFloat(ends[0] - r - slack);
-    page.fill_rect(clear_left, clear_top, @intFromFloat(w + 2 * slack), clear_height, style.white);
+    const knob_edge_slack = style.stroke;
+    const clear_top = y + toggle.middle_drop - @as(u32, @intFromFloat(r)) - knob_edge_slack;
+    const clear_height: u32 = @intFromFloat(2 * r + 2 * knob_edge_slack);
+    const clear_left: u32 = @intFromFloat(ends[0] - r - knob_edge_slack);
+    const clear_width: u32 = @intFromFloat(w + 2 * knob_edge_slack);
+    page.fill_rect(clear_left, clear_top, clear_width, clear_height, style.white);
     page.pill(ends[0], ends[1], cy, r, style.black);
-    // On: a white knob inside the black pill. Off: an outlined pill, its knob black
     const outline: f32 = style.border;
     const knob_gap: f32 = 2 * style.border;
     if (on) {
@@ -714,7 +710,7 @@ const step_most = std.math.maxInt(u32);
 /// What a slider is set to, in words or numbers a reader knows.
 pub fn value_label(buf: *ValueLabel, r: Row, value: u32) []const u8 {
     assert(r.steps >= 2);
-    assert(value < r.steps); // A step of the slider's, each a name or a value below
+    assert(value < r.steps);
     return switch (r.slider) {
         .text_size => line_of(buf, "{d} of {d}", .{ value + 1, r.steps }),
         .spacing => line_of(buf, "{d:.2}", .{settings_model.spacings[value]}),
@@ -768,13 +764,10 @@ fn draw_themes(fonts: Fonts, page: Page, chosen: settings_model.Settings) !void 
         active_count += @intFromBool(active);
         try draw_themes_tile(fonts, page, t, left, active);
     }
-    // No two themes are the same, so at most one is in use
     assert(active_count <= 1);
-    // Sizes changed by hand match none of them; say so, so no tile seems forgotten
     if (active_count == 0) {
-        const note = "Using your own settings. Pick a theme to switch to it.";
-        try fonts.caption.draw(page, margin, theme_note_baseline, note);
-        // Its letters, and so its faded band, end above the Running button
+        const own_sizes_note = "Using your own settings. Pick a theme to switch to it.";
+        try fonts.caption.draw(page, margin, theme_note_baseline, own_sizes_note);
         assert(theme_note_baseline + fonts.caption.descent <= running_top);
         fonts.caption.fade(page, margin, theme_note_baseline, page.width - 2 * margin, style.faded);
     }
@@ -782,7 +775,7 @@ fn draw_themes(fonts: Fonts, page: Page, chosen: settings_model.Settings) !void 
 
 /// The Running button: running mode on, or, while it's on, off again.
 fn draw_running(fonts: Fonts, page: Page, running: bool) !void {
-    const width = themes_width; // Lined up with the tiles above
+    const width = themes_width;
     const edge: u32 = if (running) chosen_edge else style.stroke;
     draw.box_with(page, margin, running_top, width, running_height, edge, style.button_corner);
     const label = if (running) "Stop running" else "Running";
@@ -793,8 +786,6 @@ fn draw_running(fonts: Fonts, page: Page, running: bool) !void {
     const text_left = margin + running_text_inset;
     const label_baseline = running_top + running_label_drop;
     const note_baseline = running_top + running_note_drop;
-    // Both lines inside its edge, one under the other, however the fonts set them: the
-    // label below its top, the note under the label, and the note above its foot
     const text_room: f32 = @floatFromInt(width - 2 * running_text_inset);
     assert(@as(i64, label_baseline) - fonts.title.ascent >= running_top + edge);
     const label_foot = @as(i64, label_baseline) + fonts.title.descent;
@@ -813,8 +804,6 @@ fn draw_themes_tile(fonts: Fonts, page: Page, t: Theme, left: u32, active: bool)
     assert(left + theme_width <= screen_width - margin);
     const edge: u32 = if (active) chosen_edge else style.stroke;
     draw.box_with(page, left, theme_top, theme_width, theme_height, edge, style.button_corner);
-    // Text lines drawn to scale, so the choice shows rather than tells: a step of the
-    // setting is this much more of each
     const gap: u32 = tile.line_gap + t.spacing * tile.line_gap_step;
     const inset: u32 = tile.lines_inset + t.margin * tile.lines_inset_step;
     const thick: u32 = tile.line_thick + t.size * tile.line_thick / tile.size_largest;
@@ -822,15 +811,13 @@ fn draw_themes_tile(fonts: Fonts, page: Page, t: Theme, left: u32, active: bool)
     while (y < theme_top + tile.lines_bottom) : (y += gap + thick) {
         page.fill_rect(left + inset, y, theme_width - 2 * inset, thick, style.quiet);
     }
-    // The tick over the lines, its white ring clearing them round it
     const tick = tile.tick_inset;
     if (active) icons.check(page, @floatFromInt(left + theme_width - tick), theme_top + tick);
     const centre: f32 = @floatFromInt(left + theme_width / 2);
     try draw.centered(fonts.small, page, centre, theme_top + tile.label_drop, t.label);
 }
 
-/// The typefaces' grid, the page of it from `fonts.family_first`, and the size row.
-/// With more typefaces than cells, the last cell turns the grid to its next page.
+/// The page of the typefaces' grid from `fonts.family_first`, and the size row.
 fn draw_font(fonts: Fonts, page: Page, chosen: settings_model.Settings) !void {
     const families = fonts.family_names;
     const first = fonts.family_first;
@@ -840,7 +827,6 @@ fn draw_font(fonts: Fonts, page: Page, chosen: settings_model.Settings) !void {
     const shown = @min(per_page, families.count() - first);
     for (0..shown) |cell| {
         const index: u32 = first + @as(u32, @intCast(cell));
-        // The name in its own typeface, when it's loaded
         const own = if (cell < fonts.families.len) fonts.families[cell] else null;
         const name = families.names[index];
         const is_chosen = index == chosen.family_index(families);
@@ -850,22 +836,21 @@ fn draw_font(fonts: Fonts, page: Page, chosen: settings_model.Settings) !void {
     try draw_row(fonts, page, size_row, chosen.size, false);
 }
 
-/// The grid's last cell, when it turns the page: "2 of 3" and an arrow, as every list
-/// shown a page at a time has.
+/// The grid's last cell, when it turns the page: "2 of 3" and an arrow, as every list shown a
+/// page at a time has.
 fn draw_family_pager(fonts: Fonts, page: Page, first: u32) !void {
     const families = fonts.family_names;
     const per_page = families_per_page(families);
     assert(families_paged(families));
     assert(first % per_page == 0);
     const count: u32 = @intCast(families.count());
-    const pages = div_ceil(u32, count, per_page); // The last may be short
+    const pages = div_ceil(u32, count, per_page);
     assert(pages > 1);
     var buffer: [32]u8 = undefined;
     const label = try std.fmt.bufPrint(&buffer, "{d} of {d}", .{ first / per_page + 1, pages });
     try draw_family(fonts, page, per_page, label, null, false);
     const cols = family_columns(families);
     const left: f32 = @floatFromInt(margin + per_page % cols * family_width(families));
-    // The arrow's middle on the label's capitals' middle, which is the cell's
     const cell_top = family_top + per_page / cols * family_height;
     const mid: f32 = @floatFromInt(cell_top + family_height / 2);
     const x = left + try fonts.small.measure(label) + pager_arrow_gap;
@@ -908,8 +893,8 @@ fn draw_family(
     }
 }
 
-/// Whether tab `tab` sets what a book laid out by its file (`fixed`, a PDF) keeps
-/// itself: its typefaces and its layout.
+/// Whether tab `tab` sets what a book laid out by its file (`fixed`, a PDF) keeps itself: its
+/// typefaces and its layout.
 pub fn kept_by_file(tab: Tab, fixed: bool) bool {
     return fixed and (tab == .font or tab == .layout);
 }
@@ -917,8 +902,8 @@ pub fn kept_by_file(tab: Tab, fixed: bool) bool {
 /// What a tab the file keeps says, in place of its controls.
 pub const kept_note = "A PDF keeps its own fonts and layout.";
 
-/// The sheet open on tab `tab`, as a family with `offers` shows it; for a book laid out
-/// by its file (`fixed`), the tabs its file keeps say so instead.
+/// The sheet open on tab `tab`, as a family with `offers` shows it: for a book laid out by its
+/// file (`fixed`), `kept_note` on the tabs its file keeps.
 pub fn render(
     comptime offers: Offers,
     fonts: Fonts,
@@ -972,25 +957,23 @@ fn test_switch_middle(i: u32) i32 {
     return @intCast(switch_top(every, i) + toggle_height / 2);
 }
 
-const test_x = screen_width / 2; // Across the sheet, clear of anything at its sides
+const test_x = screen_width / 2;
+/// The device's typefaces alone.
+const device_families: Families = .{};
 
-test "with the reader's own typefaces, three to a row" {
+test "with the reader's own typefaces, three to a row, a cell past the last is none" {
     const families = Families.offer(&(settings_model.builtin_families ++ .{"Literata"}));
     const grid: Grid = .{ .families = families };
-    // Every cell of the grid on its one page, those past the last typeface no typeface
     comptime assert(settings_model.builtin_families.len + 1 < family_cells_max);
     try std.testing.expectEqual(@as(u32, family_cells_max), families_per_page(families));
     for (0..family_cells_max) |index| {
         const cell: u32 = @intCast(index);
         const shown = cell < families.count();
-        // An empty cell has no place of its own: its column's in the first row, and its
-        // row's in the first column, each a typeface's
         const column = family_place(families, cell % family_columns_with_own);
         const row = family_place(families, cell - cell % family_columns_with_own);
         const want: Hit = if (shown) .{ .family = cell } else .none;
         try std.testing.expectEqual(want, hit(every, .font, grid, column.x, row.y, false));
     }
-    // The fourth cell starts the second row, under the first
     const first = family_place(families, 0);
     const fourth = family_place(families, family_columns_with_own);
     try std.testing.expectEqual(first.x, fourth.x);
@@ -1011,7 +994,6 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     const before_hit: Hit = .{ .family = per_page - 1 };
     try std.testing.expectEqual(before_hit, hit(every, .font, grid, before.x, before.y, false));
     try std.testing.expectEqual(per_page, families_per_page(families));
-    // Each page in turn, then round to the first
     var first: u32 = 0;
     while (first + per_page < families.count()) : (first += per_page) {
         try std.testing.expectEqual(first + per_page, next_family_page(families, first));
@@ -1019,7 +1001,11 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     }
     try std.testing.expectEqual(@as(u32, 0), next_family_page(families, first));
     try std.testing.expectEqual(first, family_page_of(families, families.count() - 1));
-    // On the second page, the second cell is the typeface after the second page's first
+}
+
+test "a cell of the second page of typefaces counts on from that page's first" {
+    const families = Families.offer(&(settings_model.builtin_families ++ test_own_names));
+    const per_page: u32 = family_cells_max - 1;
     const on_second: Grid = .{ .families = families, .first = per_page };
     const second = family_place(families, 1);
     const want: Hit = .{ .family = per_page + 1 };
@@ -1027,7 +1013,6 @@ test "with more typefaces than cells, the last cell turns the page, round to the
 }
 
 test "a cell the last page leaves empty is no typeface" {
-    // One more typeface than the grid has cells: the second page shows two
     const own_count = family_cells_max + 1 - settings_model.builtin_families.len;
     comptime assert(own_count <= test_own_names.len);
     const own = test_own_names[0..own_count].*;
@@ -1055,7 +1040,7 @@ test "the tabs' and the Running button's places are taps on them" {
 }
 
 test "tabs split the top row evenly" {
-    const families: Families = .{}; // The device's typefaces alone
+    const families = device_families;
     const cell = screen_width / tab_labels.len;
     const grid: Grid = .{ .families = families };
     const y = top + tabs_height / 2;
@@ -1066,7 +1051,7 @@ test "tabs split the top row evenly" {
 }
 
 test "each tab maps its own controls" {
-    const families: Families = .{}; // The device's typefaces alone
+    const families = device_families;
     const grid: Grid = .{ .families = families };
     for (0..themes.len) |i| {
         const x: i32 = @intCast(margin + i * (theme_width + theme_gap) + theme_width / 2);
@@ -1093,7 +1078,6 @@ test "each tab maps its own controls" {
         Hit.margins,
         hit(every, .layout, grid, test_x, row_middle(margin_row), false),
     );
-    // Every switch answers on its own tab, where it's drawn
     for (switches, 0..) |sw, i| {
         const y = test_switch_middle(@intCast(i));
         const want: Hit = .{ .toggle = @intCast(i) };
@@ -1105,7 +1089,6 @@ test "each tab maps its own controls" {
 
 test "the sheet stays inside itself" {
     try std.testing.expect(size_row.top + row_height <= height_for(.font));
-    // A switch added to a full tab shows here before it's drawn past the sheet
     for (switches, 0..) |sw, i| {
         const bottom = switch_top(every, @intCast(i)) + toggle_height + toggle_reach;
         try std.testing.expect(bottom <= height_for(sw.tab));
@@ -1122,7 +1105,7 @@ test "a switch for a feature not offered isn't shown, and the one under it moves
     };
     const start = switch_for(.autostart);
     const picture = switch_for(.lock_picture);
-    try std.testing.expectEqual(start + 1, picture); // The one right under it
+    try std.testing.expectEqual(start + 1, picture);
     try std.testing.expect(!switch_shown(none, start));
     try std.testing.expect(switch_shown(none, picture));
     try std.testing.expectEqual(switch_top(every, start), switch_top(none, picture));
@@ -1131,13 +1114,11 @@ test "a switch for a feature not offered isn't shown, and the one under it moves
 }
 
 test "switches and fonts take a fingertip of height" {
-    const families: Families = .{}; // The device's typefaces alone
-    // Inside a switch's reach above and below what's drawn of it, and above the grid
+    const families = device_families;
     const bold = switch_for(.bold);
     const grid: Grid = .{ .families = families };
     const bold_top: i32 = @intCast(switch_top(every, bold));
     const reach: i32 = toggle_reach;
-    // The first switch on Font reaches up to the typefaces' grid, its gap's worth
     const up_to_grid = bold_top - family_gap;
     const up = hit(every, .font, grid, test_x, up_to_grid, false);
     try std.testing.expectEqual(Hit{ .toggle = bold }, up);
@@ -1162,10 +1143,8 @@ test "sliders say what they're set to" {
 }
 
 test "every control on every tab takes a fingertip of taps, top to bottom" {
-    const families: Families = .{}; // The device's typefaces alone
-    // Down the first column, where every row of every tab has a control, each run of
-    // taps landing on one control is a fingertip tall at least
-    const x: i32 = @intCast(margin + family_width(families) / 2);
+    const families = device_families;
+    const first_column_x: i32 = @intCast(margin + family_width(families) / 2);
     const grid: Grid = .{ .families = families };
     for (std.enums.values(Tab)) |tab| {
         var run_start: i32 = 0;
@@ -1173,7 +1152,7 @@ test "every control on every tab takes a fingertip of taps, top to bottom" {
         const foot: i32 = @intCast(height_for(tab));
         var y: i32 = 0;
         while (y <= foot) : (y += 1) {
-            const h = if (y < foot) hit(every, tab, grid, x, y, false) else Hit.none;
+            const h = if (y < foot) hit(every, tab, grid, first_column_x, y, false) else Hit.none;
             if (std.meta.eql(h, run_hit)) continue;
             if (run_hit != .none) {
                 try std.testing.expect(y - run_start >= style.fingertip);
@@ -1184,9 +1163,8 @@ test "every control on every tab takes a fingertip of taps, top to bottom" {
     }
 }
 
-test "a switch keeps a fingertip's taps where a slider row is next to it" {
-    const families: Families = .{}; // The device's typefaces alone
-    // Sliders are asked first, so a row running into a switch's reach took its taps
+test "a switch and the slider row next to it each take all their own taps" {
+    const families = device_families;
     const bold_starts = switch_for(.bold_starts);
     const grid: Grid = .{ .families = families };
     const bold_starts_top = switch_top(every, bold_starts);
@@ -1215,7 +1193,6 @@ test "a book laid out by its file keeps its font and layout tabs to itself, the 
     try std.testing.expectEqual(Hit.none, hit(every, .font, grid, test_x, size_tap, true));
     const margins_tap = row_middle(margin_row);
     try std.testing.expectEqual(Hit.none, hit(every, .layout, grid, test_x, margins_tap, true));
-    // The tabs along the top still change tab, and the themes still show
     const tab = place(every, .font, .{ .tab = .themes });
     try std.testing.expectEqual(Hit{ .tab = .themes }, hit(every, .font, grid, tab.x, tab.y, true));
     try std.testing.expect(kept_by_file(.font, true));

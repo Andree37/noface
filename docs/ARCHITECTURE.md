@@ -397,8 +397,10 @@ is drawn from (`Drawn`), so a problem come, gone or put away refreshes its own p
 without a flash (`show_moved_on`), on no tick more, and never under a finger: a page that has
 moved on is drawn once it lifts. The notice is a pill on the pager's band, its taps a
 fingertip tall over the foot of the last row's place and taken before a book's; that it's
-clear of the titles there is checked for every layout as it's built. A tap opens the page of
-syncs and downloads, so it's there only where the panel offers that page (`sync_services`).
+clear of the titles there is checked for every layout as it's built. It's in black and
+white, as is a tile's word for a download (`Coming`): the panel shows those cleanly without
+a flash. A tap opens the page of syncs and downloads, so it's there only where the panel
+offers that page (`sync_services`).
 
 How one book's download is getting on is worked out as it's shown
 (`model/book_downloads.zig` `Downloads.of`), an overlay on the library kept in no store:
@@ -801,6 +803,139 @@ What noface keeps of each book (its place, time read) is merged into the records
 load (`builder.sync_states`), from one listing of the data folder. A place that is there but
 can't be read leaves the record as it was, so the book isn't shown unread.
 
+## How a PDF's page is drawn
+
+One walk reads the page's content (`pdf/walk.zig`) and hands what it reads to a drawing
+(`render/page.zig`), which paints it through the painter (`render/painter.zig`). A page
+drawn for a cover, or small to find its margins (`draw_fitted`), fails when a picture
+doesn't fit in memory: without it, a cover would be saved blank and never made again. A
+page shown to read (`draw_shown`) has a gray box there and goes on.
+
+What a page may take is in `render/page_work.zig`. Its work is counted against the time
+a page may take on the device, and once that's spent the rest is passed over. Each kind
+of thing it draws has the most of its memory it may take, and these add up to more than
+the whole: none is kept for its kind, as a page seldom has large pictures, tiles and
+layers at once. One that doesn't fit is passed over alone: a picture is boxed, a tile is
+its pattern's gray, a group is drawn straight. Shapes and paths have rooms apart from the
+page's memory, made once by whoever draws pages.
+
+A tiling pattern's cell is drawn once into a tile (`render/tile.zig`), made for what the
+operator painting in it reaches. A few shapes in a pattern so take small tiles of their
+own; once those take as much memory as a larger one would, the larger one is made, so
+shapes scattered over a page share a few tiles. All the tiles held at once take no more than
+`tile_bytes_max`. The cell's content is unpacked on top of that of the cells it's
+drawn inside, and let go of with its tile, where a form's or a glyph's is kept for the
+page, as each is drawn again and again.
+
+A scan's one JBIG2 picture is most of the work of its page, so it's kept from the page
+measured to the page shown (`render/picture_kept.zig`). A drawing that finds it kept is
+still charged what decoding it took: what a page draws never hangs on what was drawn
+before it.
+
+## How a page is painted
+
+A PDF page, or an SVG, is walked in order (`page.zig`, `svg.zig`), and each shape, glyph
+and picture puts how much it covers of each pixel through a `Sink` (`painter.zig`) onto a
+`Surface`: the page's own grays, or a layer's.
+
+- **Rooms.** The raster and the room for edges and paths are made once and lent to each
+  page. A path past its room is drawn as nothing; a shape of more edges than its room
+  holds is drawn a window of rows at a time.
+- **Text's contrast.** Every gray that comes or goes blinks black as an e-ink page turns,
+  and small text is mostly gray edges, so text's ink is stretched: faint edges go to the
+  paper and near-solid ones to black. Pictures and shapes keep their grays.
+- **Letters.** An upright letter is drawn once at its size and quarter pixel, and its
+  coverage kept from page to page (`letters.zig`). It's kept before the contrast is put
+  on, so that no byte is rounded twice.
+- **Clips.** A clip that isn't a rectangle is a mask. Masks are kept by how deeply the
+  graphics state is saved, and one's memory is used again once a `Q` or a narrower clip
+  lets go of it, so a page takes no more than its deepest nesting needs.
+- **Patterns.** Cells apart have only the part that shows drawn into their tile
+  (`tile.zig`); overlapping ones are folded into one step's tile. Tiling types 2 and 3 are
+  drawn as 1.
+- **Stand-in faces.** Text whose font isn't embedded is drawn in one of twelve faces in the
+  program, as wide as Helvetica, Times and Courier (`stand_in.zig`). The CJK and symbols
+  faces are files beside the program: without one, its characters are left out, as are the
+  few dingbats that no face has.
+- **Transparency** (`transparency.zig`). A group is drawn into a layer only when that can
+  show: when it's isolated, or painted with an alpha, a soft mask or a blend mode. An
+  isolated one begins clear, any other as its backdrop. A layer that doesn't fit the
+  page's memory is done without: a group is drawn straight onto its backdrop, a soft mask
+  is left out. The hue, saturation and colour blend modes draw as normal, as a page
+  drawn in grays has none of these left to mix.
+- **Bare paper.** The page is itself an isolated group put on white (ISO 32000-1, 11.4.7).
+  It's drawn clear, with alphas, only when it may blend by a mode that tells paper from
+  white, and straight on white in every other case, which gives the same pixels.
+
+## How a PDF's pictures, shadings and margins are drawn
+
+A picture's data (`render/picture.zig`) is never held whole as samples. Raw samples are
+read a row at a time as their filters undo them, a CCITT picture's rows are decoded one
+at a time, and a JBIG2 picture's page, a bit a pixel, is decoded in memory of its own.
+Each gray made is the mean of a square of samples, two squares a side for each pixel
+the picture is drawn on, so a scan's thin strokes keep their share of a pixel however
+small it's drawn. JPEG and JPEG 2000 decoders make the picture smaller themselves. A
+JPEG 2000 is lent only the work that leaves the page time to make its grays and place
+them, and is decoded smaller where it would take more.
+
+A picture's grays are made once a page for all it's drawn alike (`Made`). A raw or
+bilevel picture's squares never depend on what's left of the page's budget, so one drawn
+again finds the grays it was first made. One that's damaged, too large or past the
+budget is passed over, its mask with it, and the rest of the page is drawn. Memory
+running out isn't the picture's fault, so it goes up (`draw`), or is boxed
+(`draw_or_box`).
+
+A colour key (`/Mask` as an array) is compared with the samples as the file holds them.
+A codec's are decoded straight to grays, so a picture that has both is drawn whole.
+
+A shading (`render/shading.zig`) is worked out at each pixel from where it lies: along a
+ramp of grays, each made the first time a pixel needs it, or in a mesh's triangles
+(`render/mesh.zig`). A mesh is decoded twice, to count its triangles and then to make
+them, so it takes no memory for more than it has; every patch is cut alike, or the
+edges two of them share would leave gaps.
+
+A book's pages are cropped by one box, so its text stays one size from page to page
+(`render/crop.zig`). The box is the text's column on each side's pages, as left-hand
+pages often sit apart from right-hand ones, less a head or page number that at least
+half the pages have. It's found from where the text lies, or from a few pages drawn
+small when there's none, and widened to the screen's shape. On each page it slides to
+take in the ink, and grows only for ink bigger than it, such as a cover or a wide table.
+
+## How an SVG is drawn
+
+A picture's markup is read into a tree once (`svg_tree.zig`), with the style sheets' rules
+that may be for its elements (`svg_style.zig`): an SVG written into a chapter is one
+document with it, so the chapter's rules come before its own. One walk (`svg_walk.zig`)
+goes through the tree, for what draws it (`svg.zig`) and what finds its words
+(`svg_words.zig`) alike, and the painter and rasterizer that draw a PDF's page draw it.
+
+- **Drawn:** nested `svg`s, `g`, `a`, `switch`, `use`, `symbol`, `defs`, the shapes and
+  paths, `text`, and `image` of a picture noface decodes; each with its transform, its
+  fill and stroke (a colour, a gradient as a PDF's shading, a pattern as a PDF's tiles),
+  its `clip-path` and its `opacity`.
+- **Left out, with all inside it:** scripting, animation, filters, masks, markers,
+  `foreignObject`, the document's fonts, and an `image` of another SVG. Of a text: positions
+  past an element's first, `textPath`, vertical text, spacing, kerning, its stroke and its
+  decorations.
+- **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
+  is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
+  its tile whatever its `overflow`, and its content lies from the tile's corner whatever
+  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
+  is an opacity past the groups `transparency.zig` holds inside each other.
+- **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
+  patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
+  gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's
+  attributes and rules are charged to. Past the memory or the budget, what's drawn so far
+  is the picture.
+- **A paint that waits:** a shape or a text painted in a pattern whose tile isn't made yet
+  is put off. The walk enters the pattern to draw its cell, then gives the element again,
+  from its start. A tile is planned for the whole picture, so one serves every element
+  the pattern is placed alike on.
+- **Its words:** a book's pictures are read for them on one budget, past which the rest have
+  none, and a picture has no more text than its markup has bytes, whatever its `use`s
+  repeat. Words past the picture or a nested viewport are left out; those a `clip-path`
+  cuts away are found all the same.
+
 ## Files on the drive
 
 A file noface keeps is written beside the old one, synced, and only then renamed over it
@@ -811,6 +946,60 @@ newest save. A file on the user drive (vfat behind FUSE) that's renamed over whi
 faults the program on its next read of the mapping, so a file noface may replace while
 it's in use is read into memory, and the library's index, which is mapped, is closed
 before its new files are put in place.
+
+## How the screen is refreshed
+
+`epd/screen.zig` owns the framebuffer, the one update in flight and what's kept behind it;
+a panel driver (`src/panels/`) sends updates and waits for them.
+
+- **One update at a time.** Two sent over each other can collide in the Kindle's driver
+  and wedge it until the device restarts, so each is waited for before the next is sent,
+  the device's own among them (`settle_driver`, before noface draws over its lock screen).
+  A wait a signal cuts short is made again: taken for the end, it would send the next
+  update over one still running.
+- **A thread waits.** The driver only has a wait that blocks, so one thread, the
+  `Waiter`, makes it, with signals blocked, the ones that stop noface among them; the C
+  library keeps its own two open in every thread. It's started before memory is sealed, as
+  its stack is asked of the system. It tells of each update's end by a futex, for a caller
+  that waits, and by a byte down a pipe (`wake_fd`), for the event loop's poll. Whoever
+  sent the update can work meanwhile (`show_ahead`).
+- **What's kept is never joined across kinds.** One waveform sent over two kinds' areas
+  would show one of them as it wasn't asked for: a strip of grays by the page's would
+  blink black. For the same reason no two areas kept overlap.
+- **Each row has a print**, taken as the row is sent. The framebuffer is shared with the
+  device's own software, and a row whose print differs was drawn by another program, or by
+  noface and not sent yet. The prints are taken just after the send, so the panel doesn't
+  wait for them: what another program draws in that moment is taken for noface's. That can
+  only keep the wrong picture to put back after a lock, never send an update over
+  another's, as a lock and a wake wait for the driver whatever the prints say.
+
+What the Kindle's panel does, measured on the device (`panels/kindle_hwtcon.zig`): only
+black and white change cleanly, and a gray coming or going blinks black first, by any
+waveform. So a highlight is a black line, not a gray band. DU follows a finger and leaves no
+ghost. A2 makes about half again as many updates a second, but leaves any gray it meets, so
+a slider's strip is made pure black and white by a DU first. GC16 settles grays, with a
+flash only when it's sent as a full update.
+
+The driver can't be asked whether it's busy, nor which update it runs. What it has is a
+queue of 512 markers, one of each update as it finishes (none for an update that changed
+nothing, and none in its night and fast modes), and a collect that takes 64 of them, or
+waits up to two seconds for one. (With `FLAG_CHECK` it answers which REAGL features there
+are, not whether it would wait.) Two things follow:
+
+- The window manager that reads the queue is paused while noface runs. Unread, the queue
+  fills, and past half the driver warns in the kernel's log at every update. So the screen
+  collects once as many updates have finished as a collect takes (`collect_done`): one made
+  sooner could find none queued and wait out the two seconds. An update is counted once it's
+  been waited for, never as it's sent, as the driver queues its marker before it wakes who
+  waits. The count can still be more than what's queued, by updates that changed nothing or
+  were made in the night and fast modes; a collect that so finds none waits the two seconds.
+- To wait for another program's update, `wait_idle` empties the queue, timing each collect.
+  In the night and fast modes, which queue none, it only waits as long as the longest full
+  refresh.
+  One that took time waited for the update running, which has then finished. One that came
+  back at once with less than it can take emptied the queue, and says nothing of what's
+  running: it's given the time of the longest full refresh, never another collect, which
+  with nothing running would take the two seconds.
 
 ## Where common changes go
 

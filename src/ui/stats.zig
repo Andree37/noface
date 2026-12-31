@@ -1,9 +1,6 @@
-//! The reading stats screen, in two tabs under the way back to the library. Current book:
-//! the book being read, how far in it is, how long it's been read and how long is
-//! left, as big numbers over a progress bar, then its speed beside the reader's. Reading:
-//! today, the last seven days and the streak as big numbers, a calendar of the weeks
-//! back to as many as the screen holds, each day shaded by how long was read in it,
-//! then the year, the reading speed and the library in rows.
+//! The reading stats screen, in two tabs under the way back to the library: the book being
+//! read, as big numbers over a progress bar, and the reader's reading, as big numbers, a
+//! calendar of days shaded by how long was read, and rows.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
@@ -26,10 +23,12 @@ pub const Book = struct {
     author_len: u32 = 0,
     percent: u32 = 0,
     seconds_read: u64 = 0,
-    minutes_left: ?u64 = null, // Null while its speed is being learned
+    /// Null while its speed is being learned, as is the speed.
+    minutes_left: ?u64 = null,
     wpm: ?u32 = null,
     last_buffer: [stats_model.ago_bytes_max]u8 = undefined,
-    last_len: u32 = 0, // Empty when it isn't known
+    /// 0 when it isn't known.
+    last_len: u32 = 0,
 
     pub fn title(b: *const Book) []const u8 {
         assert(b.title_len > 0);
@@ -52,25 +51,31 @@ pub const text_bytes_max = 160;
 
 /// Everything the screen shows, worked out by the caller.
 pub const Summary = struct {
-    today: u64, // Seconds
-    week: u64, // Seconds, the last seven days
-    streak: u32, // Days
-    /// Seconds read each day of the calendar, oldest first, from its first day
-    /// (`calendar_first`) on: its days after today are never drawn.
+    /// Seconds read today, and in the seven days ending with it.
+    today: u64,
+    week: u64,
+    /// Days.
+    streak: u32,
+    /// Seconds read each day of the calendar, from its first (`calendar_first`) on, none of
+    /// those after today.
     days: [calendar_days]u32 = @splat(0),
-    today_day: i32 = 0, // Counted from 1970
+    /// Counted from 1970.
+    today_day: i32 = 0,
     year: i32 = 0,
     year_finished: u32 = 0,
     year_seconds: u64 = 0,
-    wpm: ?u32 = null, // Null while the speed is still being learned
+    /// Null while the speed is still being learned.
+    wpm: ?u32 = null,
     books: u32 = 0,
     finished: u32 = 0,
     in_progress: u32 = 0,
-    book: ?Book = null, // Null when no book has been read
+    /// Null when no book has been read.
+    book: ?Book = null,
 };
 
 const header_top = style.status_height;
-const back_height = style.space.band; // The strip under the status bar, where Back is drawn
+/// The strip under the status bar, where Back is drawn.
+const back_height = style.space.band;
 pub const tabs_top = header_top + back_height;
 const tabs_height = style.space.band;
 const tabs_bottom = tabs_top + tabs_height;
@@ -87,8 +92,8 @@ const tiles = 3;
 const tile_label_drop = style.space.tiny + style.space.roomy;
 const tiles_bottom = tiles_top + style.space.band + style.space.wide;
 
-// The calendar: a column a week, Monday at the top, under the months' names, with the
-// weekdays' letters in a column of their own on the left
+/// The calendar's title, its months' names, and its squares: a column a week, Monday at
+/// the top, after the weekdays' letters.
 const calendar_title_y = tiles_bottom + style.space.wide;
 const months_y = calendar_title_y + style.space.wider;
 const cells_top = months_y + style.space.small;
@@ -125,7 +130,7 @@ const legend_scale = scale: {
     break :scale text ++ " minutes";
 };
 
-// The rows at the screen's foot, the note under them
+/// The rows at the foot of Reading, the note under them.
 const row_height = style.space.band;
 const reading_rows = 4;
 const note_drop = style.space.wide;
@@ -133,7 +138,7 @@ const note_room = style.space.wider;
 const rows_bottom = style.screen_height - note_room;
 const rows_top = rows_bottom - reading_rows * row_height;
 
-// Current book: its title and author, then the tiles, then the bar
+/// Current book, top to bottom: its title and author, the tiles, the bar and the rows.
 const book_title_y = tabs_bottom + style.space.tall;
 const book_author_y = book_title_y + style.space.wider;
 const book_tiles_top = book_author_y + style.space.wide;
@@ -141,19 +146,19 @@ const bar_top = book_tiles_top + style.space.band + style.space.wider;
 const bar_height = style.space.snug;
 const book_rows_top = bar_top + bar_height + style.space.wider;
 const book_rows = 3;
+/// Two months or so.
+const calendar_weeks_min = 8;
 
 comptime {
-    assert(back_height >= style.fingertip); // Going back is a fingertip tall
-    assert(tabs_height >= style.fingertip); // So is a tab
-    // A few months at least, and the reading tab top to bottom on the screen
+    assert(back_height >= style.fingertip);
+    assert(tabs_height >= style.fingertip);
     assert(cell >= cell_least);
-    assert(calendar_weeks >= 8);
+    assert(calendar_weeks >= calendar_weeks_min);
     assert(calendar_days <= journal.kept);
     assert(cells_left + calendar_weeks * cell_step <= style.screen_width - style.margin + cell_gap);
     assert(cells_bottom + legend_room <= rows_top);
     assert(rows_bottom + note_room <= style.screen_height);
     assert(book_rows_top + book_rows * row_height <= style.screen_height);
-    // A shade for each step of minutes, and the three tiles side by side
     assert(ramp_minutes.len == style.reading_ramp.len);
     assert(tiles * tile_label_width <= style.screen_width - 2 * style.margin);
 }
@@ -186,7 +191,7 @@ pub fn place(h: Hit) style.Point {
             .x = tab_width * @as(i32, @backingInt(t)) + tab_width / 2,
             .y = (tabs_top + tabs_bottom) / 2,
         },
-        .none => unreachable, // Not a control
+        .none => unreachable,
     };
     assert(std.meta.eql(hit(point.x, point.y), h));
     return point;
@@ -222,7 +227,7 @@ fn render_tabs(fonts: Fonts, page: Page, tab: Tab) !void {
 }
 
 fn render_reading(fonts: Fonts, page: Page, s: *const Summary) !void {
-    assert(s.week >= s.today); // The week holds today
+    assert(s.week >= s.today);
     var today_buffer: stats_model.Minutes = undefined;
     var week_buffer: stats_model.Minutes = undefined;
     var streak_buffer: [32]u8 = undefined;
@@ -266,15 +271,13 @@ fn render_calendar(fonts: Fonts, page: Page, s: *const Summary) !void {
     for (0..calendar_weeks) |week| {
         const x: u32 = cells_left + @as(u32, @intCast(week)) * cell_step;
         const monday = first_day + @as(i32, @intCast(week * days_per_week));
-        if (monday > s.today_day) break; // Weeks to come
+        if (monday > s.today_day) break;
         const date = calendar.date_of(monday);
         const month = date.month;
-        // Named over its first week, and over the calendar's first column only when two
-        // weeks of it show there, so its name never runs into the next month's
-        const named = if (week == 0) date.day <= month_named_days else true;
+        const two_weeks_show = week > 0 or date.day <= month_named_days;
         const name = calendar.month_names[month - 1];
         const fits = @as(f32, @floatFromInt(x)) + try fonts.caption.measure(name) <= cells_right;
-        if (month_shown != month and named and fits) {
+        if (month_shown != month and two_weeks_show and fits) {
             try fonts.caption.draw(page, @floatFromInt(x), months_y, name);
         }
         month_shown = month;
@@ -284,15 +287,8 @@ fn render_calendar(fonts: Fonts, page: Page, s: *const Summary) !void {
             const y: u32 = cells_top + @as(u32, @intCast(weekday)) * cell_step;
             const seconds = s.days[@intCast(day - first_day)];
             const shade = shade_of(seconds);
-            if (day == s.today_day) {
-                // Ringed in black, its shade inside, a white line between
-                square(page, x, y, cell, style.black);
-                square(page, x + today_ring, y + today_ring, cell - 2 * today_ring, style.white);
-                const inside = cell - 4 * today_ring;
-                square(page, x + 2 * today_ring, y + 2 * today_ring, inside, shade);
-            } else {
-                square(page, x, y, cell, shade);
-            }
+            const today = day == s.today_day;
+            if (today) today_square(page, x, y, shade) else square(page, x, y, cell, shade);
         }
     }
 }
@@ -306,6 +302,15 @@ fn square(page: Page, x: u32, y: u32, size: u32, shade: u8) void {
     page.round_rect(x, y, size, size, corner, shade);
 }
 
+/// Today's square: `shade` ringed in black, a white line between.
+fn today_square(page: Page, x: u32, y: u32, shade: u8) void {
+    const in_ring = today_ring;
+    const in_line = 2 * today_ring;
+    square(page, x, y, cell, style.black);
+    square(page, x + in_ring, y + in_ring, cell - 2 * in_ring, style.white);
+    square(page, x + in_line, y + in_line, cell - 2 * in_line, shade);
+}
+
 /// The band a caption is centred in beside a square, whose middle it shares: taller than
 /// a caption's capitals, as a square may not be.
 const label_band = style.space.wide;
@@ -314,11 +319,11 @@ const label_band = style.space.wide;
 const today_ring = style.stroke * 2;
 
 comptime {
-    assert(cell > 4 * today_ring); // Today's shade shows inside its ring
+    assert(cell > 4 * today_ring);
 }
 
-/// The most days into its month a month can be at the calendar's first column and
-/// still be named there: two weeks of it show, room for its name.
+/// The most days into its month the calendar's first column may start with the month still
+/// named there: two weeks of it show, room for its name.
 const month_named_days = 15;
 
 /// The shade of a day read for `seconds`: the ramp's step its minutes reach.
@@ -357,7 +362,6 @@ fn render_legend(fonts: Fonts, page: Page) !void {
 
 /// The year, speed and library, as rows, and the note under them.
 fn render_reading_rows(fonts: Fonts, page: Page, s: *const Summary) !void {
-    // Each book counts once in the library, and once at most as read or as going
     assert(s.finished <= s.books);
     assert(s.in_progress <= s.books);
     var year_buffer: [48]u8 = undefined;
@@ -438,7 +442,6 @@ fn row(fonts: Fonts, page: Page, top: u32, index: u32, label: []const u8, value:
     assert(value.len > 0);
     const y = top + index * row_height;
     draw.rule(page, y);
-    // Its label and value centred in the row under its rule
     const baseline = fonts.small.centred_baseline(@intCast(y), row_height);
     try fonts.small.draw(page, style.margin, baseline, label);
     const right: f32 = @floatFromInt(page.width - style.margin);
@@ -465,9 +468,9 @@ fn minutes_text(buffer: *stats_model.Minutes, seconds: u64, none: []const u8) []
 }
 
 test "tiles and the calendar count minutes the same way" {
-    try std.testing.expectEqual(@as(u64, 2), nearest_minute(100)); // 1 min 40 s
+    try std.testing.expectEqual(@as(u64, 2), nearest_minute(std.time.s_per_min + 40));
     try std.testing.expectEqual(@as(u64, 1), nearest_minute(89));
-    try std.testing.expectEqual(style.reading_ramp[0], shade_of(29)); // Under half a minute
+    try std.testing.expectEqual(style.reading_ramp[0], shade_of(29));
     try std.testing.expectEqual(style.reading_ramp[1], shade_of(30));
     try std.testing.expectEqual(style.reading_ramp[3], shade_of(45 * 60));
     try std.testing.expectEqual(style.reading_ramp[4], shade_of(3 * 60 * 60));

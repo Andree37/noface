@@ -15,14 +15,16 @@ const offers_model = @import("../model/offers.zig");
 
 const screen_width = style.screen_width;
 
-/// The panel, top to bottom: the header, the tiles, a rule, the brightness's name and
-/// slider, the warmth's name with the schedule and its slider on a model with a warm
-/// light, and the chevron.
+/// The panel, top to bottom: the header, the tiles, a rule, the brightness's name and slider,
+/// the warmth's on a model with a warm light, and the chevron.
 pub const height = lowest_row.y + chevron_band;
-const chevron_band = style.space.band; // Under the lowest bar, holding the chevron
-const chevron_above_foot = style.space.medium; // The chevron's middle over the panel's foot
-const chevron_y = height - chevron_above_foot; // The chevron, which closes the panel
-const edge = style.space.hair; // The line along the panel's foot
+/// Under the lowest bar, holding the chevron, which closes the panel.
+const chevron_band = style.space.band;
+const chevron_above_foot = style.space.medium;
+/// The chevron's middle.
+const chevron_y = height - chevron_above_foot;
+/// The line along the panel's foot.
+const edge = style.space.hair;
 
 /// The header: the device's name and the clock in from the left, the status cluster in
 /// from the right, on the name's line.
@@ -36,15 +38,16 @@ const rule_inset = style.space.tiny + style.space.roomy;
 const rule_thick = style.stroke;
 const rule_y = last_row_y + tile_box_below;
 
-/// A slider's bar in from each side; its dimmer and brighter marks centred in the room
-/// outside it, each half a mark long and stroked this thick; its level over the knob.
+/// A slider's bar in from each side, its dimmer and brighter marks in the room outside it.
 const slider_inset = style.space.medium + style.space.tall;
 const slider_left = slider_inset;
 const slider_right = screen_width - slider_inset;
-const step_mark_middle = slider_inset / 2; // In from the screen's side
+/// A mark's middle, in from the screen's side, and half its length.
+const step_mark_middle = slider_inset / 2;
 const step_mark_half = style.space.snug;
 const step_mark_thick = style.space.hair;
-const level_above = style.space.tiny + style.space.roomy; // The level's baseline over the bar
+/// The level's baseline over the bar.
+const level_above = style.space.tiny + style.space.roomy;
 /// How high the level's digits reach over their baseline, smooth edges and all.
 const level_reach = style.space.medium;
 
@@ -64,9 +67,8 @@ pub const brightness_row = Row{
     .y = brightness_label_baseline + label_above_bar,
     .max = quick_model.max_brightness,
 };
-/// The warmth's row, a slider step under the brightness's, on a model with a warm light
-/// (model/device.zig `light_levels`): null on one without, whose panel ends under the
-/// brightness's.
+/// The warmth's row, a slider step under the brightness's: null on a model without a warm
+/// light (model/device.zig `light_levels`).
 pub const warmth_row: ?Row = if (quick_model.max_warmth > 0) .{
     .light = .warmth,
     .label = "Warmth",
@@ -76,13 +78,13 @@ pub const warmth_row: ?Row = if (quick_model.max_warmth > 0) .{
 const warmth_y = brightness_row.y + slider_step;
 /// The lowest slider row, the chevron under it.
 const lowest_row = warmth_row orelse brightness_row;
-const row_reach = style.fingertip / 2; // A slider row takes a fingertip's taps round its bar
-/// The warmth's name and the schedule's switch, on one line between the two sliders,
-/// higher over its bar than the brightness's, to fit the schedule's taps. The schedule
-/// takes taps right of `schedule_left`, in all the room between the sliders' taps: a
-/// fingertip tall and more.
+/// How far over and under its bar a slider row takes taps.
+const row_reach = style.fingertip / 2;
+/// The line between the two sliders, of the warmth's name and the schedule's switch: higher
+/// over its bar than the brightness's name, to fit the schedule's taps.
 const warmth_label_above_bar = style.space.band;
 const warmth_label_baseline = warmth_y - warmth_label_above_bar;
+/// The schedule takes all the room between the two sliders' taps.
 const schedule_top = brightness_row.y + row_reach;
 const schedule_bottom = warmth_y - row_reach;
 /// The schedule's taps, in from the right: wider than its longest words and arrow.
@@ -148,9 +150,8 @@ pub const Tile = struct {
     needs: ?Feature = null,
     /// Shown only in a panel open over this; null for one shown over either.
     only_over: ?Over = null,
-    /// What a hold on the tile needs of the device family to open a page of its own, a tap
-    /// staying what it is: the one page is of its syncs (screens/sync_page.zig). Null for a
-    /// tile only tapped.
+    /// What the device family must have for a hold on the tile to open the page of its syncs
+    /// (screens/sync_page.zig): null for a tile only tapped.
     held_needs: ?Feature = null,
     /// The bool of Quick the tile follows, or null for a plain button.
     state: ?QuickBool = null,
@@ -167,9 +168,8 @@ pub const Tile = struct {
     label_off: []const u8,
 };
 
-/// Every tile a panel may show, in order: three on the first row, the rest centred on
-/// the second. Adding one is an entry here (and its Hit); the panel places it. A
-/// family shows those it offers (`tiles`).
+/// Every tile a panel may show, in order, one on the first row till it's full, the rest on
+/// the next: `tiles` are those of a family, `tile_center` where each goes.
 const every_tile = [_]Tile{
     .{
         .hit = .airplane,
@@ -178,12 +178,9 @@ const every_tile = [_]Tile{
         .state = .airplane,
         .label_on = "On",
         .label_off = "Off",
-        // A pause of noface's own while reading isn't the reader's airplane mode
         .quiet_while = .wifi_paused,
         .label_quiet = "Off",
     },
-    // Wi-Fi is the device's one wireless switch, airplane mode's other side: on here is
-    // airplane mode off. Its icon's arcs say how good the connection is
     .{
         .hit = .wifi,
         .glyph = .wifi,
@@ -193,7 +190,6 @@ const every_tile = [_]Tile{
         .names_network = true,
         .label_on = "On",
         .label_off = "Off",
-        // Off while reading by noface, to save the battery: a tap turns it back on
         .quiet_while = .wifi_paused,
         .label_quiet = "Paused",
     },
@@ -205,7 +201,6 @@ const every_tile = [_]Tile{
         .label_on = "On",
         .label_off = "Off",
     },
-    // Says when it's working, but isn't a switch to show as on
     .{
         .hit = .sync,
         .glyph = .sync,
@@ -216,7 +211,6 @@ const every_tile = [_]Tile{
         .label_on = "Syncing",
         .label_off = "Sync",
     },
-    // Back to the device's own screens, by the name the family gives them
     .{
         .hit = .home,
         .glyph = .house,
@@ -224,7 +218,6 @@ const every_tile = [_]Tile{
         .label_on = "{home}",
         .label_off = "{home}",
     },
-    // The reading lists followed, a page of the library's: offered over it alone
     .{
         .hit = .sources,
         .glyph = .feed,
@@ -234,9 +227,8 @@ const every_tile = [_]Tile{
     },
 };
 
-/// The tiles a panel of `set` shows, in `every_tile`'s order: each its family has the
-/// feature of, and each every family has, of those for what it's over, their words the
-/// family's (model/offers.zig `worded`). Asked at compile time.
+/// The tiles a panel of `set` shows, in `every_tile`'s order, their words the family's
+/// (model/offers.zig `worded`).
 pub fn tiles(comptime set: Set) []const Tile {
     comptime {
         var shown: []const Tile = &.{};
@@ -263,7 +255,7 @@ pub fn tiles(comptime set: Set) []const Tile {
 /// `offers` decides, only on a model with a warm light, beside whose row it sits.
 fn schedule_shown(comptime offers_shown: Offers) bool {
     const shown = comptime offers_shown.has.contains(.warmth_schedule);
-    comptime if (shown) assert(warmth_row != null); // Offered only with warmth
+    comptime if (shown) assert(warmth_row != null);
     return shown;
 }
 
@@ -281,16 +273,16 @@ const tile_reach_y = row_step_y / 2;
 const tile_label_below = icon_radius + style.space.roomy;
 /// The widest a word under a tile is: its box, which is redrawn when the tile changes.
 const tile_label_width: f32 = @floatFromInt(2 * tile_box_half_width);
-const first_row_y = style.space.band + style.space.tall; // The first row's middle, under the header
+/// The first row's middle, under the header.
+const first_row_y = style.space.band + style.space.tall;
 const row_step_y = style.space.wide + style.space.tall;
-/// Room for every tile any family shows, so the sliders sit in one place on every
-/// family's panel, its tiles fewer or not.
+/// The rows every tile there is would take, so the sliders sit in one place on every family's
+/// panel.
 const tile_rows = div_ceil(u32, every_tile.len, tiles_per_row);
 const last_row_y = first_row_y + (tile_rows - 1) * row_step_y;
 const tile_px = 2 * icon_radius + style.space.tiny;
-/// A toggle's box, redrawn alone: its icon's tile above its middle, and either side its
-/// share of the row less a gap from the next one's, round its word, so the longest
-/// word under it (a network's name) is cleared and drawn whole.
+/// A toggle's box, redrawn alone, holds the longest word under it, a network's name: either
+/// side of its middle, its share of the row less a gap from the next one's.
 const tile_box_half_width = (tile_step_x - style.space.wide) / 2;
 const tile_box_below = style.space.tall;
 
@@ -307,33 +299,25 @@ comptime {
         if (t.state) |field| assert(@FieldType(Quick, @tagName(field)) == bool);
         if (t.quiet_while) |field| assert(@FieldType(Quick, @tagName(field)) == bool);
     }
-    // Tiles take a fingertip and more, apart from each other, above the sliders
     assert(2 * tile_reach_x <= tile_step_x);
     assert(2 * tile_reach_y <= row_step_y);
     assert(icon_radius < tile_reach_y);
     assert(tile_label_below < tile_reach_y);
     assert(tiles_per_row * tile_step_x <= style.screen_width);
     assert(last_row_y + tile_reach_y <= brightness_row.y - row_reach);
-    // A toggle's box, redrawn alone, reaches no slider's band, holds its icon, and is
-    // apart from its neighbours' boxes
     assert(last_row_y + tile_box_below <= brightness_row.y - band_above);
     assert(tile_px <= 2 * tile_box_half_width);
     assert(2 * tile_box_half_width < tile_step_x);
-    // Sliders, the schedule and the chevron, top to bottom, inside the panel
     assert(slider_left < slider_right);
     assert(slider_right <= style.screen_width);
     assert(brightness_row.y + band_below <= warmth_y - band_above);
     assert(brightness_row.y + row_reach <= schedule_top);
     assert(schedule_bottom <= warmth_y - row_reach);
-    // The schedule's switch a fingertip tall, its words inside its taps and above the
-    // warmth's band, which is redrawn alone as its knob moves
     assert(schedule_bottom - schedule_top >= style.fingertip);
     assert(warmth_label_baseline - words_reach >= schedule_top);
     assert(warmth_label_baseline + words_below <= schedule_bottom);
     assert(warmth_label_baseline + words_below <= warmth_y - band_above);
-    // The brightness's name is clear of its band too, which would cut it
     assert(brightness_label_baseline + words_below <= brightness_row.y - band_above);
-    // The marks sit outside the bar, a fingertip's taps of their own
     assert(step_mark_middle + step_mark_half < slider_left);
     assert(lowest_row.y + row_reach < chevron_y);
     assert(chevron_y < height);
@@ -377,7 +361,6 @@ fn draw_glyph(page: Page, quick: *const Quick, glyph: Glyph, x: f32, y: f32) voi
     assert(y > 0);
     switch (glyph) {
         .airplane => icons.airplane(page, x, y),
-        // Its arcs the signal while on; off, the fan whole, as the switch it is
         .wifi => icons.wifi(page, x, y - wifi_rise, wifi_scale, quick.wifi_shown()),
         .bluetooth => icons.bluetooth(page, x, y),
         .sync => icons.sync(page, x, y),
@@ -395,10 +378,8 @@ fn tile_center(comptime set: Set, i: u32) struct { x: i32, y: i32 } {
     const col = i % tiles_per_row;
     const in_row = @min(tiles_per_row, count - row * tiles_per_row);
     assert(col < in_row);
-    // Doubled to keep the half-step of an even row whole, halved last
-    const offset2: i32 = 2 * @as(i32, @intCast(col)) - @as(i32, @intCast(in_row - 1));
-    // Each half rounded towards the middle, so a row is mirrored about it exactly
-    const x = @divTrunc(style.screen_width, 2) + @divTrunc(offset2 * tile_step_x, 2);
+    const half_steps: i32 = 2 * @as(i32, @intCast(col)) - @as(i32, @intCast(in_row - 1));
+    const x = @divTrunc(style.screen_width, 2) + @divTrunc(half_steps * tile_step_x, 2);
     const y = first_row_y + @as(i32, @intCast(row)) * row_step_y;
     assert(x - tile_reach_x >= 0);
     assert(x + tile_reach_x <= style.screen_width);
@@ -411,7 +392,6 @@ fn row_slider(row: Row) slider.Slider {
     return .{ .left = slider_left, .right = slider_right, .y = row.y };
 }
 
-/// Level for a tap at `x` on a row's slider.
 /// Where a finger sets a slider row to `level`: on its bar, at that level's place.
 pub fn level_place(comptime set: Set, row: Row, level: u32) style.Point {
     assert(level <= row.max);
@@ -426,6 +406,7 @@ pub fn level_place(comptime set: Set, row: Row, level: u32) style.Point {
     return point;
 }
 
+/// The level a tap at `x` sets a slider row to.
 pub fn level_at(row: Row, x: i32) u32 {
     const level = slider.value_at(row_slider(row), x, row.max);
     assert(level <= row.max);
@@ -434,8 +415,8 @@ pub fn level_at(row: Row, x: i32) u32 {
 
 /// What a tap at `x`, `y` is on, in the panel a family with `offers` shows.
 pub fn hit(comptime set: Set, x: i32, y: i32) Hit {
-    if (y >= height) return .close;
-    if (y >= lowest_row.y + row_reach) return .close; // The chevron
+    const under_sliders = y >= lowest_row.y + row_reach;
+    if (under_sliders) return .close;
     if (warmth_row != null) {
         const on_schedule = y >= schedule_top and y < schedule_bottom and x >= schedule_left;
         if (on_schedule) return if (schedule_shown(set.offers)) .schedule else .none;
@@ -458,15 +439,12 @@ pub fn hit(comptime set: Set, x: i32, y: i32) Hit {
     return .none;
 }
 
-/// The middle of a control's taps (a tile's, a slider end's, and for closing, the page
-/// under the panel's), or null for a `Hit` that names no control in the panel a family
-/// with `offers` shows: one list, this switch, of what a script can tap
-/// (screens/places.zig).
+/// The middle of a control's taps, closing's under the panel: null for a `Hit` that names no
+/// control in a panel of `set`.
 pub fn place(comptime set: Set, h: Hit) ?style.Point {
     const shown = comptime tiles(set);
     const point: style.Point = switch (h) {
         .close => .{ .x = style.screen_width / 2, .y = (height + style.screen_height) / 2 },
-        // Each slider's ends step it down and up, either side of its bar
         .dimmer => .{ .x = slider_left / 2, .y = brightness_row.y },
         .brighter => .{ .x = (slider_right + style.screen_width) / 2, .y = brightness_row.y },
         .cooler => .{ .x = slider_left / 2, .y = (warmth_row orelse return null).y },
@@ -474,7 +452,6 @@ pub fn place(comptime set: Set, h: Hit) ?style.Point {
             .x = (slider_right + style.screen_width) / 2,
             .y = (warmth_row orelse return null).y,
         },
-        // The sliders take a level, by where along them: not a place
         .none, .slider, .warmth => return null,
         .schedule => if (schedule_shown(set.offers)) .{
             .x = @divTrunc(schedule_left + style.screen_width, 2),
@@ -484,28 +461,28 @@ pub fn place(comptime set: Set, h: Hit) ?style.Point {
             if (t.hit != h) continue;
             const c = tile_center(set, @intCast(i));
             break :tile .{ .x = c.x, .y = c.y };
-        } else return null, // A tile the family doesn't show
+        } else return null,
     };
     assert(hit(set, point.x, point.y) == h);
     return point;
 }
 
-/// Where the tile that is held as well as tapped takes touches, all it takes taps in, so a
-/// tap on it waits for the lift (input/modes.zig `Scope.held_zone`): null in a panel
-/// where none is.
+/// Where the tile that is held as well as tapped takes taps, each waiting for the lift
+/// (input/modes.zig `Scope.held_zone`): null in a panel where none is.
 pub fn held_zone(comptime set: Set) ?style.Rect {
     comptime {
         var zone: ?style.Rect = null;
         for (tiles(set), 0..) |t, i| {
             if (!set.offers.has.contains(t.held_needs orelse continue)) continue;
-            assert(zone == null); // One a panel
+            assert(zone == null);
             const c = tile_center(set, i);
-            // Its taps, `hit`'s: nearer its middle than its reach, each way
+            const furthest_x = tile_reach_x - 1;
+            const furthest_y = tile_reach_y - 1;
             zone = .{
-                .x = c.x - tile_reach_x + 1,
-                .y = c.y - tile_reach_y + 1,
-                .w = 2 * tile_reach_x - 1,
-                .h = 2 * tile_reach_y - 1,
+                .x = c.x - furthest_x,
+                .y = c.y - furthest_y,
+                .w = 2 * furthest_x + 1,
+                .h = 2 * furthest_y + 1,
             };
             assert(zone.?.contains(c.x, c.y));
             assert(zone.?.w >= style.fingertip);
@@ -566,7 +543,6 @@ pub fn draw_slider_at(
     knob: u32,
     mono: bool,
 ) !void {
-    // Placed by knob_at or knob_under, on the bar
     assert(knob >= slider_left);
     assert(knob <= slider_right);
     page.fill_rect(0, band_top(row), page.width, band_height, style.white);
@@ -627,7 +603,7 @@ pub fn exit_of(h: Hit) ?Exit {
         .sync,
         => null,
     };
-    if (exit) |e| assert(std.mem.eql(u8, @tagName(e), @tagName(h))); // Named as its tap
+    if (exit) |e| assert(std.mem.eql(u8, @tagName(e), @tagName(h)));
     return exit;
 }
 
@@ -671,7 +647,6 @@ const WhiteGlyph = struct {
     quick: *const Quick,
 
     pub fn draw(white: WhiteGlyph, tile: Page, cx: f32, cy: f32) !void {
-        // Centred in the tile it's drawn on
         assert(cx * 2 == @as(f32, @floatFromInt(tile.width)));
         assert(cy * 2 == @as(f32, @floatFromInt(tile.height)));
         draw_glyph(tile, white.quick, white.glyph, cx, cy);
@@ -691,12 +666,10 @@ fn draw_tile(comptime set: Set, fonts: Fonts, page: Page, i: u32, quick: *const 
         icons.ring(page, x, y, icon_radius);
         draw_glyph(page, quick, t.glyph, x, y);
     } else {
-        // A disc over just where the ring was, so the tile keeps its size switched on
         page.pill(x, x, y, icons.ring_outer(icon_radius), style.black);
         const white = WhiteGlyph{ .glyph = t.glyph, .quick = quick };
         try icons.draw_white(page, tile_px, tile_px, c.x, c.y, white);
     }
-    // Cut to the tile's own width, a network's name being as long as it likes
     const label = tile_label(set, i, quick);
     const width = @min(try fonts.small.measure(label), tile_label_width);
     try draw.clipped(fonts.small, page, x - width / 2, c.y + tile_label_below, label, width);
@@ -730,9 +703,8 @@ pub fn draw_header(
     );
 }
 
-/// The header's box: the panel's top, down to where the first row of tiles takes taps.
-/// The room the header has, whatever the font's descent: a layout fact, not one read
-/// from a font file at drawing time.
+/// The header's box: the panel's top, down to where the first row of tiles takes taps,
+/// whatever the font's descent.
 pub const header_box: style.Rect = .{
     .x = 0,
     .y = 0,
@@ -741,11 +713,10 @@ pub const header_box: style.Rect = .{
 };
 
 comptime {
-    assert(clock_baseline < header_box.h); // The clock's line is inside it
+    assert(clock_baseline < header_box.h);
 }
 
-/// The panel, its header's second line `notice` in place of the clock when there's one
-/// (a warning a tap waits on).
+/// The panel, its header's second line the clock, or `notice`, a warning a tap waits on.
 pub fn render(
     comptime set: Set,
     fonts: Fonts,
@@ -800,14 +771,24 @@ const every_offered: Offers = .{
     .store_library = "shop",
     .home_name = "Home",
 };
+/// A family with no features, as the tests lay the panel out.
+const none_offered: Offers = .{
+    .has = .empty,
+    .device_word = "reader",
+    .store_library = "",
+    .home_name = "",
+};
 /// Every tile, as the panel over the library shows them.
 const every: Set = .{ .offers = every_offered, .over = .library };
 
 comptime {
-    // Over a book, all but the library's own: Sources
     const over_book = tiles(.{ .offers = every_offered, .over = .book });
-    assert(tiles(every).len == over_book.len + 1);
+    const library_only = .{Hit.sources};
+    assert(tiles(every).len == over_book.len + library_only.len);
 }
+
+/// A panel with no tile: over a book, where every one is some family's.
+const none_set: Set = .{ .offers = none_offered, .over = .book };
 
 /// Where tests tap: inside a slider row left and right of its bar and on it, and on the
 /// schedule's line.
@@ -818,7 +799,7 @@ const test_schedule_x = schedule_left + schedule_reach / 2;
 
 test "every tile's place, and closing's, is a tap on it" {
     for (std.enums.values(Hit)) |h| {
-        const p = place(every, h) orelse continue; // No control
+        const p = place(every, h) orelse continue;
         try std.testing.expectEqual(h, hit(every, p.x, p.y));
     }
 }
@@ -828,9 +809,9 @@ test "panel maps taps where it draws them" {
         const c = tile_center(every, @intCast(i));
         try std.testing.expectEqual(t.hit, hit(every, c.x, c.y));
     }
-    // The empty place after the last tile on its row
     const last = tile_center(every, comptime tiles(every).len - 1);
-    try std.testing.expectEqual(Hit.none, hit(every, last.x + tile_step_x, last.y));
+    const after_last_x = last.x + tile_step_x;
+    try std.testing.expectEqual(Hit.none, hit(every, after_last_x, last.y));
     const bright: i32 = brightness_row.y;
     try std.testing.expectEqual(Hit.dimmer, hit(every, test_minus_x, bright));
     try std.testing.expectEqual(Hit.brighter, hit(every, test_plus_x, bright));
@@ -845,7 +826,6 @@ test "panel maps taps where it draws them" {
         const on_schedule = hit(every, test_schedule_x, warmth_label_baseline);
         try std.testing.expectEqual(Hit.schedule, on_schedule);
     } else {
-        // No warm light: the chevron under the brightness's, and no warmth's controls
         try std.testing.expect(chevron_y < warmth_y);
         for ([_]Hit{ .cooler, .warmer, .schedule }) |h| {
             try std.testing.expect(place(every, h) == null);
@@ -854,18 +834,18 @@ test "panel maps taps where it draws them" {
 }
 
 test "the schedule takes a fingertip's taps, and the sliders none of them" {
-    if (warmth_row == null) return error.SkipZigTest; // No warm light, so no schedule
+    if (warmth_row == null) return error.SkipZigTest;
     const middle = @divTrunc(schedule_top + schedule_bottom, 2);
     const x = test_schedule_x;
     try std.testing.expectEqual(Hit.schedule, hit(every, x, middle));
     try std.testing.expectEqual(Hit.schedule, hit(every, x, schedule_top));
     try std.testing.expectEqual(Hit.schedule, hit(every, x, schedule_bottom - 1));
-    // Just under its words, where a tap once changed the warmth
-    try std.testing.expectEqual(Hit.schedule, hit(every, x, warmth_label_baseline + words_below));
+    const under_its_words = warmth_label_baseline + words_below;
+    try std.testing.expectEqual(Hit.schedule, hit(every, x, under_its_words));
     try std.testing.expectEqual(Hit.brighter, hit(every, test_plus_x, schedule_top - 1));
     try std.testing.expectEqual(Hit.warmer, hit(every, test_plus_x, schedule_bottom));
-    // Left of it, under the warmth's name, a tap does nothing
-    try std.testing.expectEqual(Hit.none, hit(every, schedule_left - 1, middle));
+    const under_warmth_name_x = schedule_left - 1;
+    try std.testing.expectEqual(Hit.none, hit(every, under_warmth_name_x, middle));
 }
 
 test "knob follows the finger but stays on the bar" {
@@ -923,7 +903,6 @@ test "the Wi-Fi tile is airplane mode's other side, one switch shown twice" {
     try std.testing.expectEqualStrings("Off", tile_label(every, 1, &flying));
     try std.testing.expect(tile_on(every, 1, &radio_on));
     try std.testing.expectEqualStrings("On", tile_label(every, 1, &radio_on));
-    // Never both on, never both off
     for ([_]quick_model.Quick{ flying, radio_on }) |q| {
         try std.testing.expect(tile_on(every, 0, &q) != tile_on(every, 1, &q));
     }
@@ -931,7 +910,7 @@ test "the Wi-Fi tile is airplane mode's other side, one switch shown twice" {
 
 test "Wi-Fi noface paused while reading shows as paused, not as the reader's airplane mode" {
     const paused = quick_model.Quick{ .airplane = true, .wifi_paused = true };
-    try std.testing.expect(!tile_on(every, 0, &paused)); // Airplane mode: not the reader's
+    try std.testing.expect(!tile_on(every, 0, &paused));
     try std.testing.expectEqualStrings("Off", tile_label(every, 0, &paused));
     try std.testing.expect(!tile_on(every, 1, &paused));
     try std.testing.expectEqualStrings("Paused", tile_label(every, 1, &paused));
@@ -942,7 +921,7 @@ test "Wi-Fi on says the network it's connected to, if it is" {
     @memcpy(named.network[0..4], "Casa");
     named.network_len = 4;
     try std.testing.expectEqualStrings("Casa", tile_label(every, 1, &named));
-    named.airplane = true; // Off: no network, whatever was read before
+    named.airplane = true;
     try std.testing.expectEqualStrings("Off", tile_label(every, 1, &named));
     try std.testing.expectEqualStrings("On", tile_label(every, 1, &quick_model.Quick{}));
 }
@@ -961,7 +940,6 @@ test "a row of tiles is spread evenly, and a short row centred" {
     const second = tile_center(every, 1);
     try std.testing.expectEqual(@as(i32, tile_step_x), first.x);
     try std.testing.expectEqual(@as(i32, tile_step_x), second.x - first.x);
-    // Over a book, Sync and the way out alone on the second row, either side of the middle
     const book: Set = .{ .offers = every_offered, .over = .book };
     const fourth = tile_center(book, 3);
     const fifth = tile_center(book, 4);
@@ -970,13 +948,7 @@ test "a row of tiles is spread evenly, and a short row centred" {
 }
 
 test "Sources is offered over the library alone, on every family" {
-    const none: Offers = .{
-        .has = .empty,
-        .device_word = "reader",
-        .store_library = "",
-        .home_name = "",
-    };
-    inline for ([_]Offers{ none, every_offered }) |offered| {
+    inline for ([_]Offers{ none_offered, every_offered }) |offered| {
         const library: Set = .{ .offers = offered, .over = .library };
         const book: Set = .{ .offers = offered, .over = .book };
         const p = place(library, .sources).?;
@@ -987,24 +959,21 @@ test "Sources is offered over the library alone, on every family" {
 }
 
 test "a family shows only the tiles and switches it offers, the rest no tap's" {
-    const none: Offers = .{
-        .has = .empty,
-        .device_word = "reader",
-        .store_library = "",
-        .home_name = "",
-    };
-    // Over a book, where no tile is every family's
-    const none_set: Set = .{ .offers = none, .over = .book };
     try std.testing.expectEqual(@as(usize, 0), comptime tiles(none_set).len);
     for ([_]Hit{ .airplane, .wifi, .bluetooth, .sync, .schedule, .home }) |h| {
         try std.testing.expect(place(none_set, h) == null);
         try std.testing.expect(shortcut_box(none_set, h) == null);
-        // The schedule's shown only by the warmth's name, on a model with a warm light
-        const shown = h != .schedule or warmth_row != null;
-        try std.testing.expect((place(every, h) != null) == shown);
+        const model_has_it = h != .schedule or warmth_row != null;
+        try std.testing.expect((place(every, h) != null) == model_has_it);
     }
+    if (warmth_row != null) {
+        const middle = @divTrunc(schedule_top + schedule_bottom, 2);
+        try std.testing.expectEqual(Hit.none, hit(none_set, test_schedule_x, middle));
+    }
+}
+
+test "Sync is the one tile held, where its page is offered: all of its taps, no other's" {
     try std.testing.expect(comptime held_zone(none_set) == null);
-    // The one tile held is Sync, all of its taps and no other's
     const zone = comptime held_zone(every).?;
     const corners = [_][2]u32{ .{ 0, 0 }, .{ zone.w - 1, 0 }, .{ 0, zone.h - 1 } };
     for (corners ++ [_][2]u32{.{ zone.w - 1, zone.h - 1 }}) |c| {
@@ -1013,13 +982,11 @@ test "a family shows only the tiles and switches it offers, the rest no tap's" {
     }
     try std.testing.expect(hit(every, @intCast(zone.x + zone.w), @intCast(zone.y)) != .sync);
     try std.testing.expect(hit(every, @intCast(zone.x), @intCast(zone.y + zone.h)) != .sync);
-    if (warmth_row != null) {
-        const middle = @divTrunc(schedule_top + schedule_bottom, 2);
-        try std.testing.expectEqual(Hit.none, hit(none_set, test_schedule_x, middle));
-    }
-    // A way out alone on its row is in the middle, under where the first row is
+}
+
+test "a way out alone on its row is in the middle, where a panel without it has no taps" {
     const home_only: Offers = comptime offered: {
-        var o = none;
+        var o = none_offered;
         o.has.insert(.home);
         o.home_name = "Home";
         break :offered o;

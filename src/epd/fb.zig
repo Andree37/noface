@@ -2,11 +2,14 @@
 //! memory a screen draws into, mapped. Which updates its panel driver takes is the
 //! driver's (src/panels/).
 const std = @import("std");
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.framebuffer);
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const linux = @import("../sys/calls.zig");
 const device = @import("../model/device.zig");
-const failed = @import("../sys/os.zig").failed;
+const os = @import("../sys/os.zig");
+const failed = os.failed;
 
 const fb_path = "/dev/fb0";
 /// What the framebuffer's driver calls itself, which says which panel driver it is.
@@ -15,16 +18,16 @@ const driver_name_path = "/sys/class/graphics/fb0/name";
 /// A screen's visible size, as its driver reports it.
 pub const Size = struct { width: u32, height: u32 };
 
-/// Whether noface knows a device with a screen this size (model/device.zig): on any
-/// other it refuses to start, and `noface doctor` says why.
+/// Whether noface knows a device with a screen this size (model/device.zig), as it must to
+/// start.
 pub fn supported_size(width: u32, height: u32) bool {
     return device.with_screen(width, height) != null;
 }
 
 const fbioget_vscreeninfo: u32 = 0x4600;
 const fbioget_fscreeninfo: u32 = 0x4602;
-/// The kernel's fb_var_screeninfo and fb_fix_screeninfo, as the framebuffer's ioctls
-/// write them, and where the fields read are in each.
+/// The kernel's fb_var_screeninfo and fb_fix_screeninfo, as the framebuffer's ioctls write
+/// them: their sizes, and where the fields read are in each.
 const var_info_bytes = 160;
 const var_xres_at = 0;
 const var_yres_at = 4;
@@ -36,14 +39,12 @@ const fix_smem_len_at = 20;
 const fix_line_length_at = 44;
 
 comptime {
-    // Every field read lies inside the struct it's read from
     assert(var_bits_per_pixel_at + 4 <= var_info_bytes);
     assert(var_grayscale_at + 4 <= var_info_bytes);
     assert(fix_line_length_at + 4 <= fix_info_bytes);
 }
 
-/// What the framebuffer's driver says of its screen and memory, as its two ioctls give
-/// it, as they are: nothing checked.
+/// What the framebuffer's driver says of its screen and memory, as it is: nothing checked.
 pub const Info = struct {
     /// The visible screen, in pixels.
     width: u32,
@@ -51,16 +52,15 @@ pub const Info = struct {
     /// The row the page shown starts at: a driver may flip between two pages.
     yoffset: u32,
     bits_per_pixel: u32,
-    /// The grayscale mode the driver keeps, which a panel driver may read for a mode of
-    /// its own (an inverted night mode, say).
+    /// The driver's grayscale mode, which a panel driver may read for a mode of its own.
     grayscale: u32,
     /// Bytes from one row to the next, and the size of the memory the rows are in.
     stride: u32,
     memory_size: u32,
 };
 
-/// The framebuffer `fd`'s variable then its fixed information, read anew each time, as
-/// the page shown may move: the first that can't be read says which.
+/// The framebuffer `fd`'s variable and fixed information, read anew each time, as the page
+/// shown may move.
 pub fn read_info(fd: i32) error{ VScreenInfo, FScreenInfo }!Info {
     assert(fd >= 0);
     var variable: [var_info_bytes]u8 align(4) = undefined;
@@ -83,7 +83,7 @@ pub fn read_info(fd: i32) error{ VScreenInfo, FScreenInfo }!Info {
 }
 
 fn field(bytes: []const u8, comptime at: u32) u32 {
-    comptime assert(at % 4 == 0); // Each a whole u32 of the kernel's struct
+    comptime assert(at % @sizeOf(u32) == 0);
     return std.mem.readInt(u32, bytes[at..][0..4], .little);
 }
 
@@ -96,21 +96,29 @@ pub fn driver_name(buffer: []u8) []const u8 {
 }
 
 /// The visible size of the screen behind /dev/fb0, or null when it can't be read.
-// Assertions: it only reads the framebuffer's size, outside data, for the doctor.
 pub fn read_size() ?Size {
     const rc = linux.open(fb_path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(rc)) return null;
     const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd); // Ignored: only read from: a close that fails loses nothing
+    defer os.close(fd);
     const info = read_info(fd) catch return null;
     return .{ .width = info.width, .height = info.height };
+}
+
+/// Lets go of a framebuffer opened by `open`: its memory, then its device.
+pub fn release(fd: i32, map: []align(4096) u8) void {
+    assert(map.len > 0);
+    const rc = linux.munmap(map.ptr, map.len);
+    if (failed(rc)) log.info("not unmapped: {t}", .{os.errno_of(rc)});
+    os.close(fd);
 }
 
 /// The framebuffer opened and mapped: its device, its memory, and the visible page in it.
 pub const Mapped = struct {
     fd: i32,
     map: []align(4096) u8,
-    pixels: []u8, // The visible page only
+    /// The visible page of `map`.
+    pixels: []u8,
     width: u32,
     height: u32,
     stride: u32,
@@ -129,9 +137,8 @@ pub const OpenError = error{
     MmapFailed,
 };
 
-/// Opens and maps the framebuffer, if its driver is one `accepts` takes, once `prepare`
-/// has put it in the form noface draws (the panel driver's, platform/contracts.zig
-/// `Panel`): its pixels a byte each, and its screen, held upright, a size noface knows.
+/// Opens and maps the framebuffer, if `accepts` takes its driver, once `prepare` has put it
+/// in the form noface draws: a byte a pixel, upright, in a size noface knows.
 pub fn open(
     accepts: *const fn ([]const u8) bool,
     prepare: *const fn (i32) bool,
@@ -142,9 +149,7 @@ pub fn open(
     if (failed(rc)) return error.OpenFailed;
     const fd: i32 = @intCast(rc);
     assert(fd >= 0);
-    // A screen it can't drive is let go of: the launcher opens one at every restore
-    errdefer _ = linux.close(fd); // Ignored: nothing was drawn through it, so nothing is lost
-    // Its depth and rotation as noface draws, before they're read and checked
+    errdefer os.close(fd);
     if (!prepare(fd)) return error.PrepareFailed;
 
     const info = try read_info(fd);
@@ -155,7 +160,6 @@ pub fn open(
     const stride = info.stride;
     if (info.bits_per_pixel != 8) return error.UnexpectedDepth;
     if (!supported_size(width, height)) return error.UnsupportedScreenSize;
-    // The visible page, as the driver says where it is, lies in the memory it maps
     if (stride < width) return error.UnexpectedStride;
     if ((@as(u64, yoffset) + height) * stride > smem_len) return error.ScreenOutsideMemory;
 
@@ -170,7 +174,6 @@ pub fn open(
     if (failed(address)) return error.MmapFailed;
     const map = @as([*]align(4096) u8, @ptrFromInt(address))[0..smem_len];
 
-    // The same arithmetic in u32 as a 32-bit device's usize, which slicing uses
     const start = yoffset * stride;
     const mapped: Mapped = .{
         .fd = fd,

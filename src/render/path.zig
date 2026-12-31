@@ -1,21 +1,7 @@
 //! A path as a page builds it (ISO 32000-1, 8.5.2): moves, lines, Bézier curves and
-//! rectangles, each point put through the current transformation as it's added (the
-//! transform can't change while a path is built), curves cut into lines within the
-//! device's flatness tolerance (gfx/flatten.zig), and a point where the path already is
-//! left out, so no line drawn has no length. Each contour counts whether the page gave
-//! it a segment all the same, as a subpath of segments of no length is stroked
-//! (8.5.3.2: a dot with round caps, nothing with others) where one of a move alone
-//! never is, and a move straight after a move
-//! takes its place (8.5.2.1). A rectangle (`re`) is kept as one, and four corners drawn
-//! by lines are one only when their sides run across and down by turns, so a clip by
-//! either is a rectangle of pixels and a bowtie never is. Filling hands its edges to a
-//! raster's shape (gfx/raster.zig); stroking turns each segment into a band of the line's
-//! width, with caps, joins and dashes, each dash a polyline of its own turning corners
-//! as the path does, and hands those.
-//!
-//! A path's points and contours are held in room made once, at its full size, by
-//! whoever draws pages, and lent to each (painter.zig `Rooms`): a path giving more than
-//! its room holds is over, drawn as nothing, and it never takes more memory than that.
+//! rectangles on the device, curves cut into lines (gfx/flatten.zig) and none of no length
+//! kept. Filling hands its edges to a raster's shape (gfx/raster.zig), stroking the edges of
+//! a band for each segment, with its joins, caps and dashes.
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;
@@ -36,9 +22,8 @@ const dash_step_work = 220;
 const cut_line_work = 100;
 /// Points around a round join or cap.
 const round_points = 16;
-/// Below this, half of one plus the cosine between two segments' normals, the corner
-/// folds back on itself: the miter's length held finite there, past any limit, so the
-/// corner is beveled instead.
+/// The least half of one plus the cosine between two segments' normals counts for: a corner
+/// folded back on itself has a finite miter, past any limit.
 const miter_fold_least = 1e-6;
 
 /// The unit circle at `round_points` points, worked out once: a round join or cap is
@@ -58,24 +43,24 @@ pub const miter_limit_default = 10;
 pub const Cap = enum { butt, round, square };
 pub const Join = enum { miter, round, bevel };
 
+/// A line's style, its lengths in the pen's space (`Pen`): `dashes` on and off in turn, as
+/// `Pen.measure` has them.
 pub const Stroke = struct {
-    width: f32, // In the pen's space (`Pen`): a hairline's is 1
+    width: f32,
     cap: Cap = .butt,
     join: Join = .miter,
     miter_limit: f32 = miter_limit_default,
-    dashes: []const f32 = &.{}, // In the pen's measure (`Pen.measure`), on and off in turn
+    dashes: []const f32 = &.{},
     phase: f32 = 0,
     pen: Pen = .{},
 
-    /// How far past a path's points its stroke may reach on the device: half its
-    /// width, as far as a miter's point at its limit (8.4.3.5) or a square cap's
-    /// corner, half its width out each way (8.4.3.3), through its pen's largest
-    /// stretch, as its pen is round in its own space alone.
+    /// How far past a path's points its stroke may reach on the device: as far as a miter's
+    /// point (8.4.3.5) or a square cap's corner (8.4.3.3) goes the way its pen is widest.
     pub fn reach(style: Stroke) f32 {
         assert(style.width > 0);
         const out = @max(style.miter_limit, std.math.sqrt2);
         const stretch = style.pen.shape.stretch_most();
-        assert(stretch > 0); // A pen's shape flattens no way (`through`)
+        assert(stretch > 0);
         return style.width / 2 * out * stretch;
     }
 };
@@ -94,8 +79,8 @@ const Symmetric = struct {
         };
     }
 
-    /// The most it stretches any way, as it's symmetric: the larger in size of its two
-    /// eigenvalues, half its trace either side of which they lie by the same gap.
+    /// The most it stretches any way: the larger in size of its two eigenvalues, which lie
+    /// as far either side of half its trace.
     fn stretch_most(map: Symmetric) f32 {
         const half_trace = (map.a + map.d) / 2;
         const det = map.a * map.d - map.b * map.b;
@@ -105,25 +90,19 @@ const Symmetric = struct {
         return most;
     }
 
-    /// The map with eigenvalue `v1` where `g` has its larger, `g1`, and `v2` where it
-    /// has `g2`, along the same eigenvectors: α I + β G, as every function of a
-    /// symmetric map is. `g`'s alone where the two are one: then any direction is one.
+    /// The map with eigenvalue `v1` where `g` has its larger, `g1`, and `v2` where it has
+    /// `g2`, along the same eigenvectors: α I + β G, as every function of a symmetric map is.
     fn of_eigen(g: Symmetric, g1: f32, g2: f32, v1: f32, v2: f32) Symmetric {
         assert(g1 >= g2);
-        assert(g2 > 0); // A transform that flattens the plane has no pen of its own
+        assert(g2 > 0);
         const beta = if (g1 > g2) (v1 - v2) / (g1 - g2) else 0;
         const alpha = v1 - beta * g1;
         return .{ .a = alpha + beta * g.a, .b = beta * g.b, .d = alpha + beta * g.d };
     }
 };
 
-/// The space a stroke's bands, joins and caps are worked out in (8.4.3.2): a line's
-/// width is in user space, so through a transform that stretches one way more than
-/// another its pen is an ellipse on the page. In the pen's space it's round: a way on
-/// the device put through `shape`'s inverse, `shape` being a stretch alone, symmetric
-/// and of determinant 1, so areas keep their size and polygons their winding. A
-/// transform that stretches every way alike (any turn, flip and uniform scale) has the
-/// identity, to the bit, its strokes worked out in the device's own space.
+/// The space a stroke's bands, joins and caps are worked out in, where its pen is round
+/// (8.4.3.2). Its maps are symmetric, `shape` of determinant 1, so areas keep their size.
 pub const Pen = struct {
     /// A way in the pen's space to the device.
     shape: Symmetric = .{},
@@ -132,7 +111,7 @@ pub const Pen = struct {
     measure: Symmetric = .{},
 
     /// A way on the device in the pen's space: through the inverse of `shape`,
-    /// [[d -b] [-b a]], its determinant being 1.
+    /// [[d -b] [-b a]].
     fn pen_way(pen: Pen, way: Point) Point {
         const shape = pen.shape;
         return .{ .x = shape.d * way.x - shape.b * way.y, .y = shape.a * way.y - shape.b * way.x };
@@ -150,20 +129,13 @@ pub const Pen = struct {
     }
 };
 
-/// A line's pen and its width in the pen's space.
+/// A line's pen and its width in the pen's space, the root of the pen's axes' product.
 pub const Through = struct { pen: Pen, width: f32 };
 
-/// A line `line_width` wide in user space drawn through the transform whose linear
-/// part takes user space's x axis to (`xx`, `xy`) on the page and its y axis to (`yx`,
-/// `yy`), `scale` its scale (√|det|): its pen the ellipse the user-space circle makes on
-/// the page, each of its axes at least a pixel, so a hairline (width 0, or thinner than
-/// a pixel any way across) is a pixel wide every way (8.4.3.2), and its width in the
-/// pen's space, the square root of the ellipse's axes' product. The axes are the
-/// singular values of the transform, the square roots of M Mᵀ's eigenvalues. A
-/// transform that flattens the plane, or past what's worked out, draws with the round
-/// pen, as wide as its scale makes it.
+/// A line `line_width` wide through the transform taking user space's x axis to (`xx`, `xy`)
+/// and y axis to (`yx`, `yy`), its scale √|det|: a pixel wide at least each way (8.4.3.2).
 pub fn through(line_width: f32, scale: f32, xx: f32, xy: f32, yx: f32, yy: f32) Through {
-    assert(!(scale < 0)); // A square root
+    assert(!(scale < 0));
     const round: Through = .{ .pen = .{}, .width = pixel_least(line_width * scale) };
     const g: Symmetric = .{
         .a = xx * xx + yx * yx,
@@ -199,14 +171,14 @@ fn pixel_least(width: f32) f32 {
     return if (width >= 1) width else 1;
 }
 
-/// How much a path holds: its points, and its contours, each a point or more.
+/// How much a path holds: its points, and its contours, each of a point or more.
 pub const Room = struct {
     points: u32,
     contours: u32,
 
     /// The memory it takes.
     pub fn bytes(room: Room) u64 {
-        assert(room.contours <= room.points); // Each contour holds its first point
+        assert(room.contours <= room.points);
         return @as(u64, room.points) * @sizeOf(Point) + @as(u64, room.contours) * contour_bytes;
     }
 };
@@ -215,34 +187,30 @@ pub const Room = struct {
 pub const contour_bytes = @sizeOf(Path.Contour);
 
 pub const Path = struct {
-    /// Its points, in room made once (`init`): when it's full the path is over.
+    /// Its points, in room made once (`init`).
     points: std.ArrayList(Point),
-    /// Each contour's first point, whether the page gave it a segment, and whether it
-    /// was closed, in room made once.
+    /// Where each contour starts and how it was given, in room made once.
     contours: std.ArrayList(Contour),
     /// Where the path is: its last point. None before the first.
     current: ?Point = null,
-    /// The rectangle its first contour is when `re` made it one lying square to the page.
+    /// The rectangle its first contour is, when `re` made it one lying square to the page.
     rectangle_first: ?Box = null,
-    /// It gave more points or contours than its room holds: drawn as nothing, as the
-    /// shape it gave would be another.
+    /// It gave more points or contours than its room holds, or spent its page's time: it's
+    /// drawn as nothing.
     over: bool = false,
 
     const Contour = struct {
         start: u32,
-        /// Whether the page gave it a segment, one of no length or its closing one too:
-        /// a contour of a move alone has none, and is never stroked.
+        /// Whether the page gave it a segment, of any length: a contour of a move alone is
+        /// never stroked (8.5.3.2).
         segmented: bool = false,
         closed: bool = false,
     };
 
-    /// A path of `room`, made in `alloc`, which keeps it as long as it's used: freed
-    /// with it, or by `deinit`.
+    /// A path of `room`, made in `alloc`: freed with it, or by `deinit`.
     pub fn init(alloc: std.mem.Allocator, room: Room) error{OutOfMemory}!Path {
         assert(room.points > 0);
         assert(room.contours <= room.points);
-        // Taken as they come, never written: a path fills them from the start, and its
-        // room runs to megabytes, which the safe build would otherwise fill as undefined
         const points = try memory.untouched_in(alloc, Point, room.points);
         errdefer alloc.free(points);
         const contours = try memory.untouched_in(alloc, Contour, room.contours);
@@ -257,9 +225,8 @@ pub const Path = struct {
         path.* = undefined;
     }
 
-    /// The room its points and contours leave, as an empty path of its own: where a
-    /// pattern's cell, drawn while this path is being built (painter.zig
-    /// `Painter.for_cell`), builds its paths, leaving this one whole.
+    /// The room its points and contours leave, as an empty path: where a pattern's cell drawn
+    /// while this one is being built (painter.zig `Painter.for_cell`) builds its own.
     pub fn rest(path: *Path) Path {
         const points = path.points.unusedCapacitySlice();
         const contours = path.contours.unusedCapacitySlice();
@@ -276,16 +243,15 @@ pub const Path = struct {
         path.over = false;
     }
 
-    /// A move begins a contour; one straight after a move, nothing between, takes the
-    /// place of the contour that move began, which holds its point alone (8.5.2.1).
+    /// A move begins a contour, or moves the one a move just before began (8.5.2.1).
     pub fn move_to(path: *Path, at: Point) void {
         path.current = at;
         const contours = path.contours.items;
         if (contours.len > 0) {
             const last = &contours[contours.len - 1];
             if (!last.segmented and !last.closed) {
-                assert(last.start + 1 == path.points.items.len); // Its point alone
-                assert(contours.len > 1 or path.rectangle_first == null); // One is closed
+                assert(last.start + 1 == path.points.items.len);
+                assert(contours.len > 1 or path.rectangle_first == null);
                 path.points.items[last.start] = at;
                 return;
             }
@@ -299,23 +265,22 @@ pub const Path = struct {
 
     pub fn line_to(path: *Path, to: Point) void {
         const from = path.start_of(to) orelse return;
-        assert(path.contours.items.len > 0); // It starts in the open contour
+        assert(path.contours.items.len > 0);
         path.segment_counted();
         assert(path.current != null);
-        if (same(from, to)) return; // There already: a segment, but no line
+        if (same(from, to)) return;
         path.add(to);
         path.current = to;
     }
 
     /// `at` added to the open contour, when there's room; else the path is over.
     fn add(path: *Path, at: Point) void {
-        assert(path.contours.items.len > 0); // Into the contour it's in
+        assert(path.contours.items.len > 0);
         if (path.points.items.len == path.points.capacity) return path.overflowed();
         path.points.appendAssumeCapacity(at);
     }
 
-    /// Its room, or the page's time, ran out: whatever more it's given is left out, and
-    /// it's drawn as nothing.
+    /// Its room, or the page's time, ran out: whatever more it's given is left out.
     fn overflowed(path: *Path) void {
         assert(path.points.items.len <= path.points.capacity);
         assert(path.contours.items.len <= path.contours.capacity);
@@ -331,12 +296,8 @@ pub const Path = struct {
         last.segmented = true;
     }
 
-    /// A cubic Bézier from the current point through `control_first` and `control_second`
-    /// to `to`, as the lines its cut gives (gfx/flatten.zig `Cut`), each line's cutting
-    /// charged to `budget`. A path out of room, or out of the page's time, takes none
-    /// past it and is over: a curve may be cut into thousands of lines, and a page's
-    /// paths are cut again however often they're cleared unfilled, so its work is its
-    /// page's at most, whatever curves it's given.
+    /// A cubic Bézier from the current point through `control_first` and `control_second` to
+    /// `to`, cut into lines (gfx/flatten.zig `Cut`), each charged to `budget`.
     pub fn curve_to(
         path: *Path,
         budget: *Budget,
@@ -349,20 +310,19 @@ pub const Path = struct {
         var cut: flatten.Cut = .of(.{ from, control_first, control_second, to });
         const before = path.points.items.len;
         var last = from;
-        // Bounded: a cut gives `flatten.pieces_max` lines at most
         while (cut.next()) |on_curve| {
-            if (path.over) break; // Drawn as nothing: the rest needn't be worked out
+            if (path.over) break;
             if (!budget.spend(cut_line_work)) {
-                path.overflowed(); // The page's time spent: nothing more drawn
+                path.overflowed();
                 break;
             }
-            if (same(on_curve, last)) continue; // There already: no segment
+            if (same(on_curve, last)) continue;
             path.add(on_curve);
             last = on_curve;
         }
         path.current = last;
-        assert(path.contours.items.len > 0); // In the contour `start_of` gave
-        assert(path.points.items.len - before <= flatten.pieces_max); // A point a line
+        assert(path.contours.items.len > 0);
+        assert(path.points.items.len - before <= flatten.pieces_max);
     }
 
     /// A quadratic Bézier from the current point through `control` to `to`, as the
@@ -373,33 +333,31 @@ pub const Path = struct {
         path.curve_to(budget, controls[0], controls[1], to);
     }
 
-    /// Where a segment to `to` starts: the current point, in a new contour when the
-    /// last was closed (8.5.2.1); null for none, where `to` begins a contour instead,
-    /// or for a path out of room, where the contour it's in may never have begun.
+    /// Where a segment to `to` starts: the current point, in a new contour after a closed one
+    /// (8.5.2.1). Null where `to` begins the path, or the path is over.
     fn start_of(path: *Path, to: Point) ?Point {
         const at = path.current orelse {
-            path.move_to(to); // A segment with no start begins one at its end
+            path.move_to(to);
             return null;
         };
         if (path.contours.items.len == 0) {
-            assert(path.over); // A current point began one, but for a path out of room
+            assert(path.over);
             return null;
         }
         if (path.contours.items[path.contours.items.len - 1].closed) path.move_to(at);
         if (path.contours.items[path.contours.items.len - 1].closed) {
-            assert(path.over); // The contour it began found no room
+            assert(path.over);
             return null;
         }
         return at;
     }
 
-    /// Closes the last contour back to its start, which it joins: a last point at the
-    /// start already is left out, as the closing segment reaches it. The closing
-    /// segment is one of its segments, so a point closed alone is stroked as a dot.
+    /// Closes the last contour back to its start, by a segment of its own: a last point there
+    /// already is left out.
     pub fn close(path: *Path) void {
-        if (path.contours.items.len == 0) return; // Nothing drawn yet: nothing to close
+        if (path.contours.items.len == 0) return;
         const last = &path.contours.items[path.contours.items.len - 1];
-        assert(last.start < path.points.items.len); // It began with its point
+        assert(last.start < path.points.items.len);
         const start = path.points.items[last.start];
         if (path.points.items.len - last.start > 1) {
             if (same(path.points.items[path.points.items.len - 1], start)) _ = path.points.pop();
@@ -410,24 +368,21 @@ pub const Path = struct {
         assert(path.points.items.len > last.start);
     }
 
-    /// `re`'s rectangle, its corners `corners` in turn through the transform, a closed
-    /// contour of its own, kept as a rectangle when it's the path's first and lies
-    /// square to the page: each side running across or down.
+    /// `re`'s rectangle, its corners `corners` in turn through the transform, a closed contour
+    /// of its own.
     pub fn rectangle(path: *Path, corners: [4]Point) void {
         path.move_to(corners[0]);
         for (corners[1..]) |corner| path.line_to(corner);
         path.close();
-        if (path.over) return; // Its contour may be another's: drawn as nothing anyway
+        if (path.over) return;
         const index = path.contours.items.len - 1;
         if (index == 0) path.rectangle_first = square_to_page(corners);
         assert(path.contours.items[index].closed);
-        // Its corners at most
         assert(path.points.items.len - path.contours.items[index].start <= corners.len);
     }
 
-    /// The rectangle the path is, lying square to the page, when it's that and nothing
-    /// else: one `re` made, or four corners given in turn, each side running across
-    /// and down by turns, as producers draw a page's frame by lines.
+    /// The rectangle lying square to the page that's all the path is: one `re` made, or four
+    /// corners given in turn, as producers draw a page's frame by lines.
     pub fn rectangle_only(path: *const Path) ?Box {
         if (path.over) return null;
         if (path.contours.items.len != 1) return null;
@@ -437,15 +392,13 @@ pub const Path = struct {
             return kept;
         }
         const points = path.contour_points(0);
-        // Back at its start without closing: that point is the start again
         const back = points.len == 5 and same(points[0], points[4]);
         const corners = if (back) points[0..4] else points;
         if (corners.len != 4) return null;
         return turning_rectangle(corners[0..4].*);
     }
 
-    // usize: an index into a list
-    fn contour_points(path: *const Path, index: usize) []const Point {
+    fn contour_points(path: *const Path, index: u32) []const Point {
         assert(index < path.contours.items.len);
         const start = path.contours.items[index].start;
         const contours = path.contours.items;
@@ -453,20 +406,19 @@ pub const Path = struct {
             contours[index + 1].start
         else
             path.points.items.len;
-        assert(start < end); // Each began with its point
+        assert(start < end);
         return path.points.items[start..end];
     }
 };
 
-/// The rectangle `corners` bound when each side runs straight across or down, as
-/// a rectangle's do through a transform that neither turns it nor slants it but by
-/// quarter turns; null for any other, or a corner no number gives.
+/// The rectangle `corners` bound when each side runs straight across or down: null for any
+/// other, or a corner no number gives.
 fn square_to_page(corners: [4]Point) ?Box {
     for (corners, 0..) |corner, i| {
         const next_corner = corners[(i + 1) % corners.len];
         if (!std.math.isFinite(corner.x) or !std.math.isFinite(corner.y)) return null;
-        // A side running aslant
-        if (corner.x != next_corner.x and corner.y != next_corner.y) return null;
+        const aslant = corner.x != next_corner.x and corner.y != next_corner.y;
+        if (aslant) return null;
     }
     const bounds: Box = .{
         .x0 = @min(@min(corners[0].x, corners[1].x), @min(corners[2].x, corners[3].x)),
@@ -479,10 +431,8 @@ fn square_to_page(corners: [4]Point) ?Box {
     return bounds;
 }
 
-/// The rectangle four corners in turn make when their sides run across and down by
-/// turns, none of no length: so each corner is one, and the four close a rectangle.
-/// Null for any other four points: a bowtie's sit on a box's corners but run aslant,
-/// and a line folded back on itself runs across twice.
+/// The rectangle four corners in turn make when their sides run across and down by turns,
+/// each of some length: null for a bowtie, or a line folded back on itself.
 fn turning_rectangle(corners: [4]Point) ?Box {
     var across: [4]bool = undefined;
     for (corners, &across, 0..) |corner, *side, i| {
@@ -491,43 +441,40 @@ fn turning_rectangle(corners: [4]Point) ?Box {
             side.* = true;
         } else if (corner.x == next_corner.x and corner.y != next_corner.y) {
             side.* = false;
-        } else return null; // Aslant, or of no length
+        } else return null;
     }
     if (across[0] == across[1] or across[1] == across[2]) return null;
     if (across[2] == across[3]) return null;
-    assert(across[3] != across[0]); // Turning by turns, all the way round
+    assert(across[3] != across[0]);
     assert(across[0] == across[2]);
     return square_to_page(corners);
 }
 
-/// The path's inside, every contour closed as filling closes them, added to `shape`. A
-/// path over its room adds nothing.
+/// The path's inside, every contour closed as filling closes them, added to `shape`:
+/// nothing for a path that's over.
 pub fn fill(path: *const Path, shape: *Shape) void {
-    assert(path.contours.items.len <= path.points.items.len); // Each began with its point
+    assert(path.contours.items.len <= path.points.items.len);
     if (path.over) return;
     for (path.contours.items, 0..) |contour, i| {
-        const points = path.contour_points(i);
+        const points = path.contour_points(@intCast(i));
         assert(contour.start < path.points.items.len);
         for (points, 0..) |point, k| shape.line(point, points[(k + 1) % points.len]);
     }
 }
 
-/// The path's stroke in `style`: each contour's segments, dashed when asked, as bands
-/// with their joins and caps, added to `shape` to be filled by the nonzero rule. A
-/// contour of a move alone draws nothing, and one whose segments have no length a dot
-/// with round caps alone (8.5.3.2), as the way a cap faces would be anyone's guess. A
-/// path over its room adds nothing.
+/// The path's stroke in `style`, added to `shape` to be filled by the nonzero rule. A
+/// contour whose segments have no length is a dot, with round caps alone (8.5.3.2).
 pub fn stroke(path: *const Path, style: Stroke, shape: *Shape) void {
     assert(style.width > 0);
-    assert(style.dashes.len <= dash_max); // A longer pattern is drawn solid, as it's set
+    assert(style.dashes.len <= dash_max);
     if (path.over) return;
     const outlined: Outlined = .{ .shape = shape, .pen = style.pen };
     for (path.contours.items, 0..) |contour, index| {
-        const points = path.contour_points(index);
-        assert(points.len > 0); // Each began with its point
-        if (!contour.segmented) continue; // A move alone
+        const points = path.contour_points(@intCast(index));
+        assert(points.len > 0);
+        const move_alone = !contour.segmented;
+        if (move_alone) continue;
         if (points.len == 1) {
-            // Its segments all of no length
             if (style.cap == .round) disc(&outlined, points[0], style.width / 2);
         } else if (style.dashes.len == 0) {
             const whole: Whole = .{ .points = points };
@@ -536,10 +483,8 @@ pub fn stroke(path: *const Path, style: Stroke, shape: *Shape) void {
     }
 }
 
-/// The shape a stroke is added to, and the pen its bands, joins and caps are worked out
-/// with: each made in the pen's space about a point of the path, on the device, and put
-/// there (`Pen.device_way`), so the path's points stay the device's own, none where the
-/// one before it is.
+/// The shape a stroke is added to, and its pen. The path's points stay the device's own:
+/// only the ways out from them go through the pen's space (`Pen.device_way`).
 const Outlined = struct {
     shape: *Shape,
     pen: Pen,
@@ -549,27 +494,24 @@ const Outlined = struct {
 const Whole = struct {
     points: []const Point,
 
-    // usize: a count of a slice's items
-    fn count(line: *const Whole) usize {
-        return line.points.len;
+    fn count(line: *const Whole) u32 {
+        return @intCast(line.points.len);
     }
 
-    // usize: an index into a slice
-    fn at(line: *const Whole, index: usize) Point {
+    fn at(line: *const Whole, index: u32) Point {
         return line.points[index];
     }
 };
 
-/// A dash's polyline as the path's points give it, none where the one before it is:
-/// from where it starts on a segment (`head`), through the path's corners it turns
-/// (`corners`), to where it ends (`tail`), its points read in place rather than copied.
+/// A dash's polyline, from where it starts on a segment (`head`) through the path's corners
+/// it turns to where it ends (`tail`), its corners read in place.
 const Polyline = struct {
     head: ?Point,
     corners: []const Point,
     tail: ?Point,
 
-    /// A dash from `head` through `corners` to `tail`, each end left out where it's the
-    /// corner beside it, so no segment has no length.
+    /// A dash from `head` through `corners` to `tail`, an end null where it's the corner
+    /// beside it, so no segment has no length.
     fn dash(head: Point, corners: []const Point, tail: Point) Polyline {
         const line: Polyline = if (corners.len == 0) .{
             .head = head,
@@ -585,38 +527,35 @@ const Polyline = struct {
         return line;
     }
 
-    // usize: a count of a slice's items
-    fn count(line: *const Polyline) usize {
-        return @intFromBool(line.head != null) + line.corners.len + @intFromBool(line.tail != null);
+    fn count(line: *const Polyline) u32 {
+        const corners: u32 = @intCast(line.corners.len);
+        return @intFromBool(line.head != null) + corners + @intFromBool(line.tail != null);
     }
 
-    // usize: an index into a slice
-    fn at(line: *const Polyline, index: usize) Point {
+    fn at(line: *const Polyline, index: u32) Point {
         const from_head = @intFromBool(line.head != null);
         if (index < from_head) return line.head.?;
         if (index - from_head < line.corners.len) return line.corners[index - from_head];
-        assert(index - from_head == line.corners.len); // The tail, the last
+        assert(index - from_head == line.corners.len);
         return line.tail.?;
     }
 };
 
-/// One polyline's bands, joins and caps, its points two at least, none where the one
-/// before it is: a whole contour's (`Whole`) or a dash's (`Polyline`), each read as it
-/// is held.
+/// The bands, joins and caps of `line`, a contour (`Whole`) or a dash (`Polyline`) of two
+/// points at least, none where the one before it is.
 fn stroke_polyline(shape: *const Outlined, line: anytype, closed: bool, style: Stroke) void {
     const half = style.width / 2;
     const count = line.count();
     assert(count >= 2);
     assert(half > 0);
     const segments = if (closed) count else count - 1;
-    for (0..segments) |k| {
+    for (0..segments) |segment| {
+        const k: u32 = @intCast(segment);
         const start = line.at(k);
         const end = line.at((k + 1) % count);
         band(shape, start, end, half);
-        // The join at `end` with the next segment, but at an open path's last point
-        if (closed or k + 1 < segments) {
-            join(shape, start, end, line.at((k + 2) % count), half, style);
-        }
+        const joins_next = closed or k + 1 < segments;
+        if (joins_next) join(shape, start, end, line.at((k + 2) % count), half, style);
     }
     if (!closed) {
         cap(shape, line.at(1), line.at(0), half, style.cap);
@@ -631,9 +570,8 @@ const Dash = struct {
     segment: u32,
     along: Point,
 
-    /// Its stroke in `style`, ending at `tail` on segment `last` of the polyline
-    /// `points`: a polyline turning the corners between, or a dot where it has no
-    /// length, its caps facing the way the path ran.
+    /// Its stroke in `style`, ending at `tail` on segment `last` of the polyline `points`: one
+    /// of no length has its caps alone, facing the way the path ran.
     fn stroke(
         dash: Dash,
         shape: *const Outlined,
@@ -644,23 +582,21 @@ const Dash = struct {
     ) void {
         assert(dash.segment <= last);
         assert(last < points.len);
-        // The ends of the segments it ran through, each but its last
-        const line: Polyline = .dash(dash.head, points[dash.segment + 1 .. last + 1], tail);
+        const corners = points[dash.segment + 1 .. last + 1];
+        const line: Polyline = .dash(dash.head, corners, tail);
         if (line.count() == 1) {
             caps_alone(shape, dash.head, dash.along, style.width / 2, style.cap);
         } else stroke_polyline(shape, line, false, style);
     }
 };
 
-/// The dashes of one polyline: its length walked, the pattern's on lengths stroked,
-/// each a polyline turning the corners it reaches. Each step along it is work for the
-/// page's budget, as a pattern of tiny dashes steps nearly without end: past it the
-/// rest is passed over.
+/// The dashes of one polyline, each step along the pattern charged to the page's budget,
+/// which ends them: a pattern of no length at all is drawn solid.
 fn stroke_dashed(shape: *const Outlined, points: []const Point, closed: bool, style: Stroke) void {
     var total: f32 = 0;
     for (style.dashes) |length| total += @max(length, 0);
     const whole: Whole = .{ .points = points };
-    if (!(total > 0)) return stroke_polyline(shape, whole, closed, style); // All zero: solid
+    if (!(total > 0)) return stroke_polyline(shape, whole, closed, style);
     assert(points.len >= 2);
     assert(style.dashes.len > 0);
     var pattern: Pattern = .start(style.dashes, style.phase, total);
@@ -671,11 +607,8 @@ fn stroke_dashed(shape: *const Outlined, points: []const Point, closed: bool, st
     for (0..segments) |k| {
         var start = points[k];
         const end = points[(k + 1) % count];
-        // The segment's way, worked out from its ends: where a dash on it is, near its
-        // end, may be the end's very point
         const along = sub(end, start);
         var length = shape.pen.measured(along);
-        // A segment cut into dashes; bounded by the page's budget, spent each turn
         while (length > 0) {
             if (!shape.shape.spend(dash_step_work)) return;
             const step = @min(length, pattern.remaining);
@@ -735,11 +668,11 @@ const Pattern = struct {
     }
 };
 
-/// The rectangle a segment's stroke covers, always wound the same way so the bands of
-/// a path add up under nonzero instead of cancelling where they cross.
+/// The rectangle a segment's stroke covers, wound as every other is (`polygon`), so where
+/// a path's bands cross they add up.
 fn band(shape: *const Outlined, from: Point, to: Point, half: f32) void {
     assert(half > 0);
-    const way = shape.pen.pen_way(sub(to, from)); // In the pen's space, where it's round
+    const way = shape.pen.pen_way(sub(to, from));
     const side = shape.pen.device_way(norm(quarter_turned(way), half));
     polygon(shape, &.{
         .{ .x = from.x + side.x, .y = from.y + side.y },
@@ -749,10 +682,8 @@ fn band(shape: *const Outlined, from: Point, to: Point, half: f32) void {
     });
 }
 
-/// The join at `corner` between the segments `from`–`corner` and `corner`–`to`: a
-/// disc for round, the
-/// triangle across the outer corner for bevel, and the miter's point when its length
-/// stays within the limit (a bevel past it).
+/// The join at `corner` between the segments `from`–`corner` and `corner`–`to`: a disc, a
+/// triangle across the outer corner, or that and the miter's point, within the limit.
 fn join(
     shape: *const Outlined,
     from: Point,
@@ -767,15 +698,14 @@ fn join(
     }
     assert(half > 0);
     const pen = shape.pen;
-    // The two segments' ways and normals in the pen's space, where it's round
     const way_in = pen.pen_way(sub(corner, from));
     const way_out = pen.pen_way(sub(to, corner));
     const normal_in = norm(quarter_turned(way_in), half);
     const normal_out = norm(quarter_turned(way_out), half);
     const turn = cross(way_in, way_out);
-    const sign: f32 = if (turn > 0) -1 else 1; // The outer side of the corner
-    const side_in = pen.device_way(.{ .x = normal_in.x * sign, .y = normal_in.y * sign });
-    const side_out = pen.device_way(.{ .x = normal_out.x * sign, .y = normal_out.y * sign });
+    const outer: f32 = if (turn > 0) -1 else 1;
+    const side_in = pen.device_way(.{ .x = normal_in.x * outer, .y = normal_in.y * outer });
+    const side_out = pen.device_way(.{ .x = normal_out.x * outer, .y = normal_out.y * outer });
     const corner_in: Point = .{ .x = corner.x + side_in.x, .y = corner.y + side_in.y };
     const corner_out: Point = .{ .x = corner.x + side_out.x, .y = corner.y + side_out.y };
     polygon(shape, &.{ corner, corner_in, corner_out });
@@ -788,7 +718,7 @@ fn join(
         .x = normal_in.x + normal_out.x,
         .y = normal_in.y + normal_out.y,
     }, half * miter_ratio);
-    const out = pen.device_way(.{ .x = middle.x * sign, .y = middle.y * sign });
+    const out = pen.device_way(.{ .x = middle.x * outer, .y = middle.y * outer });
     const tip: Point = .{ .x = corner.x + out.x, .y = corner.y + out.y };
     polygon(shape, &.{ corner_in, tip, corner_out });
 }
@@ -796,7 +726,7 @@ fn join(
 /// The cap at `end`, the end of a segment coming from `from`.
 fn cap(shape: *const Outlined, from: Point, end: Point, half: f32, kind: Cap) void {
     assert(half > 0);
-    assert(!same(from, end)); // A segment, its way known
+    assert(!same(from, end));
     switch (kind) {
         .butt => {},
         .round => disc(shape, end, half),
@@ -804,12 +734,11 @@ fn cap(shape: *const Outlined, from: Point, end: Point, half: f32, kind: Cap) vo
     }
 }
 
-/// A dash of no length at `at`, on a path running `along`: both its caps, a disc for
-/// round, a square facing the path's way for square (its two halves, each a cap
-/// standing out from the point), nothing for butt.
+/// A dash of no length at `at`, on a path running `along`: both its caps, a disc for round,
+/// a square facing the path's way for square, nothing for butt.
 fn caps_alone(shape: *const Outlined, at: Point, along: Point, half: f32, kind: Cap) void {
     assert(half > 0);
-    assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's, of some length
+    assert(!same(along, .{ .x = 0, .y = 0 }));
     switch (kind) {
         .butt => {},
         .round => disc(shape, at, half),
@@ -825,9 +754,8 @@ const Reach = enum { ahead, both_ways };
 /// point, or behind it too.
 fn square(shape: *const Outlined, at: Point, along: Point, half: f32, reach: Reach) void {
     assert(half > 0);
-    assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's way: it has a length
+    assert(!same(along, .{ .x = 0, .y = 0 }));
     const pen = shape.pen;
-    // Its way and side in the pen's space, where it's round, put on the device
     const way = pen.pen_way(along);
     const ahead_pen = norm(way, half);
     const ahead = pen.device_way(ahead_pen);
@@ -917,19 +845,13 @@ fn test_stroke(shape_raster: *raster.Raster, path: *const Path, style: Stroke, p
     shape_raster.draw(&shape, .nonzero, .blended, &sink);
 }
 
-test "dashes of any pattern along any path, far from the page or near, stroke safely" {
+test "lines as long as their dashes, but for a float's rounding, stroke safely to their ends" {
     const alloc = std.testing.allocator;
     var shape_raster = try raster.Raster.init(alloc, 40, 40);
     defer shape_raster.deinit(alloc);
     var path: Path = try .init(alloc, test_room);
     defer path.deinit(alloc);
     var pixels: [1600]u8 = undefined;
-    var prng = std.Random.DefaultPrng.init(0x64617368);
-    const rand = prng.random();
-    // Lines as long as some dashes and gaps, whose lengths no float holds: once, the
-    // length left of a segment came to a hair above none with the dash's place at its
-    // very end, a dash begun there took its way from there, which was no way at all,
-    // and its square caps were drawn facing nowhere
     for ([_]f32{ 0.1, 0.2, 0.3, 0.7 }) |length| {
         for (1..60) |count| {
             path.clear();
@@ -940,11 +862,21 @@ test "dashes of any pattern along any path, far from the page or near, stroke sa
             try test_stroke(&shape_raster, &path, style, &pixels);
         }
     }
-    // Lines where a float steps coarsely, and on the page, cut by dashes of any pattern
+}
+
+test "dashes of any pattern along any path, near the page or far off it, stroke safely" {
+    const alloc = std.testing.allocator;
+    var shape_raster = try raster.Raster.init(alloc, 40, 40);
+    defer shape_raster.deinit(alloc);
+    var path: Path = try .init(alloc, test_room);
+    defer path.deinit(alloc);
+    var pixels: [1600]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x64617368);
+    const rand = prng.random();
+    const float_steps_half_a_pixel = 1 << 22;
     for (0..2000) |_| {
         path.clear();
-        // On the page, or millions of pixels past it, where a float's step is a pixel
-        const far: f32 = if (rand.boolean()) 0 else 1 << 22;
+        const far: f32 = if (rand.boolean()) 0 else float_steps_half_a_pixel;
         for (0..rand.intRangeAtMost(u32, 2, 8)) |_| {
             const point: Point = .{
                 .x = far + (rand.float(f32) - 0.25) * 40,
@@ -978,18 +910,41 @@ test "a stroke covers its width, its caps and its dashes" {
     try test_stroke(&shape_raster, &path, .{ .width = 2 }, &pixels);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 20]);
     try std.testing.expectEqual(@as(u8, 0), pixels[2 * 40 + 20]);
-    try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 3]); // Butt: nothing before
+    try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 3]);
     try test_stroke(&shape_raster, &path, .{ .width = 2, .cap = .square }, &pixels);
-    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 4]); // Square: a half-width on
+    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 4]);
     try test_stroke(&shape_raster, &path, .{ .width = 2, .dashes = &.{ 5, 5 } }, &pixels);
-    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 7]); // On: 5 to 10
-    try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 12]); // Off: 10 to 15
-    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 17]); // On again
+    const dash_first = 5 + 2;
+    const gap = dash_first + 5;
+    const dash_second = gap + 5;
+    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + dash_first]);
+    try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + gap]);
+    try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + dash_second]);
+}
+
+test "a subpath of no length is a dot with round caps alone, and a move by itself nothing" {
+    const alloc = std.testing.allocator;
+    const side = 10;
+    var shape_raster = try raster.Raster.init(alloc, side, side);
+    defer shape_raster.deinit(alloc);
+    var path: Path = try .init(alloc, test_room);
+    defer path.deinit(alloc);
+    var pixels: [side * side]u8 = undefined;
+    const middle: Point = .{ .x = 5, .y = 5 };
+    const at_middle = 5 * side + 5;
+    path.move_to(.{ .x = 1, .y = 1 });
+    path.move_to(middle);
+    try std.testing.expectEqual(@as(usize, 1), path.contours.items.len);
+    try test_stroke(&shape_raster, &path, .{ .width = 6, .cap = .round }, &pixels);
+    try std.testing.expectEqual(@as(u8, 0), pixels[at_middle]);
+    path.line_to(middle);
+    for ([_]Cap{ .butt, .square, .round }) |kind| {
+        try test_stroke(&shape_raster, &path, .{ .width = 6, .cap = kind }, &pixels);
+        try std.testing.expectEqual(kind == .round, pixels[at_middle] > 0);
+    }
 }
 
 test "a line's width is in user space: through a stretch, as wide as the stretch makes it" {
-    // `0.3 0 0 0.1 cm 50 w`: once, a round pen of the transform's mean scale drew every
-    // way 50 × √0.03 wide, where across x it's 50 × 0.1 and across y 50 × 0.3
     const xx: f32 = 0.3;
     const yy: f32 = 0.1;
     const width_user: f32 = 50;
@@ -1006,7 +961,7 @@ test "a line's width is in user space: through a stretch, as wide as the stretch
     path.move_to(.{ .x = 5, .y = middle });
     path.line_to(.{ .x = side - 5, .y = middle });
     try test_stroke(&shape_raster, &path, style, &pixels);
-    const across_rows = width_user * yy / 2; // Half its height on the page
+    const across_rows = width_user * yy / 2;
     const inside_row: u32 = middle - @as(u32, @intFromFloat(@floor(across_rows))) + 1;
     try std.testing.expectEqual(@as(u8, 255), pixels[inside_row * side + middle]);
     const outside_row: u32 = middle - @as(u32, @intFromFloat(@ceil(across_rows))) - 1;
@@ -1023,16 +978,14 @@ test "a line's width is in user space: through a stretch, as wide as the stretch
 }
 
 test "a stroke's reach holds all it draws on the device, through a stretched pen too" {
-    // Once its width in the pen's space was taken for the device's: a line stretched
-    // three times wider across than down reached past it, and a pattern's tile made for
-    // that reach left its edges unpainted
     const xx: f32 = 0.3;
     const yy: f32 = 0.1;
     const width_user: f32 = 50;
     const drawn = through(width_user, @sqrt(xx * yy), xx, 0, 0, yy);
     const style: Stroke = .{ .width = drawn.width, .pen = drawn.pen, .miter_limit = 1 };
     const reach = style.reach();
-    try std.testing.expect(reach >= width_user * xx / 2); // Half its width across
+    const half_across = width_user * xx / 2;
+    try std.testing.expect(reach >= half_across);
     const alloc = std.testing.allocator;
     const side = 40;
     var shape_raster = try raster.Raster.init(alloc, side, side);
@@ -1045,8 +998,7 @@ test "a stroke's reach holds all it draws on the device, through a stretched pen
     path.line_to(.{ .x = middle, .y = middle + 5 });
     path.line_to(.{ .x = middle + 5, .y = middle + 5 });
     try test_stroke(&shape_raster, &path, style, &pixels);
-    // Every pixel drawn within its reach of the points' box, a pixel's width more for
-    // one only partly covered
+    const partly_covered = 1;
     const low: [2]f32 = .{ middle, middle - 5 };
     const high: [2]f32 = .{ middle + 5, middle + 5 };
     for (0..side) |y| for (0..side) |x| {
@@ -1056,37 +1008,33 @@ test "a stroke's reach holds all it draws on the device, through a stretched pen
             @as(f32, @floatFromInt(y)) + 0.5,
         };
         for (centre, low, high) |at, least, most| {
-            try std.testing.expect(@abs(at - std.math.clamp(at, least, most)) <= reach + 1);
+            const past = @abs(at - std.math.clamp(at, least, most));
+            try std.testing.expect(past <= reach + partly_covered);
         }
     };
 }
 
-test "a transform that stretches every way alike strokes with the device's own pen" {
-    // Turned, flipped and scaled the same each way, its pen the identity to the bit and
-    // its width the line's through the scale: such a page's strokes are worked out in
-    // the device's space as they always were
+test "a transform that stretches every way alike strokes with the round pen, to the bit" {
     const scale: f32 = 2.5;
     const width_user: f32 = 3;
     for ([_]f32{ 0, 0.3, 1.2, std.math.pi / 2.0, 4 }) |angle| {
         const across = scale * @cos(angle);
         const up = scale * @sin(angle);
-        const area = @abs(across * across - up * -up); // As pdf/matrix.zig finds it
+        const area = @abs(across * across - up * -up);
         const drawn = through(width_user, @sqrt(area), across, up, -up, across);
         try std.testing.expectEqual(Pen{}, drawn.pen);
         try std.testing.expectEqual(width_user * @sqrt(area), drawn.width);
     }
-    const flipped = through(width_user, scale, scale, 0, 0, -scale); // A page's usual flip
+    const flipped = through(width_user, scale, scale, 0, 0, -scale);
     try std.testing.expectEqual(@as(f32, 1), flipped.pen.shape.a);
     try std.testing.expectEqual(@as(f32, 1), flipped.pen.shape.d);
     try std.testing.expectEqual(width_user * scale, flipped.width);
-    const flat = through(width_user, 0, 1, 2, 2, 4); // No area: a hairline's round pen
+    const flat = through(width_user, 0, 1, 2, 2, 4);
     try std.testing.expectEqual(Pen{}, flat.pen);
     try std.testing.expectEqual(@as(f32, 1), flat.width);
 }
 
 test "a stretched pen strokes points a hair apart, its caps facing the device's way" {
-    // Two points the least apart a float can be: once worked out in the pen's space,
-    // they could be one point there, and a cap facing no way failed an assertion
     const alloc = std.testing.allocator;
     const side = 8;
     var shape_raster = try raster.Raster.init(alloc, side, side);
@@ -1106,22 +1054,17 @@ test "a stretched pen strokes points a hair apart, its caps facing the device's 
     }
 }
 
-test "a hairline through a stretch is a pixel wide every way" {
-    // A trace drawn `1 w` through a transform 25 times wider than tall: once, a pen a
-    // pixel wide on average drew it five pixels wide one way and a fifth the other
+test "a hairline through a stretch is a pixel wide every way, its dashes in user space" {
     const xx: f32 = 0.266;
     const yy: f32 = 0.0106;
     const drawn = through(1, @sqrt(xx * yy), xx, 0, 0, yy);
     try std.testing.expectEqual(Pen{ .measure = drawn.pen.measure }, drawn.pen);
     try std.testing.expectEqual(@as(f32, 1), drawn.width);
-    // Its dashes still measured in user space through the scale
     const along_x = drawn.pen.measured(.{ .x = 1, .y = 0 });
     try std.testing.expectApproxEqRel(@sqrt(xx * yy) / xx, along_x, 1e-5);
 }
 
 test "a curve's cut is charged to the page's time, and a path past it is over" {
-    // Once, a curve was cut into tens of thousands of lines on no page's time, and a
-    // page repeating one, its path cleared unfilled each time, took minutes
     const alloc = std.testing.allocator;
     var path: Path = try .init(alloc, test_room);
     defer path.deinit(alloc);
@@ -1132,7 +1075,6 @@ test "a curve's cut is charged to the page's time, and a path past it is over" {
     const lines = path.points.items.len - 1;
     try std.testing.expect(lines > 1);
     try std.testing.expectEqual(page_work_test - lines * cut_line_work, budget.left);
-    // A curve far past the page, cut to the deepest, runs out of the time left
     path.clear();
     path.move_to(.{ .x = 0, .y = 0 });
     const far = 1e8;
@@ -1151,8 +1093,8 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     defer shape_raster.deinit(alloc);
     var path: Path = try .init(alloc, test_room);
     defer path.deinit(alloc);
-    path.close(); // Nothing to close yet
-    path.line_to(.{ .x = 2, .y = 2 }); // Begins a contour
+    path.close();
+    path.line_to(.{ .x = 2, .y = 2 });
     path.line_to(.{ .x = 18, .y = 2 });
     var cutting: Budget = .unlimited;
     path.curve_to(&cutting, .{ .x = 18, .y = 18 }, .{ .x = 2, .y = 18 }, .{ .x = 2, .y = 2 });
@@ -1175,8 +1117,6 @@ test "a point where the path already is adds nothing, so every corner is joined"
     defer shape_raster.deinit(alloc);
     var path: Path = try .init(alloc, test_room);
     defer path.deinit(alloc);
-    // A triangle with a corner given twice, then closed at its start given again: once,
-    // each repeat left a corner without its join, a notch in a thick line
     const left_corner: Point = .{ .x = 5, .y = 35 };
     const apex: Point = .{ .x = 20, .y = 5 };
     const right_corner: Point = .{ .x = 35, .y = 35 };
@@ -1197,7 +1137,6 @@ test "a point where the path already is adds nothing, so every corner is joined"
     var plain: [1600]u8 = undefined;
     try test_stroke(&shape_raster, &path, .{ .width = 6 }, &plain);
     try std.testing.expectEqualSlices(u8, &plain, &repeated);
-    // The miter's tip above the apex, which a corner left unjoined lost
     try std.testing.expect(plain[1 * 40 + 20] > 0);
 }
 
@@ -1210,10 +1149,8 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
     });
     const rectangle = path.rectangle_only().?;
     try std.testing.expectEqual(Box{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 8 }, rectangle);
-    // A second contour: no longer only a rectangle
     path.line_to(.{ .x = 9, .y = 9 });
     try std.testing.expect(path.rectangle_only() == null);
-    // Points that happen to sit on a box's corners, as a bowtie's do, are no rectangle
     path.clear();
     path.move_to(.{ .x = 0, .y = 0 });
     path.line_to(.{ .x = 10, .y = 10 });
@@ -1221,14 +1158,12 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
     path.line_to(.{ .x = 0, .y = 10 });
     path.close();
     try std.testing.expect(path.rectangle_only() == null);
-    // Nor a line folded back on itself, which runs across twice
     path.clear();
     path.move_to(.{ .x = 0, .y = 0 });
     path.line_to(.{ .x = 2, .y = 0 });
     path.line_to(.{ .x = 2, .y = 2 });
     path.line_to(.{ .x = 2, .y = 1 });
     try std.testing.expect(path.rectangle_only() == null);
-    // Four corners drawn by lines, back to the start, are one
     path.clear();
     path.move_to(.{ .x = 1, .y = 1 });
     path.line_to(.{ .x = 1, .y = 4 });
@@ -1237,7 +1172,6 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
     path.line_to(.{ .x = 1, .y = 1 });
     const lined = path.rectangle_only().?;
     try std.testing.expectEqual(Box{ .x0 = 1, .y0 = 1, .x1 = 5, .y1 = 4 }, lined);
-    // A rectangle turned a little is a polygon
     path.clear();
     path.rectangle(.{
         .{ .x = 0, .y = 0 }, .{ .x = 4, .y = 1 }, .{ .x = 3, .y = 5 }, .{ .x = -1, .y = 4 },

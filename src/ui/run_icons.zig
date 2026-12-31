@@ -1,9 +1,6 @@
-//! Running's two icons, drawn with smooth edges as the letters beside them are: the
-//! text waveform changes so small a gray cleanly. The pause button, a ring with two
-//! bars while the phrases go on and a triangle once stopped, and the dial, a thin ring
-//! thickening round from twelve o'clock like a clock's hand over a phrase's time, with
-//! an arrow in its middle while the pace has just gone up or down. Where they go is
-//! running's screen's (screens/reader/run_view.zig).
+//! Running's two icons, the pause button and the dial, their sizes in points as every other.
+//! Their edges are smooth as the letters' beside them are: the text waveform changes so small
+//! a gray cleanly. Where they go is running's screen's (screens/reader/run_view.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const page_mod = @import("../gfx/page.zig");
@@ -12,19 +9,20 @@ const style = @import("style.zig");
 const Page = page_mod.Page;
 const Trace = page_mod.Trace;
 
-/// Sizes in points, turned into the screen's pixels by its density as every other size
-/// is (style.zig), so the icons match their words on any device.
+/// The dial's, to the outside of its ring.
 pub const dial_radius_px = style.pt(5.25);
 const ring_px = style.stroke;
-const sweep_px = style.pt(1.75); // How thick the ring is where it has swept
-const arrow_half_px = style.pt(1.75); // The arrow's half width, and its height
+/// How thick the ring is where it has swept.
+const sweep_px = style.pt(1.75);
+/// The dial's arrow's half width, and its height.
+const arrow_half_px = style.pt(1.75);
 /// Steps of the sweep, as a clock's hours: each a refresh of the dial alone.
 pub const dial_steps = 12;
 pub const pause_radius_px = style.pt(5.75);
-/// The pause bars: each this far from the middle, and this wide; and how far right of
-/// the middle the carry-on triangle's left side sits, so it looks centred.
+/// Each pause bar's inner side, out from the button's middle.
 const pause_bar_gap_half_px = style.pt(0.75);
 const pause_bar_width_px = style.pt(1);
+/// How far right of the button's middle the carry-on triangle's is, to look centred.
 const play_shift_px = style.pt(0.75);
 /// Twelve o'clock, as an angle y down, and a whole turn round from it.
 const twelve = -std.math.pi / 2.0;
@@ -33,10 +31,9 @@ const turn = 2 * std.math.pi;
 comptime {
     assert(ring_px < sweep_px);
     assert(sweep_px + arrow_half_px < dial_radius_px);
-    assert(dial_radius_px < pause_radius_px); // The button a little larger
-    // The bars sit inside the ring, clear of it
+    assert(dial_radius_px < pause_radius_px);
     assert(pause_bar_gap_half_px + pause_bar_width_px < pause_radius_px - ring_px);
-    assert(play_shift_px < pause_radius_px / 2); // The triangle keeps its left side
+    assert(play_shift_px < pause_radius_px / 2);
 }
 
 /// Which way the dial's arrow points: up for a quicker pace, down for a slower.
@@ -100,25 +97,27 @@ const PauseShape = struct {
         const r: f32 = pause_radius_px;
         const m = shape.middle;
         t.ring(m.centre, r, r - ring_px);
-        const icon = r / 2; // The bars' and the triangle's half height
-        assert(icon > pause_bar_gap_half_px + pause_bar_width_px);
+        const half_height = r / 2;
+        assert(half_height > pause_bar_gap_half_px + pause_bar_width_px);
         if (shape.stopped) {
-            // A triangle pointing right, its middle a little right of the centre
-            const from = -icon + play_shift_px;
-            t.polygon(&.{ m.at(from, -icon), m.at(from + 2 * icon, 0), m.at(from, icon) });
+            const from = -half_height + play_shift_px;
+            const tip = from + 2 * half_height;
+            t.polygon(&.{ m.at(from, -half_height), m.at(tip, 0), m.at(from, half_height) });
             return;
         }
         const bar_in: f32 = pause_bar_gap_half_px;
         const bar_out = bar_in + pause_bar_width_px;
-        m.bar(t, bar_in, bar_out, icon);
-        m.bar(t, -bar_out, -bar_in, icon);
+        m.bar(t, bar_in, bar_out, half_height);
+        m.bar(t, -bar_out, -bar_in, half_height);
     }
 };
 
-/// The dial: a thin ring, thick where it has swept, with an arrow up or down in it.
+/// The dial: a thin ring, thick where it has swept, traced as one outline and its hole, so no
+/// two shapes overlap (`Page.fill`), with an arrow up or down in it.
 const DialShape = struct {
     middle: Middle,
-    swept: f32, // How far round, from twelve o'clock, in radians
+    /// How far round it has swept from twelve o'clock, in radians.
+    swept: f32,
     arrow: ?Arrow,
 
     pub fn trace(shape: DialShape, t: *Trace) void {
@@ -126,17 +125,13 @@ const DialShape = struct {
         assert(shape.swept < turn);
         const r: f32 = dial_radius_px;
         const m = shape.middle;
-        // The outer circle, and inside it, traced back, the hole: out to the swept
-        // ring's inside from twelve o'clock clockwise as far as it has swept, and out
-        // to the thin ring's for the rest of the turn. One outline, never two laid over
-        // each other, whose edges the raster would add up
         t.arc(m.centre, r, twelve, twelve + turn);
         t.close();
-        t.arc(m.centre, r - ring_px, twelve + turn, twelve + shape.swept);
-        t.arc(m.centre, r - sweep_px, twelve + shape.swept, twelve);
+        const swept_to = twelve + shape.swept;
+        t.arc(m.centre, r - ring_px, twelve + turn, swept_to);
+        t.arc(m.centre, r - sweep_px, swept_to, twelve);
         t.close();
         const way = shape.arrow orelse return;
-        // A triangle, its point up for a quicker pace, down for a slower
         const h: f32 = arrow_half_px;
         const point: f32 = switch (way) {
             .up => -h / 2,
@@ -196,7 +191,7 @@ test "the dial darkens as it sweeps, and its arrow and the button's stop show" {
         @memset(&pixels, 0xff);
         dial(page, middle, middle, @intCast(step), null);
         const now = ink(page, corner, corner, dial_side);
-        try std.testing.expect(now > last or step == 0); // Thicker with each step
+        try std.testing.expect(now > last or step == 0);
         last = now;
     }
     @memset(&pixels, 0xff);
@@ -205,7 +200,6 @@ test "the dial darkens as it sweeps, and its arrow and the button's stop show" {
     @memset(&pixels, 0xff);
     dial(page, middle, middle, 0, .up);
     try std.testing.expect(ink(page, corner, corner, dial_side) > plain);
-    // Bars and a triangle differ, and both are inside the ring
     @memset(&pixels, 0xff);
     pause_button(page, middle, middle, false);
     const bars = ink(page, 0, 0, side);

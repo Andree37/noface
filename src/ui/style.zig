@@ -1,40 +1,38 @@
-//! Layout and tones every screen shares, so they stay in step.
+//! Layout and tones every screen shares, so they stay in step. A tint is how far what's drawn
+//! is lightened toward white (`Page.tint`).
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../model/device.zig");
 const geometry = @import("../base/geometry.zig");
 
+const tenths_of_mm_per_inch = 254;
+const fingertip_tenths_of_mm_min = 84;
+
 comptime {
-    // The steps grow, each from the one before
     const steps = [_]comptime_int{
         space.hair,  space.tiny, space.small, space.snug, space.medium,
         space.roomy, space.wide, space.wider, space.band, space.tall,
     };
     for (steps[0 .. steps.len - 1], steps[1..]) |smaller, larger| assert(smaller < larger);
-    // A fingertip's taps, about 8.5 mm, whatever the density
-    assert(fingertip * 254 >= screen.dpi * 84);
+    assert(fingertip * tenths_of_mm_per_inch >= screen.dpi * fingertip_tenths_of_mm_min);
 }
 
-/// The screen every layout is worked out for: the model this build is laid out for;
-/// its size comes from the device's own facts (model/device.zig), never typed in here.
+/// The screen every layout is worked out for: that of the model this build is for.
 pub const screen = device.screen(device.target);
 /// As untyped numbers, as layout arithmetic takes them in signed and unsigned alike.
 pub const screen_width: comptime_int = screen.width_px;
 pub const screen_height: comptime_int = screen.height_px;
-/// A length in typographic points, a 72nd of an inch, as this screen's pixels. Every
-/// size in the interface is written in points, here and nowhere else, so it's the same
-/// size on any device, whatever its density; the screens build theirs from the names
-/// below, never from numbers of their own.
+/// A length in typographic points, a 72nd of an inch, as this screen's pixels: the
+/// interface's sizes are written in these, here and nowhere else.
 pub fn pt(comptime points: comptime_float) comptime_int {
     comptime assert(points >= 0);
     return comptime screen.px_from_pt(points);
 }
 
-/// The steps every gap, inset and band is made of, smallest to largest: each about
-/// twice or one and a half times the one before, so two sizes either match or differ
-/// enough to be seen.
+/// The steps every gap, inset and band is made of, smallest to largest, any two of them far
+/// enough apart to be told apart.
 pub const space = struct {
-    pub const hair = pt(1); // A line's breadth apart
+    pub const hair = pt(1);
     pub const tiny = pt(2);
     pub const small = pt(3);
     pub const snug = pt(4);
@@ -42,7 +40,7 @@ pub const space = struct {
     pub const roomy = pt(8);
     pub const wide = pt(12);
     pub const wider = pt(16);
-    pub const band = pt(24); // A fingertip
+    pub const band = pt(24);
     pub const tall = pt(32);
 };
 
@@ -53,10 +51,12 @@ pub const text = struct {
     pub const footer = pt(6.75);
     pub const small = pt(8.25);
     pub const title = pt(8.25);
-    pub const sample = pt(8.75); // A typeface's name in itself, a note's text
+    /// A typeface's name in itself, and a note's text.
+    pub const sample = pt(8.75);
     pub const body = pt(11);
     pub const hero = pt(13.5);
-    pub const phrase = pt(20.25); // Running mode's phrase, read from a stride away
+    /// Running mode's phrase, read from a stride away.
+    pub const phrase = pt(20.25);
 };
 
 /// The interface's lines, as a share of their text's size: a line of `size` text and
@@ -67,24 +67,26 @@ pub fn line_step(comptime size: comptime_int) comptime_int {
     return @intFromFloat(@round(size * leading));
 }
 
-pub const margin = pt(17.25); // Left and right edge of interface text
+/// The room left clear either side of the interface's text.
+pub const margin = pt(17.25);
 /// The least a control takes taps across: about 8.5 mm, a fingertip.
 pub const fingertip = space.band;
-/// The reading page: its text's room under the clock and over the footer, a
-/// paragraph's first-line indent, the line under a highlight (its thickness, and how
-/// far up from the foot of its line's height it sits, under the descenders), and how
-/// far round a note's mark a tap still opens it, the mark being small.
+/// The reading page: the room over its text for the clock and under it for the footer, and
+/// what's drawn among its lines.
 pub const reading = struct {
     pub const top = pt(21.5);
     pub const bottom = pt(36);
+    /// A paragraph's first line's.
     pub const indent = pt(14.5);
     pub const underline_thick = underline;
+    /// The top of the line under a highlight, up from the foot of its line's height.
     pub const underline_above_foot = pt(2.5);
+    /// How far round a note's mark a tap still opens it.
     pub const mark_reach = pt(7.25);
 
     comptime {
-        assert(underline_above_foot > underline_thick); // Within its line's height
-        assert(top < bottom); // The footer takes more than the clock
+        assert(underline_above_foot > underline_thick);
+        assert(top < bottom);
     }
 };
 
@@ -111,50 +113,65 @@ pub const slider_inset = pt(26.5);
 /// screens opened over it, which stay under it.
 pub const status_height = pt(23);
 
-/// The clock over a page, in a band from the screen's top, and the line through its
-/// middle that the toolbar's clock and status icons sit on too, so the time stays put
-/// as the toolbar opens and closes over the page.
+/// The clock over a page, in a band from the screen's top, and the line through its middle,
+/// which the toolbar's clock and status icons sit on too.
 pub const page_clock = struct {
     pub const top = space.snug;
     pub const height = space.wide;
     pub const middle = top + height / 2;
 };
 
-// Tones. A tint lightens what's already drawn toward white by this much.
 pub const black = 0x00;
 pub const white = 0xff;
-pub const rule = 0xb0; // Thin dividing lines, and a sheet's grab bar
-pub const faded = 0x50; // Tint over choices that aren't selected
-pub const quiet = 0x60; // Tint over secondary text: a caption, a hint, a sample
-pub const disabled = 0xc8; // Tint over a control that can't be used now
-pub const finished_cover = 0xa0; // Tint over the cover of a book that's been read
-pub const under_sheet = 0xc8; // Tint over what a sheet or card rises over: still seen, faintly
-pub const note_rule = 0xa0; // The line under a footnote's header
-pub const panel_rule = 0x80; // The line across the quick panel
-pub const type_paper = 0xf0; // A typed cover's paper: a shade off white, read as one
-pub const track = 0xb8; // A progress bar's track, under its black fill
-/// The reading calendar's days, by how long was read in them, lightest for none: one
-/// gray going darker, in even steps of the panel's sixteen.
+/// Thin dividing lines, and a sheet's grab bar.
+pub const rule = 0xb0;
+/// Tint over choices that aren't selected.
+pub const faded = 0x50;
+/// Tint over secondary text: a caption, a hint, a sample.
+pub const quiet = 0x60;
+/// Tint over a control that can't be used now.
+pub const disabled = 0xc8;
+/// Tint over the cover of a book that's been read.
+pub const finished_cover = 0xa0;
+/// Tint over what a sheet or card rises over: still seen, faintly.
+pub const under_sheet = 0xc8;
+/// The line under a footnote's header.
+pub const note_rule = 0xa0;
+/// The line across the quick panel.
+pub const panel_rule = 0x80;
+/// A typed cover's paper: a shade off white, read as white.
+pub const type_paper = 0xf0;
+/// A progress bar's track, under its black fill.
+pub const track = 0xb8;
+/// The reading calendar's days, by how long was read in them, from none: grays going darker
+/// in the panel's own sixteen.
 pub const reading_ramp = [_]u8{ 0xee, 0xbb, 0x88, 0x55, 0x00 };
-pub const placeholder = 0x90; // Tint over a search field's hint
-// The keyboard: a light tray, keys white on it with a soft shadow, and the keys that
-// aren't letters (delete, shift, the layers) a step darker
+/// Tint over a search field's hint.
+pub const placeholder = 0x90;
+/// What the keyboard's keys, white, sit on.
 pub const key_tray = 0xe2;
 pub const key_shadow = 0xa8;
+/// The keys that aren't characters: delete, shift, the layers.
 pub const key_special = 0xc4;
 
-// Shapes
-pub const stroke = pt(0.5); // A thin line: a rule, an icon's stroke
-/// The finest line the panel draws: one pixel on any screen, for a gray rule that only
-/// divides.
+/// A thin line: a rule, an icon's stroke.
+pub const stroke = pt(0.5);
+/// The finest line the panel draws, one of its pixels, for a gray rule that only divides.
 pub const fine_line = 1;
-pub const border = pt(0.75); // Outline of boxes and cards
-pub const underline = pt(1.25); // Under the selected choice, and a highlight's words
-pub const flash_bar = pt(1.5); // The outline round a book as it's tapped, at once
-pub const sheet_corner = pt(8.75); // A sheet rising from the bottom
-pub const button_corner = pt(5.75); // Buttons, bubbles and tiles
-pub const key_corner = pt(3.25); // Keyboard keys
-pub const bar_corner = pt(2.5); // The bars of a chart
+/// The outline of boxes and cards.
+pub const border = pt(0.75);
+/// The line under the selected choice, and under a highlight's words.
+pub const underline = pt(1.25);
+/// The outline round a book as it's tapped.
+pub const flash_bar = pt(1.5);
+/// A sheet's, rising from the bottom.
+pub const sheet_corner = pt(8.75);
+/// Those of buttons, bubbles and tiles.
+pub const button_corner = pt(5.75);
+/// A keyboard key's.
+pub const key_corner = pt(3.25);
+/// Those of a chart's bars.
+pub const bar_corner = pt(2.5);
 
 /// A point of the screen: the middle of a control's taps, where a script or a test taps
 /// it by name (screens/places.zig), so it follows the control wherever layout puts it.

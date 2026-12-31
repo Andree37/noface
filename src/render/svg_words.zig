@@ -1,15 +1,7 @@
-//! The words in an SVG picture and where each is in it, so a book's drawings are searched
-//! and their words held and highlighted as its text is (model/book.zig `Image.words`).
-//! Its texts are laid out as they're drawn (svg_walk.zig, svg_text.zig), nothing drawn,
-//! and their characters joined into words as a PDF page's are (pdf/text.zig): by the gaps
-//! between them, as a drawing's words may each be a text of its own. Each is read along
-//! its own baseline, so an axis' label set up the page is words too. One in a nested
-//! viewport's clip or past the picture isn't seen, so it's left out; one a `clip-path`
-//! cuts away is found all the same.
-//!
-//! Untrusted, it's bounded: a book's pictures are read on one budget, `book_work_max`,
-//! past which the rest have no words; and a picture has no more text than its markup has
-//! bytes, whatever its `use`s repeat.
+//! The words in an SVG picture and where each is in it, so a book's drawings are searched and
+//! highlighted as its text is (model/book.zig `Image.words`). Its texts are laid out as they
+//! are drawn (svg_walk.zig, svg_text.zig), and their characters joined into words as a PDF
+//! page's are (pdf/text.zig), by the gaps between them.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
@@ -35,9 +27,8 @@ const markup_byte_work = 60;
 /// found to say joined into words: small tags full of attributes take the most.
 const parsed_byte_work = 600;
 
-/// Characters one after another whose baselines run the same way, from `first` to the
-/// next run's: their boxes are turned by `level`, about the picture's corner, so their
-/// baselines run right, as text is joined into words.
+/// Characters one after another, from `first` to the next run's, whose baselines `level`
+/// turns to run right, about the picture's corner, as text is joined into words.
 const Run = struct { level: Matrix, first: u32 };
 
 /// What a picture's words are found in.
@@ -66,11 +57,10 @@ const Reading = struct {
             .x1 = @floatFromInt(picture.width),
             .y1 = @floatFromInt(picture.height),
         };
-        // Bounded: each step is an element, which spends some of the budget, or its end
         while (walk.next()) |step| switch (step) {
             .entered => |*entered| {
                 const at = walk.count - 1;
-                assert(at > 0); // In another, the root at least
+                assert(at > 0);
                 reading.clips[at] = reading.clip_of(entered, reading.clips[at - 1]);
             },
             .leaf => |*leaf| {
@@ -128,9 +118,9 @@ const Reading = struct {
         chars.shrinkRetainingCapacity(kept);
         assert(chars.items.len <= reading.characters_max);
         if (kept == before) return;
-        if (reading.runs.getLastOrNull()) |last| {
-            if (std.meta.eql(last.level, level)) return; // The run goes on
-        }
+        const last = reading.runs.getLastOrNull();
+        const goes_on = last != null and std.meta.eql(last.?.level, level);
+        if (goes_on) return;
         try reading.runs.append(reading.scratch, .{ .level = level, .first = @intCast(before) });
     }
 
@@ -151,7 +141,6 @@ const Reading = struct {
             const start: u32 = @intCast(out.items.len);
             try out.appendSlice(scratch, try pdf_text.page_text(scratch, of_run));
             const found = try scratch.alloc(pdf_text.Word, of_run.len);
-            // Each run's was turned by an invertible one, or it has no characters
             const back = run.level.inverted().?;
             for (found[0..pdf_text.words(of_run, found)]) |*word| {
                 try words.append(scratch, share_of(word, start, back, picture));
@@ -176,10 +165,8 @@ fn level_of(ctm: Matrix) ?Matrix {
     return .{ .a = right, .b = -up, .c = up, .d = right };
 }
 
-/// The words of each SVG in `paragraphs` read into it: its paragraph's text, and where
-/// each is in the picture, in `alloc`, the book's memory; and numbered (model/book.zig
-/// `number_picture_words`). Read in `scratch`, let go of after each. A picture whose
-/// markup won't read, or that `scratch` can't hold, has none.
+/// Reads into each SVG of `paragraphs` its words, in `alloc`, the book's memory, and into its
+/// paragraph their text. One that won't read, or that `scratch` can't hold, has none.
 pub fn find_all(
     alloc: std.mem.Allocator,
     scratch: *memory.Budget,
@@ -192,12 +179,12 @@ pub fn find_all(
     for (paragraphs) |*p| {
         const picture = if (p.image) |*image| image else continue;
         if (!picture.svg or !p.flows()) continue;
-        assert(p.text.len == 0); // Read once
+        assert(p.text.len == 0);
         scratch.rewind(each);
         const work = scratch.allocator();
         const found = found_in(work, picture, &budget) catch continue;
-        // Its gaps between words may take it past its markup's bytes: then none
-        if (found.text.len > picture.stored_size()) continue;
+        const longer_than_markup = found.text.len > picture.stored_size();
+        if (longer_than_markup) continue;
         p.text = try alloc.dupe(u8, found.text);
         picture.words = try alloc.dupe(book.PictureWord, found.words);
     }
@@ -290,7 +277,7 @@ test "a drawing's words are found where they're drawn, through its uses and tran
     try std.testing.expectEqual(@as(usize, 4), words.len);
     const again = words[3];
     try std.testing.expectEqualStrings("again", p.text[again.start..again.end]);
-    try std.testing.expect(again.left >= 0.5); // Where its `use` puts it
+    try std.testing.expect(again.left >= 0.5);
     try std.testing.expect(again.top > 0.7);
     try std.testing.expect(again.bottom <= 1);
     try std.testing.expect(words[0].right <= words[1].left);
@@ -309,9 +296,11 @@ test "a drawing's label set up the page or along a slope is read in words" {
     const words = p.image.?.words;
     try std.testing.expectEqual(@as(usize, 8), words.len);
     const first = words[0];
-    try std.testing.expect(first.bottom - first.top > first.right - first.left); // Up the page
-    try std.testing.expect(words[1].bottom <= first.top); // Its next word above it
-    try std.testing.expect(words[5].right <= words[4].left); // Upside down, to its left
+    try std.testing.expect(first.bottom - first.top > first.right - first.left);
+    const above_it = words[1];
+    try std.testing.expect(above_it.bottom <= first.top);
+    const upside_down = words[4..6];
+    try std.testing.expect(upside_down[1].right <= upside_down[0].left);
 }
 
 test "a drawing's text repeated by its uses is bounded by its markup, and its time" {

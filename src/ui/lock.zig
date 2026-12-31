@@ -1,7 +1,5 @@
-//! The lock screen's drawing, and what it keeps from one lock to the next. The lock
-//! screen (screens/lock.zig) chooses what to show, the reader's own picture, a book's
-//! cover, or its title, and when; this file draws the title for a book without a
-//! cover, and holds the screens it keeps.
+//! What the lock screen (screens/lock.zig) keeps from one lock to the next, and the title it
+//! draws for a book without a cover.
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
@@ -9,6 +7,8 @@ const draw = @import("draw.zig");
 const style = @import("style.zig");
 const memory = @import("../base/memory.zig");
 const Fonts = @import("fonts.zig").Fonts;
+
+const log = std.log.scoped(.lock);
 
 /// The title drawn for a book without a cover: this far in from either side, its first
 /// line this far over the screen's middle, and the author this far under its last.
@@ -24,22 +24,24 @@ comptime {
     assert(title_top > 0);
 }
 
-/// What the lock screen shows: the reader's own picture, a book's cover (or its title,
-/// for one without), or the title on white for no book. Pictures and books are told
-/// apart by a hash, so a replaced picture or another book is drawn again.
+/// What the lock screen shows: the reader's own picture or a book, told apart by a hash of
+/// which it is, or nothing but white.
 pub const Shown = union(enum) { picture: u64, book: u64, no_book };
 
-/// What the lock screen keeps from one lock to the next, in the App: two whole screens,
-/// made as noface starts (setup.zig), and what's drawn in them. Only the lock screen
-/// uses it (screens/lock.zig).
+/// What the lock screen alone keeps from one lock to the next, in the App: two whole screens,
+/// made as noface starts (setup.zig), and what's drawn in them.
 pub const Kept = struct {
-    saved: []u8, // The screen under it, to put back on waking
-    cover: []u8, // What the lock screen last drew, full screen
+    /// The screen under it, to put back on waking.
+    saved: []u8,
+    /// What the lock screen last drew.
+    cover: []u8,
 
-    shown: ?Shown = null, // What `cover` holds, so it isn't drawn again; null at first
-    picture_bad: ?u64 = null, // A picture of the reader's that didn't decode, by its hash
-    /// How many times the device has locked, counting round: what the library compares
-    /// to see whether it locked since the hidden books were unlocked, under a book too.
+    /// What's in `cover`, null till it's first drawn.
+    shown: ?Shown = null,
+    /// The hash of a picture of the reader's that didn't decode.
+    picture_bad: ?u64 = null,
+    /// How many times the device has locked, counting round: the library compares it to know
+    /// whether it locked since the hidden books were unlocked.
     locks: u32 = 0,
 
     /// Whole screens it keeps, as setup.zig counts them: one a field that holds one.
@@ -51,9 +53,8 @@ pub const Kept = struct {
         break :screens count;
     };
 
-    /// Room for a screen of `pixels` under the lock screen and one for what it draws,
-    /// made in `alloc`. Each is written whole before it's read (`shown` says what `cover`
-    /// holds, null until drawn), so neither is memory until the first lock.
+    /// Two screens of `pixels` made in `alloc`, neither of them memory till the first lock
+    /// writes it whole.
     pub fn init(alloc: std.mem.Allocator, pixels: u32) !Kept {
         assert(pixels > 0);
         const saved = try memory.untouched_in(alloc, u8, pixels);
@@ -66,45 +67,42 @@ pub const Kept = struct {
 
     /// Lets go of both screens, made in `alloc` by `init`.
     pub fn release(k: *Kept, alloc: std.mem.Allocator) void {
-        assert(k.saved.len == k.cover.len); // As made
+        assert(k.saved.len == k.cover.len);
         alloc.free(k.saved);
         alloc.free(k.cover);
         k.* = undefined;
     }
 };
 
-/// No cover: the title, wrapped, and the author under it, on white over the whole
-/// page. Nothing but white for no book.
+/// A book's title and author on white over the whole page, or white alone for no book.
 pub fn render_title(fonts: Fonts, page: Page, title: ?[]const u8, author: []const u8) void {
     assert(page.width == style.screen_width);
     assert(page.height > title_top);
-    @memset(page.buf, style.white); // The whole buffer, as it's put on screen whole
-    const t = title orelse return;
-    const width_available: f32 = @floatFromInt(page.width - 2 * title_side);
+    @memset(page.buf, style.white);
+    const named = title orelse return;
+    draw_title(fonts, page, named, author) catch |err| {
+        log.info("lock: the title drawn in part ({s})", .{@errorName(err)});
+    };
+}
+
+/// The title, wrapped, and the author under its last line.
+fn draw_title(fonts: Fonts, page: Page, title: []const u8, author: []const u8) !void {
+    const avail: f32 = @floatFromInt(page.width - 2 * title_side);
     const font = fonts.hero;
     const step = font.line_height;
-    // Ignored below: what's drawn of the title names the book; the author's place
-    // under it isn't known then, so it's left out rather than drawn over it
-    const lines = draw.wrapped(
+    const lines = try draw.wrapped(
         font,
         page,
         title_side,
         title_top,
         step,
-        t,
-        width_available,
+        title,
+        avail,
         title_lines_max,
-    ) catch return; // Ignored: as said above
+    );
     assert(lines <= title_lines_max);
-    if (author.len > 0) {
-        const author_top = title_top + @as(i32, @intCast(lines)) * step + author_gap;
-        draw.clipped(
-            fonts.small,
-            page,
-            title_side,
-            author_top,
-            author,
-            width_available,
-        ) catch {}; // Ignored: without the author, the title still says which book it is.
-    }
+    if (author.len == 0) return;
+    const author_top = title_top + @as(i32, @intCast(lines)) * step + author_gap;
+    assert(author_top > title_top);
+    try draw.clipped(fonts.small, page, title_side, author_top, author, avail);
 }

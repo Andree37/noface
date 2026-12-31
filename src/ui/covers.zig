@@ -1,9 +1,7 @@
-//! The library's covers, made once at the size they're shown and kept in a pool of
-//! fixed size: a book's picture decoded and scaled, or, for a book without one, its
-//! title and author set in type (about 1 ms each). A cover not seen for a while gives
-//! its slot to the next, and is made again if it comes back. However many books the
-//! library has, and however far it's paged through, every book shows its own cover, in
-//! the same memory, and a page whose covers are kept costs their copies alone.
+//! The library's covers, made once at the size they're shown and kept in a pool of fixed
+//! size however many books there are: a book's picture decoded and scaled, or its title and
+//! author set in type. One not seen for a while gives its slot to the next, and is made again
+//! if it comes back.
 const std = @import("std");
 const assert = std.debug.assert;
 const digest = @import("../base/digest.zig");
@@ -18,16 +16,15 @@ const Page = @import("../gfx/page.zig").Page;
 const memory = @import("../base/memory.zig");
 const page_cache = @import("../layout/page_cache.zig");
 
-/// Covers of the grid kept at once: the page shown and those either side are ready
-/// together, and a page's more stay for paging back and forth.
+/// Covers of the grid kept at once: those of the pages made ready together, and a page's
+/// more for paging back and forth.
 pub const grid_slots: u32 = (pages_ready + 1) * library.page_books_max;
 /// The page shown and the one either side (layout/page_cache.zig).
 const pages_ready = page_cache.slots;
 /// The covers of the hero's size a page shows: the first page's, the book to continue.
 pub const hero_per_page: u32 = 1;
-/// Covers of the hero's size kept, as the grid's are: the first page's, and as many
-/// again as the pages made ready beside it, for the books it was before (a book read
-/// on another device, or the last one finished, coming back to lead).
+/// Covers of the hero's size kept: the first page's, and as many again as the pages made
+/// ready beside it, for the books it was before.
 pub const hero_slots: u32 = (pages_ready + 1) * hero_per_page;
 
 /// What the pool takes, in the library's region.
@@ -35,52 +32,50 @@ pub const bytes: u64 = grid_slots * grid_cover_bytes + hero_slots * hero_cover_b
 const grid_cover_bytes: u32 = style.cover.width * style.cover.height;
 const hero_cover_bytes: u32 = style.cover.hero_width * style.cover.hero_height;
 
-// A cover set in type, for a book with no picture: its title from under the head the
-// library's badges take down, a short rule under it, and the author along the bottom,
-// over the foot they take.
-/// The band at the cover's head the library draws its badges in, the title kept under
-/// it, so a badge is never drawn over the title (ui/library.zig `cover_head`).
+/// A cover set in type, down from its top: the band of the library's badges, the title, a
+/// short rule under it, and the author along the bottom, over the badges' other band.
 const type_head = library.cover_head;
-const type_title_gap = style.space.hair; // Between the head and the title's highest letters
-/// How high the title's letters reach over their baseline, at most: the size of the
-/// cover font it's set in (setup.zig), which a font is scaled to (gfx/font.zig
-/// `Font.init`).
+/// Between the head and the title's highest letters.
+const type_title_gap = style.space.hair;
+/// How high the title's letters reach over their baseline at most: the size of the cover
+/// font (setup.zig), which `Font.init` scales a font to.
 const type_title_reach = style.text.sample;
 /// From the cover's top to the title's first baseline.
 const type_title_top = type_head + type_title_gap + type_title_reach;
-const type_title_step = style.line_step(style.text.sample); // The cover type's lines
-/// From the title's last baseline to the rule's top: past its lowest letters, which
-/// reach under it far less than a line's step, so a long title keeps its lines.
+const type_title_step = style.line_step(style.text.sample);
+/// From the title's last baseline to the rule's top, past its lowest letters.
 const type_rule_drop = style.space.medium;
 const type_rule_height = style.space.hair;
 const type_rule_width = style.space.wide;
-const type_inset = style.space.medium; // The title and author in from the cover's sides
-const type_edge = style.stroke; // Its outline
-const picture_edge = style.fine_line; // A picture's outline (`framed`)
-/// The band at the cover's foot the library draws its badges in, the author kept above
-/// it, so a badge is never drawn over the author (ui/library.zig `cover_foot`).
+/// The title and author in from the cover's sides.
+const type_inset = style.space.medium;
+/// The outline of a cover set in type.
+const type_edge = style.stroke;
+/// The outline of a picture's (`framed`).
+const picture_edge = style.fine_line;
 const type_foot = library.cover_foot;
-const type_author_gap = style.space.hair; // Between the author's lowest letters and the foot
-/// How far the author's letters reach, from the lowest under their baseline to the
-/// highest over it: the size of the caption font it's set in (setup.zig), which a font
-/// is scaled to (gfx/font.zig `Font.init`).
+/// Between the author's lowest letters and the foot.
+const type_author_gap = style.space.hair;
+/// How far the author's letters reach, from the lowest to the highest: the size of the
+/// caption font (setup.zig), which `Font.init` scales a font to.
 const type_author_reach = style.text.caption;
-const type_rule_gap = style.space.tiny; // At least this between the rule and the author's letters
+/// The least between the rule and the author's letters.
+const type_rule_gap = style.space.tiny;
 /// From the cover's bottom up to the top of its author's letters.
 const type_author_top = type_foot + type_author_gap + type_author_reach;
+/// The lines a long title has at least, on a cover of either size.
+const type_title_lines_least = 4;
 
 comptime {
-    // The page shown and both sides fit, with room to spare; what the pool takes is
-    // counted in the library's region (setup.zig), which checks it all fits
     assert(grid_slots > pages_ready * library.page_books_max);
     assert(hero_slots > hero_per_page);
-    // On a cover set in type, the head's badges, the title's lines, its rule and the
-    // author never meet, a long title's four lines kept, on the grid's covers and the
-    // hero's
+}
+
+comptime {
     for ([_]u32{ style.cover.height, style.cover.hero_height }) |h| {
         const lines = type_title_lines(h);
-        assert(lines >= 4);
-        assert(type_title_top > type_title_step); // A line's place over the first
+        assert(lines >= type_title_lines_least);
+        assert(type_title_top > type_title_step);
         const last_baseline = type_title_top + (lines - 1) * type_title_step;
         const rule_bottom = last_baseline + type_rule_drop + type_rule_height;
         assert(rule_bottom + type_rule_gap <= h - type_author_top);
@@ -88,20 +83,17 @@ comptime {
     for ([_]u32{ style.cover.width, style.cover.hero_width }) |w| assert(w > 2 * type_inset);
 }
 
-/// What a book's cover is made from: its picture, and the book's file it was made from,
-/// or, for a book without one or whose picture doesn't decode, its title and author set
-/// in type. Books alike in all of them show the same cover, so they share it.
+/// What a book's cover is made from: its picture, or its title and author set in type.
+/// Books alike in all of these share a cover.
 pub const Source = struct {
     picture: ?[:0]const u8,
-    /// The book's file the picture was made from, as its size and change time say it
-    /// (`catalog.Entry.file_size`): a book replaced under the same name has its picture
-    /// made again at the same path, and is another cover. 0 without a picture.
+    /// Which version of the book's file the picture is of (`file_version`): 0 without one.
     picture_from: u64,
     title: []const u8,
     author: []const u8,
 
-    /// The seeds of the hashes below, each its own: "noface" and "nofile" in ASCII, so
-    /// the two never feed one another's numbers.
+    /// The seeds of the hashes below, "noface" and "nofile" in ASCII, so neither feeds the
+    /// other its numbers.
     const key_seed: u64 = 0x6e6f66616365;
     const file_version_seed: u64 = 0x6e6f66696c65;
 
@@ -113,27 +105,27 @@ pub const Source = struct {
             .title = e.title,
             .author = e.author,
         };
-        if (source.picture) |p| assert(p.len > 0); // The index keeps none empty
+        if (source.picture) |p| assert(p.len > 0);
         if (source.picture == null) assert(source.picture_from == 0);
         return source;
     }
 
-    /// Which version of the book's file it is, as one number of its size and change time:
-    /// a picture from a file copied over again is told apart from the old one's.
+    /// Which version of a book's file its picture is of, as one number of the file's size and
+    /// change time.
     fn file_version(e: *const catalog.Entry) u64 {
-        assert(e.cover_picture() != null); // Only a picture is told apart by its file
+        assert(e.cover_picture() != null);
         return digest.of_numbers(file_version_seed, &.{ e.file_size, @bitCast(e.file_modified) });
     }
 
-    /// The source as a number: two different ones giving one is about 2^-64.
+    /// The source as a number, no two seen alike.
     fn key(s: Source) u64 {
         var h = std.hash.Wyhash.init(key_seed);
-        // Each part ended, so where one stops and the next starts counts
+        const part_end = &.{0};
         h.update(s.picture orelse "");
-        h.update(&.{0});
+        h.update(part_end);
         h.update(std.mem.asBytes(&s.picture_from));
         h.update(s.title);
-        h.update(&.{0});
+        h.update(part_end);
         h.update(s.author);
         return h.final();
     }
@@ -143,8 +135,8 @@ pub const Pool = struct {
     grid: Shelf(grid_slots, style.cover.width, style.cover.height),
     hero: Shelf(hero_slots, style.cover.hero_width, style.cover.hero_height),
 
-    /// A pool whose pixels come from `budget`, kept for good, and memory only once a
-    /// cover is drawn into them.
+    /// A pool whose pixels come from `budget`, kept for good, memory only as covers are drawn
+    /// into them.
     pub fn init(pool: *Pool, budget: *memory.Budget) !void {
         pool.grid = .{ .pixels = try budget.untouched_one(@TypeOf(pool.grid).Pixels) };
         pool.hero = .{ .pixels = try budget.untouched_one(@TypeOf(pool.hero).Pixels) };
@@ -152,8 +144,8 @@ pub const Pool = struct {
         assert(pool.hero.hand == 0);
     }
 
-    /// Forgets every cover, for a library whose covers may have changed under the same
-    /// names, or whose fonts did (a new scenario in the tests).
+    /// Forgets every cover, for a library whose covers or fonts may have changed under the same
+    /// names.
     pub fn clear(pool: *Pool) void {
         pool.grid.clear();
         pool.hero.clear();
@@ -161,19 +153,17 @@ pub const Pool = struct {
         assert(pool.hero.keys[0] == null);
     }
 
-    /// The grid-sized cover made from `source`, made now, set in `fonts` if it's type,
-    /// when it isn't kept.
+    /// The grid-sized cover made from `source`, made now, set in `fonts` if it's type, when it
+    /// isn't kept.
     pub fn grid_cover(pool: *Pool, fonts: Fonts, source: Source) ![]const u8 {
         const cover = try pool.grid.get(fonts, source);
         assert(cover.len == grid_cover_bytes);
         return cover;
     }
 
-    /// Makes the grid-sized cover of `source` ready for `grid_cover`, kept as if just
-    /// shown. True when that took making it, the work a caller paces; false for one
-    /// kept already, or one whose type couldn't be set, which drawing it says.
+    /// Makes the grid-sized cover of `source` ready for `grid_cover`: true when that took
+    /// making it, false for one kept already, or one that can't be made.
     pub fn prepare_grid(pool: *Pool, fonts: Fonts, source: Source) bool {
-        // Ignored: as said above, drawing it tries again and fails with the reason
         const kept = pool.grid.keep(fonts, source) catch return false;
         assert(pool.grid.keys[kept.slot] == source.key());
         return kept.made_now;
@@ -186,18 +176,14 @@ pub const Pool = struct {
         return cover;
     }
 
-    /// Makes the hero-sized cover of `source` ready for `hero_cover`, as `prepare_grid`:
-    /// a making of its own, larger than a grid cover's, paced apart.
+    /// Makes the hero-sized cover of `source` ready for `hero_cover`, as `prepare_grid`.
     pub fn prepare_hero(pool: *Pool, fonts: Fonts, source: Source) bool {
-        // Ignored: as `prepare_grid` says
         const kept = pool.hero.keep(fonts, source) catch return false;
         assert(pool.hero.keys[kept.slot] == source.key());
         return kept.made_now;
     }
 
-    /// Whether the grid keeps `source`'s cover: looked up only, nothing made or marked
-    /// used. What a cover shows is its source's alone (`Source`), kept or made again:
-    /// whether it's kept says only whether showing it takes making it.
+    /// Whether the grid keeps `source`'s cover: looked up only, nothing made or marked used.
     pub fn grid_keeps(pool: *const Pool, source: Source) bool {
         return pool.grid.slot_of(source.key()) != null;
     }
@@ -208,9 +194,8 @@ pub const Pool = struct {
     }
 };
 
-/// `slots` covers of `width` x `height`, each found by its source's key, given back by
-/// CLOCK: the hand passes over slots used since it last came round (clearing that),
-/// and takes the first that wasn't.
+/// `slots` covers of `width` x `height`, each found by its source's key. A new one takes the
+/// slot CLOCK gives: the first the hand comes to that wasn't used since it last came round.
 fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
     comptime assert(slots > 0);
     comptime assert(width * height > 0);
@@ -219,13 +204,14 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
         const Pixels = [slots][width * height]u8;
 
         pixels: *Pixels,
-        keys: [slots]?u64 = @splat(null), // Null: no cover in it
+        /// The source each slot's cover is made from: null for a slot without one.
+        keys: [slots]?u64 = @splat(null),
         used: [slots]bool = @splat(false),
         hand: u32 = 0,
 
         fn clear(s: *S) void {
             assert(s.hand < slots);
-            s.keys = @splat(null); // Nothing kept
+            s.keys = @splat(null);
             s.used = @splat(false);
             s.hand = 0;
         }
@@ -260,20 +246,19 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
             return null;
         }
 
-        /// Makes `source`'s cover in the slot the hand gives, and returns it: its picture
-        /// decoded, else its title set in type. A slot whose type couldn't be set keeps
-        /// nothing, so it's never taken for a cover.
+        /// Makes `source`'s cover in the slot the hand gives, which keeps nothing till it's made
+        /// whole, and returns the slot.
         fn fill(s: *S, fonts: Fonts, key: u64, source: Source) !u32 {
             assert(s.hand < slots);
-            // Twice round at most: the first pass clears every slot's use
-            const slot = for (0..2 * slots) |_| {
+            const rounds_max = 2;
+            const slot = for (0..rounds_max * slots) |_| {
                 const at = s.hand;
                 s.hand = (s.hand + 1) % slots;
                 if (!s.used[at]) break at;
                 s.used[at] = false;
             } else unreachable;
             assert(slot < slots);
-            s.keys[slot] = null; // Made whole below, or nothing
+            s.keys[slot] = null;
             try make(fonts, &s.pixels[slot], width, height, source);
             s.keys[slot] = key;
             return slot;
@@ -296,8 +281,8 @@ fn make(fonts: Fonts, out: []u8, width: u32, height: u32, source: Source) !void 
     try set_in_type(fonts, own, source);
 }
 
-/// A picture's cover outlined with a fine rule, as a card's cover is (ui/card.zig), so
-/// one that's mostly white, as a page of a PDF, stands apart from the white round it.
+/// A picture's cover outlined with a fine rule, so a mostly white one stands apart from the
+/// white round it.
 fn framed(page: Page) void {
     assert(page.holds_rows());
     assert(page.width > 2 * picture_edge);
@@ -309,11 +294,9 @@ fn framed(page: Page) void {
     page.fill_rect(w - picture_edge, 0, picture_edge, h, style.rule);
 }
 
-/// A book with no picture still gets a real cover: its title set in type, filling
-/// `page`, the cover's own.
+/// The cover of a book with no picture: its title and author set in type, filling `page`.
 fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
     assert(page.holds_rows());
-    // Room inside for the title, its rule and the author
     assert(page.width > 2 * type_inset);
     const w = page.width;
     const h = page.height;
@@ -329,13 +312,10 @@ fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
     const top = type_title_top;
     const used = try draw.wrapped(fonts.cover, page, left, top, step, source.title, avail, lines);
     assert(used <= lines);
-    // The rule under the last line's baseline, its lowest letters over it; a step over
-    // the first, the line before it, for a title of none
     assert(fonts.cover.descent < type_rule_drop);
     const last_baseline = type_title_top + used * type_title_step - type_title_step;
     const rule_y = last_baseline + type_rule_drop;
     page.fill_rect(type_inset, rule_y, type_rule_width, type_rule_height, style.black);
-    // Its lowest letters just over the foot: its highest, then, under `type_author_top`
     const descent = fonts.caption.descent;
     assert(descent >= 0);
     assert(descent < type_author_reach);
@@ -353,8 +333,7 @@ fn type_title_lines(h: u32) u32 {
     return lines;
 }
 
-/// Fonts for the tests, one face at every size: the type covers' look isn't what they
-/// check, only that each is made once and kept.
+/// Fonts for the tests, one face at every size.
 pub const TestFonts = struct {
     font: Font,
 
@@ -369,101 +348,137 @@ pub const TestFonts = struct {
     }
 };
 
-test "a cover set in type has room for its title's lines above the author" {
-    // A long title's four lines at least, on a grid cover and the hero's
-    try std.testing.expect(type_title_lines(style.cover.height) >= 4);
-    try std.testing.expect(type_title_lines(style.cover.hero_height) >= 4);
-}
-
 /// A book whose picture is `path`, which doesn't decode: its cover is set in type.
 fn test_source(path: [:0]const u8) Source {
     return .{ .picture = path, .picture_from = 1, .title = "A Title", .author = "An Author" };
 }
 
-test "the pool keeps every cover it can and gives back the least lately used" {
-    const alloc = std.testing.allocator;
-    var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
-    var pool: Pool = undefined;
-    try pool.init(&budget);
-    defer budget.allocator().destroy(pool.grid.pixels);
-    defer budget.allocator().destroy(pool.hero.pixels);
-    var test_fonts: TestFonts = undefined;
-    try test_fonts.init();
-    const fonts = test_fonts.fonts();
-    var names: [grid_slots + 8][32]u8 = undefined;
-    var paths: [grid_slots + 8][:0]const u8 = undefined;
-    for (&names, &paths, 0..) |*name, *path, i| {
-        path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
+/// A pool of covers and the fonts to set them in, for the tests.
+pub const TestPool = struct {
+    budget: memory.Budget,
+    pool: Pool,
+    face: TestFonts,
+
+    pub fn init(t: *TestPool) !void {
+        t.budget = .{ .name = "covers", .child = std.testing.allocator, .limit = 64 << 20 };
+        try t.pool.init(&t.budget);
+        errdefer t.deinit();
+        try t.face.init();
     }
-    // Pictures that don't decode are set in type, and kept, so they aren't tried again
-    for (paths[0..grid_slots]) |path| _ = try pool.grid_cover(fonts, test_source(path));
-    for (paths[0..grid_slots]) |path| {
-        const key = test_source(path).key();
-        try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key) != null);
+
+    pub fn deinit(t: *TestPool) void {
+        t.budget.allocator().destroy(t.pool.grid.pixels);
+        t.budget.allocator().destroy(t.pool.hero.pixels);
     }
-    // More than fit: older ones give way, and every new one has a slot
-    for (paths[grid_slots..]) |path| _ = try pool.grid_cover(fonts, test_source(path));
-    for (paths[grid_slots..]) |path| {
-        const key = test_source(path).key();
-        try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key) != null);
+
+    pub fn fonts(t: *TestPool) Fonts {
+        return t.face.fonts();
     }
-    pool.clear();
-    const first = test_source(paths[0]);
-    try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, first.key()) == null);
-    // Made ready ahead: made once, then kept
-    try std.testing.expect(pool.prepare_grid(fonts, first));
-    try std.testing.expect(!pool.prepare_grid(fonts, first));
-    // A book without a picture, the same: set in type once
-    const typed: Source = .{
-        .picture = null,
-        .picture_from = 0,
-        .title = "A Title",
-        .author = "An Author",
-    };
-    try std.testing.expect(pool.prepare_grid(fonts, typed));
-    try std.testing.expect(!pool.prepare_grid(fonts, typed));
-    // The hero's, the same, on a shelf of its own: kept as `hero_cover` then finds it
-    try std.testing.expect(!pool.hero_keeps(first));
-    try std.testing.expect(pool.prepare_hero(fonts, first));
-    try std.testing.expect(pool.hero_keeps(first));
-    try std.testing.expect(!pool.prepare_hero(fonts, first));
-    _ = try pool.hero_cover(fonts, first);
-    try std.testing.expect(pool.hero_keeps(first));
+};
+
+/// The sources of more covers than the grid's shelf holds, each its own.
+const TestSources = struct {
+    const count = grid_slots + 8;
+    names: [count][32]u8 = undefined,
+    all: [count]Source = undefined,
+
+    fn init(t: *TestSources) !void {
+        for (&t.names, &t.all, 0..) |*name, *source, i| {
+            const path = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
+            source.* = test_source(path);
+        }
+    }
+};
+
+const typed_source: Source = .{
+    .picture = null,
+    .picture_from = 0,
+    .title = "A Title",
+    .author = "An Author",
+};
+
+test "the pool keeps every cover it has room for, one set in type for want of a picture too" {
+    var kept: TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    var sources: TestSources = .{};
+    try sources.init();
+    const fitting = sources.all[0..grid_slots];
+    for (fitting) |source| _ = try kept.pool.grid_cover(kept.fonts(), source);
+    for (fitting) |source| try std.testing.expect(kept.pool.grid_keeps(source));
 }
 
-test "a cover given back and made again is the same cover, made from the same source" {
-    const alloc = std.testing.allocator;
-    var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
-    var pool: Pool = undefined;
-    try pool.init(&budget);
-    defer budget.allocator().destroy(pool.grid.pixels);
-    defer budget.allocator().destroy(pool.hero.pixels);
-    var test_fonts: TestFonts = undefined;
-    try test_fonts.init();
-    const fonts = test_fonts.fonts();
-    var names: [grid_slots + 1][32]u8 = undefined;
-    var paths: [grid_slots + 1][:0]const u8 = undefined;
-    for (&names, &paths, 0..) |*name, *path, i| {
-        path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
+test "new covers take the slots of older ones, and each has one" {
+    var kept: TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    var sources: TestSources = .{};
+    try sources.init();
+    for (sources.all) |source| _ = try kept.pool.grid_cover(kept.fonts(), source);
+    const newest = sources.all[grid_slots..];
+    for (newest) |source| try std.testing.expect(kept.pool.grid_keeps(source));
+    for (sources.all[0..newest.len]) |source| {
+        try std.testing.expect(!kept.pool.grid_keeps(source));
     }
-    const first = test_source(paths[0]);
-    try std.testing.expect(!pool.grid_keeps(first));
+    kept.pool.clear();
+    for (sources.all) |source| try std.testing.expect(!kept.pool.grid_keeps(source));
+}
+
+test "a cover made ready is made once, whether its picture doesn't decode or it has none" {
+    var kept: TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    const fonts = kept.fonts();
+    for ([_]Source{ test_source("/no/such/cover"), typed_source }) |source| {
+        try std.testing.expect(kept.pool.prepare_grid(fonts, source));
+        try std.testing.expect(!kept.pool.prepare_grid(fonts, source));
+    }
+}
+
+test "the hero's covers are kept apart from the grid's" {
+    var kept: TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    const fonts = kept.fonts();
+    const source = test_source("/no/such/cover");
+    _ = try kept.pool.grid_cover(fonts, source);
+    try std.testing.expect(!kept.pool.hero_keeps(source));
+    try std.testing.expect(kept.pool.prepare_hero(fonts, source));
+    try std.testing.expect(kept.pool.hero_keeps(source));
+    try std.testing.expect(!kept.pool.prepare_hero(fonts, source));
+    _ = try kept.pool.hero_cover(fonts, source);
+    try std.testing.expect(kept.pool.hero_keeps(source));
+}
+
+test "a cover given back and made again has the same pixels" {
+    var kept: TestPool = undefined;
+    try kept.init();
+    defer kept.deinit();
+    const fonts = kept.fonts();
+    var sources: TestSources = .{};
+    try sources.init();
+    const first = sources.all[0];
     var drawn: [grid_cover_bytes]u8 = undefined;
-    @memcpy(&drawn, try pool.grid_cover(fonts, first));
-    try std.testing.expect(pool.grid_keeps(first));
-    // Every slot taken by others, it's given back, then made again: the same pixels,
-    // so a page drawn with it before is still as it would be drawn now
-    for (paths[1..]) |path| _ = try pool.grid_cover(fonts, test_source(path));
-    try std.testing.expect(!pool.grid_keeps(first));
-    try std.testing.expectEqualSlices(u8, &drawn, try pool.grid_cover(fonts, first));
-    // Another title on the same picture is another cover
-    var renamed = first;
+    @memcpy(&drawn, try kept.pool.grid_cover(fonts, first));
+    try std.testing.expect(kept.pool.grid_keeps(first));
+    for (sources.all[1..]) |source| _ = try kept.pool.grid_cover(fonts, source);
+    try std.testing.expect(!kept.pool.grid_keeps(first));
+    try std.testing.expectEqualSlices(u8, &drawn, try kept.pool.grid_cover(fonts, first));
+}
+
+test "a cover is another's by its title, where that ends, or its book's file replaced" {
+    const source = test_source("/no/such/cover");
+    var renamed = source;
     renamed.title = "Another Title";
-    try std.testing.expect(!pool.grid_keeps(renamed));
-    // So is its picture made again from the book's file replaced under the same name
-    var replaced = first;
+    try std.testing.expect(source.key() != renamed.key());
+    var replaced = source;
     replaced.picture_from += 1;
-    try std.testing.expect(!pool.grid_keeps(replaced));
-    // The hero's covers are kept apart from the grid's
-    try std.testing.expect(!pool.hero_keeps(first));
+    try std.testing.expect(source.key() != replaced.key());
+    var shorter = typed_source;
+    shorter.title = "A";
+    shorter.author = "B by C";
+    var longer = typed_source;
+    longer.title = "AB";
+    longer.author = " by C";
+    try std.testing.expect(shorter.key() != longer.key());
 }

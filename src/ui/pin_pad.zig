@@ -56,12 +56,9 @@ pub const changing_top = note_cy - style.space.roomy;
 pub const changing_bottom = dots_cy + style.space.roomy;
 
 comptime {
-    // Every key a fingertip and more, the pad between the margins
     assert(key_size >= style.fingertip);
     assert(pad_left >= style.margin);
     assert(pad_left + pad_width <= style.screen_width - style.margin);
-    // Top to bottom, apart: the lock under the strip, the changing band between the
-    // title and the pad, and the pad above the reset line, on the smallest screen
     assert(lock_cy - style.space.band / 2 > top);
     assert(title_cy + style.space.snug < changing_top);
     assert(changing_bottom < pad_top);
@@ -69,9 +66,8 @@ comptime {
     assert(2 * dot_radius < dot_step);
 }
 
-/// Draws the whole screen under the status strip into `page`: the line `note` and a dot
-/// filled for each of the `typed` digits as `render_changing` draws them, and `foot`,
-/// how to reset the PIN, at the foot.
+/// Draws the whole screen under the status strip into `page`: `note` and the `typed` digits'
+/// dots as `render_changing` does, and `foot`, how to reset the PIN, at the foot.
 pub fn render(fonts: Fonts, page: Page, note: []const u8, typed: u32, foot: []const u8) !void {
     assert(page.height == style.screen_height);
     assert(foot.len > 0);
@@ -166,7 +162,7 @@ pub fn place(key: Key) style.Point {
             }
         }
     }
-    unreachable; // Every key is on the pad
+    unreachable;
 }
 
 test "every key's place is a tap on it, and the pad's gaps are its keys' to their middle" {
@@ -177,12 +173,12 @@ test "every key's place is a tap on it, and the pad's gaps are its keys' to thei
     }
     try std.testing.expectEqual(@as(?Key, .cancel), hit(place(.cancel).x, place(.cancel).y));
     try std.testing.expectEqual(@as(?Key, .delete), hit(place(.delete).x, place(.delete).y));
-    // From the middle of the gap right of 1 is 2, just short of it 1; left of the pad
-    // and over it, nothing
     const one = place(.{ .digit = 1 });
-    const gap_middle = pad_left - key_gap / 2 + key_step;
-    try std.testing.expectEqual(@as(?Key, .{ .digit = 2 }), hit(gap_middle, one.y));
-    try std.testing.expectEqual(@as(?Key, .{ .digit = 1 }), hit(gap_middle - 1, one.y));
-    try std.testing.expectEqual(@as(?Key, null), hit(pad_left - key_gap, one.y));
-    try std.testing.expectEqual(@as(?Key, null), hit(one.x, changing_bottom));
+    const gap_after_one_middle = pad_left - key_gap / 2 + key_step;
+    try std.testing.expectEqual(@as(?Key, .{ .digit = 2 }), hit(gap_after_one_middle, one.y));
+    try std.testing.expectEqual(@as(?Key, .{ .digit = 1 }), hit(gap_after_one_middle - 1, one.y));
+    const left_of_pad = pad_left - key_gap;
+    try std.testing.expectEqual(@as(?Key, null), hit(left_of_pad, one.y));
+    const above_pad = changing_bottom;
+    try std.testing.expectEqual(@as(?Key, null), hit(one.x, above_pad));
 }

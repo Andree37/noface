@@ -14,12 +14,12 @@ const search = @import("../model/search.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const Font = @import("../gfx/font.zig").Font;
 
-/// Where the bar's layout starts: under the library's status strip. A screen may draw
-/// the sheet from higher up (`render_bar`'s `from`); the band down to here is then
-/// the bar's too, so the same `from` goes to `bar_hit` and `hit`.
+/// Where the bar's layout starts, under the library's status strip: a sheet drawn from higher
+/// up has the band down to here for its bar too (`render_bar`'s `from`).
 pub const top = style.status_height;
 
-const bar_gap = style.space.snug; // Over the bar, under the status strip
+/// Over the bar, under the status strip.
+const bar_gap = style.space.snug;
 const bar_top = top + bar_gap;
 const bar_height = style.fingertip;
 /// The bar takes taps this far under what's drawn of it.
@@ -29,26 +29,28 @@ const cancel_width = style.space.roomy + style.space.tall;
 const field_right = style.screen_width - style.margin - cancel_width;
 /// The field's pill stops this far short of Cancel's room.
 const field_gap = style.space.tiny;
-/// Inside the field, its text centred on its middle: the magnifier's middle and the
-/// text's start in from its left, the text's start with no magnifier, the cursor in
-/// from the field's top and bottom, the cursor's width and its gap after the typed
-/// text, and how far the placeholder is faded.
+/// What's inside the field, all centred on its middle.
 const field = struct {
+    /// The magnifier's middle, in from the field's left.
     const icon_inset = style.space.wide;
     const icon_scale = 0.8;
+    /// The text's start, in from the field's left, after a magnifier and without one.
     const text_inset = style.space.band;
     const text_inset_plain = style.space.wide;
+    /// The cursor's ends, in from the field's top and bottom.
     const cursor_inset = style.space.medium;
     const cursor_width = style.space.hair;
+    /// Between the cursor and the words it's beside.
     const cursor_gap = style.space.hair;
 };
 
-const rows_gap = style.space.medium; // Between the bar and the rows
+/// Between the bar and the rows.
+const rows_gap = style.space.medium;
 const rows_top = bar_top + bar_height + rows_gap;
 /// Where what's under the bar starts: a note line, then a list.
 pub const content_top = rows_top;
 const row_height = style.space.band;
-const rows_bottom = keyboard.top; // Down to the keyboard's tray
+const rows_bottom = keyboard.top;
 /// A row's title's and quiet author's baselines, down from its top: the author's
 /// clear of the rule along the row's foot by a letter's tail and more.
 const row_title_drop = style.space.roomy + style.space.tiny;
@@ -75,15 +77,13 @@ pub fn note_baseline(font: *const Font, line: u32) i32 {
 pub const max_rows = (rows_bottom - rows_top) / row_height;
 
 comptime {
-    // The bar, the rows and the keyboard each have their own band, top to bottom.
     assert(bar_top + bar_height + bar_reach_below <= rows_top);
     assert(rows_top + max_rows * row_height <= rows_bottom);
     assert(rows_bottom <= keyboard.top);
     assert(max_rows >= 5);
-    assert(row_title_drop < row_author_drop); // The title over the author
-    assert(row_author_drop + row_author_clear < row_height); // Above the row's rule
-    assert(style.margin + 2 * bar_height < field_right); // The field is wider than its ends
-    // Every tap target is a fingertip tall, or wide.
+    assert(row_title_drop < row_author_drop);
+    assert(row_author_drop + row_author_clear < row_height);
+    assert(style.margin + 2 * bar_height < field_right);
     assert(row_height >= style.fingertip);
     assert(bar_height >= style.fingertip);
     assert(cancel_width >= style.fingertip);
@@ -105,7 +105,8 @@ pub fn hit(from: u32, x: i32, y: i32, rows: u32) Hit {
     if (bar_hit(from, x, y)) |h| return h;
     if (y >= rows_top and y < rows_bottom) {
         const row: u32 = @intCast(@divTrunc(y - rows_top, row_height));
-        assert(row < max_rows + 1); // The band below the last whole row is a part row
+        const cut_off_row = max_rows;
+        assert(row <= cut_off_row);
         if (row < rows) return .{ .row = row };
     }
     return .none;
@@ -130,9 +131,8 @@ pub fn place_row(row: u32) style.Point {
 
 pub const Icon = enum { search, none };
 
-/// Clears from `from` (the bottom of the status strip above, at most `top`) down to
-/// `content_top` and draws the bar: a magnifier when searching, what's typed (or the
-/// `placeholder`), a cursor, and Cancel.
+/// Draws the bar over the band from `from`, at most `top`, down to `content_top`: what's
+/// typed or the `placeholder`, a cursor, `icon` before them, and Cancel.
 pub fn render_bar(
     fonts: Fonts,
     page: Page,
@@ -156,20 +156,17 @@ pub fn render_bar(
     const text_x = left + inset;
     const baseline = fonts.small.centred_on(@intFromFloat(cy));
     const avail = right - r / 2 - text_x;
-    var typed: f32 = 0; // How wide what's typed is drawn: the cursor follows it
+    const before_placeholder = text_x - field.cursor_gap - field.cursor_width;
+    var cursor_x = before_placeholder;
     if (query.len == 0) {
         try fonts.small.draw(page, text_x, baseline, placeholder);
         const avail_px: u32 = @intFromFloat(avail);
         fonts.small.fade(page, @intFromFloat(text_x), baseline, avail_px, style.placeholder);
     } else {
-        // Its end, where letters are being typed, stays in view.
-        typed = try draw.clipped_start(fonts.small, page, text_x, baseline, query, avail);
+        const width = try draw.clipped_start(fonts.small, page, text_x, baseline, query, avail);
+        const after_typed = text_x + width + field.cursor_gap;
+        cursor_x = after_typed;
     }
-    // After what's typed, or, before anything is, just before the placeholder's words
-    const cursor_x = if (query.len > 0)
-        text_x + typed + field.cursor_gap
-    else
-        text_x - field.cursor_gap - field.cursor_width;
     const cursor: u32 = @intFromFloat(cursor_x);
     const cursor_top = bar_top + field.cursor_inset;
     const cursor_height = bar_height - 2 * field.cursor_inset;
@@ -206,14 +203,11 @@ pub fn render_hint(fonts: Fonts, page: Page, hint: []const u8) !void {
 pub const address_rows = 2;
 
 comptime {
-    assert(address_rows < max_rows); // Room for a match after them
+    assert(address_rows < max_rows);
 }
 
-/// The sheet over the status strip's screen, with `typed` in its field as typed, spaces
-/// and all, so every key shows. `matches` are indexes into `entries`, at most
-/// `max_rows` of them; `more` says whether others matched too. When what's typed is a
-/// web address (`site` the one it's on), the first row saves its article and the second
-/// follows it as a reading list (`address_rows`), the matches after them.
+/// The sheet for what's `typed`: a row for each of `matches`, indexes into `entries`, `more`
+/// of them or not, after a web address's own rows (`address_rows`) for its `site`.
 pub fn render(
     fonts: Fonts,
     page: Page,
@@ -221,13 +215,13 @@ pub fn render(
     entries: []const catalog.Entry,
     matches: []const u32,
     more: bool,
+    /// Null for keys already drawn, left as they are.
     keys: ?keyboard.State,
     site: ?[]const u8,
 ) !void {
-    const first: u32 = if (site != null) address_rows else 0; // The row the matches start at
-    assert(matches.len + first <= max_rows);
+    const first_match_row: u32 = if (site != null) address_rows else 0;
+    assert(matches.len + first_match_row <= max_rows);
     assert(page.height > rows_bottom);
-    // Down to the keyboard, or past it when its keys are drawn again too
     const cleared_bottom: u32 = if (keys == null) keyboard.top else page.height;
     page.fill_rect(0, top, page.width, cleared_bottom - top, style.white);
     try render_bar(fonts, page, top, typed, "Title or author", .search);
@@ -242,8 +236,8 @@ pub fn render(
         try fonts.small.draw(page, style.margin, note_y, "No books match.");
     }
     for (matches, 0..) |match, index| {
-        assert(match < entries.len); // An index into `entries`
-        const y = rows_top + (first + @as(u32, @intCast(index))) * row_height;
+        assert(match < entries.len);
+        const y = rows_top + (first_match_row + @as(u32, @intCast(index))) * row_height;
         try draw_row(fonts, page, y, entries[match].title, entries[match].author);
     }
     if (more) {
@@ -252,7 +246,6 @@ pub fn render(
         try fonts.caption.draw(page, style.margin, see_all_y, see_all);
         fonts.caption.fade(page, style.margin, see_all_y, width, style.quiet);
     }
-    // The keys only when they're to be drawn: they change apart from the rest
     if (keys) |state| try keyboard.render(fonts, page, state);
 }
 

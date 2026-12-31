@@ -13,7 +13,8 @@ const toolbar = @import("toolbar.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const Font = @import("../gfx/font.zig").Font;
 
-pub const top = toolbar.top_height; // Under the toolbar, which stays visible above
+/// Under the toolbar, which stays visible above.
+pub const top = toolbar.top_height;
 /// The tabs' band over the list, or the query field's in search, its labels centred in
 /// it; and the line under the open one, under their baseline.
 const header_band = style.space.band + style.space.small;
@@ -36,17 +37,18 @@ const reading_bar_outset = style.space.medium;
 const reading_bar_width = style.space.tiny;
 const reading_bar_height = style.space.wide;
 const reading_bar_drop = (row_height - reading_bar_height) / 2;
-const indent = style.space.wide; // Per level of nesting
-const depth_shown_max = 4; // Deeper rows are indented no further
-const mark_width = style.space.wide; // Room for a bookmark or highlight sign before the text
+/// Each level of nesting's, down to the deepest shown by it.
+const indent = style.space.wide;
+const depth_shown_max = 4;
+/// Room for a bookmark's or highlight's sign before the text.
+const mark_width = style.space.wide;
 const page_label_width = style.space.tall;
 const pager = draw.bottom_pager;
 
 comptime {
     assert(pager.bottom <= style.screen_height);
-    // The deepest row, marked, still leaves room for its text before the page number
-    const text_left = style.margin + depth_shown_max * indent + mark_width;
-    assert(text_left + page_label_width < style.screen_width - style.margin);
+    const text_left_max = style.margin + depth_shown_max * indent + mark_width;
+    assert(text_left_max + page_label_width < style.screen_width - style.margin);
 }
 
 pub const Tab = enum { contents, notes };
@@ -58,12 +60,12 @@ const empty_notes = "No bookmarks or highlights yet.";
 pub const Mark = enum { none, bookmark, highlight };
 
 /// One row: a chapter, a bookmark or a highlight.
-/// `note`, when given, shows on the right instead of the page number ("" for nothing).
 pub const Row = struct {
     label: []const u8,
     page: u32,
     depth: u8 = 0,
     mark: Mark = .none,
+    /// Shown on the right in the page number's place.
     note: ?[]const u8 = null,
     /// The bytes of the label a search found, underlined as a highlight is.
     found: ?Found = null,
@@ -92,9 +94,8 @@ pub fn current(chapters: []const book_model.Chapter, para: u32) ?u32 {
 
 pub const Hit = union(enum) { none, close, tab: Tab, row: u32, prev, next };
 
-/// A list under the header, over the pager, its rows each `row_height` tall: as many
-/// to a page as fit between the two (`rows`), and where they're tapped (`hit`,
-/// `place`). Its pages are turned by `Pages`.
+/// A list under the header and over the pager: how many rows of a height fit a page, and
+/// where they're tapped. Its pages are turned by `Pages`.
 pub const List = struct {
     row_height: u32,
     rows: u32,
@@ -102,9 +103,9 @@ pub const List = struct {
     /// The list of rows `height` tall.
     pub fn of(comptime height: u32) List {
         const list: List = .{ .row_height = height, .rows = (pager.top - list_top) / height };
-        comptime assert(list.row_height >= style.fingertip); // A fingertip's taps a row
+        comptime assert(list.row_height >= style.fingertip);
         comptime assert(list.rows > 0);
-        comptime assert(list_top + list.rows * list.row_height <= pager.top); // Over it
+        comptime assert(list_top + list.rows * list.row_height <= pager.top);
         return list;
     }
 
@@ -140,7 +141,6 @@ pub const List = struct {
         const point: style.Point = switch (h) {
             .close => .{ .x = style.screen_width / 2, .y = top / 2 },
             .tab => |t| .{
-                // Each tab centred in its share of the width
                 .x = tab_width * @as(i32, @intCast(@backingInt(t))) + tab_width / 2,
                 .y = (top + list_top) / 2,
             },
@@ -150,7 +150,7 @@ pub const List = struct {
             },
             .prev => pager.place(.prev),
             .next => pager.place(.next),
-            .none => unreachable, // Not a control
+            .none => unreachable,
         };
         assert(point.y < style.screen_height);
         return point;
@@ -172,9 +172,8 @@ pub const List = struct {
     }
 };
 
-/// A list of `list`'s rows shown a page at a time: which page is up, and what a tap on
-/// it means. Turning the page happens here, so a screen with a list only says what a
-/// tapped row does.
+/// A list of `list`'s rows shown a page at a time: which page is up, turned here, and what a
+/// tap on it means to the screen.
 pub fn Pages(comptime list: List) type {
     return struct {
         page: u32 = 0,
@@ -182,11 +181,15 @@ pub fn Pages(comptime list: List) type {
         const P = @This();
 
         pub const Tap = union(enum) {
-            none, // Nothing: an empty row, or the page already first or last
-            close, // Above the list
+            /// On no row, or on the pager with no page that way.
+            none,
+            /// Above the list.
+            close,
             tab: Tab,
-            row: u32, // The index of the row tapped, in the whole list
-            turned, // The page turned: draw it again
+            /// The index in the whole list of the row tapped.
+            row: u32,
+            /// The page is another, to be drawn.
+            turned,
         };
 
         pub fn tap(p: *P, x: i32, y: i32, count: u32) Tap {
@@ -202,7 +205,7 @@ pub fn Pages(comptime list: List) type {
                     break :row .{ .row = i };
                 },
             };
-            assert(p.page < list.page_count(count)); // Turned or not, still a page of it
+            assert(p.page < list.page_count(count));
             return result;
         }
 
@@ -227,11 +230,11 @@ test "a two-line row's place is a tap on it, its button's on its button, the lab
         const b = row_button.place(row);
         try std.testing.expectEqual(Hit{ .row = row }, two_lines.hit(b.x, b.y, 0, count));
     }
-    try std.testing.expect(two_lines.rows < lines.rows); // Taller rows, fewer a page
+    try std.testing.expect(two_lines.rows < lines.rows);
 }
 
 test "every control's place is a tap on it" {
-    const count = 2 * lines.rows; // Two pages of rows
+    const count = 2 * lines.rows;
     const last: Hit = .{ .row = lines.rows - 1 };
     const controls = [_]Hit{
         .close, .{ .tab = .contents }, .{ .tab = .notes }, .{ .row = 0 }, last, .prev, .next,
@@ -247,7 +250,7 @@ fn draw_mark(page: Page, mark: Mark, x: f32, y: u32) void {
     assert(y >= list_top);
     const cy: f32 = @floatFromInt(y + row_height / 2);
     switch (mark) {
-        .none => unreachable, // Asserted above: only marked rows draw one
+        .none => unreachable,
         .bookmark => icons.bookmark_filled(page, x + mark_middle_inset, cy),
         .highlight => icons.highlighter(page, x + mark_middle_inset, cy),
     }
@@ -262,7 +265,6 @@ pub fn render(
     reading: ?u32,
     list_page: u32,
 ) !void {
-    // The chapter being read is one of the contents
     if (reading) |r| assert(r < list.len);
     assert(tab == .contents or reading == null);
     page.fill_rect(0, top, page.width, page.height - top, style.white);
@@ -270,7 +272,6 @@ pub fn render(
     const half: f32 = @floatFromInt(page.width / 2);
     const baseline = fonts.small.centred_baseline(top, header_band);
     const underline_y: u32 = @intCast(baseline + underline_drop);
-    // The line under the open tab stays over the rule over the list
     assert(underline_y + style.underline < list_top - list_rule_rise);
     const contents = tab == .contents;
     const left_centre = half / 2;
@@ -282,10 +283,8 @@ pub fn render(
     try render_list(fonts, page, lines.on_page(list, list_page), count, reading, list_page, empty);
 }
 
-/// The rows of page `list_page` of a list of `count`, `shown`, under the header, with
-/// the pager below: a list streamed from disk hands only the page it read. `empty`
-/// shows when there are none, and `reading`, an index in the whole list, marks the row
-/// the reader is in.
+/// Page `list_page` of a list of `count` rows, `shown` those on it, over the pager: `empty`
+/// said with none, the row the reader is in, `reading` in the whole list, marked.
 pub fn render_list(
     fonts: Fonts,
     page: Page,
@@ -300,7 +299,6 @@ pub fn render_list(
     const right: f32 = @floatFromInt(page.width - style.margin);
     for (shown, first..) |r, i| {
         const y: u32 = list_top + @as(u32, @intCast(i - first)) * row_height;
-        // The label and its page number on one line, centred in the row
         const baseline = fonts.small.centred_baseline(@intCast(y), row_height);
         const here = if (reading) |reading_index| reading_index == i else false;
         const depth: u32 = @min(r.depth, depth_shown_max);
@@ -326,8 +324,8 @@ pub fn render_list(
     try pager.render(fonts, page, list_page, lines.page_count(count));
 }
 
-/// The part `found` of `label`, drawn from `left` on `baseline`, underlined as a
-/// highlight's words are, where it's drawn whole within `avail`: else, cut off, not.
+/// Underlines the part `found` of `label`, drawn from `left` on `baseline`, as a highlight's
+/// words are, if all of it is within `avail`.
 fn underlined(
     font: *Font,
     page: Page,
@@ -341,15 +339,15 @@ fn underlined(
     assert(found.start + found.len <= label.len);
     const before = try font.measure(label[0..found.start]);
     const width = try font.measure(label[found.start..][0..found.len]);
-    if (before + width > avail) return; // Past what the line shows
+    const cut_off = before + width > avail;
+    if (cut_off) return;
     const x: u32 = @intFromFloat(left + before);
     const y: u32 = @intCast(baseline + underline_drop);
     page.fill_rect(x, y, @intFromFloat(@ceil(width)), style.underline, style.black);
 }
 
-/// The ground of page `list_page` of `list`, `count` rows, `shown_len` of them on it:
-/// made white under the rule over it, and, with no rows, `empty` said there. Whether it
-/// has rows to draw.
+/// Draws the ground of page `list_page` of `list`, white under the rule over it, saying
+/// `empty` with a `count` of 0. Whether it has rows to draw.
 fn ground(
     fonts: Fonts,
     page: Page,
@@ -369,7 +367,6 @@ fn ground(
         return false;
     }
     const first = list_page * list.rows;
-    // A page past the end would have nothing on it, and the page holds all it can
     assert(first < count);
     assert(shown_len == @min(list.rows, count - first));
     return true;
@@ -379,23 +376,22 @@ fn ground(
 /// each under it, and a button at its right end.
 pub const two_lines = List.of(style.fingertip + style.space.wide);
 
-/// A row of two lines: its label, beside it at the line's end, quieter, a short note
-/// on it (empty for none: a catalog book's ISBN), under it, quieter, what's said of it
-/// (empty for none, the label alone then, centred down the row), and at its right end,
-/// in a button's place (`row_button`), its button, or a word saying it's done.
+/// A row of two lines: its label, and quieter, a short note at that line's end and what's
+/// said of it on the next, each empty for none.
 pub const Entry = struct {
     label: []const u8,
     aside: []const u8 = "",
     about: []const u8 = "",
+    /// What stands at the row's right end (`row_button`).
     button: Button = .none,
 };
 
-/// What stands in a row's button's place: nothing, a button named so, or, where what it
-/// would do is done, a quiet word saying so, nothing to tap.
+/// What stands in a button's place: nothing, a button named so, or a quiet word saying that
+/// what it would do is done, nothing to tap.
 pub const Button = union(enum) { none, offered: []const u8, done: []const u8 };
 
-/// A two-line row's button: a word's width, a fingertip tall, at the row's right end,
-/// centred down it. It takes the row's taps from its left edge to the screen's.
+/// A two-line row's button, at its right end and centred down it: it takes the row's taps
+/// from its left edge to the screen's.
 pub const row_button = struct {
     const width = style.button_width;
     const height = style.fingertip;
@@ -404,8 +400,8 @@ pub const row_button = struct {
     const gap = style.space.wide;
 
     comptime {
-        assert(height < two_lines.row_height); // Inside its row
-        assert(left > style.margin + width); // The label's room before it
+        assert(height < two_lines.row_height);
+        assert(left > style.margin + width);
     }
 
     /// Whether a tap at `x` on a row with a button is on it.
@@ -437,7 +433,6 @@ pub fn render_entries(
 ) !void {
     if (!try ground(fonts, page, two_lines, shown.len, count, list_page, empty)) return;
     const height = two_lines.row_height;
-    // A label's line, then the one under it, the pair centred down the row
     const step = style.line_step(style.text.small);
     for (shown, 0..) |e, i| {
         const y: u32 = list_top + @as(u32, @intCast(i)) * height;
@@ -492,12 +487,11 @@ fn render_button(fonts: Fonts, page: Page, left: u32, top_y: u32, button: Button
     }
 }
 
-/// The buttons on the heading's line of a list page of its own (`render_header`), from
-/// the screen's right edge, the first at it: each a word's width and a fingertip tall.
+/// The buttons on the heading's line of a list page of its own (`render_header`), from the
+/// screen's right edge, the first at it.
 pub const heading_buttons = struct {
     const gap = style.space.small;
-    /// Their bottom, a gap over the band under the heading, which holds the line about
-    /// the list.
+    /// Over the band under the heading, which holds the line about the list.
     const bottom = top - style.space.small;
     const top_y = bottom - style.fingertip;
     /// The most there's room for beside a heading's word.
@@ -533,7 +527,7 @@ pub const heading_buttons = struct {
             .y = top_y + style.fingertip / 2,
         };
         assert(hit(point.x, point.y, count_max) == i);
-        assert(point.y < list_top); // Over the list
+        assert(point.y < list_top);
         return point;
     }
 
@@ -542,23 +536,22 @@ pub const heading_buttons = struct {
         assert(buttons.len > 0);
         assert(buttons.len <= count_max);
         const last_left: f32 = @floatFromInt(left_of(@intCast(buttons.len - 1)));
-        // The heading, short, ends well before them on its line
-        assert(style.margin + try fonts.hero.measure(heading) < last_left);
+        const heading_right = style.margin + try fonts.hero.measure(heading);
+        assert(heading_right < last_left);
         for (buttons, 0..) |button, i| {
             try render_button(fonts, page, left_of(@intCast(i)), top_y, button);
         }
     }
 };
 
-/// A two-line row's note `aside`, drawn quiet on its label's line `baseline`, ending at
-/// `right`. Returns the room it takes from the label, the gap between them with it:
-/// none for no note.
+/// Draws a two-line row's note, quiet, on the line `baseline`, ending at `right`. The room it
+/// takes from the row's label, the gap between them with it.
 fn aside_drawn(fonts: Fonts, page: Page, right: u32, baseline: i32, aside: []const u8) !f32 {
     assert(right > style.margin);
     if (aside.len == 0) return 0;
     const width = try fonts.caption.measure(aside);
     const left: f32 = @as(f32, @floatFromInt(right)) - width;
-    assert(left > style.margin); // A short note, a row's width ahead of it
+    assert(left > style.margin);
     try fonts.caption.draw(page, left, baseline, aside);
     const faded: u32 = @intFromFloat(@ceil(width));
     fonts.caption.fade(page, @intFromFloat(left), baseline, faded, style.quiet);
@@ -568,11 +561,8 @@ fn aside_drawn(fonts: Fonts, page: Page, right: u32, baseline: i32, aside: []con
 /// Between a two-line row's label and its note.
 const aside_gap = style.space.wide;
 
-/// The header of a list page of its own, over the library rather than under a book's
-/// toolbar, the screen having no status strip: the page made white, the back link
-/// along the top, named `back_label` (the library, or the page before), the heading
-/// standing on the band where Go To's tabs would be, and `about` under it in that band,
-/// faded.
+/// The white page and header of a list of its own over the library: the back link, named
+/// `back_label`, `heading`, and `about` it, faded, where Go To's tabs are.
 pub fn render_header(
     fonts: Fonts,
     page: Page,
@@ -593,9 +583,8 @@ pub fn render_header(
     fonts.caption.fade(page, style.margin, about_y, tint_width, style.faded);
 }
 
-/// Where `render_header` puts its lines: the heading's lowest letters on the band's
-/// top, the line under it centred in the band as Go To's tabs are, and the back link
-/// centred between the screen's top and the heading's capitals.
+/// Where `render_header` puts its lines: the heading's lowest letters on the band's top, the
+/// line under it centred in the band, the back link centred over its capitals.
 const header = struct {
     fn heading_y(heading: *const Font) i32 {
         const baseline = top - heading.descent;
@@ -630,7 +619,8 @@ test "the current chapter is the last one started" {
 
 test "taps pick a tab, a row on the shown page, or close" {
     const x = style.screen_width / 2;
-    const count = 2 * lines.rows + lines.rows / 2; // Two pages and a half
+    const last_page_rows = lines.rows / 2;
+    const count = 2 * lines.rows + last_page_rows;
     try std.testing.expectEqual(Hit.close, lines.hit(x, top - 1, 0, count));
     const tabs_y = (top + list_top) / 2;
     const contents_x = style.screen_width / 4;
@@ -641,8 +631,7 @@ test "taps pick a tab, a row on the shown page, or close" {
     try std.testing.expectEqual(Hit{ .row = 0 }, lines.hit(x, first_row, 0, count));
     const third_row = first_row + 2 * row_height;
     try std.testing.expectEqual(Hit{ .row = lines.rows + 2 }, lines.hit(x, third_row, 1, count));
-    // Past the last, on the last page
-    const past_last = first_row + (lines.rows / 2) * row_height;
+    const past_last = first_row + last_page_rows * row_height;
     try std.testing.expectEqual(Hit.none, lines.hit(x, past_last, 2, count));
     try std.testing.expectEqual(@as(u32, 3), lines.page_count(count));
     try std.testing.expectEqual(@as(u32, 1), lines.page_count(0));
@@ -653,10 +642,10 @@ test "a list turns a page at a time, and not past either end" {
     const y = (pager.top + pager.bottom) / 2;
     const prev_x = draw.Pager.prev_left + 1;
     const next_x = draw.Pager.next_left + 1;
-    try std.testing.expect(p.tap(prev_x, y, 3 * lines.rows) == .none); // Already first
+    try std.testing.expect(p.tap(prev_x, y, 3 * lines.rows) == .none);
     try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .turned);
     try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .turned);
-    try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .none); // Already last
+    try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .none);
     try std.testing.expectEqual(@as(u32, 2), p.page);
     const first_row = list_top + row_height / 2;
     const first_tap = p.tap(style.margin, first_row, 3 * lines.rows);

@@ -1,11 +1,7 @@
-//! JBIG2 pictures (ISO 32000-1, 7.4.7) decoded whole, kept from one drawing of a page
-//! to the next: a page is drawn small for its margins (crop.zig) and then again to be
-//! shown (view.zig), and a scan's one picture, decoded by arithmetic coding a pixel at a
-//! time, is most of each. Kept by whoever draws pages, in a room of its own, the page's
-//! memory emptied between drawings. Each is kept with the work its decoding took, which
-//! a drawing that finds it is charged again: a page draws the same whether its picture
-//! was kept or not, its time on the device counted as if decoded, so what a page may
-//! draw never hangs on what was drawn before it.
+//! JBIG2 pictures (ISO 32000-1, 7.4.7) decoded whole, kept from one drawing of a page to
+//! the next, as one drawn for its margins (crop.zig) is then drawn to be shown (view.zig).
+//! Each is kept with the work its decoding took, charged again to a drawing that finds it,
+//! so a page draws the same whether its picture was kept or not.
 const std = @import("std");
 const assert = std.debug.assert;
 const jbig2 = @import("../pdf/jbig2.zig");
@@ -22,17 +18,20 @@ pub const Kept = struct {
     /// The most pictures kept at once: a page's few, as a scan has one.
     pub const slots = 8;
 
-    /// A picture kept: where its data lies in the open document's bytes, which no other
-    /// picture's does while the document is open, its page decoded whole, and the
-    /// pieces of `jbig2.Work` decoding it took.
-    pub const Entry = struct { data: usize, page: jbig2.Page, pieces: u64 }; // usize: an address
+    /// A picture kept: its page decoded whole, and the pieces of `jbig2.Work` it took.
+    pub const Entry = struct {
+        /// Where its data starts in the open document's bytes, as no other picture's does.
+        data: [*]const u8,
+        page: jbig2.Page,
+        pieces: u64,
+    };
 
     /// Keeps nothing: for drawings whose pictures' bytes don't outlast them, or whose
     /// pages are drawn once.
     pub const none: Kept = .{ .room = &.{} };
 
-    /// The picture whose data lies at `data`, as kept: null when it isn't.
-    pub fn get(kept: *const Kept, data: usize) ?Entry { // usize: an address
+    /// The picture whose data starts at `data`, as kept: null when it isn't.
+    pub fn get(kept: *const Kept, data: [*]const u8) ?Entry {
         assert(kept.count <= slots);
         assert(kept.used <= kept.room.len);
         for (kept.entries[0..kept.count]) |entry| {
@@ -41,11 +40,10 @@ pub const Kept = struct {
         return null;
     }
 
-    /// Keeps `page`, the picture at `data` decoded whole in `pieces`, a copy in the room:
-    /// the room emptied first when it hasn't space, nothing kept when it can't hold it.
-    // usize: an address
-    pub fn put(kept: *Kept, data: usize, page: *const jbig2.Page, pieces: u64) void {
-        assert(kept.get(data) == null); // Decoded only when it wasn't kept
+    /// Keeps a copy of `page`, the picture at `data` decoded whole in `pieces`, the room
+    /// emptied first when it hasn't space: nothing kept of one larger than all of it.
+    pub fn put(kept: *Kept, data: [*]const u8, page: *const jbig2.Page, pieces: u64) void {
+        assert(kept.get(data) == null);
         assert(page.bytes.len == @as(u64, page.stride) * page.height);
         if (page.bytes.len > kept.room.len) return;
         if (kept.count == slots or kept.used + page.bytes.len > kept.room.len) kept.empty();
@@ -67,31 +65,43 @@ pub const Kept = struct {
     }
 };
 
-test "pictures are kept while the room has space, and none larger than it" {
-    var room: [32]u8 = undefined;
+/// A room that holds two of `test_page`, and not a third.
+const test_room_bytes = 32;
+/// A small page decoded, and the documents' bytes four pictures start at.
+var test_page_bytes: [12]u8 = @splat(0xa5);
+const test_page: jbig2.Page = .{ .width = 16, .height = 6, .stride = 2, .bytes = &test_page_bytes };
+const test_data: [4]u8 = @splat(0);
+
+test "pictures are kept side by side, each with the work it took, while the room has space" {
+    var room: [test_room_bytes]u8 = undefined;
     var kept: Kept = .{ .room = &room };
-    var bytes_a: [12]u8 = @splat(0xa5);
-    const page_a: jbig2.Page = .{ .width = 16, .height = 6, .stride = 2, .bytes = &bytes_a };
-    kept.put(1, &page_a, 40);
-    const found = kept.get(1).?;
+    kept.put(test_data[0..], &test_page, 40);
+    kept.put(test_data[1..], &test_page, 41);
+    const found = kept.get(test_data[0..]).?;
     try std.testing.expectEqual(40, found.pieces);
-    try std.testing.expectEqualSlices(u8, &bytes_a, found.page.bytes);
-    // Another fits beside it
-    kept.put(2, &page_a, 41);
-    try std.testing.expect(kept.get(1) != null);
-    // A third doesn't: the room is emptied for it
-    kept.put(3, &page_a, 42);
-    try std.testing.expect(kept.get(1) == null);
-    try std.testing.expect(kept.get(2) == null);
-    try std.testing.expectEqual(42, kept.get(3).?.pieces);
-    // One larger than the room isn't kept, and lets go of nothing
-    var bytes_b: [40]u8 = @splat(0);
-    const page_b: jbig2.Page = .{ .width = 8, .height = 40, .stride = 1, .bytes = &bytes_b };
-    kept.put(4, &page_b, 43);
-    try std.testing.expect(kept.get(4) == null);
-    try std.testing.expect(kept.get(3) != null);
-    // Keeping nothing keeps nothing
+    try std.testing.expectEqualSlices(u8, &test_page_bytes, found.page.bytes);
+    try std.testing.expectEqual(41, kept.get(test_data[1..]).?.pieces);
+}
+
+test "a picture past the space left has the room emptied for it" {
+    var room: [test_room_bytes]u8 = undefined;
+    var kept: Kept = .{ .room = &room };
+    for (0..3) |index| kept.put(test_data[index..].ptr, &test_page, 40 + index);
+    try std.testing.expect(kept.get(test_data[0..]) == null);
+    try std.testing.expect(kept.get(test_data[1..]) == null);
+    try std.testing.expectEqual(42, kept.get(test_data[2..]).?.pieces);
+}
+
+test "a picture larger than the room isn't kept, and lets go of none" {
+    var room: [test_room_bytes]u8 = undefined;
+    var kept: Kept = .{ .room = &room };
+    kept.put(test_data[0..], &test_page, 40);
+    var bytes: [test_room_bytes + 8]u8 = @splat(0);
+    const larger: jbig2.Page = .{ .width = 8, .height = bytes.len, .stride = 1, .bytes = &bytes };
+    kept.put(test_data[1..], &larger, 41);
+    try std.testing.expect(kept.get(test_data[1..]) == null);
+    try std.testing.expect(kept.get(test_data[0..]) != null);
     var none = Kept.none;
-    none.put(5, &page_a, 44);
-    try std.testing.expect(none.get(5) == null);
+    none.put(test_data[0..], &test_page, 42);
+    try std.testing.expect(none.get(test_data[0..]) == null);
 }

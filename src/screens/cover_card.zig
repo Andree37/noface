@@ -1,11 +1,7 @@
-//! A book's card whose cover comes while it's open (screens/opds_browse.zig): a card of
-//! rows (card.zig `Card`) over a dimmed screen, its cover's picture fetched from the
-//! web as it opens (article_download.zig `fetch`), at most `picture_bytes_max` and
-//! within a fetch's time, then decoded by noface's own decoders (gfx/image.zig `load_into`)
-//! and drawn beside its title at half the size the library's grid shows covers at, as
-//! the up-next card's is (screens/book_actions.zig). It shows without one meanwhile, and
-//! when it can't be had. The picture is fetched into a folder of its own in the data
-//! folder, read once and taken out; its pixels are the card's own, a cover's worth.
+//! A book's card whose cover comes while it's open (screens/opds_browse.zig): a card of rows
+//! (card.zig `Card`), its cover's picture fetched from the web as it opens
+//! (article_download.zig `fetch`) into a folder of its own, decoded, and drawn beside its
+//! title. It shows without one meanwhile, and when it can't be had.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
@@ -18,7 +14,7 @@ const fetched = @import("../model/fetched.zig");
 const input_modes = @import("../input/modes.zig");
 const article_download = @import("../article_download.zig");
 const file = @import("../sys/file.zig");
-const linux = @import("../sys/calls.zig");
+const files = @import("../library/files.zig");
 const os = @import("../sys/os.zig");
 const url = @import("../web/url.zig");
 const card_screen = @import("card.zig");
@@ -26,29 +22,26 @@ const screen = @import("screen.zig");
 
 /// The folder in the data folder a cover's picture is fetched into.
 const fetch_folder = "opds-cover";
-/// The most a cover's picture may take, fetched: past any catalog's cover, a large
-/// photograph's worth.
+/// The most a cover's picture may take, fetched: a large photograph's worth.
 const picture_bytes_max = 4 << 20;
 /// The longest its fetch may take: one fetch's most.
 const fetch_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
-/// The cover's size: half the grid's, as the up-next card's.
+/// The cover's size: half what the grid shows covers at, as the up-next card's is
+/// (screens/book_actions.zig).
 const cover_width = style.cover.width / 2;
 const cover_height = style.cover.height / 2;
 
 comptime {
-    // The card waits at least a tick for its cover before the fetch is given up on
     assert(CoverCard.tick_us < fetch_us_max);
-    assert(cover_width < cover_height); // A book's shape
+    assert(cover_width < cover_height);
 }
 
-/// What a book's card shows of it besides its title and the line under it: its cover,
-/// fetched from `picture` where it's given one, and `about`, what's said of it, under
-/// them (card.zig `Head`).
+/// What a book's card shows of it besides its title and the line under it: its cover, fetched
+/// from `picture`, and `about`, what's said of it, under them (card.zig `Head`).
 pub const Shown = struct { picture: ?[]const u8 = null, about: []const u8 = "" };
 
-/// A card of `rows` over `background`, titled `title` over `subtitle`, showing `shown`,
-/// to open over a screen (`screen.open`). Once it's ended, whatever way, `ended` stops
-/// its cover's fetch.
+/// A card of `rows` over `background`, to open over a screen (`screen.open`), without a cover
+/// when its fetch can't start. Once it's ended, whatever way, `ended` stops the fetch.
 pub fn over(
     a: *app.App,
     background: display.Backdrop,
@@ -63,7 +56,6 @@ pub fn over(
     const address = shown.picture orelse return c;
     assert(url.fetchable(address));
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    // A cover whose fetch can't start leaves the card as it is, without one
     const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch return c;
     c.job = article_download.fetch(folder, address, picture_bytes_max, os.now_us() + fetch_us_max);
     return c;
@@ -106,7 +98,7 @@ pub const CoverCard = struct {
         defer c.picture_taken_out();
         switch (result) {
             .done => {},
-            .failure, .too_long => return .stay, // None to show
+            .failure, .too_long => return .stay,
         }
         if (!c.decoded()) return .stay;
         assert(c.card.head.cover != null);
@@ -117,7 +109,7 @@ pub const CoverCard = struct {
     /// it was a picture noface decodes.
     fn decoded(c: *CoverCard) bool {
         assert(c.job == null);
-        assert(c.card.head.cover == null); // Fetched once
+        assert(c.card.head.cover == null);
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const path = c.picture_path(&path_buffer) orelse return false;
         const size: image.Size = .{ .width = cover_width, .height = cover_height };
@@ -131,7 +123,7 @@ pub const CoverCard = struct {
         assert(c.job == null);
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const path = c.picture_path(&path_buffer) orelse return;
-        _ = linux.unlink(path); // Ignored: none fetched, or written over by the next
+        files.remove(path);
     }
 
     /// Where the picture is fetched to, into `buffer`: null for a path past it.

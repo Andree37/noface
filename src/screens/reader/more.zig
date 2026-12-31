@@ -1,5 +1,5 @@
-//! The reader's three-dots menu: go to a page, back to the start, book details,
-//! a screen refresh, and marking the book finished or unread.
+//! The reader's three-dots menu: go to a page, back to the start, book details, a screen
+//! refresh, and marking the book finished or unread.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
@@ -20,11 +20,16 @@ const style = @import("../../ui/style.zig");
 
 /// What the reader does after the menu.
 pub const Outcome = union(enum) {
-    stay, // Back to the toolbar
-    page: u32, // Show this page
-    refresh, // Show the current page with a full, clean refresh
-    not_marked, // Marking it read or unread didn't land: said, then back to the toolbar
-    started_over, // Marked unread: its first page, nothing behind it to go back to
+    /// Back to the toolbar.
+    stay,
+    /// Show this page.
+    page: u32,
+    /// Show the current page with a full, clean refresh.
+    refresh,
+    /// Marking it read or unread wasn't saved: said, then back to the toolbar.
+    not_marked,
+    /// Marked unread: its first page, nothing behind it to go back to.
+    started_over,
 };
 
 pub const Option = enum { go_to_page, beginning, details, refresh, finished, unread, cancel };
@@ -38,7 +43,7 @@ fn label(option: Option) []const u8 {
         .beginning => "Go to beginning",
         .details => "Book details",
         .refresh => "Refresh screen",
-        .finished => "Mark as read", // As the library's sheet says (ui/book_actions.zig)
+        .finished => "Mark as read",
         .unread => "Mark as unread",
         .cancel => "Cancel",
     };
@@ -48,7 +53,7 @@ fn label(option: Option) []const u8 {
 }
 
 /// The menu's rows, top to bottom: the last marks the book finished, or unread once it is,
-/// and isn't there for a book whose mark nothing keeps (`options`).
+/// and isn't there for a book whose mark nothing keeps.
 const menu_rows = 5;
 
 /// What the menu offers for book `e`, read or not (`is_read`), into `out`: marking it by
@@ -64,8 +69,8 @@ fn options(e: *const catalog.Entry, is_read: bool, out: *[menu_rows]Option) []co
     return list;
 }
 
-/// The middle of an option's row on the card of the whole menu, for a script to tap:
-/// finishing and marking unread share the last.
+/// The middle of an option's row on the card of the whole menu, for a script to tap.
+/// Finishing and marking unread share the last; Cancel has none.
 pub fn place(option: Option) style.Point {
     const row: u32 = switch (option) {
         .go_to_page => 0,
@@ -73,14 +78,13 @@ pub fn place(option: Option) style.Point {
         .details => 2,
         .refresh => 3,
         .finished, .unread => menu_rows - 1,
-        .cancel => unreachable, // Not on the menu: tapping above the card closes it
+        .cancel => unreachable,
     };
     return card.place(menu_rows, row);
 }
 
-/// Starts the menu in `m`, where it stays while it's open (`screen.open`): its card
-/// over the page, then Go to page's keyboard or the book's details. Done with what the
-/// reader does after it.
+/// Starts the menu in `m`, where it stays while it's open: its card over the page, which a
+/// tap above closes, then Go to page's keyboard or the book's details.
 pub fn begin(
     m: *More,
     a: *app.App,
@@ -97,10 +101,9 @@ pub fn begin(
         .progress = progress,
         .background = try s.lend_current(),
     };
-    // No Cancel: tapping above the sheet closes it
     m.list = options(entry, progress.is_read(), &m.list_buffer);
-    // Where `place` says each option of the whole menu is
-    if (m.list.len == menu_rows) for (m.list, 0..) |option, row| {
+    const whole_menu = m.list.len == menu_rows;
+    if (whole_menu) for (m.list, 0..) |option, row| {
         assert(place(option).y == card.place(menu_rows, @intCast(row)).y);
     };
     for (m.list, m.rows[0..m.list.len]) |option, *row| row.* = .{ .label = label(option) };
@@ -114,8 +117,10 @@ pub const More = struct {
     a: *app.App,
     s: *sess.Session,
     entry: *const catalog.Entry,
-    progress: *catalog.Progress, // The open book's, which marking it changes
-    background: display.Backdrop, // The page under it
+    /// The open book's, which marking it changes.
+    progress: *catalog.Progress,
+    /// The page under it.
+    background: display.Backdrop,
     phase: enum { menu, page_number, details } = .menu,
     list_buffer: [menu_rows]Option = undefined,
     list: []const Option = &.{},
@@ -133,7 +138,7 @@ pub const More = struct {
 
     pub fn on_open(m: *More) !screen.Step(Outcome) {
         assert(m.phase == .menu);
-        assert(m.card_ending == null); // Its card not opened yet
+        assert(m.card_ending == null);
         return m.show_card(m.rows[0..m.list.len], m.entry.title, m.entry.author);
     }
 
@@ -149,19 +154,18 @@ pub const More = struct {
         return .{ .push = screen.open(&m.card, &m.card_ending) };
     }
 
+    /// What the card or keyboard just closed was for. The screen is refreshed here only for
+    /// the keyboard, which covers part of it: all else is drawn whole after.
     pub fn on_resume(m: *More) !screen.Step(Outcome) {
-        assert(m.background.holds(&m.a.display)); // What its cards sit over
+        assert(m.background.holds(&m.a.display));
         switch (m.phase) {
             .menu => {
                 const option = card_screen.picked(Option, m.card_ending.?, m.list) orelse {
-                    // The reader draws the toolbar and its page whole next
                     card_screen.closed_quietly(m.a, m.background);
                     return .{ .done = .stay };
                 };
-                // Go to page opens its keys over part of the screen: the rest shown first.
-                // Every other choice ends in the reader drawing the screen whole, or in a
-                // card drawn whole over the same page
-                if (option == .go_to_page) {
+                const shown_around_it = option == .go_to_page;
+                if (shown_around_it) {
                     try card_screen.closed(m.a, m.background);
                 } else {
                     card_screen.closed_quietly(m.a, m.background);
@@ -177,7 +181,6 @@ pub const More = struct {
                 return .{ .done = .{ .page = index } };
             },
             .details => {
-                // The reader draws the toolbar and its page whole next
                 card_screen.closed_quietly(m.a, m.background);
                 return .{ .done = .stay };
             },
@@ -205,7 +208,6 @@ pub const More = struct {
                 const marked = book_actions.mark_read(m.a, m.entry, m.progress, true, open);
                 return .{ .done = if (marked) .stay else .not_marked };
             },
-            // Unread starts again from the beginning (`book_actions.mark_read`)
             .unread => {
                 const open: book_actions.Place = .{ .open = m.s };
                 const marked = book_actions.mark_read(m.a, m.entry, m.progress, false, open);
@@ -214,12 +216,12 @@ pub const More = struct {
         }
     }
 
-    /// A sheet of facts about the book. Any tap closes it.
+    /// A sheet of facts about the book, once every page of it is laid out. Any tap closes
+    /// it.
     fn details(m: *More) void {
         const s = m.s;
         assert(s.paging.pages.len > 0);
         assert(s.current < s.paging.pages.len);
-        // Opened over the whole book laid out (`needs_all_pages`), so the pages say
         const percent = s.percent().?;
         assert(percent <= 100);
         const progress = line_of(
@@ -271,10 +273,8 @@ test "the menu offers a book its mark only where its card in the library does" {
         .origin = .{ .walked = .epub },
     };
     var out: [menu_rows]Option = undefined;
-    // Found by noface, which keeps its mark
     try std.testing.expectEqual(Option.finished, options(&e, false, &out)[menu_rows - 1]);
     try std.testing.expectEqual(Option.unread, options(&e, true, &out)[menu_rows - 1]);
-    // Listed by the device, with no key its store could mark it by
     e.origin = .device;
     for ([_]bool{ false, true }) |is_read| {
         const whole = [_]Option{ .go_to_page, .beginning, .details, .refresh };

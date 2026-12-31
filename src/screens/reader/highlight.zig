@@ -26,8 +26,8 @@ const bubble_gap = style.space.small;
 const bubble_border = style.space.hair;
 /// How far a glyph may reach past its word's box, at either side.
 const glyph_overhang = style.space.hair;
-/// Kept clear at the bottom of the screen: a bubble that would reach into it goes
-/// above the selection instead.
+/// Kept clear at the bottom of the screen: a bubble that would reach into it goes above the
+/// selection.
 const bubble_bottom_clear = style.space.tall;
 
 comptime {
@@ -35,6 +35,7 @@ comptime {
     assert(bubble_height + bubble_gap + bubble_bottom_clear < style.screen_height);
 }
 
+/// Saves the highlight `id` over `span` where the book's notes are kept. Whether it was.
 pub fn save_highlight(
     s: *sess.Session,
     id: []const u8,
@@ -47,14 +48,16 @@ pub fn save_highlight(
     return s.notes.store.put(.highlight, id, start, end);
 }
 
-/// Rebuilds the marks drawn on pages, after highlights change.
+/// Rebuilds the marks drawn on pages, after highlights change, and has the pages drawn
+/// again with them.
 pub fn refresh_marks(a: *app.App, s: *sess.Session, alloc: std.mem.Allocator) !void {
     try s.notes.rebuild_marks(alloc);
     assert(s.notes.marks.items.len == s.notes.highlights.items.len);
-    a.display.forget_pages(); // Drawn again with the marks as they are now
+    a.display.forget_pages();
 }
 
-/// Shows the page, with handles on a highlight when one is active.
+/// Shows the page, with handles and a Delete bubble on the highlight `active`, if it's
+/// there. The bubble's top, or null with none.
 pub fn show_page(a: *app.App, s: *sess.Session, active: ?[]const u8) !?u32 {
     assert(s.current < s.paging.pages.len);
     @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
@@ -87,8 +90,8 @@ pub fn highlight_not_saved(a: *app.App, s: *sess.Session) !void {
     _ = try show_page(a, s, null);
 }
 
-/// Draws the Delete bubble under the selection, or above it when there's no room
-/// below, over `words`, the page's. Returns its top, for in_delete_bubble.
+/// Draws the Delete bubble by the selection, over `words`, the page's: any it would cut
+/// across is cleared whole. Returns its top, for `in_delete_bubble`.
 pub fn draw_delete_bubble(
     a: *app.App,
     band: selection.Band,
@@ -100,31 +103,15 @@ pub fn draw_delete_bubble(
     const top = bubble_top(band, words, a.display.screen.height);
     assert(top + bubble_height <= a.display.screen.height);
     const left = (a.display.screen.width - bubble_width) / 2;
-    const border_width = bubble_width + 2 * bubble_border;
-    const border_height = bubble_height + 2 * bubble_border;
-    // Saturating: a highlight from the page's first line to near its last puts the
-    // bubble at the very top, where `top - bubble_border` would overflow and stop noface
-    const border_top = top -| bubble_border;
-    const clear: style.Rect = .{
-        .x = left - bubble_border,
-        .y = border_top,
-        .w = border_width,
-        .h = border_height,
-    };
-    // The bubble's: never empty, so a word touching it is found
-    assert(clear.w > 0);
-    assert(clear.h > 0);
+    const clear = cleared(top, a.display.screen.width);
     assert(clear.within(screen_page.width, screen_page.height));
-    // Words it would cut across go whole, so no line shows through half its height
     for (words) |w| {
         const word_box = word_rect(w);
         if (!word_box.overlaps(clear)) continue;
-        // A glyph may reach a pixel or two past its word's box: cleared too, inside the
-        // space between words; and up and down as far as its letters may reach
-        const left_wide = word_box.x -| glyph_overhang;
-        const width_wide = word_box.w + (word_box.x - left_wide) + glyph_overhang;
+        const x = word_box.x -| glyph_overhang;
+        const w_wide = word_box.w + (word_box.x - x) + glyph_overhang;
         const room = letters_room(w, words);
-        screen_page.fill_rect(left_wide, room.y, width_wide, room.h, style.white);
+        screen_page.fill_rect(x, room.y, w_wide, room.h, style.white);
     }
     screen_page.fill_rect(clear.x, clear.y, clear.w, clear.h, style.white);
     draw.box(screen_page, left, top, bubble_width, bubble_height);
@@ -134,56 +121,71 @@ pub fn draw_delete_bubble(
     return top;
 }
 
-/// Where the Delete bubble's top goes: on the line grid, so its edges fall between
-/// lines rather than through one. Below the selection and its handles, at the first
-/// line clear of them; else above, ending with the last line clear of them.
+/// What the Delete bubble clears with its top at `top`: itself and its white edge, as far
+/// as the screen's top.
+fn cleared(top: u32, screen_width: u32) style.Rect {
+    assert(screen_width >= bubble_width + 2 * bubble_border);
+    const clear: style.Rect = .{
+        .x = (screen_width - bubble_width) / 2 - bubble_border,
+        .y = top -| bubble_border,
+        .w = bubble_width + 2 * bubble_border,
+        .h = bubble_height + 2 * bubble_border,
+    };
+    assert(clear.w > 0);
+    assert(clear.h > 0);
+    return clear;
+}
+
+test "a Delete bubble at the screen's very top is cleared from the top" {
+    const clear = cleared(0, style.screen_width);
+    try std.testing.expectEqual(@as(u32, 0), clear.y);
+    try std.testing.expectEqual(@as(u32, 0), cleared(bubble_border, style.screen_width).y);
+    try std.testing.expectEqual(@as(u32, 1), cleared(bubble_border + 1, style.screen_width).y);
+}
+
+/// Where the Delete bubble's top goes: at the first line clear below the selection and its
+/// handles, or else ending with the last clear above; a gap away where there's no line.
 fn bubble_top(band: selection.Band, words: []const book_model.Word, screen_height: u32) u32 {
     assert(band.height > 0);
     assert(screen_height > bubble_height + bubble_gap + bubble_bottom_clear);
     const band_bottom = band.top + band.height;
-    var line_below: ?u32 = null; // The top of the first line under the band
-    var line_above: ?u32 = null; // The bottom of the last line over it
+    var top_below: ?u32 = null;
+    var foot_above: ?u32 = null;
     for (words) |w| {
         const box = word_rect(w);
         const bottom = box.y + box.h;
-        if (box.y >= band_bottom) line_below = @min(line_below orelse box.y, box.y);
-        if (bottom <= band.top) line_above = @max(line_above orelse bottom, bottom);
+        if (box.y >= band_bottom) top_below = @min(top_below orelse box.y, box.y);
+        if (bottom <= band.top) foot_above = @max(foot_above orelse bottom, bottom);
     }
-    // No line there (a picture, the page's edge): a gap's distance from the band
-    const below = (line_below orelse band_bottom + bubble_gap) + bubble_border;
+    const below = (top_below orelse band_bottom + bubble_gap) + bubble_border;
     if (below + bubble_height + bubble_border < screen_height - bubble_bottom_clear) return below;
-    const above = (line_above orelse band.top -| bubble_gap) -| (bubble_height + bubble_border);
+    const above = (foot_above orelse band.top -| bubble_gap) -| (bubble_height + bubble_border);
     assert(above + bubble_height <= screen_height);
     return above;
 }
 
-/// The part of the screen word `word`'s letters may take, what the Delete bubble
-/// clears of it: its box, where that's its whole line (`Word.box_is_line`); else its
-/// box and its share of the space its line spacing leaves, half the gap to the line
-/// over it and half to the one under it, in its column, where a letter's tail or
-/// accent reaches. A line further than the word's own height isn't the next line of
-/// its text, as across a picture, a rule or a paragraph's gap: that side keeps to the
-/// box, so nothing but the text's own room is cleared.
+/// What the Delete bubble clears of word `word`: its box, and where that's not its whole
+/// line, half the gap to the lines over and under it in its column, if they're close.
 fn letters_room(word: book_model.Word, words: []const book_model.Word) style.Rect {
     const box = word_rect(word);
     assert(box.h > 0);
     if (word.box_is_line) return box;
     const bottom = box.y + box.h;
-    var over: ?u32 = null; // Where the nearest line over it ends
-    var under: ?u32 = null; // Where the nearest line under it starts
+    var foot_over: ?u32 = null;
+    var top_under: ?u32 = null;
     for (words) |w| {
         const other = word_rect(w);
-        // Only lines over or under it: another column's are no limit
-        if (other.x >= box.x + box.w or box.x >= other.x + other.w) continue;
+        const same_column = other.x < box.x + box.w and box.x < other.x + other.w;
+        if (!same_column) continue;
         const other_bottom = other.y + other.h;
-        if (other.y >= bottom) under = @min(under orelse other.y, other.y);
-        if (other_bottom <= box.y) over = @max(over orelse other_bottom, other_bottom);
+        if (other.y >= bottom) top_under = @min(top_under orelse other.y, other.y);
+        if (other_bottom <= box.y) foot_over = @max(foot_over orelse other_bottom, other_bottom);
     }
-    // The next line's within a line's height, else none is
-    const over_gap = if (over) |foot| box.y - foot else 0;
-    const under_gap = if (under) |top| top - bottom else 0;
-    const top_room = box.y - if (over_gap < box.h) over_gap / 2 else 0;
-    const bottom_room = bottom + if (under_gap < box.h) under_gap / 2 else 0;
+    const gap_over = if (foot_over) |foot| box.y - foot else 0;
+    const gap_under = if (top_under) |top| top - bottom else 0;
+    const next_line_gap_max = box.h;
+    const top_room = box.y - if (gap_over < next_line_gap_max) gap_over / 2 else 0;
+    const bottom_room = bottom + if (gap_under < next_line_gap_max) gap_under / 2 else 0;
     assert(top_room <= box.y);
     assert(bottom_room >= bottom);
     return .{ .x = box.x, .y = top_room, .w = box.w, .h = bottom_room - top_room };
@@ -211,8 +213,8 @@ fn delete_place(a: *app.App, top: u32) style.Point {
     return point;
 }
 
+/// Whether a tap at `x`, `y` is on the Delete bubble drawn with its top at `top`.
 pub fn in_delete_bubble(a: *app.App, top: u32, x: i32, y: i32) bool {
-    // Where draw_delete_bubble put it: across the middle, inside the screen
     assert(a.display.screen.width >= bubble_width);
     assert(top + bubble_height <= a.display.screen.height);
     const left: i32 = @intCast((a.display.screen.width - bubble_width) / 2);
@@ -220,15 +222,16 @@ pub fn in_delete_bubble(a: *app.App, top: u32, x: i32, y: i32) bool {
     return x >= left and x < left + bubble_width and y >= t and y < t + bubble_height;
 }
 
-/// A selection following a finger, kept while it's open over the page: `fixed` stays
-/// in place, and `head` is the word the finger is on.
+/// A selection following a finger, kept while it's open over the page: `fixed` stays in
+/// place, and `head` is the word the finger is on.
 pub const Selecting = struct {
-    /// The page under a selection, in pure black and white for quick refreshes: the
-    /// book's own, taken as it opens (`Reader.open`).
+    /// The page under a selection, in pure black and white for quick refreshes: the book's
+    /// own, taken as it opens.
     clean: []u8 = &.{},
     words: []const book_model.Word = &.{},
     fixed: u32 = 0,
-    moving: u32 = 0, // Where the head began
+    /// Where the head began.
+    moving: u32 = 0,
     head: u32 = 0,
     previous: selection.Band = .{ .top = 0, .height = 0 },
     drag: drag.Drag(SelectionFollow) = undefined,
@@ -258,8 +261,8 @@ const SelectionFollow = struct {
     }
 };
 
-/// Starts following a finger, keeping `fixed` in place: the screen to open over the
-/// page. `drag_selection_ended` says where it stopped.
+/// Starts following a finger, keeping `fixed` in place: the screen to open over the page.
+/// The first refresh is left in flight, which the drag's first move waits for.
 fn drag_selection(
     sel: *Selecting,
     a: *app.App,
@@ -273,14 +276,13 @@ fn drag_selection(
     sel.fixed = fixed;
     sel.moving = moving;
     sel.head = moving;
-    assert(sel.clean.len == a.display.screen.pixels.len); // The book's, taken as it opened
+    assert(sel.clean.len == a.display.screen.pixels.len);
     @memcpy(sel.clean, a.display.screen.pixels);
-    a.display.page(sel.clean).threshold(0, a.display.screen.height); // Pure black and white for A2
+    a.display.page(sel.clean).threshold(0, a.display.screen.height);
     const none = selection.Band{ .top = 0, .height = 0 };
     const page = a.display.on_screen();
     sel.previous = paint_selection(page, sel.clean, words, fixed, sel.head, none);
     const first = covered(page, none, sel.previous);
-    // In flight as the drag opens: its first move waits for it (`drag.Drag`)
     try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
     const follow = SelectionFollow{
         .a = a,
@@ -294,17 +296,16 @@ fn drag_selection(
     return screen.open(&sel.drag, &sel.ending);
 }
 
-/// Where the selection stopped; null when it was cut short, by the device locking
-/// say, and isn't one.
+/// Where the selection stopped; null when it was cut short, as by the device locking.
 fn drag_selection_ended(sel: *Selecting) !?u32 {
     if (!try drag.ended(&sel.drag, sel.ending.?)) return null;
     assert(sel.head < sel.words.len);
     assert(sel.fixed < sel.words.len);
     return sel.head;
 }
-/// Underlines from `first` to `last` on `target`, the band the `old` selection and the
-/// new one cover first put back as the page is under any selection (`clean`): the new
-/// band, and what changed (`covered`).
+
+/// Underlines from `first` to `last` on `target`, putting back the page as `clean` has it
+/// over the `old` band and the new one, which it returns.
 fn paint_selection(
     target: Page,
     clean: []const u8,
@@ -326,8 +327,8 @@ fn paint_selection(
     return now;
 }
 
-/// The rows going from selection band `old` to `now` changes: both bands, across the
-/// page. A first selection has no old band (its height 0).
+/// What going from selection band `old` to `now` changes: both bands, across the page. A
+/// first selection has no old band (its height 0).
 fn covered(target: Page, old: selection.Band, now: selection.Band) style.Rect {
     const top = if (old.height == 0) now.top else @min(old.top, now.top);
     const bottom = @min(@max(old.top + old.height, now.top + now.height), target.height);
@@ -340,8 +341,8 @@ fn covered(target: Page, old: selection.Band, now: selection.Band) style.Rect {
 /// The words a press and hold covered: the one held, and the one it reached.
 pub const Held = struct { fixed: u32, head: u32 };
 
-/// Press and hold: follows the finger from the word held, the screen to open over the
-/// page; null when the hold wasn't on a word. `hold_ended` says which words it covered.
+/// Press and hold: follows the finger from the word held, the screen to open over the page,
+/// or null when the hold wasn't on a word. `hold_ended` says the words it covered.
 pub fn select_from_hold(
     sel: *Selecting,
     a: *app.App,
@@ -355,18 +356,21 @@ pub fn select_from_hold(
     return try drag_selection(sel, a, words, fixed, fixed);
 }
 
-/// The words a hold covered when it lifted; null when it was cut short.
+/// The words a hold covered when it lifted; null when it was cut short, the page shown
+/// without them.
 pub fn hold_ended(sel: *Selecting, a: *app.App, s: *sess.Session) !?Held {
     const head = try drag_selection_ended(sel) orelse {
-        _ = try show_page(a, s, null); // Takes the unfinished selection off
+        _ = try show_page(a, s, null);
         return null;
     };
     assert(head < sel.words.len);
-    assert(sel.fixed == sel.moving); // A hold starts and stays from one word
+    const from_one_word = sel.fixed == sel.moving;
+    assert(from_one_word);
     return .{ .fixed = sel.fixed, .head = head };
 }
 
-/// Makes a new highlight of the page's words from `fixed` to `head`, either way round.
+/// Makes a new highlight of the page's words from `fixed` to `head`, either way round. Its
+/// id, or null when it couldn't be saved, which is said.
 pub fn new_highlight(
     a: *app.App,
     s: *sess.Session,
@@ -391,7 +395,7 @@ pub fn new_highlight(
         try highlight_not_saved(a, s);
         return null;
     };
-    const span = highlights.Span.of(lo, hi); // As saved, so as shown
+    const span = highlights.Span.of(lo, hi);
     const saved = save_highlight(s, id, span);
     if (saved) s.notes.store.sync(a);
     const word_count = @max(fixed, head) - @min(fixed, head) + 1;
@@ -406,9 +410,8 @@ pub fn new_highlight(
     return id;
 }
 
-/// Drags one end of a highlight: the screen to open over the page, or null when it
-/// isn't on the page. The record keeps its ID, so it extends in place
-/// (`extend_ended`).
+/// Drags one end of a highlight: the screen to open over the page, or null when it isn't on
+/// the page. `extend_ended` saves it under the same id.
 pub fn extend_highlight(
     sel: *Selecting,
     a: *app.App,
@@ -427,22 +430,23 @@ pub fn extend_highlight(
     return try drag_selection(sel, a, words, fixed, moving);
 }
 
-/// A highlight's end dragged, saved where it stopped.
+/// A highlight's end dragged, saved where it stopped; left as it was when cut short, or
+/// lifted where it began.
 pub fn extend_ended(
     sel: *Selecting,
     a: *app.App,
     s: *sess.Session,
     alloc: std.mem.Allocator,
 ) !void {
-    const extending = sel.extending.?; // Set as the drag began, by `extend_highlight`
+    const extending = sel.extending.?;
     sel.extending = null;
     const id = extending.id;
     assert(id.len > 0);
     const head = try drag_selection_ended(sel) orelse {
-        _ = try show_page(a, s, id); // Back to the highlight as it was
+        _ = try show_page(a, s, id);
         return;
     };
-    if (head == sel.moving) return; // Touched without moving, so nothing changed
+    if (head == sel.moving) return;
     const fixed = sel.fixed;
     const words = sel.words;
     const grab_start = extending.grab_start;
@@ -466,7 +470,6 @@ pub fn remove_highlight(
     alloc: std.mem.Allocator,
     id: []const u8,
 ) !void {
-    // Only a highlight on the page has a Delete bubble to tap
     assert(highlights.extent(s.notes.highlights.items, id) != null);
     const removed = s.notes.store.remove(.highlight, id);
     log.info("highlight removed: {}", .{removed});

@@ -18,7 +18,7 @@ const input_modes = @import("../input/modes.zig");
 
 const width = style.screen_width / 2;
 const height = style.space.wide + style.space.tall;
-const top_gap = style.space.hair; // Under the status row
+const top_gap = style.space.hair;
 const top = style.status_height + top_gap;
 const left = style.screen_width - style.margin - width;
 /// Days of reading averaged for "your usual".
@@ -35,7 +35,6 @@ const title_drop = style.space.wider;
 const detail_drop = style.space.tall;
 
 comptime {
-    // The bubble sits by the battery: inside the margin on the right, under the status row
     assert(left >= style.margin);
     assert(left + width + style.margin == style.screen_width);
     assert(top >= style.status_height);
@@ -67,7 +66,6 @@ fn lines(
     var time_buffer: [32]u8 = undefined;
     const time_left = battery.describe(&time_buffer, left_s);
     const title = line_of(buffer[0..title_size], "{s} left", .{time_left});
-    // The time takes at most its 32 bytes, so the title always fits
     assert(title.len > 0);
     var read_buffer: stats.Minutes = undefined;
     const reading = stats.reading_time(&read_buffer, read_per_day_s) orelse return .{
@@ -79,7 +77,6 @@ fn lines(
         "Reading about {s} a day, as lately",
         .{reading},
     );
-    // The reading time takes at most its 32 bytes too, so the detail always fits
     assert(detail.len > 0);
     return .{ .title = title, .detail = detail };
 }
@@ -108,7 +105,8 @@ pub const Bubble = struct {
     /// Drawn under the status strip (`top`), which goes on being read.
     pub const leaves_strip = true;
     a: *app.App,
-    said: Lines, // In `buffer`, so the bubble stays where `open` made it
+    /// Slices of `buffer`, so the bubble stays where `open` made it.
+    said: Lines,
     buffer: [lines_size]u8,
 
     pub fn draw(b: *Bubble, _: screen.Part) !void {
@@ -167,11 +165,11 @@ test "the bubble says what it knows" {
     const t = 1_790_000_000;
     const logged = [_]battery.Sample{
         .{ .time = t, .level = 100, .plugged = false },
-        .{ .time = t + 2 * d, .level = 90, .plugged = false }, // 5% a day
+        .{ .time = t + 2 * d, .level = 90, .plugged = false },
     };
     const now = battery.Sample{ .time = t + 2 * d, .level = 90, .plugged = false };
     const said = lines(&buffer, &logged, now, 70 * 60);
-    try std.testing.expectEqualStrings("About 3 weeks left", said.title); // 18 days
+    try std.testing.expectEqualStrings("About 3 weeks left", said.title);
     try std.testing.expectEqualStrings("Reading about 1 h 10 min a day, as lately", said.detail);
     const learning = lines(&buffer, logged[0..1], now, 0);
     try std.testing.expectEqualStrings("Still learning", learning.title);

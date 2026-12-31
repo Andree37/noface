@@ -1,7 +1,6 @@
-//! A book's picture on the whole screen, from pressing and holding it on the page.
-//! Tap to zoom in (up to four times as close), centred where the tap lands;
-//! double-tap to see the whole picture again; drag to move around a zoomed picture;
-//! the round button closes it.
+//! A book's picture on the whole screen, from holding it on the page. A tap zooms in,
+//! centred where it lands, a double tap shows the whole picture again, a drag moves around
+//! a zoomed one, and the round button closes it.
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("../../gfx/decoded.zig");
@@ -25,22 +24,23 @@ const input_modes = @import("../../input/modes.zig");
 const os = @import("../../sys/os.zig");
 
 comptime {
-    // A picture fills the screen at most: on every model, as wide as the view can be
     for (std.enums.values(device.Model)) |model| {
-        assert(device.screen(model).width_px <= picture_zoom.view_width_max);
+        const widest_view = device.screen(model).width_px;
+        assert(widest_view <= picture_zoom.view_width_max);
     }
 }
 
-/// Bigger than this and it isn't worth the memory: a page-sized scan is ~5M.
+/// The most pixels a picture is decoded to: a page-sized scan is about a fifth of it.
 const pixels_max = 24 * 1000 * 1000;
-/// The most the viewer takes of the book's region: the page underneath, and the
-/// largest picture's grays with room to spare.
+/// The most the viewer takes of the book's region: the page underneath, and the largest
+/// picture's grays with room to spare.
 const viewer_bytes_max = 64 << 20;
 /// Zoom steps after fitting the screen: twice, then four times as close.
 const steps = [_]f32{ 1, 2, 4 };
 /// The close button, top right, a fingertip across.
 const close_radius = style.fingertip / 2;
-const close_inset = style.space.tiny + style.space.roomy; // From the screen's top and right edges
+/// From the screen's top and right edges.
+const close_inset = style.space.tiny + style.space.roomy;
 const close_center_x = style.screen_width - close_inset - close_radius;
 const close_center_y = close_inset + close_radius;
 /// How far from the button's centre a tap still closes: a fingertip around it.
@@ -57,14 +57,10 @@ const double_tap_us = 300 * std.time.us_per_ms;
 const double_tap_reach = style.space.tall;
 
 comptime {
-    // A picture worth decoding fits a 32-bit size, as a 32-bit device's usize is
     assert(pixels_max <= std.math.maxInt(u32));
-    // The page underneath and the largest picture fit what the viewer may take
     assert(style.screen_width * style.screen_height + pixels_max < viewer_bytes_max);
-    // The first step is the fit itself, and each one after comes closer
     assert(steps[0] == 1);
     for (steps[1..], steps[0 .. steps.len - 1]) |step, previous| assert(step > previous);
-    // The button is on the screen, with room for its ring inside it
     assert(close_center_x + close_reach <= style.screen_width);
     assert(close_center_y >= close_radius);
     assert(close_radius > style.border);
@@ -72,19 +68,20 @@ comptime {
     assert(double_tap_reach > 0);
 }
 
-/// Whether a picture's size is worth decoding. In 64 bits: on a 32-bit device a usize is
-/// 32, and a corrupt header's 70000 x 70000 would overflow it.
+/// Whether a picture's size is worth decoding, worked out in 64 bits, which a damaged
+/// header's can't overflow.
 fn decodable(width: u64, height: u64) bool {
     const ok = width > 0 and height > 0 and width * height <= pixels_max;
     return ok;
 }
 
+/// The picture's grays in `alloc`, or null when it can't be decoded or is too large.
 fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?decoded.Gray {
     if (!decodable(img.width, img.height)) return null;
     const g: decoded.Gray = if (formats.device_picture(img.data))
         formats.decode_device_picture(alloc, img.data, img.width, img.height) orelse return null
     else
-        book_picture.whole(alloc, &img, pixels_max) catch return null; // Either way, none shown
+        book_picture.whole(alloc, &img, pixels_max) catch return null;
     if (!decodable(g.width, g.height)) return null;
     return g;
 }
@@ -94,7 +91,8 @@ const View = struct {
     step: u32 = 0,
     center_x: f32,
     center_y: f32,
-    fit: f32, // Screen pixels per picture pixel when it just fits
+    /// Screen pixels per picture pixel when it just fits.
+    fit: f32,
 
     fn zoom(v: *const View) f32 {
         assert(v.step < steps.len);
@@ -124,7 +122,6 @@ const View = struct {
 
     /// The picture point under a screen point.
     fn picture_at(v: *const View, x: i32, y: i32) struct { x: f32, y: f32 } {
-        // The centre is kept on the picture, by `clamp` and `whole`
         assert(v.center_x >= 0);
         assert(v.center_y >= 0);
         return .{
@@ -134,10 +131,8 @@ const View = struct {
     }
 };
 
-/// The view settled, and its update started, in flight until settled: smooth, with its
-/// 16 grays, and how it works at the bottom until the first zoom. Drawn in ordinary
-/// memory, then copied: the screen's own memory is slow to read back, and dithering
-/// reads every pixel it writes.
+/// Draws the view settled and starts its update: smooth, in 16 grays, with how it works at
+/// the bottom until the first zoom. Composed aside, as the screen's memory is slow to read.
 fn draw_settled(a: *app.App, v: *const View) !void {
     assert(v.step < steps.len);
     const page = a.display.compose_whole();
@@ -145,18 +140,19 @@ fn draw_settled(a: *app.App, v: *const View) !void {
     picture_zoom.smooth(v.picture, page, view_on_screen(a, v));
     const stride = a.display.screen.stride;
     const pixels = page.buf[0 .. stride * a.display.screen.height];
-    image.dither(a.alloc, pixels, stride) catch {}; // Ignored: grays still show.
+    image.dither(a.alloc, pixels, stride) catch |err| {
+        log.info("picture: shown without dithering: {s}", .{@errorName(err)});
+    };
     draw_view_close_button(page);
     if (v.step == 0) try draw_view_hint(a, page);
     put_view(a, t0);
     try a.display.screen.show(.screen);
 }
 
-/// The view as a finger moves it, and its update started, in flight until the next
-/// move waits for it: the nearest picture pixels, made pure black and white for the
-/// fast update, which leaves grays alone.
+/// Draws the view as a finger moves it and starts its update, which the next move waits
+/// for: the nearest picture pixels, in the black and white the fast update shows.
 fn draw_moving(a: *app.App, v: *const View) !void {
-    assert(v.step > 0); // Zoomed in: there's somewhere to move to
+    assert(v.step > 0);
     const page = a.display.compose_whole();
     const t0 = os.now_us();
     picture_zoom.nearest(v.picture, page, view_on_screen(a, v));
@@ -223,17 +219,17 @@ const Follow = struct {
     start_y: i32,
     start_center_x: f32,
     start_center_y: f32,
-    panned: bool = false, // Moved past the slop: a drag, not a tap
+    /// Moved past the slop: a drag, not a tap.
+    panned: bool = false,
 
-    /// The view panned to follow the finger to (`x`, `y`) and its refresh sent, left in
-    /// flight: the screen alone keeps it, the next move or the lift waiting for it.
+    /// Pans the view to follow the finger to (`x`, `y`), its refresh left in flight, which
+    /// the next move or the lift waits for. The whole picture has nowhere to go.
     fn moved(f: *Follow, x: i32, y: i32) !void {
         assert(f.v.step < steps.len);
-        assert(f.a.display.screen.in_flight == null); // The last move's waited for
+        assert(f.a.display.screen.in_flight == null);
         if (!f.panned and !touch_zones.moved_off(f.start_x, f.start_y, x, y)) return;
         f.panned = true;
-        if (f.v.step == 0) return; // The whole picture shows: nowhere to go
-        // Zoomed in, the picture is larger than the screen, so there's somewhere to go
+        if (f.v.step == 0) return;
         assert(f.v.zoom() > f.v.fit);
         f.v.center_x = f.start_center_x - @as(f32, @floatFromInt(x - f.start_x)) / f.v.zoom();
         f.v.center_y = f.start_center_y - @as(f32, @floatFromInt(y - f.start_y)) / f.v.zoom();
@@ -255,15 +251,11 @@ fn on_close(x: i32, y: i32) bool {
     return distance_x * distance_x + distance_y * distance_y <= close_reach * close_reach;
 }
 
-/// Starts showing `img` full screen in `viewer`, where it stays while it's open
-/// (`screen.open`); null when it can't be decoded, said in a notice over the page.
-/// Once it has ended, `ended` puts the page back as it was. The page underneath and
-/// the picture's grays sit on top of the open book's memory, in its region, and are
-/// let go of as the viewer closes: nothing else takes from that region while the
-/// viewer is open, so what it took is the last there.
+/// Shows `img` full screen in `viewer`, or says in a notice it can't be decoded, null. What
+/// it takes is on top of the open book's memory, and let go of as it ends (`ended`).
 pub fn begin(viewer: *Viewer, a: *app.App, img: book_model.Image) !?screen.Frame {
     assert(a.regions.book.kind == .bump);
-    assert(!a.regions.book.empty()); // The book the picture is in is open
+    assert(!a.regions.book.empty());
     viewer.* = .{
         .a = a,
         .budget = .{ .name = "picture", .region = &a.regions.book, .limit = viewer_bytes_max },
@@ -278,12 +270,10 @@ pub fn begin(viewer: *Viewer, a: *app.App, img: book_model.Image) !?screen.Frame
     viewer.saved = try alloc.dupe(u8, a.display.screen.pixels);
     const picture = decode(alloc, img) orelse {
         app.show_notice(a, "This picture can't be shown larger.");
-        // The notice was drawn over the page: put the page back
         try a.display.present(viewer.saved, .page);
         viewer.release();
         return null;
     };
-    // Checked as it was decoded: what follows divides by its size
     assert(decodable(picture.width, picture.height));
     log.info("picture: {d}x{d}", .{ picture.width, picture.height });
     const picture_width: f32 = @floatFromInt(picture.width);
@@ -304,32 +294,29 @@ pub fn ended(viewer: *Viewer) !void {
     assert(viewer.ending != null);
     assert(viewer.saved.len == viewer.a.display.screen.pixels.len);
     defer viewer.release();
-    // A finger followed as the device locked left its last refresh running
     try viewer.a.display.screen.settle();
     try viewer.a.display.present(viewer.saved, .flash);
 }
 
-/// The picture, full screen, until it's closed. Touches come at once, so a drag can
-/// follow them; edge zones would hold back taps near the top, so they're off, and a
-/// resting thumb is skipped in `on_tap` instead. A finger on it is followed to its
-/// lift: a drag pans it; a tap on the close button closes it; a double tap shows it
-/// whole; a single tap goes a step closer, centred on it.
+/// The picture, full screen, until it's closed. Touches come at once, with no edge zones,
+/// so a drag can follow the finger; a resting thumb is passed over in `touched`.
 pub const Viewer = struct {
     pub const Result = void;
     a: *app.App,
-    budget: memory.Budget, // On top of the book's memory, in its region
-    book_end: u32, // Where the book's memory ended as the viewer opened
-    start: memory.Budget.Mark, // Where the viewer's own memory began
-    saved: []u8, // The page under it
+    /// On top of the book's memory, in its region.
+    budget: memory.Budget,
+    /// Where the book's memory ended as the viewer opened.
+    book_end: u32,
+    /// Where the viewer's own memory began.
+    start: memory.Budget.Mark,
+    /// The page under it.
+    saved: []u8,
     v: View,
     phase: Phase = .idle,
     ending: ?screen.Ending(void) = null,
 
-    /// Waiting for a finger; following one (the last update made following it in
-    /// flight, which the screen alone keeps); waiting the double tap's moment for a
-    /// second tap; following the second tap's finger to its lift (with whether it's
-    /// stayed put). Each but the first with the tap a second one may make a double tap
-    /// of.
+    /// Waiting for a finger, following one, waiting the double tap's moment for a second tap,
+    /// or following the second to its lift. `first` is the tap a second may make double.
     const Phase = union(enum) {
         idle,
         following: struct { first: input_mod.Tap, follow: Follow },
@@ -352,17 +339,18 @@ pub const Viewer = struct {
         return .{ .modes = touches, .tick_us = tick_us };
     }
 
+    /// A finger down. Another while one is followed closes the viewer.
     pub fn on_tap(viewer: *Viewer, t: screen.Tap) !screen.Step(void) {
         assert(viewer.v.step < steps.len);
         assert(viewer.saved.len == viewer.a.display.screen.pixels.len);
         return switch (viewer.phase) {
             .idle => viewer.touched(t),
-            // Another finger while one is followed: as before, the viewer closes
             .following, .second => .close,
             .waiting => viewer.second_tap(t),
         };
     }
 
+    /// The double tap's moment is over with no second tap: the first zooms in.
     pub fn on_tick(viewer: *Viewer) !screen.Step(void) {
         assert(viewer.v.step < steps.len);
         assert(viewer.v.fit > 0);
@@ -370,11 +358,12 @@ pub const Viewer = struct {
             .waiting => |first| first,
             .idle, .following, .second => return .stay,
         };
-        // No second tap in time
         viewer.phase = .idle;
         return viewer.zoom_in(first);
     }
 
+    /// Follows the finger down, the only one that moves the picture. A second tap's is a
+    /// double tap when it stayed put, and else a drag, the first tap zooming in.
     pub fn on_action(viewer: *Viewer, action: input_mod.Action) !screen.Step(void) {
         assert(viewer.v.step < steps.len);
         assert(viewer.v.fit > 0);
@@ -383,13 +372,12 @@ pub const Viewer = struct {
             .following => |*f| switch (action) {
                 .drag => |dragged| {
                     const a = viewer.a;
-                    try a.display.screen.settle(); // The last move's
+                    try a.display.screen.settle();
                     const at = a.input.latest_drag() orelse dragged;
                     try f.follow.moved(at.x, at.y);
                     return .stay;
                 },
                 .drag_end => return viewer.lifted(),
-                // Only the finger followed moves the picture
                 .tap, .hold, .pull, .swipe, .page_key, .tick, .charger => return .stay,
                 .lock, .unlock, .computer, .stop => return .stay,
             },
@@ -399,7 +387,6 @@ pub const Viewer = struct {
                     if (touch_zones.moved_off(t.x, t.y, at.x, at.y)) second.still = false;
                     return .stay;
                 },
-                // A double tap if it stayed put, else a drag after all
                 .drag_end => {
                     const lifted_second = second.*;
                     viewer.phase = .idle;
@@ -408,19 +395,18 @@ pub const Viewer = struct {
                     viewer.v.whole();
                     return viewer.zoomed();
                 },
-                // Only the second touch's finger decides
                 .tap, .hold, .pull, .swipe, .page_key, .tick, .charger => return .stay,
                 .lock, .unlock, .computer, .stop => return .stay,
             },
         }
     }
 
-    /// A finger touched: it's followed to its lift.
+    /// A finger touched: it's followed to its lift, a thumb resting where the device is held
+    /// passed over.
     fn touched(viewer: *Viewer, t: screen.Tap) screen.Step(void) {
         const a = viewer.a;
         const v = &viewer.v;
         assert(viewer.phase == .idle);
-        // A thumb resting where the device is held isn't a tap
         if (touch_zones.is_grip(t.x, t.y, a.input.panel.width, a.input.panel.height)) return .stay;
         a.input.begin_drag();
         viewer.phase = .{ .following = .{ .first = t, .follow = .{
@@ -434,19 +420,16 @@ pub const Viewer = struct {
         return .stay;
     }
 
-    /// The finger lifted: a pan's grays back, the close button, or the double tap's
-    /// moment to wait.
+    /// The finger lifted: a pan's grays drawn again, the viewer closed by its button, or the double
+    /// tap's moment to wait, counted from here. Closing on the lift, the button pans too.
     fn lifted(viewer: *Viewer) !screen.Step(void) {
         const f = viewer.phase.following;
-        assert(f.follow.v == &viewer.v); // It moves this viewer's picture
+        assert(f.follow.v == &viewer.v);
         const a = viewer.a;
-        try a.display.screen.settle(); // The last move's
+        try a.display.screen.settle();
         viewer.phase = .idle;
-        // Its grays back
         if (f.follow.panned) return if (viewer.v.step > 0) .{ .redraw = .all } else .stay;
-        // Closing on the lift, so a drag that starts by the button still pans
         if (on_close(f.first.x, f.first.y)) return .close;
-        // Its tick, asked for from here on (`setting`), counts from the lift
         viewer.phase = .{ .waiting = f.first };
         return .stay;
     }
@@ -468,12 +451,12 @@ pub const Viewer = struct {
         return viewer.touched(t);
     }
 
-    /// A step closer, centred where `t` was.
+    /// A step closer, centred where `t` was, as far as the closest.
     fn zoom_in(viewer: *Viewer, t: screen.Tap) screen.Step(void) {
         const v = &viewer.v;
         assert(viewer.phase == .idle);
         assert(v.step < steps.len);
-        if (v.step + 1 == steps.len) return .stay; // Already at the closest step
+        if (v.step + 1 == steps.len) return .stay;
         const at = v.picture_at(t.x, t.y);
         v.step += 1;
         v.center_x = at.x;
@@ -490,13 +473,14 @@ pub const Viewer = struct {
         return .{ .redraw = .all };
     }
 
+    /// Lets go of what the viewer took, the book's memory left as it was.
     fn release(viewer: *Viewer) void {
         const region = &viewer.a.regions.book;
         assert(viewer.budget.live <= viewer.budget.limit);
         viewer.budget.report();
         viewer.budget.rewind(viewer.start);
         region.give_back_past_end();
-        assert(region.end == viewer.book_end); // The book's memory as it was
+        assert(region.end == viewer.book_end);
     }
 };
 

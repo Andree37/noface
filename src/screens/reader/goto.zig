@@ -1,5 +1,4 @@
 //! Go To: the contents, or the bookmarks and highlights, over the page.
-//! Returns the page to jump to, if any.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -15,8 +14,7 @@ const screen = @import("../screen.zig");
 
 const excerpt_bytes = 160;
 
-/// Go To, to open over the page (`screen.open`), its rows in `alloc`: done with the
-/// page of the row tapped.
+/// Go To, to open over the page, its rows in `alloc`: done with the page of the row tapped.
 pub fn make(
     a: *app.App,
     s: *sess.Session,
@@ -37,15 +35,17 @@ pub fn make(
     };
 }
 
-/// Two lists under the toolbar: the contents, with the chapter being read marked, and
-/// the bookmarks and highlights. The page of the row tapped.
+/// Two lists under the toolbar: the contents, with the chapter being read marked, and the
+/// bookmarks and highlights.
 pub const GoTo = struct {
     pub const Result = u32;
     a: *app.App,
-    background: display.Backdrop, // The page under it
+    /// The page under it.
+    background: display.Backdrop,
     contents: []const goto.Row,
     notes: []const goto.Row,
-    reading: ?u32, // The chapter being read, in the contents
+    /// The chapter being read, in the contents.
+    reading: ?u32,
     tab: goto.Tab = .contents,
     pages: goto.Pages(goto.lines),
 
@@ -54,14 +54,13 @@ pub const GoTo = struct {
         return if (go.tab == .contents) go.contents else go.notes;
     }
 
+    /// The list, under the toolbar as it is on screen.
     pub fn draw(go: *GoTo, _: screen.Part) !void {
         const a = go.a;
         assert(goto.top < a.display.screen.height);
         const page = a.display.compose(go.background);
-        // The toolbar stays drawn above, from what's on screen now
         const toolbar_bytes = goto.top * a.display.screen.stride;
         @memcpy(page.buf[0..toolbar_bytes], a.display.screen.pixels[0..toolbar_bytes]);
-        // The chapter being read is marked in the contents only
         const marked = go.tab == .contents and go.reading != null;
         try goto.render(
             a.ui,
@@ -77,7 +76,6 @@ pub const GoTo = struct {
 
     pub fn on_tap(go: *GoTo, t: screen.Tap) !screen.Step(u32) {
         const rows = go.list();
-        // Pages turn only within the list, and open on one of its rows
         const count: u32 = @intCast(rows.len);
         assert(go.pages.page <= goto.lines.list_page_of(count));
         switch (go.pages.tap(t.x, t.y, count)) {
@@ -104,6 +102,7 @@ pub const GoTo = struct {
     }
 };
 
+/// A row for each chapter, with the page it starts on, as the toolbar's skip finds it.
 fn contents_rows(
     alloc: std.mem.Allocator,
     s: *const sess.Session,
@@ -112,7 +111,6 @@ fn contents_rows(
     assert(s.paging.pages.len > 0);
     const out = try alloc.alloc(goto.Row, chapters.len);
     for (chapters, out) |c, *r| {
-        // Where the toolbar's chapter skip goes too (chapters.zig `skip`)
         const page = chapters_mod.page_of(s.paging.pages, c);
         r.* = .{ .label = c.title, .page = page, .depth = c.depth };
     }
@@ -126,7 +124,7 @@ fn before(_: void, x: Placed, y: Placed) bool {
     return x.byte < y.byte;
 }
 
-/// Bookmarks and highlights in reading order, each with the text where it starts.
+/// Bookmarks and highlights in reading order, each once, with the text where it starts.
 fn notes_rows(alloc: std.mem.Allocator, s: *const sess.Session) ![]goto.Row {
     assert(s.paging.pages.len > 0);
     var placed: std.ArrayList(Placed) = .empty;
@@ -139,14 +137,13 @@ fn notes_rows(alloc: std.mem.Allocator, s: *const sess.Session) ![]goto.Row {
             .row = .{ .label = words, .page = page, .mark = .bookmark },
         });
     }
-    // A highlight has a mark per paragraph it covers; list it once, from its start.
     for (s.notes.highlights.items, 0..) |h, i| {
         if (!highlights.first_of_id(s.notes.highlights.items, @intCast(i))) continue;
         const span = highlights.extent(s.notes.highlights.items, h.id) orelse continue;
         const para = s.paragraphs[span.first_para].text;
         const last = if (span.last_para == span.first_para) span.last_byte else para.len;
         const end = @min(last, para.len);
-        const start = @min(span.first_byte, end); // A damaged record can end before it starts
+        const start = @min(span.first_byte, end);
         assert(start <= end);
         const words = highlights.excerpt(para[start..end], excerpt_bytes);
         const page = book_model.page_containing(s.paging.pages, span.first_para, span.first_byte);

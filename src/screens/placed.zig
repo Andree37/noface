@@ -1,11 +1,6 @@
-//! Where a control that moves with the page was put: a footnote's mark, a picture, a
-//! highlight's Delete bubble, and the words a test holds or drags across: the page's
-//! first below its top edge's strip, and the first and last of the first line of the
-//! next paragraph after it. Unlike the controls `places.zig` names, these sit where
-//! the text puts them, which differs with the font, so noface says in its log where it
-//! drew each ("placed note at 412,318"), and a test taps where the log says: it follows
-//! the layout, and never taps blind. The device tests read it from noface's log
-//! (tools/e2e.zig), and the scenarios from theirs.
+//! Says in noface's log where each control that moves with the page was drawn ("placed note at
+//! 412,318"): unlike those `places.zig` names, these sit where the text puts them. A test taps
+//! where the log says: the device tests read noface's (tools/e2e.zig), the scenarios theirs.
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("../ui/style.zig");
@@ -14,12 +9,18 @@ const log = std.log.scoped(.placed);
 
 /// What's logged as placed, by the name a test asks for it by.
 pub const What = enum {
-    note, // A footnote's mark, the page's first
-    picture, // The page's first
-    delete, // A selected highlight's Delete bubble
-    word, // The page's first word a touch reaches, below the top edge's strip
-    paragraph, // The first word of the next paragraph after it
-    paragraph_end, // The last word on that paragraph's first line
+    /// A footnote's mark, the page's first.
+    note,
+    /// A picture, the page's first.
+    picture,
+    /// A selected highlight's Delete bubble.
+    delete,
+    /// The page's first word a touch reaches, below the top edge's strip.
+    word,
+    /// The first word of the next paragraph after it.
+    paragraph,
+    /// The last word on that paragraph's first line.
+    paragraph_end,
 };
 
 const prefix = "placed ";
@@ -45,17 +46,15 @@ pub fn find(log_text: []const u8, what: []const u8) ?style.Point {
     assert(what.len > 0);
     const page_start = std.mem.lastIndexOf(u8, log_text, page_marker) orelse 0;
     const text = log_text[page_start..];
-    assert(std.mem.indexOf(u8, what, middle) == null); // A name, never its line's rest
-    assert(std.mem.indexOfScalar(u8, what, ' ') == null); // One word, as names are
+    assert(std.mem.indexOf(u8, what, middle) == null);
+    assert(std.mem.indexOfScalar(u8, what, ' ') == null);
     var found: ?style.Point = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
-    // Bounded by the log's lines
     while (lines.next()) |line| {
         const start = std.mem.indexOf(u8, line, prefix) orelse continue;
         const rest = line[start + prefix.len ..];
         if (!std.mem.startsWith(u8, rest, what)) continue;
         const after = rest[what.len..];
-        // "paragraph" is the start of "paragraph_end": a name ends where " at " starts
         if (!std.mem.startsWith(u8, after, middle)) continue;
         found = parse_point(after[middle.len..]) orelse found;
     }
@@ -63,7 +62,6 @@ pub fn find(log_text: []const u8, what: []const u8) ?style.Point {
 }
 
 /// "412,318" as a point; null for anything else.
-// Assertions: it reads a log's text, which is outside data
 fn parse_point(text: []const u8) ?style.Point {
     const comma = std.mem.indexOfScalar(u8, text, ',') orelse return null;
     const x = std.fmt.parseInt(i32, text[0..comma], 10) catch return null;

@@ -16,14 +16,15 @@ const app = @import("../app.zig");
 const os = @import("../sys/os.zig");
 const input_modes = @import("../input/modes.zig");
 
-const stats_ui_top = style.status_height; // Under the status strip, which stays
+const stats_ui_top = style.status_height;
 
 comptime {
     assert(stats_ui_top > 0);
     assert(stats_ui_top < style.screen_height);
 }
 
-/// What the screen shows, from the journal, the reading speed and the library.
+/// What the screen shows. The year is counted by whichever knows more: the journal, which
+/// starts the day noface first kept it, or the library's record of each book.
 fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     const j = &a.user.journal;
     const today = a.today();
@@ -34,7 +35,6 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
         .streak = j.streak(today),
         .today_day = today,
     };
-    // The week holds today, so it can't be less
     assert(s.week >= s.today);
     assert(today - first_day < stats_ui.calendar_days);
     for (0..@intCast(today - first_day + 1)) |i| {
@@ -45,16 +45,12 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     const year = j.since(year_start, today);
     s.year = calendar.date_of(today).year;
     if (a.user.speed.known()) s.wpm = @intFromFloat(@round(a.user.speed.wpm()));
-    // The journal starts the day noface started keeping it, so the year also counts
-    // what was known before: books marked read that were last opened this year (the
-    // device's own record), and each book's time read in noface. Whichever is more.
     const totals = library.totals(year_start, a.quick.utc_offset_s);
     s.books = totals.books;
     s.finished = totals.finished;
     s.in_progress = totals.in_progress;
     s.year_finished = @max(year.finished, totals.finished_this_year);
     s.year_seconds = @max(year.seconds, totals.seconds_this_year);
-    // A book is read, in progress, or neither, never both
     assert(s.finished + s.in_progress <= s.books);
     assert(totals.finished_this_year <= s.finished);
     if (library.hero()) |hero| s.book = book_of(hero, a.quick.utc_offset_s);
@@ -75,7 +71,7 @@ fn book_of(e: *const catalog.Entry, utc_offset: i64) stats_ui.Book {
     if (stats_model.ago(&b.last_buffer, e.last, now, utc_offset)) |last| {
         b.last_len = @intCast(last.len);
     }
-    assert(b.title_len > 0); // Every book has a title, its file's name at least
+    assert(b.title_len > 0);
     return b;
 }
 

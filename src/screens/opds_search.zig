@@ -1,8 +1,7 @@
-//! What a catalog is searched by, typed on the keyboard: the words searched for
-//! (`Entry`, screens/opds_browse.zig), handed to the browsing, which fetches the
-//! catalog's results for them; and the address its results are at (`AddressEntry`,
-//! screens/sources.zig), its line's search, refused until it's one. Each shows what's
-//! typed in the search bar, with what it's for under it (`draw_typing`).
+//! What a catalog is searched by, typed on the keyboard: the words searched for (`Entry`,
+//! screens/opds_browse.zig), and the address its results are at (`AddressEntry`,
+//! screens/sources.zig), its line's search. Each shows what's typed in the search bar, with
+//! what it's for under it.
 const std = @import("std");
 const assert = std.debug.assert;
 const keyboard = @import("../ui/keyboard.zig");

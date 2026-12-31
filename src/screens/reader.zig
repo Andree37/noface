@@ -68,39 +68,33 @@ pub const layout_tick_us = std.time.us_per_ms;
 
 comptime {
     assert(save_every > 1);
-    // Laying out ticks far more often than the clock, so the book is ready soon
     assert(layout_tick_us < clock_check_us);
     assert(clock_check_us < wifi_pause.retry_us);
 }
 
-/// What's left of closing a book once the library is back: its place kept outside
-/// noface, Wi-Fi back on, and the device's sync asked for, which sends the place, in
-/// that order. Done just after the library is shown, or at once when noface leaves, so
-/// the library never waits for it. It borrows nothing of the book's, whose memory has
-/// been let go of by then.
+/// What's left of closing a book, done once the library is shown, which never waits for it: its
+/// place kept outside noface, Wi-Fi back on, then a sync asked for, which sends the place.
 pub const Leaving = struct {
     place: ?outside_place.Kept = null,
-    restores_wifi: bool = false, // Read in: Wi-Fi may have been paused meanwhile
-    sends: bool = false, // The device's own place was asked for, so it's told of noface's
+    /// Wi-Fi may have been paused while it was read.
+    restores_wifi: bool = false,
+    /// The device's own place was asked for, so it's told of noface's.
+    sends: bool = false,
 
-    /// Done, noface going on: the sync asked for at once with Wi-Fi connected, else
-    /// once it has, which it takes a while to after coming back (`App.sync_wait`, looked
-    /// at by the screen loop). Not connected in time, the place goes out with the
-    /// device's own next sync.
+    /// Done, noface going on: the sync is asked for once Wi-Fi has connected (`App.sync_wait`).
+    /// Not connected in time, the place goes out with the device's own next sync.
     pub fn finish(l: *const Leaving, a: *app.App) void {
         l.keep(&a.wifi_note);
         if (l.sends) {
-            assert(online.syncs); // A family keeping places has a sync (platform.zig)
+            assert(online.syncs);
             const now = now_us();
             a.sync_wait.want(now);
             online.look_to_sync(a, now);
         }
     }
 
-    /// Done as noface leaves, Wi-Fi put back by the note at `wifi_note`, the app's: with
-    /// no screen loop after it to wait for Wi-Fi, the sync is asked for at once. Asked while
-    /// the sync services are being restarted (screens/online.zig `repair`), it may do
-    /// nothing: the place is kept by the device, and goes out with its next sync.
+    /// Done as noface leaves: the sync is asked for at once, with no screen loop after it to
+    /// wait for Wi-Fi. Should that do nothing, the place goes out with the device's next.
     pub fn finish_leaving(l: *const Leaving, wifi_note: *const NotePath) void {
         l.keep(wifi_note);
         if (l.sends) platform.cloud_sync.sync_now();
@@ -123,28 +117,21 @@ pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
     var r: Reader = undefined;
     try open(&r, a, entry, "");
     const ending = try screen.run_root(a, &r);
-    r.leaving.finish_leaving(&r.a.wifi_note); // No library to come back to: at once
-    // A book takes the lock and leaving, so it only ever ends itself
+    r.leaving.finish_leaving(&r.a.wifi_note);
     assert(ending == .done);
-    assert(a.regions.book.empty()); // Closing, it let go of its memory
+    assert(a.regions.book.empty());
     if (ending.done == .failed or ending.done == .stopped) return error.BookFailed;
     return r.read_so_far;
 }
 
-/// Opens `entry` in `r`, where it stays while it's read (`screen.open`): parses it,
-/// finds its pages and the place to open at, and reads its notes. Its first page is
-/// shown as it opens; it ends when the reader leaves the book, or noface leaves.
-/// `password` opens a PDF locked with one: used as it opens, never kept.
+/// Opens `entry` in `r`, where it stays while it's read (`screen.open`), with `password` if
+/// it's locked, which is never kept. It ends when the reader leaves the book, or noface leaves.
 pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []const u8) !void {
-    // Only one book is open at a time, so its regions start empty
     assert(a.regions.book.empty());
     assert(a.regions.scratch.empty());
-    // Never in use beside the library's scratches, as setup.zig counts them: a cover
-    // being made is finished before a book opens (books.zig `Library.settle_cover`)
     assert(a.regions.library_scratch.empty());
     assert(a.regions.cover_scratch.empty());
     assert(a.regions.cover_decoders.empty());
-    // Their peaks this book's own, as its close reports them
     a.regions.book.restart_peak();
     a.regions.scratch.restart_peak();
     a.regions.pages_budget.restart();
@@ -152,14 +139,11 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
         .a = a,
         .entry = entry,
         .read_so_far = .of(entry.*),
-        // The open book: parsed text, pages, highlights. An arena, as its region hands
-        // out one block after another: all emptied together on close.
         .book_budget = .{
             .name = "book",
             .region = &a.regions.book,
             .limit = a.regions.book.bytes.len,
         },
-        // What one action needs, like a Go To list or search results. Emptied after each.
         .scratch_budget = .{
             .name = "scratch",
             .region = &a.regions.scratch,
@@ -169,7 +153,6 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
     r.alloc = r.book_budget.allocator();
     r.scratch = r.scratch_budget.allocator();
     errdefer r.release();
-    // The page under a selection: memory only once a word is first held
     const pixels: u32 = @intCast(a.display.screen.pixels.len);
     r.selecting.clean = try r.book_budget.untouched(u8, pixels);
     try open_book(r, password);
@@ -205,20 +188,14 @@ fn open_book(r: *Reader, password: []const u8) !void {
     const state_path = try a.state_path(&r.path_buffer, entry.path);
     const parsed = try book_open.parse(a, r.alloc, r.data, password, state_path);
     const book = parsed.book;
-    // Laid out with the book's language's hyphenation, made once for the App and kept
-    // for the next book of that language, but the open book's to lay out with
     const book_text: paginate.Text = .{
         .paragraphs = book.paragraphs,
         .hyphenator = a.languages.hyphenator(a.alloc, parsed.lang),
     };
     const t1 = now_us();
-    // Files 0.2.0 named by the file name, the library not yet having moved them: not
-    // settled, the book's own are never written this opening
     const adopted = state.adopt_by_name(state_path, entry.path);
     if (adopted.unsettled.count() > 0) log.info("open: 0.2.0's files not settled", .{});
-    // Kept in the reader, as the session points to it while it lays out
     r.progress = null;
-    // Asked once, before the place to open at is chosen
     const outside = outside_place.look(entry, book_text.paragraphs);
     const opened = try book_open.find_pages(a, r.alloc, entry, book_text, parsed.kind, .{
         .book_print = parsed.print,
@@ -257,15 +234,17 @@ fn open_book(r: *Reader, password: []const u8) !void {
     assert(r.s.current == r.start);
 }
 
-/// What a tap on the page alone lands on: what the page shows over it (the Back
-/// button, a highlight, a note's mark), the top edge, which opens the toolbar, or else
-/// the page, which turns it on or back by the side it's on (`Reader.classify_tap`).
+/// What a tap on the page alone lands on (`Reader.classify_tap`): what the page shows over
+/// it, the top edge, which opens the toolbar, or the page, which turns by the side it's on.
 const PageTap = union(enum) {
     back,
-    highlight: []const u8, // Its id
-    reference: u32, // The note it marks
+    /// The id of the highlight.
+    highlight: []const u8,
+    /// The note it marks.
+    reference: u32,
     toolbar,
-    turn: i32, // 1 on, -1 back
+    /// On (1), or back (-1).
+    turn: i32,
 };
 
 /// A book's page turns, as input.zig `take_turn` takes them: what can fail is laying
@@ -277,13 +256,12 @@ const Turns = struct {
         return .{ .context = r, .turn_of = turn_of, .last_page = last_page };
     }
 
-    /// Which way a turn waiting behind the one being made goes: a tap that turns, or a
-    /// swipe, which turns as a tap does, so a burst of either, or both, jumps once.
-    /// Null for anything else, handled after the jump.
+    /// Which way a turn waiting behind the one being made goes, a tap's or a swipe's, so a
+    /// burst of either or both jumps once. Null for anything else, handled after the jump.
     fn turn_of(context: *anyopaque, action: input_mod.Action) ?i32 {
         const r: *Reader = @ptrCast(@alignCast(context));
         assert(r.view == .page);
-        assert(r.run == null); // Running takes its taps its own way, never summed
+        assert(r.run == null);
         return switch (action) {
             .tap => |tap| switch (r.classify_tap(tap.x, tap.y)) {
                 .turn => |direction| direction,
@@ -313,22 +291,32 @@ pub const Reader = struct {
     /// Under what's opened over it, a book takes the lock and leaving itself.
     pub const takes = screen.Takes{ .lock = true, .leave = true };
     a: *app.App,
-    entry: *const catalog.Entry, // The library's, read only
+    /// The library's, read only.
+    entry: *const catalog.Entry,
     /// How far the reader is: the open book's own, from its entry as it opened, and
     /// read off the closed reader by whoever opened it.
     read_so_far: catalog.Progress,
+    /// The open book: parsed text, pages and highlights, all emptied together on close.
     book_budget: memory.Budget,
+    /// What one action needs, like a Go To list or search results, emptied after each.
     scratch_budget: memory.Budget,
-    alloc: std.mem.Allocator = undefined, // The book's, kept while it's open
-    scratch: std.mem.Allocator = undefined, // One action's, emptied after it
-    data: []const u8 = &.{}, // The book's file, mapped
+    /// The book's, kept while it's open.
+    alloc: std.mem.Allocator = undefined,
+    /// One action's, emptied after it.
+    scratch: std.mem.Allocator = undefined,
+    /// The book's file, mapped.
+    data: []const u8 = &.{},
     path_buffer: [file.own_path_bytes_max]u8 = undefined,
-    progress: ?paginate.Progressive = null, // A first open's layout, laid out in idle moments
+    /// A first open's layout, laid out in idle moments, which the session points to.
+    progress: ?paginate.Progressive = null,
     session: sess.Session = undefined,
-    s: *sess.Session = undefined, // The session above
+    /// The session above.
+    s: *sess.Session = undefined,
     lang: ?hyphen.Lang = null,
-    start: u32 = 0, // The page it opens at
-    reading_started: bool = false, // The first page shown, so its place is saved on leaving
+    /// The page it opens at.
+    start: u32 = 0,
+    /// The first page was shown, so its place is saved on leaving.
+    reading_started: bool = false,
     /// Whether the place's last save landed: the library says so as the book closes.
     place_saved: bool = true,
     /// Another book was hidden, marked or asked for over this one, on the page of syncs and
@@ -341,23 +329,28 @@ pub const Reader = struct {
     view: View = .page,
     since_save: u32 = 0,
     last_place: u32 = 0,
-    battery_minute: u64 = 0, // The battery is noted once a minute at most
-    /// The status (battery, Wi-Fi, the panel's switches) may have changed since it was
-    /// read: after waking or a charger. Only the toolbar shows it, so it's read just
-    /// after the toolbar is shown (`screen.after_shown_us`), never before a draw.
+    /// The minute the battery was last noted in.
+    battery_minute: u64 = 0,
+    /// The status (battery, Wi-Fi, the panel's switches) may have changed since it was read.
+    /// Only the toolbar shows it, so it's read just after that is shown, never before a draw.
     status_stale: bool = true,
-    /// What's open over the book, if anything, with how it ended once it has; those
-    /// that keep their state across openings (a picture, words being selected, Aa's
-    /// controls) keep it in their own fields. `opening` is one a handler has just made,
-    /// to open.
+    /// What's open over the book, with how it ended once it has; those that keep their state across
+    /// openings (a picture, words being selected, Aa's controls) keep it in their own fields.
     over: Over = .none,
+    /// The screen a handler has just made, to open.
     opening: ?screen.Frame = null,
-    held: hl.Held = undefined, // The words held, looked up while the definition is open
-    pending: controls.Pending = .none, // The scrubber, an Aa slider, or a card from Aa
-    selecting: hl.Selecting = .{}, // Words being selected, or a highlight's end dragged
-    picture: picture_view.Viewer = undefined, // A picture held, shown whole
-    footnote: note_view.Footnote = .{}, // The note in a panel, while the view is `.note`
-    query: search_model.Query = .{}, // The last search, kept while the book is open
+    /// The words held, looked up while the definition is open.
+    held: hl.Held = undefined,
+    /// The scrubber, an Aa slider, or a card from Aa.
+    pending: controls.Pending = .none,
+    /// Words being selected, or a highlight's end dragged.
+    selecting: hl.Selecting = .{},
+    /// A picture held, shown whole.
+    picture: picture_view.Viewer = undefined,
+    /// The note in a panel, while the view is `.note`.
+    footnote: note_view.Footnote = .{},
+    /// The last search, kept while the book is open.
+    query: search_model.Query = .{},
     /// Running mode, while it's on: the phrase on screen and its timer (reader/run.zig).
     /// The reader alone knows it's on; the toolbar and the session are told.
     run: ?run_mode.Run = null,
@@ -371,15 +364,19 @@ pub const Reader = struct {
     const Over = union(enum) {
         none,
         lock: screen.Child(lock.Lock),
-        pin: screen.Child(pin_screen.PinEntry), // A hidden book's, as the device wakes
+        /// A hidden book's, as the device wakes.
+        pin: screen.Child(pin_screen.PinEntry),
         menu: screen.Child(more.More),
         searching: screen.Child(search.Search),
         going: screen.Child(goto.GoTo),
-        pause: screen.Child(card_screen.Card), // Running's card: resume, text, or stop
-        offer: screen.Child(card_screen.Card), // Another device's later place, offered
+        /// Running's card: resume, text, or stop.
+        pause: screen.Child(card_screen.Card),
+        /// Another device's later place, offered.
+        offer: screen.Child(card_screen.Card),
         define: screen.Child(define.Define),
         panel: screen.Child(BookPanel),
-        sync_page: screen.Child(sync_page.SyncPage), // The device's syncs, from the panel
+        /// The device's syncs, from the panel.
+        sync_page: screen.Child(sync_page.SyncPage),
         controls,
         selecting,
         extending,
@@ -388,20 +385,19 @@ pub const Reader = struct {
 
     /// The page the book opens at, its place saved as it opens.
     pub fn draw(r: *Reader, part: screen.Part) !void {
-        assert(part == .all); // Its views draw themselves as they change
+        assert(part == .all);
         assert(!r.reading_started);
         r.show_first() catch |err| {
             r.failed = @errorName(err);
         };
     }
 
+    /// Shows the page the book opens at and saves the place, saying so at once when it can't be.
+    /// What's derived of the book is saved where the reader stops: no tap waits on the drive.
     fn show_first(r: *Reader) !void {
         assert(r.start < r.s.paging.pages.len);
         try r.s.show(r.start, .jump, null, true);
         r.place_saved = sess.save_progress(&r.read_so_far, r.s, r.s.percent());
-        // What's derived of the book (its pages measured, its breaks) is saved where
-        // the reader stops, never as a page shows, so no tap waits on the drive
-        // Said as it opens, not only as it closes: read on, the reading isn't kept
         if (!r.place_saved) {
             app.show_notice(r.a, "This book's place can't be saved now.");
         }
@@ -415,8 +411,7 @@ pub const Reader = struct {
         assert(r.reading_started);
         assert(r.view == .page);
         if (r.outside.offer == null) return r.ready();
-        r.s.settle(); // The first page's neighbour, drawn beside, back before the card
-        // Read further on another device: asked over the first page, as stock asks
+        r.s.settle();
         const c = r.outside.open_offer(r.a, r.alloc, r.s) catch |err| {
             return r.fail(@errorName(err));
         };
@@ -424,42 +419,39 @@ pub const Reader = struct {
         return r.after();
     }
 
-    /// The input modes for the view on screen, and how often to tick: often while a
-    /// first open is still laid out in idle moments, else for the clock.
+    /// The input modes for the view on screen, the page's Back button taking touches where
+    /// a resting thumb's are passed over.
     pub fn setting(r: *const Reader) input_modes.Scope {
-        var tick_us: u64 = clock_check_us;
-        // Running's phrases change, and its dial sweeps, on ticks: while they go on, or
-        // to show the screen whole again; stopped, the clock's pace is enough
-        if (r.run) |run| {
-            if (r.reading() and (run.shown_us == null or !run.stopped())) {
-                tick_us = run_mode.tick_us;
-            }
-        }
-        if (r.s.layout_pending()) tick_us = layout_tick_us;
-        // A page drawn beside wakes the wait as it's done (sys/worker.zig `wake_fd`)
-        const ahead_due = r.draws_ahead() and !r.s.waits_beside();
-        if (r.status_due() or ahead_due) tick_us = screen.after_shown_us;
-        // The Back button counts, where a resting thumb otherwise wouldn't
-        const exempt = if (r.reading()) r.s.back_zone() else null;
-        assert(tick_us > 0);
+        const back_button = if (r.reading()) r.s.back_zone() else null;
         const modes = view_rules.touches_for(r.view, r.run != null);
-        return .{ .modes = modes, .tick_us = tick_us, .grip_exempt = exempt };
+        return .{ .modes = modes, .tick_us = r.tick_due_us(), .grip_exempt = back_button };
+    }
+
+    /// How often to tick: for the clock, or faster while running moves, more of the book is
+    /// laid out, or something is due once the screen is shown.
+    fn tick_due_us(r: *const Reader) u64 {
+        const ahead_due = r.draws_ahead() and !r.s.waits_beside();
+        if (r.status_due() or ahead_due) return screen.after_shown_us;
+        if (r.s.layout_pending()) return layout_tick_us;
+        const run = r.run orelse return clock_check_us;
+        const running_moves = run.shown_us == null or !run.stopped();
+        return if (r.reading() and running_moves) run_mode.tick_us else clock_check_us;
     }
 
     pub fn on_tap(r: *Reader, t: screen.Tap) !screen.Step(Outcome) {
-        assert(r.over == .none); // In front, nothing over it
+        assert(r.over == .none);
         assert(r.opening == null);
         return r.on_act(.{ .tap = t }) catch |err| r.fail(@errorName(err));
     }
 
     pub fn on_tick(r: *Reader) !screen.Step(Outcome) {
-        assert(r.over == .none); // In front, nothing over it
+        assert(r.over == .none);
         assert(r.opening == null);
         return r.on_act(.tick) catch |err| r.fail(@errorName(err));
     }
 
     pub fn on_action(r: *Reader, action: input_mod.Action) !screen.Step(Outcome) {
-        assert(r.over == .none); // In front, nothing over it
+        assert(r.over == .none);
         assert(r.opening == null);
         return r.on_act(action) catch |err| r.fail(@errorName(err));
     }
@@ -476,25 +468,14 @@ pub const Reader = struct {
     /// What follows the screen `over` that has just ended.
     fn resumed(r: *Reader, over: Over) !screen.Step(Outcome) {
         const s = r.s;
-        assert(r.over == .none); // Back in front
+        assert(r.over == .none);
         assert(r.opening == null);
         switch (over) {
             .none => unreachable,
-            // Leaving: what comes next takes the stop
-            // A hidden book's page shows again only behind its PIN, as the hidden books
-            // do in the library: the lock put nothing back (`on_lock`)
             .lock => |c| if (c.ended() == .done) try r.unlocked(c.ended().done),
             .pin => |c| switch (c.ended()) {
-                // Typed: the page alone, drawn afresh from the book, never a screen kept
-                // from before, which a lock while the pad was up would have taken
-                .done => {
-                    try r.to_page(@intCast(r.s.current));
-                    try r.woken();
-                },
-                // Not typed: the book closes, and the library has its hidden books
-                // behind their PIN again, as after every lock
+                .done => try r.pin_typed(),
                 .closed => return r.finish(.library),
-                // Locked again or leaving: what took it comes next, the page never shown
                 .interrupted => {},
             },
             .menu => |c| switch (c.ended()) {
@@ -515,7 +496,6 @@ pub const Reader = struct {
             },
             .define => |c| try r.defined(c.ended()),
             .panel => |c| {
-                // Leaving noface from it: the book closes as every other way out does
                 const left = try panel.ended(BookPanel.Result, r.a, c.screen.background, c.ended());
                 if (left) |way| switch (way) {
                     .home => return r.finish(.quit),
@@ -526,7 +506,6 @@ pub const Reader = struct {
                 };
                 try r.a.update_clock();
             },
-            // Covered whole, and its slot may have been given up (`Display.keep_screen`)
             .sync_page => |c| try r.sync_page_ended(c.screen.did),
             .selecting => try r.held_ended(),
             .picture => try picture_view.ended(&r.picture),
@@ -545,6 +524,14 @@ pub const Reader = struct {
         return r.after();
     }
 
+    /// The PIN of a hidden book typed: its page, drawn afresh from the book, as the screen
+    /// from before may be a lock's.
+    fn pin_typed(r: *Reader) !void {
+        assert(r.entry.hidden);
+        try r.to_page(@intCast(r.s.current));
+        try r.woken();
+    }
+
     /// The page of syncs and downloads closed, having done `did`: the library told if a book
     /// of it changed, and the page back.
     fn sync_page_ended(r: *Reader, did: sync_page.Did) !void {
@@ -557,7 +544,7 @@ pub const Reader = struct {
     /// After search or Go To: the page chosen, or the toolbar back.
     fn paged(r: *Reader, ending: screen.Ending(u32)) !void {
         r.invariants();
-        assert(r.view == .toolbar); // Search and Go To open from the toolbar
+        assert(r.view == .toolbar);
         switch (ending) {
             .done => |target| {
                 assert(target < r.s.paging.pages.len);
@@ -580,7 +567,6 @@ pub const Reader = struct {
         assert(r.over != .none);
         assert(r.opening == null);
         r.opening = switch (r.over) {
-            // Every child's frame, from where it's kept; the rest keep their own
             inline else => |*c| if (@TypeOf(c.*) == void) unreachable else c.frame(),
         };
     }
@@ -594,29 +580,27 @@ pub const Reader = struct {
         r.opening = f;
     }
 
-    /// After a handler: a screen it made opens over the book, the reading clock stopped
-    /// while it covers the page, whatever it is (the lock, a sheet, a held word's
-    /// selection, the quick panel), till the book is back in front (`ready`); else the
-    /// book waits for the next action.
+    /// After a handler: a screen it made opens over the book, whatever it is, with nothing
+    /// drawn beside and the reading clock stopped till the book is back in front (`ready`).
     fn after(r: *Reader) screen.Step(Outcome) {
         if (r.opening) |f| {
             assert(r.over != .none);
-            r.s.settle(); // What's over the book may decode, or draw pages
+            r.s.settle();
             r.s.pause_clock();
             r.opening = null;
             assert(r.s.pace.clock.stopped());
+            assert(!r.s.drawing_beside());
             return .{ .push = f };
         }
         assert(r.over == .none);
         return r.ready();
     }
 
-    /// The lock screen ended as the device woke, the page `put_back` or not: not, the
-    /// device's own screensaver drawn over it before the lock was heard, it's drawn
-    /// afresh. A hidden book's shows again only behind its PIN.
+    /// The lock screen ended as the device woke. A page not put back, the device's own screensaver
+    /// drawn over it, is drawn afresh; a hidden book's shows again only behind its PIN.
     fn unlocked(r: *Reader, put_back: bool) !void {
         assert(!r.a.input.panel.locked);
-        if (put_back) assert(!r.entry.hidden); // Never kept (`on_lock`)
+        if (put_back) assert(!r.entry.hidden);
         if (r.entry.hidden) {
             r.open_child(.{ .pin = .{ .screen = pin_screen.make(r.a) } });
             return;
@@ -625,12 +609,13 @@ pub const Reader = struct {
         try r.woken();
     }
 
+    /// Takes up reading after a wake: what sleeping cost noted, the status to be read again,
+    /// and a new sitting begun. A page put back came back with its clock drawn afresh.
     fn woken(r: *Reader) !void {
         assert(!r.a.input.panel.locked);
-        r.a.note_battery(); // What sleeping cost
-        r.status_stale = true; // Hours may have passed: read once the toolbar shows
-        r.s.begin_sitting(); // What was learned before sleeping goes into the time left
-        // The page's clock came back with it (`lock.Options.page_clock`)
+        r.a.note_battery();
+        r.status_stale = true;
+        r.s.begin_sitting();
         if (r.view != .page) try r.show_status();
         assert(r.since_save == 0);
     }
@@ -643,14 +628,11 @@ pub const Reader = struct {
         if (!r.goes_on_beside(action)) r.s.settle();
         if (r.s.layout_pending() and view_rules.needs_all_pages(action, r.view, r.sheet(), r.s)) {
             try r.s.finish_layout();
-            // The page's footer gains its count; anything else is redrawn by the action
-            // (a chapter skip that goes nowhere too: `on_toolbar`)
             if (r.reading() and r.run == null) try r.s.show_footer();
         }
         switch (action) {
             .lock => return r.on_lock(),
             .tick => try r.on_tick_any(),
-            // The bolt shows in the toolbar, read once it's shown
             .charger => r.status_stale = true,
             .computer, .stop => return r.finish(.quit),
             .unlock, .drag, .drag_end => {},
@@ -661,13 +643,10 @@ pub const Reader = struct {
         return r.after();
     }
 
-    /// Whether `action` goes on while a page is drawn beside (sess.Session `draw_near`):
-    /// a turn, which waits for it only to show that page (sess.Session `ensure`), and
-    /// the tick that takes it back once it's done. Anything else may use what it's lent
-    /// (the book's view, the memory the pages and the screen's pictures are drawn in,
-    /// the marks), so waits for it first.
+    /// Whether `action` goes on while a page is drawn beside: a turn, which waits for it only to
+    /// show that page, and the tick that takes it back. Anything else may use what it's lent.
     fn goes_on_beside(r: *Reader, action: input_mod.Action) bool {
-        if (!r.reading() or r.run != null) return false; // Its own touches: none turns alone
+        if (!r.reading() or r.run != null) return false;
         return switch (action) {
             .tick => r.draws_ahead(),
             .swipe, .page_key => true,
@@ -677,9 +656,8 @@ pub const Reader = struct {
         };
     }
 
-    /// Ready for the next action, the book still in front: what the last one left in
-    /// scratch let go of, a jump saved, and the reading clock running only while the
-    /// page alone is up.
+    /// Ready for the next action, the book still in front: the scratch emptied, a jump
+    /// saved, and the reading clock running only while the page alone is up.
     fn ready(r: *Reader) screen.Step(Outcome) {
         r.scratch_budget.reset(.keep);
         assert(r.s.current < r.s.paging.pages.len);
@@ -688,49 +666,40 @@ pub const Reader = struct {
         return .stay;
     }
 
-    /// Something went wrong reading the book, `why` by the error's name: it closes, and
-    /// the library says so. Only the name is kept: what went wrong is said, never acted
-    /// on, so no error of every kind is passed around.
+    /// Something went wrong reading the book, `why` by the error's name, which is only ever
+    /// said: it closes, and the library says so.
     fn fail(r: *Reader, why: [:0]const u8) screen.Step(Outcome) {
         assert(why.len > 0);
-        // Opened and read a while, or never shown: told apart in the log and the notice
         const outcome: Outcome = if (r.reading_started) .stopped else .failed;
         const what = if (outcome == .stopped) "book stopped" else "could not open book";
         log.info("{s}: {s}", .{ what, why });
-        // Still open: its file mapped and pages found, until `finish` lets go of them
         assert(r.data.len > 0);
         assert(r.s.paging.pages.len > 0);
         r.failed = why;
-        // Whatever a handler meant to open, it won't now
         r.opening = null;
         r.over = .none;
         return r.finish(outcome);
     }
 
-    /// The book closes: its place saved, Wi-Fi back, and its memory let go of.
+    /// The book closes, wherever it had got to: running ended, its place and what's derived of
+    /// it saved, and only then its memory let go of. After an error its pages may be gone.
     fn finish(r: *Reader, outcome: Outcome) screen.Step(Outcome) {
-        assert(r.data.len > 0); // Its file mapped until `release` lets go of it
-        r.s.settle(); // Failing from anywhere: what the page drawn beside holds, back
-        // Running ends with the book: its pace saved, and the device free to sleep
+        assert(r.data.len > 0);
+        r.s.settle();
         if (r.run != null) r.leave_running();
         if (r.reading_started) {
-            const percent: ?u32 = switch (outcome) {
+            const percent_by_pages: ?u32 = switch (outcome) {
                 .library, .quit => r.s.percent(),
-                // Its pages may be gone (a layout after a settings change failed partway),
-                // so how far in it is goes by the words before its place
                 .failed, .stopped => null,
             };
-            r.place_saved = sess.save_progress(&r.read_so_far, r.s, percent);
+            r.place_saved = sess.save_progress(&r.read_so_far, r.s, percent_by_pages);
             sess.save_learned(r.s);
-            // The rest once the library is back (`Leaving`): made now, from the text
             r.leaving = .{
                 .place = if (r.place_saved) r.outside.to_keep(r.s) else null,
                 .restores_wifi = true,
                 .sends = r.outside.book != null,
             };
         }
-        // What's derived of it still to save (its breaks, a PDF's pages measured, the
-        // page a PDF is left on), before the memory it's in is let go of
         r.s.save_derived(r.scratch);
         r.s.save_shown(r.scratch);
         r.release();
@@ -738,23 +707,22 @@ pub const Reader = struct {
         return .{ .done = outcome };
     }
 
-    /// Lets go of what the book holds: its file, its pictures and its memory.
+    /// Lets go of what the book holds: the pictures kept by keys in its memory, its file,
+    /// and then its memory, each budget's peak said in the log first.
     fn release(r: *Reader) void {
         const a = r.a;
         if (r.data.len > 0) file.unmap(r.data);
         r.data = &.{};
-        a.pictures.clear(a.alloc); // Its keys point into this book's memory
-        // Said as the book closes, what it holds still counted
+        a.pictures.clear(a.alloc);
         r.book_budget.report();
         a.regions.pages_budget.report();
         r.scratch_budget.report();
         a.regions.library_budget.report();
         a.app_budget.report();
         decoder_memory.report();
-        // Emptied for the next book, the pages touched handed back
         r.scratch_budget.reset(.give_back);
         r.book_budget.reset(.give_back);
-        a.regions.pages_budget.reset(.give_back); // The pages of layouts after settings changes
+        a.regions.pages_budget.reset(.give_back);
         assert(a.regions.book.empty());
         assert(a.regions.scratch.empty());
     }
@@ -765,7 +733,6 @@ pub const Reader = struct {
         assert(r.reading_started);
         assert(r.s.current < r.s.paging.pages.len);
         assert(r.data.len > 0);
-        // Only the page alone draws ahead beside, a step taking it back
         if (r.s.drawing_beside()) assert(r.reading());
         if (r.s.drawing_beside()) assert(r.s.ahead_pending());
     }
@@ -795,11 +762,10 @@ pub const Reader = struct {
         assert(r.s.current < r.s.paging.pages.len);
         r.place_saved = sess.save_progress(&r.read_so_far, r.s, r.s.percent());
         r.since_save = 0;
-        assert(r.s.pace.clock.stopped()); // Saving stops the reading clock; the loop starts it
+        assert(r.s.pace.clock.stopped());
     }
 
     fn on_touch(r: *Reader, action: input_mod.Action) !?Outcome {
-        // Only touches come here; the rest is the same in every view
         assert(action != .tick);
         assert(action != .lock);
         return switch (r.view) {
@@ -809,8 +775,6 @@ pub const Reader = struct {
             .note => r.on_note(action),
         };
     }
-
-    // What's on screen, drawn again
 
     /// After the clock, battery or charger changed: wherever they show.
     fn show_status(r: *Reader) !void {
@@ -847,11 +811,9 @@ pub const Reader = struct {
 
     /// After the whole book is laid out: the page count, where it shows.
     fn show_page_count(r: *Reader) !void {
-        // Called once the layout is done, with the count known
         assert(!r.s.layout_pending());
         assert(r.s.current < r.s.paging.pages.len);
         switch (r.view) {
-            // Running shows phrases, not the page and its footer
             .page => if (r.run == null) try r.s.show_footer(),
             .toolbar => try r.draw_toolbar(),
             .note, .highlight => {},
@@ -875,7 +837,7 @@ pub const Reader = struct {
         try r.s.finish_layout();
         const pages = r.s.paging.pages;
         const target: u32 = @intCast(book_model.page_containing(pages, at.para, at.byte));
-        try r.to_page(target); // Saved as the jump it is, in `ready`
+        try r.to_page(target);
     }
 
     /// Back to the page alone, at `target`, from whatever was over it.
@@ -887,29 +849,20 @@ pub const Reader = struct {
         assert(r.reading());
     }
 
-    // Actions in every view
-
-    /// The lock screen over the book, the place saved first.
+    /// The lock screen over the book, once all that a lock may lose is saved: anything after it
+    /// may end noface. A hidden book's page isn't put back: its PIN is asked for first.
     fn on_lock(r: *Reader) screen.Step(Outcome) {
-        // Running shows its screen whole again once it's unlocked, and the device may
-        // sleep under the lock: the tick after unlocking holds it awake again if it runs
         if (r.run) |*run| {
             run.shown_us = null;
             run.release_awake();
         }
-        r.save(); // A lock is a natural stop, and anything after it may end noface
+        r.save();
         sess.save_learned(r.s);
-        // What's derived of the book (breaks, a PDF's pages measured), before the
-        // device may sleep or be switched off
         r.s.save_derived(r.scratch);
         assert(r.since_save == 0);
         if (r.place_saved) r.outside.keep(r.s);
-        // Wi-Fi off under the lock, which may last long past its time, unless the reader
-        // took charge or a download is coming (model/wifi_pause.zig `locked`)
         r.a.wifi_pause.locked(now_us());
         r.pause_wifi();
-        // The page's clock is drawn afresh as it's put back, in the same refresh; a
-        // hidden book's is put back only once its PIN is typed (`resumed`)
         const options: lock.Options = .{
             .restore = !r.entry.hidden,
             .page_clock = r.view == .page,
@@ -918,44 +871,51 @@ pub const Reader = struct {
         return r.after();
     }
 
+    /// What a tick does: reads the status or draws a page ahead when that's due, and else
+    /// lays out more of a first open, or does what the time makes due.
     fn on_tick_any(r: *Reader) !void {
         r.invariants();
-        const a = r.a;
         if (r.status_due()) try r.read_status();
         if (r.draws_ahead()) {
-            // A page either side drawn a tick at a time, so a touch waits for one at most
             r.s.step_ahead();
             return;
         }
-        assert(!r.s.drawing_beside()); // Taken back by the steps above, or `on_act`
-        if (r.s.layout_pending()) { // A first open laid out a little more
+        assert(!r.s.drawing_beside());
+        if (r.s.layout_pending()) {
             if (try r.s.layout_step()) try r.show_page_count();
-            // Running goes on meanwhile: its pages are laid out ahead as it turns
             if (r.run != null and r.reading()) try r.tick_running();
             return;
         }
-        // The wall clock read once, for every decision of this tick: it can step either
-        // way (the network setting it), so two readings could disagree on the minute
         const now_s = unix_time();
+        try r.on_time(now_s);
+    }
+
+    /// What the time makes due at `now_s`, read once for all of it, as the wall clock can
+    /// step either way between two readings.
+    fn on_time(r: *Reader, now_s: u64) !void {
+        assert(!r.s.layout_pending());
+        const a = r.a;
         const minute = now_s / std.time.s_per_min;
-        if (minute != r.battery_minute) { // In every view
-            r.battery_minute = minute;
-            a.note_battery();
-            // The clock's offset from UTC read again with each minute, so a long read
-            // across a change of it (daylight saving, a time zone set) keeps to local
-            // time: the page's clock, and the day its reading is counted on
-            a.quick = platform.status.read_offset(a.quick, now_s);
-        }
+        if (minute != r.battery_minute) r.note_minute(now_s);
         assert(r.battery_minute == minute);
-        if (!r.reading()) return; // The rest only while the page alone is up
+        if (!r.reading()) return;
         if (r.run != null) try r.tick_running();
         r.pause_wifi();
         if (minute != a.clock_minute) try a.update_clock_at(now_s);
     }
 
-    /// A couple of minutes into the book, and again after a dictionary's download,
-    /// Wi-Fi goes off (src/wifi_saver.zig): looked at while the page alone is up, and as
-    /// the device locks.
+    /// Notes the battery, once a minute, and reads the clock's offset from UTC again, so a
+    /// long read across a change of it keeps to local time.
+    fn note_minute(r: *Reader, now_s: u64) void {
+        assert(r.reading_started);
+        const a = r.a;
+        r.battery_minute = now_s / std.time.s_per_min;
+        a.note_battery();
+        a.quick = platform.status.read_offset(a.quick, now_s);
+    }
+
+    /// Turns Wi-Fi off when the pause is due (model/wifi_pause.zig): a couple of minutes
+    /// into the book, looked at while the page alone is up, and as the device locks.
     fn pause_wifi(r: *Reader) void {
         assert(r.reading_started);
         assert(r.a.wifi_note.len > 0);
@@ -969,36 +929,11 @@ pub const Reader = struct {
         policy.settle(outcome, now_us(), waits);
     }
 
-    // The page alone
-
     fn on_page(r: *Reader, action: input_mod.Action) !?Outcome {
         r.invariants();
         assert(r.view == .page);
-        // Running: a press held long, a swipe, a pull, is a hand mid-stride, not a gesture
         if (r.run != null) {
-            switch (action) {
-                .tap => |t| {
-                    try r.tap_running(t.x, t.y, t.touch());
-                },
-                .hold => |h| try r.tap_running(h.x, h.y, .{ .touched_us = now_us() }),
-                .swipe => |swipe| {
-                    const right: i32 = @intCast(r.a.display.screen.width - 1);
-                    const x: i32 = if (swipe.direction > 0) right else 0;
-                    const touch: run_mode.Touch = .{ .touched_us = swipe.us };
-                    try r.tap_running(x, @intCast(r.a.display.screen.height / 2), touch);
-                },
-                .page_key => |key| {
-                    // As a swipe its way: a tap at that side's edge
-                    const right: i32 = @intCast(r.a.display.screen.width - 1);
-                    const x: i32 = if (key.direction > 0) right else 0;
-                    const touch: run_mode.Touch = .{ .touched_us = key.us };
-                    try r.tap_running(x, @intCast(r.a.display.screen.height / 2), touch);
-                },
-                .pull => {},
-                .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
-                    unreachable; // `on_touch` brings touches alone
-                },
-            }
+            try r.on_running_page(action);
             return null;
         }
         switch (action) {
@@ -1011,10 +946,33 @@ pub const Reader = struct {
                 r.open_child(.{ .panel = .{ .screen = panel.open(.book, r.a, page) } });
             },
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
-                unreachable; // `on_touch` brings touches alone
+                unreachable;
             },
         }
         return null;
+    }
+
+    /// While running every touch is a tap: one held long, or a swipe, is a hand mid-stride,
+    /// and a swipe or a page key taps the edge it goes to. A pull does nothing.
+    fn on_running_page(r: *Reader, action: input_mod.Action) !void {
+        assert(r.run != null);
+        switch (action) {
+            .tap => |t| try r.tap_running(t.x, t.y, t.touch()),
+            .hold => |h| try r.tap_running(h.x, h.y, .{ .touched_us = now_us() }),
+            .swipe => |swipe| try r.tap_edge(swipe.direction, swipe.us),
+            .page_key => |key| try r.tap_edge(key.direction, key.us),
+            .pull => {},
+            .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => unreachable,
+        }
+    }
+
+    /// A tap while running halfway down the edge that `direction` goes to, touched at `us`.
+    fn tap_edge(r: *Reader, direction: i32, us: u64) !void {
+        assert(direction != 0);
+        const eink = r.a.display.screen;
+        const right: i32 = @intCast(eink.width - 1);
+        const x: i32 = if (direction > 0) right else 0;
+        try r.tap_running(x, @intCast(eink.height / 2), .{ .touched_us = us });
     }
 
     fn tap_page(r: *Reader, x: i32, y: i32, touch: input_mod.Touch) !void {
@@ -1032,9 +990,8 @@ pub const Reader = struct {
         }
     }
 
-    /// What a tap at `x`,`y` on the page alone lands on, what the page shows over it
-    /// first: the one place a tap is told apart, for the tap itself and for those
-    /// waiting behind a turn (`Turns`).
+    /// What a tap at `x`,`y` on the page alone lands on, what the page shows over it first:
+    /// asked of a tap, and of those waiting behind a turn (`Turns`).
     fn classify_tap(r: *Reader, x: i32, y: i32) PageTap {
         assert(r.view == .page);
         if (r.s.on_back(x, y)) return .back;
@@ -1046,9 +1003,8 @@ pub const Reader = struct {
         return .{ .turn = direction };
     }
 
-    /// Holding a picture shows it whole, but on a word in it, which is as any other;
-    /// holding a highlight selects it; holding a word looks it up; holding and dragging
-    /// highlights.
+    /// Holding a picture shows it whole, where no word is on it; holding a highlight
+    /// selects it; holding a word looks it up, and dragging from it highlights.
     fn hold_page(r: *Reader, x: i32, y: i32) !void {
         r.invariants();
         assert(r.view == .page);
@@ -1075,10 +1031,10 @@ pub const Reader = struct {
         const a = r.a;
         const held = try hl.hold_ended(&r.selecting, a, r.s) orelse return;
         r.held = held;
-        if (held.head == held.fixed) { // Held without moving: look it up, highlight only if asked
+        const held_still = held.head == held.fixed;
+        if (held_still) {
             const words = r.s.page_words();
             assert(held.fixed < words.len);
-            // Made in place: it points into itself
             r.over = .{ .define = .{ .screen = undefined } };
             try define.begin(&r.over.define.screen, a, r.s, words[held.fixed], r.lang);
             return r.open_placed();
@@ -1095,16 +1051,15 @@ pub const Reader = struct {
         if (id) |selected| try r.select_highlight(selected);
     }
 
-    /// The definition closed: the underline off, or Highlight pressed.
+    /// The definition closed: Highlight pressed, or the word's underline taken off.
     fn defined(r: *Reader, ending: screen.Ending(define.Choice)) !void {
-        assert(r.view == .page); // A word on the page was held
+        assert(r.view == .page);
         const choice: define.Choice = switch (ending) {
             .done => |choice| choice,
             .closed, .interrupted => .close,
         };
-        // Only Highlight goes on to highlight the word
         if (choice == .highlight) return r.highlight_held();
-        _ = try hl.show_page(r.a, r.s, null); // Takes the underline off
+        _ = try hl.show_page(r.a, r.s, null);
         assert(choice == .close);
     }
 
@@ -1115,10 +1070,8 @@ pub const Reader = struct {
         return highlights.at_word(r.s.notes.highlights.items, word);
     }
 
-    /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
-    /// `take_turn`), stopping at either end, and saves the place every few turns.
-    /// Turns that, summed, run on past the last page finish the book
-    /// (`finish_book`), whichever way the first of them went.
+    /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig `take_turn`),
+    /// stopping at either end. Turns that, summed, run on past the last page finish the book.
     fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
         assert(direction == 1 or direction == -1);
@@ -1130,15 +1083,12 @@ pub const Reader = struct {
             if (r.since_save >= save_every) r.save();
             assert(r.since_save < save_every);
         }
-        // After the page, so its notice is drawn over it; a book read stays as it is
         if (turn.past_last) r.finish_book();
         assert(!turn.past_last or s.current + 1 == s.paging.pages.len);
     }
 
-    /// The book read to its end, as a turn on past its last page says, or running on past
-    /// its last phrase: marked read, where the menu offers Mark as read, as that marks it,
-    /// and said, as nothing else on the page changes. One read already, or whose mark
-    /// nothing would keep, stays as it is.
+    /// The book read or run to its end: marked read, where the menu offers that, and said
+    /// over the page. One read already, or whose mark nothing would keep, stays as it is.
     fn finish_book(r: *Reader) void {
         assert(r.view == .page);
         if (r.read_so_far.is_read()) return;
@@ -1149,15 +1099,13 @@ pub const Reader = struct {
         app.show_notice(r.a, if (marked) "Marked as read." else book_actions.not_marked_notice);
     }
 
-    // Running mode (reader/run.zig)
-
     /// Running on: the book a phrase at a time from the reader's place, at once, and
     /// the device kept awake.
     fn start_running(r: *Reader) !void {
         assert(r.run == null);
         const a = r.a;
         r.run = .begin(a, r.s, now_us());
-        r.view = .page; // Before the input's modes, which follow the view
+        r.view = .page;
         a.input.apply(r.setting(), false);
         try r.run.?.show_all(a, r.s, r.s.anchor, now_us());
         r.run.?.sync_awake();
@@ -1186,13 +1134,11 @@ pub const Reader = struct {
         assert(r.reading());
         const run = &r.run.?;
         if (try run.tick(r.a, r.s, now_us())) |at| try r.phrase_moved(at);
-        r.run.?.sync_awake(); // Shown whole again, or at the book's end, stopped
+        r.run.?.sync_awake();
     }
 
-    /// What running moved to shown: the reader's place at the phrase now on screen
-    /// (Session.follow), saved every few pages, as turning saves it. Moved on past the
-    /// last phrase, to the book's end, it's a turn on past the last page: the book is
-    /// finished (`finish_book`), after what's shown, its notice over it.
+    /// Follows what running moved to: the reader's place at the phrase now on screen, saved every
+    /// few pages. Moved on past the last phrase, the book is finished, said over what's shown.
     fn phrase_moved(r: *Reader, at: book_model.Pos) !void {
         assert(r.reading());
         const run = &r.run.?;
@@ -1216,61 +1162,53 @@ pub const Reader = struct {
         run.sync_awake();
     }
 
-    /// The pause card over the page: the phrase's timer stops, and the device may sleep.
+    /// The pause card over the page: the phrases stop, as by the pause button, for the
+    /// device to sleep, and Resume carries on from there.
     fn pause_running(r: *Reader) !void {
         assert(r.reading());
         const a = r.a;
         const run = &r.run.?;
-        // Stopped while the card is up, as by the pause button, its footer saying so
-        // under the card; Resume carries on from there
         if (!run.stopped()) try run.pause_or_resume(a, r.s, now_us());
-        r.run.?.sync_awake(); // The card may stay up a while: the device may sleep meanwhile
+        r.run.?.sync_awake();
         const c = try r.pause.open(a, r.alloc, run.minutes(now_us()));
         r.open_child(.{ .pause = .{ .screen = c } });
     }
 
-    /// The pause card closed, the phrase screen back as it was: running on, the text
-    /// settings open, or running off.
+    /// The pause card closed: running on, a stop by the pause button ended too, the text settings
+    /// opened over the whole page, or running off. Closed with no choice, it stays stopped.
     fn paused(r: *Reader, ending: screen.Ending(u32)) !void {
         assert(r.view == .page);
-        assert(r.run != null); // Only running opens the card
+        assert(r.run != null);
         const a = r.a;
         const run = &r.run.?;
         const choice = try r.pause.closed(a, ending) orelse {
-            assert(run.stopped()); // The card stopped it as it opened, and it stays so
+            assert(run.stopped());
             return;
         };
-        // Resuming carries on, a stop made by the pause button too
         switch (choice) {
             .resume_running => {
                 if (run.stopped()) try run.pause_or_resume(a, r.s, now_us());
                 r.run.?.sync_awake();
             },
             .text_settings => {
-                // Shown whole again by the tick after the toolbar closes, going on
                 run.shown_us = null;
                 run.stopped_at = null;
                 r.view = .{ .toolbar = .{ .sheet_open = true } };
                 a.input.apply(r.setting(), false);
-                // Over the book's page, shown whole: the phrase screen the card was
-                // closed over isn't shown first, and none of it is left between the bars
                 try r.draw_toolbar();
             },
-            .stop => try r.stop_running(), // The page, shown whole
+            .stop => try r.stop_running(),
         }
     }
 
-    // The toolbar, and its Aa sheet
-
-    /// Drawn with the last status at once, then again if it has changed since.
+    /// Drawn with the last status at once, taking its own touches from before it shows, and
+    /// again just after if the status, read then, has changed: its first taps never wait.
     fn open_toolbar(r: *Reader) !void {
         r.invariants();
-        assert(r.view == .page); // From a tap at the top of the page
+        assert(r.view == .page);
         r.view = .{ .toolbar = .{} };
-        // Its controls reach the bottom edge before the next touch arrives
         r.a.input.apply(r.setting(), false);
         try r.draw_toolbar();
-        // Read just after it's shown, so its first taps aren't kept waiting
         r.status_stale = true;
         assert(r.status_due());
     }
@@ -1282,7 +1220,7 @@ pub const Reader = struct {
             .tap => |t| t,
             .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
-                unreachable; // `on_touch` brings touches alone
+                unreachable;
             },
         };
         const a = r.a;
@@ -1297,10 +1235,9 @@ pub const Reader = struct {
             .text => {
                 const opening = r.sheet() == null;
                 r.view = .{ .toolbar = .{ .sheet_open = opening } };
-                try r.draw_toolbar(); // Closing it, the page shows again under it
+                try r.draw_toolbar();
             },
             .more => {
-                // Made in place: it points into itself
                 r.over = .{ .menu = .{ .screen = undefined } };
                 try more.begin(&r.over.menu.screen, a, s, r.entry, &r.read_so_far);
                 r.open_placed();
@@ -1318,13 +1255,7 @@ pub const Reader = struct {
                 try r.draw_toolbar();
             },
             .chapter_prev, .chapter_next => |direction| {
-                // None that way: the page stays. The bar's drawn again either way: a tap
-                // that laid the rest out first (`needs_all_pages`) found the count and
-                // the chapters the bar was drawn without, its button faded if it went
-                // nowhere (controls.zig `draw_toolbar`)
-                const target = s.chapter_skip(direction == .chapter_next);
-                if (target) |page| s.set_page(page, .jump);
-                try r.draw_toolbar();
+                try r.skip_chapter(direction == .chapter_next);
             },
             .scrub => r.open_over(.controls, try controls.drag_scrub(&r.pending, a, s, t.x)),
             .sheet => {
@@ -1338,7 +1269,13 @@ pub const Reader = struct {
         return null;
     }
 
-    // A highlight, selected to change or delete
+    /// Skips to the next chapter, or the one before; the page stays with none that way. The
+    /// toolbar is drawn either way: laying the book out for it may have found its count.
+    fn skip_chapter(r: *Reader, on: bool) !void {
+        assert(r.view == .toolbar);
+        if (r.s.chapter_skip(on)) |page| r.s.set_page(page, .jump);
+        try r.draw_toolbar();
+    }
 
     fn select_highlight(r: *Reader, id: []const u8) !void {
         assert(r.view == .page);
@@ -1369,7 +1306,7 @@ pub const Reader = struct {
             .tap => |t| t,
             .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
-                unreachable; // `on_touch` brings touches alone
+                unreachable;
             },
         };
         const a = r.a;
@@ -1401,8 +1338,6 @@ pub const Reader = struct {
         return null;
     }
 
-    // A note, in a panel over the page
-
     /// A tap on the panel shows the note's next part, if it has one; anywhere else closes it.
     fn on_note(r: *Reader, action: input_mod.Action) !?Outcome {
         assert(r.view == .note);
@@ -1410,7 +1345,7 @@ pub const Reader = struct {
             .tap => |t| t,
             .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
-                unreachable; // `on_touch` brings touches alone
+                unreachable;
             },
         };
         if (try r.footnote.tap(r.a, r.s, t.y)) return null;

@@ -1,8 +1,7 @@
-//! An open book's words, counted once as it's first opened and saved with its page
-//! breaks (page_store.zig): how many come before each paragraph, so the words before
-//! any place, on a page and left in a chapter are found at once, for the time left,
-//! running's minutes left and the reading speed (session.zig). Notes' words aren't
-//! counted: they're out of the flow, read only when tapped.
+//! An open book's words, counted once as it's first opened and saved with its page breaks:
+//! how many come before each paragraph, so those before any place are found at once, for
+//! the time left and the reading speed. Notes' words are out of the flow and aren't
+//! counted.
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("../../model/book.zig");
@@ -13,14 +12,13 @@ pub const Words = struct {
     /// paragraphs.
     before: []const u64 = &.{},
 
-    /// Raised by hand when words are counted otherwise (model/stats.zig `count_words`),
-    /// so counts saved with page breaks are counted again: part of their key. The test
-    /// "words are counted as count_version says" says when.
+    /// Part of the saved counts' key, raised when the test "words are counted as count_version
+    /// says" finds words counted in another way (model/stats.zig `count_words`).
     pub const count_version: u64 = 1;
 
     /// The words of `paragraphs`, counted in `alloc`, the open book's memory.
     pub fn count(alloc: std.mem.Allocator, paragraphs: []const book_model.Paragraph) !Words {
-        assert(paragraphs.len > 0); // Parsing refuses a book without any
+        assert(paragraphs.len > 0);
         const before = try alloc.alloc(u64, paragraphs.len + 1);
         before[0] = 0;
         for (paragraphs, 0..) |p, i| {
@@ -32,7 +30,7 @@ pub const Words = struct {
 
     /// Every word of the book.
     pub fn total(w: Words) u64 {
-        assert(w.before.len > 0); // Counted
+        assert(w.before.len > 0);
         return w.before[w.before.len - 1];
     }
 
@@ -46,9 +44,8 @@ pub const Words = struct {
         return w.before[p.para] + stats.count_words(before);
     }
 
-    /// The words from `here` (words before a place, `at`) to the end of its chapter:
-    /// the next chapter's start, or the book's end past the last. A book without
-    /// chapters is one.
+    /// The words from `here` (words before a place, `at`) to the end of its chapter, or the
+    /// book's end past the last. A book without chapters is one.
     pub fn chapter_left(w: Words, chapters: []const book_model.Chapter, here: u64) u64 {
         assert(here <= w.total());
         var end = w.total();
@@ -74,24 +71,26 @@ test "words are counted before each place, notes left out, and to each chapter's
     const w = try Words.count(fixed.allocator(), &paragraphs);
     try std.testing.expectEqual(@as(u64, 9), w.total());
     try std.testing.expectEqual(@as(u64, 0), w.at(&paragraphs, .{}));
-    try std.testing.expectEqual(@as(u64, 1), w.at(&paragraphs, .{ .byte = 4 })); // "one "
+    const after_one: book_model.Pos = .{ .byte = "one ".len };
+    try std.testing.expectEqual(@as(u64, 1), w.at(&paragraphs, after_one));
     try std.testing.expectEqual(@as(u64, 3), w.at(&paragraphs, .{ .para = 1, .byte = 5 }));
     try std.testing.expectEqual(@as(u64, 5), w.at(&paragraphs, .{ .para = 3 }));
-    // Chapters at the first and the last paragraph
     const chapters = [_]book_model.Chapter{
         .{ .title = "One", .para = 0, .depth = 0 },
         .{ .title = "Two", .para = 3, .depth = 0 },
     };
     try std.testing.expectEqual(@as(u64, 4), w.chapter_left(&chapters, 1));
     try std.testing.expectEqual(@as(u64, 3), w.chapter_left(&chapters, 6));
-    try std.testing.expectEqual(@as(u64, 8), w.chapter_left(&.{}, 1)); // One chapter
+    const no_chapters: []const book_model.Chapter = &.{};
+    try std.testing.expectEqual(@as(u64, 8), w.chapter_left(no_chapters, 1));
 }
 
 test "words are counted as count_version says" {
-    // Spaces, punctuation, dashes, a word that isn't UTF-8, Cyrillic, and Japanese, a
-    // word a character. If this count changed on purpose, raise `Words.count_version`
-    // and write the new count here, so counts saved with page breaks are made again.
-    const sample = "One two,  three-four; five\u{2014}six. \xff\xfe \u{41f}\u{440}\u{438} " ++
-        "\u{65e5}\u{672c}\u{8a9e}\u{3002}";
+    const spaces_and_dashes = "One two,  three-four; five\u{2014}six. ";
+    const not_utf8 = "\xff\xfe ";
+    const cyrillic = "\u{41f}\u{440}\u{438} ";
+    const japanese = "\u{65e5}\u{672c}\u{8a9e}\u{3002}";
+    const sample = spaces_and_dashes ++ not_utf8 ++ cyrillic ++ japanese;
+    try std.testing.expectEqual(@as(u64, 1), Words.count_version);
     try std.testing.expectEqual(@as(u64, 9), stats.count_words(sample));
 }

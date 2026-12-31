@@ -1,8 +1,6 @@
-//! The open book's place outside noface, as the device's own software keeps it
-//! (src/platform.zig picks the code for the device): read once as the book opens, kept
-//! there as the book closes or the device locks, so its own reader and other devices
-//! go on from where noface left off. When another device read the book since, a card
-//! asks whether to go to its place, as the stock reader asks.
+//! The open book's place outside noface, as the device's own software keeps it: read once
+//! as the book opens, and kept there as it closes or the device locks, so its own reader
+//! and other devices go on from it. A later place from another device is offered on a card.
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../../app.zig");
@@ -31,31 +29,32 @@ comptime {
     assert(offer_rows.len == std.enums.values(Offered).len);
 }
 
-/// What the device keeps of `entry`'s place, asked once as it opens.
+/// What the device keeps of `entry`'s place, asked once as it opens: no book to write to
+/// when it couldn't say, so a later place is never replaced unseen.
 pub fn look(
     entry: *const catalog.Entry,
     paragraphs: []const book_model.Paragraph,
 ) reading_place.Found {
     assert(paragraphs.len > 0);
     const found = reading_place.look(entry, paragraphs);
-    if (found.answer == .unknown) assert(found.book == null); // Nothing written unseen
+    if (found.answer == .unknown) assert(found.book == null);
     return found;
 }
 
-/// A book marked unread starts over outside noface too, at `marked_at`, the mark's
-/// time. Whether it did, or had nothing to do.
+/// A book marked unread starts over outside noface too, at `marked_at`, the mark's time.
+/// Whether it did, or had nothing to do.
 pub fn start_over(entry: *const catalog.Entry, marked_at: u64) bool {
     assert(marked_at > 0);
     assert(entry.path.len > 0);
     return reading_place.start_over(entry, marked_at);
 }
 
-/// A place to keep outside noface: made while the book is open, from its text, and
-/// kept then or after it has closed, as it borrows nothing of the book's. The device's
-/// own sync sends it (platform.zig checks a family keeping places has one).
+/// A place to keep outside noface, then or after the book has closed, as it borrows nothing
+/// of the book's. The device's own sync sends it.
 pub const Kept = struct {
     book: reading_place.Book,
-    short: u32, // In the device's own numbering (`reading_place.position`)
+    /// In the device's own numbering (`reading_place.position`).
+    short: u32,
     when_s: u64,
 
     pub fn keep(k: *const Kept) void {
@@ -67,9 +66,8 @@ pub const Kept = struct {
 };
 
 pub const OutsidePlace = struct {
-    /// The book as the device names it, its place kept by that: null when nothing may
-    /// be written (no counterpart on the device, device tests, or an answer that
-    /// wasn't whole, as a place written then could replace a later one unseen).
+    /// The book as the device names it, its place kept by that: null when nothing may be
+    /// written (`look`), or in device tests.
     book: ?reading_place.Book = null,
     /// Another device's later place, asked about once as the book opens.
     offer: ?place.Outside = null,
@@ -78,12 +76,11 @@ pub const OutsidePlace = struct {
     title: [title_bytes_max]u8 = undefined,
     note: [note_bytes_max]u8 = undefined,
 
-    /// The session's place, to keep outside noface, stamped with the time its own save
-    /// just gave it, so it never reads back as a later one: null when there's nowhere
-    /// to keep it, or the device numbers no place before it.
+    /// The session's place to keep, with the time its own save gave it, so it never reads
+    /// back as a later one. Null with nowhere to keep it, or no place the device numbers.
     pub fn to_keep(o: *const OutsidePlace, s: *const sess.Session) ?Kept {
         assert(s.anchor.para < s.paragraphs.len);
-        assert(s.saved.opened > 0); // Kept only after a save landed
+        assert(s.saved.opened > 0);
         const book = o.book orelse return null;
         const short = reading_place.position(s.paragraphs, s.anchor) orelse return null;
         return .{ .book = book, .short = short, .when_s = s.saved.opened };
@@ -95,7 +92,8 @@ pub const OutsidePlace = struct {
         kept.keep();
     }
 
-    /// The card asking whether to go to the offered place, over the page as it is.
+    /// The card asking whether to go to the offered place, another device's, over the page
+    /// as it is.
     pub fn open_offer(
         o: *OutsidePlace,
         a: *app.App,
@@ -112,26 +110,26 @@ pub const OutsidePlace = struct {
         const title = line_of(&o.title, "Go to {d}%?", .{percent});
         const device = switch (offer.from) {
             .elsewhere => |*name| name.text(),
-            .this_device => unreachable, // Only another device's place is offered
+            .this_device => unreachable,
         };
         const note = line_of(&o.note, "Last read on {s}", .{device});
         return card_screen.over(a, .{ .pixels = o.under }, title, note, &offer_rows, .{});
     }
 
-    /// The card closed: the page back as it was, and the place to go to, if chosen.
+    /// The card closed: the page back as it was, and the place to go to, if chosen. It's
+    /// asked once.
     pub fn offered(o: *OutsidePlace, a: *app.App, ending: screen.Ending(u32)) !?book_model.Pos {
         assert(o.offer != null);
         assert(o.under.len == a.display.screen.pixels.len);
         const offer = o.offer.?;
-        o.offer = null; // Asked once
+        o.offer = null;
         const choice: Offered = switch (ending) {
             .done => |row| @fromBackingInt(@intCast(row)),
-            // Tapped above it, or locked: the reader stays where noface had it
             .closed, .interrupted => .stay,
         };
         return switch (choice) {
             .go => {
-                card_screen.closed_quietly(a, .{ .pixels = o.under }); // The page is drawn next
+                card_screen.closed_quietly(a, .{ .pixels = o.under });
                 return offer.at;
             },
             .stay => {

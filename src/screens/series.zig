@@ -25,7 +25,8 @@ const typing = @import("typing.zig");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.series);
 
-const numbers = 30; // Places offered in a series: 1 to 30
+/// The places offered in a series, from 1.
+const numbers = 30;
 /// Naming a series covers the whole screen, so its sheet is drawn and hit-tested from
 /// the top.
 const sheet_top = 0;
@@ -34,9 +35,7 @@ const rows_before_series = 2;
 
 comptime {
     assert(numbers > 0);
-    // Every number offered is one the overrides file keeps
     assert(numbers <= catalog.max_index);
-    // The name being typed shows above the keyboard
     assert(keyboard.top < style.screen_height);
 }
 
@@ -47,7 +46,8 @@ const Choices = struct {
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     heading: []const u8,
-    about: []const u8, // The book it's for, under the heading
+    /// The book it's for, under the heading.
+    about: []const u8,
     rows: []const goto_ui.Row,
     pages: goto_ui.Pages(goto_ui.lines) = .{},
 
@@ -56,8 +56,6 @@ const Choices = struct {
         assert(c.rows.len > 0);
         const a = c.a;
         const page = a.display.on_screen();
-        // Back to the library along the top, as the stats screen has it, then what's
-        // being chosen and the book it's for, over the list
         try goto_ui.render_header(a.ui, page, "Library", c.heading, c.about);
         const count: u32 = @intCast(c.rows.len);
         const shown = goto_ui.lines.on_page(c.rows, c.pages.page);
@@ -69,7 +67,7 @@ const Choices = struct {
         assert(c.rows.len > 0);
         return switch (c.pages.tap(t.x, t.y, @intCast(c.rows.len))) {
             .none, .tab => .stay,
-            .close => .close, // "Library" along the top
+            .close => .close,
             .turned => .{ .redraw = .all },
             .row => |i| {
                 assert(i < c.rows.len);
@@ -80,10 +78,12 @@ const Choices = struct {
 };
 
 const NameEntry = struct {
-    pub const Result = []const u8; // As typed, kept in `name`
+    /// The name as typed, kept in `name`.
+    pub const Result = []const u8;
     pub const touches = typing.touches;
     a: *app.App,
-    about: []const u8, // The book it's for, under the field
+    /// The book it's for, under the field.
+    about: []const u8,
     name: search.Query = .{},
     typist: typing.Typist = .{ .keys = .{ .enter = .done } },
 
@@ -93,7 +93,6 @@ const NameEntry = struct {
         const a = e.a;
         const page = a.display.on_screen();
         if (part == .all) {
-            // Not over the list it came from
             page.fill_rect(0, 0, page.width, page.height, style.white);
             try search_sheet.render_hint(a.ui, page, e.about);
         }
@@ -106,7 +105,6 @@ const NameEntry = struct {
 
     pub fn on_tap(e: *NameEntry, t: screen.Tap) !screen.Step([]const u8) {
         assert(e.name.len <= e.name.buf.len);
-        // Cancel acts at once, a letter's accents showing or not
         if (t.y < keyboard.top and search_sheet.hit(sheet_top, t.x, t.y, 0) == .cancel) {
             return .close;
         }
@@ -115,7 +113,6 @@ const NameEntry = struct {
 
     /// A key held shows its letter's accents; held anywhere else, it's a tap there.
     pub fn on_action(e: *NameEntry, action: input_mod.Action) !screen.Step([]const u8) {
-        // A finger followed after a hold, and the like, does nothing here
         if (action != .hold) return .stay;
         const h = action.hold;
         if (h.y < keyboard.top) return e.on_tap(.{ .x = h.x, .y = h.y, .us = 0 });
@@ -131,7 +128,7 @@ const NameEntry = struct {
 };
 
 fn by_name(_: void, x: []const u8, y: []const u8) bool {
-    assert(x.len > 0); // A series always has a name
+    assert(x.len > 0);
     assert(y.len > 0);
     return unicode.less_ignoring_case(x, y);
 }
@@ -140,7 +137,7 @@ fn by_name(_: void, x: []const u8, y: []const u8) bool {
 /// start of `names`, sorted in place.
 fn each_series_once(names: [][]const u8) [][]const u8 {
     std.mem.sort([]const u8, names, {}, by_series);
-    assert(names.len <= std.math.maxInt(u32)); // A series a book, and books fit a u32
+    assert(names.len <= std.math.maxInt(u32));
     var kept: u32 = 0;
     for (names) |n| {
         if (kept > 0 and catalog.same_series(names[kept - 1], n)) continue;
@@ -163,15 +160,13 @@ test "each series is offered once, however its books write its name" {
 /// Series names in the order `catalog.same_series` matches them: ignoring case and a
 /// leading "The", so names it calls one are side by side.
 fn by_series(_: void, x: []const u8, y: []const u8) bool {
-    assert(x.len > 0); // A series always has a name
+    assert(x.len > 0);
     assert(y.len > 0);
     return unicode.less_ignoring_case(catalog.without_the(x), catalog.without_the(y));
 }
 
-/// Starts setting `e`'s series by hand, and then, in the series picked, any other
-/// books', in `s`, where it stays while it's open (`screen.open`). It leads only to
-/// lists and the keyboard, and ends with true when anything changed; what was on
-/// screen is the caller's to redraw either way.
+/// Starts setting `e`'s series by hand in `s`, where it stays while it's open, its lists in
+/// `scratch`, the caller's to empty. What was on screen is the caller's to redraw.
 pub fn begin(
     s: *Series,
     a: *app.App,
@@ -179,17 +174,15 @@ pub fn begin(
     e: *const catalog.Entry,
     scratch: std.mem.Allocator,
 ) void {
-    // Offered only for books on the device, which have a file to key it by
     assert(e.is_local());
-    // Its lists, one row a book, in the library's scratch its caller lends and empties
-    // as it ends: never the app's heap, whose room is fixed however many books
     s.* = .{ .a = a, .books = books, .e = e, .arena = .init(scratch) };
     assert(s.phase == .choosing);
     assert(!s.changed);
 }
 
 pub const Series = struct {
-    pub const Result = bool; // Whether anything changed
+    /// Whether anything changed, in any book's series.
+    pub const Result = bool;
     /// Never in front, nor drawn: what it opens is (screen.zig `host`).
     pub const host = true;
     a: *app.App,
@@ -231,8 +224,6 @@ pub const Series = struct {
     pub fn on_open(s: *Series) !screen.Step(bool) {
         assert(s.phase == .choosing);
         const alloc = s.arena.allocator();
-        // Every book's series, sorted, then each kept once: as many steps as books, by
-        // a sort, not every name against every other
         for (0..s.books.count()) |i| {
             const series = s.books.get(@intCast(i)).series orelse continue;
             try s.names.append(alloc, series.name);
@@ -257,7 +248,6 @@ pub const Series = struct {
                     .done => |typed| typed,
                     .closed, .interrupted => return s.finish(),
                 };
-                // Done only once something besides spaces is typed
                 assert(std.mem.trim(u8, typed, " ").len > 0);
                 return s.manage(try overrides.title_case(s.arena.allocator(), typed));
             },
@@ -272,7 +262,7 @@ pub const Series = struct {
         const picked = s.row_picked() orelse return s.finish();
         if (picked == 1) {
             if (try s.saved(s.e.path, null)) return s.finish();
-            return s.pick("Series", s.e.title, s.rows.items); // Not saved: still to choose
+            return s.pick("Series", s.e.title, s.rows.items);
         }
         if (picked == 0) {
             s.phase = .naming;
@@ -283,10 +273,8 @@ pub const Series = struct {
         return s.manage(s.names.items[picked - rows_before_series]);
     }
 
-    /// The books of series `name`, by number, then the rest of the books on the device
-    /// (the book this started from at the top of them): tapping one of the rest adds
-    /// it as the next number, tapping one in the series changes its number or takes it
-    /// out. Each change is saved as it's made, until "Library" or a lock.
+    /// Lists the books of series `name`, by number, then the rest: one of the rest tapped is added
+    /// as the next number, one in the series given another or taken out, each saved at once.
     fn manage(s: *Series, name: []const u8) !screen.Step(bool) {
         assert(name.len > 0);
         assert(s.e.is_local());
@@ -297,7 +285,7 @@ pub const Series = struct {
 
     fn list(s: *Series, m: Managing) !screen.Step(bool) {
         assert(m.name.len > 0);
-        assert(m.places.len == s.books.count()); // A place for every book in the library
+        assert(m.places.len == s.books.count());
         s.phase = .{ .listing = m };
         s.listed = try manage_list(
             s.arena.allocator(),
@@ -369,7 +357,7 @@ pub const Series = struct {
     /// The row picked in the list just closed, or null when "Library" along the top
     /// was tapped or the device locked.
     fn row_picked(s: *const Series) ?u32 {
-        assert(s.phase != .naming); // The keyboard picks no row
+        assert(s.phase != .naming);
         const index = switch (s.choices_ending.?) {
             .done => |index| index,
             .closed, .interrupted => return null,
@@ -384,7 +372,6 @@ pub const Series = struct {
         assert(i < s.books.count());
         assert(m.places.len == s.books.count());
         const alloc = s.arena.allocator();
-        // Listed in the series (`manage_list`), so at a number in it
         assert(is_in(m.places[i], m.name));
         const now = m.places[i].?.index;
         s.number_rows[0] = .{ .label = "Take out of this series", .page = 0, .note = "" };
@@ -405,7 +392,6 @@ pub const Series = struct {
 
     /// Done: what it kept is let go of, and whether anything changed said.
     fn finish(s: *Series) screen.Step(bool) {
-        // Something it opened has ended, which is what ends it
         assert(s.choices_ending != null or s.naming_ending != null);
         const changed = s.changed;
         s.arena.deinit();
@@ -427,8 +413,8 @@ fn is_in(place: Place, name: []const u8) bool {
 /// next one added would take.
 const Listed = struct { in_series: u32, next: f32 };
 
-/// The books `manage` lists, in `order` (indexes into `books`) with a row for each:
-/// how many of them are in the series, and the number the next one added would take.
+/// Fills `order`, as indexes into `books`, and a row for each: the books in the series by
+/// number, then the rest, `first` at the top of them.
 fn manage_list(
     alloc: std.mem.Allocator,
     books: LocalBooks,
@@ -439,7 +425,6 @@ fn manage_list(
     rows: *std.ArrayList(goto_ui.Row),
 ) !Listed {
     assert(places.len == books.count());
-    // In the series, by number; then the rest, the book this started from first
     order.clearRetainingCapacity();
     rows.clearRetainingCapacity();
     for (places, 0..) |place, i| {
@@ -459,8 +444,6 @@ fn manage_list(
     }
     var next: f32 = 1;
     for (order.items[0..in_series]) |i| {
-        // Beyond it, a number isn't kept
-        // In the series: listed first, as `is_in` chose them
         const index = places[i].?.index;
         next = @min(@max(next, @floor(index) + 1), catalog.max_index);
         const label = try std.fmt.allocPrint(alloc, "#{d}  {s}", .{ index, books.get(i).title });
@@ -470,7 +453,7 @@ fn manage_list(
         try rows.append(alloc, .{ .label = books.get(i).title, .page = 0, .note = "Add" });
     }
     assert(rows.items.len == order.items.len);
-    assert(order.items.len > 0); // `first` is among `books`, in the series or not
+    assert(order.items.len > 0);
     assert(in_series <= order.items.len);
     assert(next >= 1);
     assert(next <= catalog.max_index);
@@ -481,12 +464,11 @@ fn manage_list(
 fn manage_list_less(places: []const Place, x: u32, y: u32) bool {
     assert(x < places.len);
     assert(y < places.len);
-    return places[x].?.index < places[y].?.index; // Only books in the series are sorted
+    return places[x].?.index < places[y].?.index;
 }
 
-/// Saves one book's series and number in the overrides file at `target`: every other
-/// book's line is copied through as it is, however many there are, and the file
-/// replaced whole. False when it couldn't be, and the file is as it was.
+/// Saves one book's series and number in the overrides file at `target`, every other book's
+/// line copied as it is. False when it couldn't be, and the file is as it was.
 fn save(target: [:0]const u8, book: []const u8, place: Place) bool {
     save_file(target, book, place) catch |err| {
         log.info("series not saved: {s}", .{@errorName(err)});
@@ -495,16 +477,17 @@ fn save(target: [:0]const u8, book: []const u8, place: Place) bool {
     return true;
 }
 
+/// Replaces the file whole, as `save` says: a line no file could hold is refused before
+/// anything is written.
 fn save_file(target: [:0]const u8, book: []const u8, place: Place) !void {
     assert(book.len > 0);
     if (place) |p| assert(p.index >= 0);
-    // First, so a line no file holds is refused before anything is written
     var line_buffer: [line_bytes_max]u8 = undefined;
     const line = try overrides.format_line(&line_buffer, book, place);
     var write_buffer: [4096]u8 = undefined;
     var out: file.Beside = undefined;
     try out.create(target, &write_buffer);
-    defer out.abandon(); // Left beside, unless put in place
+    defer out.abandon();
     try save_others(&out.writer, target, book);
     out.writer.write(line);
     _ = try out.finish();
@@ -525,7 +508,7 @@ fn save_others(out: *file.Writer, target: [*:0]const u8, book: []const u8) !void
     assert(book.len > 0);
     var read_buffer: [line_bytes_max]u8 = undefined;
     const reader = files.Reader.open(target, &read_buffer) catch |err| switch (err) {
-        error.NotFound => return, // None set yet
+        error.NotFound => return,
         error.CantRead => return err,
     };
     var lines: files.Lines = .{ .reader = reader };
@@ -539,7 +522,7 @@ fn save_others(out: *file.Writer, target: [*:0]const u8, book: []const u8) !void
     }
 }
 
-test "a series saved keeps every other book's, and one unreadable is never written over" {
+test "a series saved keeps every other book's, one taken out of any among them" {
     var buffer: [64]u8 = undefined;
     const target = try test_paths.file_path(&buffer, "series-overrides");
     defer files.remove(target);
@@ -549,15 +532,21 @@ test "a series saved keeps every other book's, and one unreadable is never writt
     try std.testing.expect(save(target, "/mnt/us/documents/a.epub", null));
     var read_buffer: [line_bytes_max]u8 = undefined;
     var lines: files.Lines = .{ .reader = try files.Reader.open(target, &read_buffer) };
+    defer lines.close();
     var count: u32 = 0;
     while (try lines.next()) |_| count += 1;
-    lines.close();
-    try std.testing.expectEqual(2, count); // b's, and a's out of any series
-    // A link to itself is there but can't be opened, as on a drive that fails a read
-    files.remove(target);
-    try std.testing.expect(!os.failed(calls.symlink(target, target)));
+    try std.testing.expectEqual(2, count);
+}
+
+test "series set by hand that can't be read are never written over, nor anything left beside" {
+    var buffer: [64]u8 = undefined;
+    const target = try test_paths.file_path(&buffer, "series-unreadable");
+    defer files.remove(target);
+    const there_but_unreadable = calls.symlink(target, target);
+    try std.testing.expect(!os.failed(there_but_unreadable));
+    const dune: Place = .{ .name = "Dune", .index = 1 };
     try std.testing.expect(!save(target, "/mnt/us/documents/c.epub", dune));
-    // Still the link: nothing was renamed over it, and nothing left beside it
+    var read_buffer: [line_bytes_max]u8 = undefined;
     try std.testing.expectError(error.CantRead, files.Reader.open(target, &read_buffer));
     var fresh_buffer: [80]u8 = undefined;
     const fresh = try file.Beside.path_of(&fresh_buffer, target);

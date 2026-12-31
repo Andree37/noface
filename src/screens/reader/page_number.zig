@@ -1,4 +1,4 @@
-//! Go to page: type a page number, jump there. Returns the page index, if any.
+//! Go to page: type a page number, jump there.
 const std = @import("std");
 const assert = std.debug.assert;
 const keyboard = @import("../../ui/keyboard.zig");
@@ -16,7 +16,6 @@ const Query = @import("../../model/search.zig").Query;
 const sheet_top = toolbar.status_row;
 
 comptime {
-    // The bar, then the space for a note, then the keyboard, top to bottom
     assert(sheet_top <= search_sheet.top);
     assert(search_sheet.content_top < keyboard.top);
 }
@@ -31,8 +30,7 @@ pub fn page_index(typed: []const u8, page_count: u32) ?u32 {
     return index;
 }
 
-/// The page number entry, to open over the page (`screen.open`): done with the index
-/// of the page typed.
+/// The page number entry, to open over the page: done with the index of the page typed.
 pub fn make(a: *app.App, s: *const sess.Session) PageEntry {
     assert(s.paging.pages.len > 0);
     assert(s.paging.pages.len <= std.math.maxInt(u32));
@@ -46,8 +44,10 @@ pub const PageEntry = struct {
     a: *app.App,
     page_count: u32,
     typed: Query = .{},
-    typist: typing.Typist = .digits_first, // A page is a number
-    note: []const u8 = "", // Why Enter did nothing, until the next tap
+    /// With the digits' keys shown first.
+    typist: typing.Typist = .digits_first,
+    /// Why Enter did nothing, until the next tap.
+    note: []const u8 = "",
 
     pub fn draw(e: *PageEntry, part: screen.Part) !void {
         assert(e.page_count > 0);
@@ -76,23 +76,25 @@ pub const PageEntry = struct {
 
     pub fn on_tap(e: *PageEntry, t: screen.Tap) !screen.Step(u32) {
         assert(e.page_count > 0);
-        if (t.y < sheet_top) return .close; // Above the sheet
+        const above_the_sheet = t.y < sheet_top;
+        if (above_the_sheet) return .close;
         if (search_sheet.bar_hit(sheet_top, t.x, t.y)) |h| {
             return if (h == .cancel) .close else .stay;
         }
         return e.edited(e.typist.tap(&e.typed, t.x, t.y, typing.digits));
     }
 
-    /// A key held: as if tapped, but for a letter's accents, which a number has none of.
+    /// A key held is as if tapped, a number having no accents to show. No other action does
+    /// anything here.
     pub fn on_action(e: *PageEntry, action: input_mod.Action) !screen.Step(u32) {
-        // A finger followed after a hold, and the like, does nothing here
         if (action != .hold) return .stay;
         const h = action.hold;
         if (h.y < keyboard.top) return e.on_tap(.{ .x = h.x, .y = h.y, .us = 0 });
         return e.edited(e.typist.hold(&e.typed, h.x, h.y, typing.digits));
     }
 
-    /// What a key did: the page for Enter, if it's one of the book's; else redrawn.
+    /// What a key did: Enter is done with the page, if it's one of the book's, and any
+    /// other key is drawn.
     fn edited(e: *PageEntry, edit: typing.Edit) screen.Step(u32) {
         assert(e.page_count > 0);
         e.note = "";

@@ -89,10 +89,19 @@ cat zig-out/bin/noface | ssh root@kindle 'cat > /mnt/us/noface/noface.new && chm
 launcher is copied over the same way (`noface-launch`, while noface isn't running).
 `/mnt/us/noface-data/noface.log` is what noface printed, and `launch.log` what the
 launcher did. `zig build tools` makes the development tools for the Kindle too: copy
-one over and run it there (for instance `fbcap` to capture the screen, `touchsim` to
-tap it, or `walk_bench_safe` to time a PDF page's content walk a turn and a byte at a
-time, which `turn_work` and `byte_work` in `src/pdf/walk.zig` are measured by). Keep their output out of `/tmp` when it's large: it's a small RAM disk the
-Kindle needs for itself.
+one over and run it there: for instance `fbcap` to capture the screen, `touchsim` to
+tap it, `panelshot` to render one of noface's screens without opening the app, or the
+[benches](#benches). Four rules keep the reader's Kindle as it was:
+
+- Never tap a place that isn't known: `touchsim` and `xtap` tap wherever they're told,
+  and a tap on a page or a list can lose the reader's place. `tools/e2e` taps controls
+  by name, on test books of its own.
+- Leave noface running. `tools/e2e` starts a noface of its own and stops it after;
+  whoever stopped the reader's starts it again.
+- Keep large output out of `/tmp`, a small RAM disk the Kindle needs for itself, and
+  delete a capture once it's copied.
+- Never poll the Kindle's annotation database: reading it over and over has kept the
+  Kindle's own reader from saving into it.
 
 ## Tests
 
@@ -162,7 +171,8 @@ moves with the text, a footnote's mark, a picture, a highlight's Delete bubble, 
 tapped where noface's log says it drew it (`tap placed note`, `screens/placed.zig`);
 only words on a page are tapped where they are. So the scripts follow the layout.
 `tour.e2e` plays the README's tour, on a test folder of its own, outside `e2e all`
-([How the tour was recorded](#how-the-tour-was-recorded)).
+([How the tour was recorded](#how-the-tour-was-recorded)). What a script may say is in
+[Scripts of touches](#scripts-of-touches).
 
 `e2e all <folder>` plays every script, built into the tool, each on the test folder it
 needs, which it makes in `<folder>` with the test books built in too
@@ -181,7 +191,8 @@ kill -TERM $(pidof noface)                       # the reader's noface, stopped
 
 `e2e <script> <test folder>` plays one script, while one is being written, on a test
 folder named after the shelf whose books it needs, such as one `all` made
-(`/mnt/us/noface-e2e/books`).
+(`/mnt/us/noface-e2e/books`), or `tour/`, whose `documents` and `data` are copied from
+its `seed/` as they are: books and a reading history too large to build in.
 
 For each script the tool wakes the Kindle and holds it awake, makes the folder's
 `documents` and `data` fresh, its books written again, so nothing a run before saved
@@ -198,6 +209,54 @@ the Kindle's own refresh as it wakes or sleeps its longest, which noface can't s
 `drawn` steps print what they measured, and `shot` steps leave PGM screenshots in
 `out`.
 
+### Scripts of touches
+
+Each line of an `.e2e` script is a step; `#` starts a comment. Every name in the script
+is checked before its first touch, and the first step that fails stops the run, which
+exits 1.
+
+| Step | What it does |
+|---|---|
+| `tap <target>` | A finger down and up. |
+| `hold <target> <ms>` | A finger down for `<ms>`. |
+| `drag <target> <target> <ms> [<hold ms>]` | A finger moved from one to the other over `<ms>`, held still first for `<hold ms>` if given. |
+| `power` | The power button, which locks or unlocks. |
+| `log <text>` | A line with `<text>` logged since the last touch, within 10 s. |
+| `log_within <ms> <text>` | The same, within `<ms>`. |
+| `online` | Waits for Wi-Fi as long as noface gives it to connect; without it the rest of the script is passed over, and the script passes. |
+| `drawn <ms> [<label>]` | The screen changed within `<ms>` of the last touch's lift: a speed check, right after its touch. It times the framebuffer, not the panel's own refresh after it. |
+| `still` | Waits for noface to have done all the last touch asked, as its log says, and the screen to settle: noface drops a touch that lands before its screen is shown. |
+| `shot <name>` | The screen once still, saved as `out/<name>.pgm`. |
+| `wait <ms>` | A pause. |
+| `mark <caption>` | The time now and `<caption>`, a line of `out/marks.txt` ([What fbrec and e2e write](#what-fbrec-and-e2e-write)). |
+
+A target is `placed <what>`, where noface's log says it last drew what moves with the
+text (`src/screens/placed.zig`), read as the step is played; or a control by the name
+`src/screens/places.zig` lists it under (`toolbar.bookmark`, `key.s`, `card.3.0`); or
+`<x> <y>`, for what isn't a control, like a word on the page.
+
+### What fbrec and e2e write
+
+`fbrec <seconds> <frames-per-second> <scale> <out-file>` keeps every `scale`-th pixel of
+every `scale`-th row of the screen, reading only those rows, as the screen's memory is
+slow. It writes `FBREC <width> <height>` and a newline, then
+frames: each an 8-byte little-endian time in microseconds, on the monotonic clock
+`touchsim` prints, and `width * height` bytes of gray. A frame the same as the one written
+before it isn't written again, so a frame's time is when the screen first showed it, and
+an e-ink screen, still most of the time, takes little room. The last frame taken is
+written whatever it holds, so the recording says when it ended; one cut short at the
+file's end is no frame. Fingers on the panel go to `<out-file>.touches`, a
+line `<down|up> <time>` each, on the same clock.
+
+`e2e` writes `marks.txt` on that clock too, a line for each:
+
+- `<time> <caption>`: a part of the recording starts, shown under that caption till the
+  next. A caption `-` leaves its part out, and one starting `x<n> ` shows it n times
+  faster.
+- `<time> ^`: a touch, its finger down at that time.
+- `<time> =<ms> <label>`: the tap whose finger went down then, timed by `drawn`: from the
+  finger down until the screen changed.
+
 ### Conformance suites
 
 ```sh
@@ -211,8 +270,23 @@ The W3C's EPUB 3 reading system tests, the pdf.js test corpus and PngSuite, run 
 Mac against noface's own code, each file in a child process with a time limit, its
 pictures compared with what CoreGraphics draws; and Unicode's own tests of where lines
 may break (LineBreakTest.txt), run in the tool itself. The report is `report.txt` in the
-cache. Its options are at the top of `tools/conformance.zig`. The gates build the tool
-and run its own tests (`zig build conformance-test`), never the suites.
+cache. The gates build the tool and run its own tests (`zig build conformance-test`),
+never the suites.
+
+`fetch` and `run` take options before them: `--cache <dir>` for another folder than
+`~/.cache/noface-conformance`, `--jobs <n>` files at once, `--timeout-scale <n>` for a
+slow build, and `--links <n>` for how many of the PDFs pdf.js only links to are
+downloaded. The test files' licences are their own, so they stay in the cache.
+
+- An EPUB test says what it's about itself (its `dc:coverage`, and
+  `belongs-to-collection` for MUST, SHOULD, MAY or deprecated): scripting, media overlays,
+  audio, video and deprecated tests are out of scope by that. One whose words a program
+  can check passes or fails; every other is left for an eye, its first pages kept.
+- A PDF is opened, read and shown page by page through the reader's own view, and its
+  first pages drawn again at a fixed width and compared, block by block, with
+  CoreGraphics' drawing: one that differs much looks wrong.
+- A picture of PngSuite's must decode to CoreGraphics' grays within a step or two, over
+  white where it's transparent; one whose name starts with `x` must be refused.
 
 Some rules in the code rest on pdf.js files rather than on a spec. A change to one is
 checked against its files:
@@ -240,8 +314,37 @@ zig build fuzz -- pdf replay fuzz-pdf-crash.bin                  # one saved inp
 The formats are `ccitt`, `epub`, `jbig2`, `jpeg`, `jpx`, `pdf`, `png`, `svg`, `webp`
 and `zip`. A run stops at the first input that crashes, hangs, leaks or reads a file
 wrong, and saves it as `fuzz-<format>-<why>.bin`. A seed makes the same run again, and
-inputs that once broke a reader run first, every time. How each format's inputs are
-made and checked is at the top of `tools/fuzz.zig` and of its module in `tools/fuzz/`.
+inputs that once broke a reader run first, every time. After the seed and the corpus
+folder comes the longest an input may take, in milliseconds of processor time. A short
+run of each format is one of the unit tests.
+
+Each format is a module of its own in `tools/fuzz/`, which makes its inputs from the
+seed and their number alone and runs them through noface's real entry points with the
+device's memory: any error those return is the input's, and a crash, a hang, a leak or a
+wrong answer is noface's. `common.zig` holds what they share, and `mutate.zig` the plain
+damage every format takes; damage of a format's own shape is its module's:
+
+- Pictures (`pictures.zig`): each decoded straight, at a scale and size its own bytes
+  choose, then through the picture layer, as it is and deflated as a book may keep it,
+  which must agree. JPEG, JPEG 2000 and WebP files also have their segments, tile-parts or
+  chunks dropped, repeated and swapped; a PNG's data is deflated again and split over
+  other chunks.
+- `svg`: a number made one at a float's edges, or markup repeated elsewhere. One the
+  reader gives a size must be drawn, and drawn as a cover.
+- `ccitt` and `jbig2`: decoded straight, in ways that must agree with each other, then
+  drawn as a PDF's picture.
+- `zip`: a record's field changed, or the archive written again; each deflated file must
+  read exactly as the standard library inflates it.
+- `epub`: a book damaged as an archive, or one file inside it, then read as the library
+  reads it, opened, and its pictures drawn.
+- `pdf`: whole PDFs of every part noface reads, with numbers and names at their edges, or
+  a corpus's files, changed in a few places: their title and objects read, then opened and
+  their first pages shown. The first input to run out of its memory is saved, as
+  `fuzz-pdf-memory-<entry>.bin`, and the run goes on.
+
+An input's time is the processor's, so a busy computer doesn't count, and the limit is
+the device's time for a page, on a computer faster than any device: it finds hangs and
+gross slowness, never an input slow only on the device.
 
 A format's own files (`src/testdata/fuzz.zig`) are small, and each damaged from there. The
 pictures in `src/testdata/pictures/fuzz/` were made for this, of shapes and noise, and are
@@ -259,6 +362,31 @@ named for their size and how they're kept:
 - WebP: `lossy` with the normal and the simple filter (`simple`), `segments`, alpha raw
   and coded, 4 token `partitions` (libvpx's), `lossless` with and without alpha, a colour
   table (`palette`), and an `animation` whose first frame lies inside its canvas.
+
+### Benches
+
+Each bench is built for this computer (`_host`) and for the device, and prints a table.
+
+`zig build pdf-bench` makes `pdf_bench <file.pdf> [pages] [CJK face] [page broken down]`.
+It times each stage of opening and reading a PDF in milliseconds, through the reader's own
+view: the file read, its document opened, every page's text read, the book's box found
+(from the text's ink, or from sample pages drawn), each page measured, drawn and its words
+found, the library's cover, and what the reader saves of the book, saved and read back. A
+page asked to be broken down, counted from 1, is drawn again with its letters made afresh,
+with them all kept, and with only its fonts and pictures kept, so the difference says
+where its time goes. The CJK face is read from the file given, or else from where the
+reader finds it. It writes only the saved files, in the folder it's run in, and removes
+them after.
+
+`zig build picture-bench` makes `picture_bench <picture>...`: each picture made into a
+library cover, decoded whole, and its file read alone, in milliseconds. Each is the least
+of a few runs, as the device's other work only ever adds to one.
+
+`zig build tools` makes `walk_bench_host`, and `walk_bench_safe` for the device, with the
+app's own safety checks. It walks pages each of one kind of operator that draws nothing,
+and prints the turns and bytes of each, the nanoseconds a turn takes past an empty page's,
+and what a piece of a page's work is on the device. `turn_work` and `byte_work` in
+`src/pdf/walk.zig` are those turned into pieces.
 
 ## Which devices
 
@@ -302,7 +430,8 @@ upstream since the pinned commit, then
 run the gates and `e2e all` on a Kindle: a new Unicode version can fold a few more
 letters, so a dictionary built before it is rebuilt with `build_dictionary` to match.
 uucode doesn't carry the line breaking classes, so `src/text/line_break_classes.bin`
-is made from the same version's `LineBreak.txt` by `line_break_table`, and the
+is made from the same version's `LineBreak.txt` by `line_break_table` (one u32 a run of
+code points of one class, the file's `@missing` class where it names none), and the
 conformance suite's test file (`tools/conformance/unicode_suite.zig`) moved to that
 version too:
 
@@ -412,17 +541,27 @@ zig-out/bin/build_dictionary kaikki.org-dictionary-English.jsonl.gz dict-en
 zig-out/bin/build_dictionary kaikki.org-dictionary-Portuguese.jsonl.gz dict-pt
 ```
 
+A word keeps at most three parts of speech with three senses each, every sense cut to
+about 200 characters, its obsolete, archaic and rare senses last. Definitions are in
+English in every extract. An inflected form keeps its own short gloss ("simple past of
+run") and a line `=run`, so noface shows the base word's meaning too; a form Wiktionary
+lists only inside its base word's entry, as most Portuguese plurals and verb forms, is
+added the same way. Words are folded into keys as noface's search folds them. The text is
+Wiktionary's, under CC BY-SA 4.0 and the GFDL.
+
 Then put `dict-en` and `dict-pt` in `/mnt/us/noface-data/`. A book's language is
 worked out from its text.
 
 ## Chinese, Japanese and Korean PDF tables
 
 The CMaps and character collections a PDF's CJK text is read by (`src/pdf/cjk/`) are
-made from Adobe's own files by `cjk_tables`; what they hold is at the top of
-`src/pdf/cjk.zig` and `tools/cjk_tables.zig`, and the faces such text is drawn in at
-the top of `src/render/stand_in.zig`. A CMap's table is stored as the codes it changes of
-its `base`'s: one set down (`-V`) changes a few dozen of the one set across, and a UTF-16
-one a few of the UCS-2 one's, where whole tables would be the most of noface's program.
+made from Adobe's own files by `cjk_tables`, which reads them with noface's own readers of
+a PDF's CMaps. A CMap's table is stored as the codes it changes of its `base`'s
+(`src/pdf/cjk.zig`): one set down (`-V`) changes a few dozen of the one set across, and a
+UTF-16 one a few of the UCS-2 one's, where whole tables would be the most of noface's
+program. Each collection's table is the first character of each of its CIDs, a
+little-endian u32, 0 for none. The faces such text is drawn in are described at the top of
+`src/render/stand_in.zig`.
 
 ```
 zig build host-tools

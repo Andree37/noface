@@ -1,8 +1,7 @@
 //! The text state and the text object's matrices (ISO 32000-1, 9.3 and 9.4): what both
 //! the text a page gives (text.zig) and the renderer's drawing of it read through, so a
-//! glyph sits in the same place for both. The caller keeps `State` in its graphics
-//! state (saved by `q`) and sets the font itself (`Tf`), as the two look fonts up
-//! differently; `Machine` holds the text and line matrices of the text object.
+//! glyph sits in the same place for both. Each keeps `State` in its graphics state and
+//! sets its font itself (`Tf`), as the two look fonts up differently.
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
@@ -12,9 +11,7 @@ const matrix = @import("matrix.zig");
 const Object = object.Object;
 const Matrix = matrix.Matrix;
 
-/// Text rendering modes (`Tr`, 9.3.6): 0 fill, 1 stroke, 2 both, 3 neither, and 4 to 7
-/// the same, each adding the glyphs to the clip. The last, neither drawn and clipping,
-/// is the highest a mode can be; one past it is read as filling, the first.
+/// Text rendering modes (`Tr`, 9.3.6), to `mode_invisible_clip`, the last.
 pub const mode_fill = 0;
 pub const mode_stroke = 1;
 pub const mode_fill_stroke = 2;
@@ -39,17 +36,22 @@ const percent = 100;
 pub const State = struct {
     font: ?*const text_font.Font = null,
     size: f32 = 0,
-    char_spacing: f32 = 0, // Tc
-    word_spacing: f32 = 0, // Tw
-    scale: f32 = 1, // Tz, as a share
-    leading: f32 = 0, // TL
-    rise: f32 = 0, // Ts
-    mode: u8 = mode_fill, // Tr, `mode_invisible_clip` at most
+    /// `Tc`.
+    char_spacing: f32 = 0,
+    /// `Tw`.
+    word_spacing: f32 = 0,
+    /// `Tz`, as a share.
+    scale: f32 = 1,
+    /// `TL`.
+    leading: f32 = 0,
+    /// `Ts`.
+    rise: f32 = 0,
+    /// `Tr`, `mode_invisible_clip` at most.
+    mode: u8 = mode_fill,
 };
 
 /// One glyph placed: its matrix from glyph space (an em of 1) to user space, and where
-/// its advance ends there, before the current transformation: whoever reads or draws it
-/// takes both on through the one it keeps (`through`).
+/// its advance ends there, before the current transformation (`through`).
 pub const Placed = struct {
     glyph: text_font.Glyph,
     at: Matrix,
@@ -61,13 +63,11 @@ pub const Placed = struct {
     }
 };
 
-/// A glyph placed, through a current transformation: from glyph space, and where its
-/// advance ends.
+/// A glyph placed through a current transformation.
 pub const Through = struct { trm: Matrix, end: Matrix };
 
 /// The text operators that set the text state and the text object's matrices (9.3 and
-/// 9.4.2): all but `Tf`, which the caller sets, and `ET`, which ends the object and
-/// changes nothing read here.
+/// 9.4.2), the font's (`Tf`), which the caller sets, left out.
 pub const Setting = enum { BT, Tc, Tw, Tz, TL, Ts, Tr, Td, TD, Tm, @"T*" };
 /// The text-showing operators (9.4.3).
 pub const Showing = enum { Tj, @"'", @"\"", TJ };
@@ -112,7 +112,6 @@ pub const Machine = struct {
                 state.rise = @floatCast(value);
             },
             .Tr => if (one(operands)) |value| {
-                // NaN fails too
                 const known = value >= mode_fill and value <= mode_invisible_clip;
                 state.mode = if (known) @intFromFloat(value) else mode_fill;
             },
@@ -132,10 +131,8 @@ pub const Machine = struct {
         assert(state.mode <= mode_invisible_clip);
     }
 
-    /// Begins text-showing operator `operator` with its `operands`: a new line first
-    /// for `'` and `"`, `"`'s spacings set, and its glyphs to be placed one at a time
-    /// (`show_next`), as a Type 3 glyph's description is run before the next is placed
-    /// (9.6.5). One with the wrong operands shows nothing.
+    /// Begins text-showing operator `operator` with its `operands`, its glyphs then
+    /// placed one at a time (`show_next`). One with the wrong operands shows nothing.
     pub fn show_begin(
         machine: *Machine,
         state: *State,
@@ -158,19 +155,17 @@ pub const Machine = struct {
             } else &.{},
             .TJ => if (operands.len == 1 and operands[0] == .array) operands[0].array else &.{},
         };
-        // One string shown, but by `TJ`'s array
         if (operator != .TJ) assert(shown.len <= 1);
         return .{ .items = shown };
     }
 
-    /// The next glyph `show` places, the text matrix moved past it, `TJ`'s adjustments
-    /// before it applied; null once it has placed them all. `state` is the text state
-    /// it began in.
+    /// The next glyph `show`, begun in `state`, places, the text matrix moved past it:
+    /// null once it has placed them all.
     pub fn show_next(machine: *Machine, state: State, show: *Show) ?Placed {
         assert(show.index <= show.items.len);
         assert(state.mode <= mode_invisible_clip);
-        // Each turn places a glyph, or takes the next item: a string or an adjustment
-        for (0..show.items.len + 1) |_| {
+        const items_left = show.items.len - show.index;
+        for (0..items_left + 1) |_| {
             if (show.glyphs) |*glyphs| {
                 if (glyphs.next()) |glyph| return machine.placed(state, glyph);
                 show.glyphs = null;
@@ -181,11 +176,9 @@ pub const Machine = struct {
             if (item.number()) |adjust| {
                 machine.tm = adjusted(state, adjust).then(machine.tm);
             } else if (item == .string) {
-                // Text with no font set draws nothing
                 if (state.font) |font| show.glyphs = font.glyphs(item.string);
             }
-        }
-        unreachable; // Each item taken once, a turn each, and one turn to end
+        } else unreachable;
     }
 
     /// `glyph` placed where the text matrix is, its origin moved by its position vector,
@@ -193,7 +186,7 @@ pub const Machine = struct {
     fn placed(machine: *Machine, state: State, glyph: text_font.Glyph) Placed {
         assert(glyph.chars.len <= text_font.chars_max);
         const metrics = glyph.metrics;
-        if (metrics.writing == .horizontal) { // Set from the origin it's drawn at
+        if (metrics.writing == .horizontal) {
             assert(metrics.origin[0] == 0);
             assert(metrics.origin[1] == 0);
         }
@@ -205,7 +198,7 @@ pub const Machine = struct {
         };
         const moved = metrics.advance / thousandths * state.size + state.char_spacing +
             if (glyph.space) state.word_spacing else 0;
-        // Across, horizontal scaling widens the advance; down, it doesn't (9.4.4)
+        // ISO 32000-1, 9.4.4
         const step: Matrix = switch (metrics.writing) {
             .horizontal => .{ .e = moved * state.scale },
             .vertical => .{ .f = moved },
@@ -226,9 +219,7 @@ pub const Machine = struct {
 };
 
 /// The text matrix's move for `TJ`'s number `adjust`, in thousandths of the font size
-/// (9.4.3), taken from the coordinate the font sets its glyphs along: a positive one
-/// moves the next glyph back across, or down, horizontal scaling taken only across
-/// (9.4.4).
+/// (9.4.3), back along the coordinate the font sets its glyphs along (9.4.4).
 fn adjusted(state: State, adjust: f64) Matrix {
     const moved = -adjust / thousandths * state.size;
     return switch (if (state.font) |font| font.writing() else .horizontal) {

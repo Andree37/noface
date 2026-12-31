@@ -20,6 +20,13 @@ the code finds in the test books, recorded beside the version. A test fails when
 changes, so a change that alters what's saved can't leave the version behind, and one
 that doesn't leaves every reader's files in place.
 
+noface 0.5.9 and before counted a book as read at 99%, without marking it. Such a book is
+marked read once, as its state file is read (`src/sys/state.zig` `read_by_percent`). Where
+the device's store keeps the mark, the library sends it there as it loads, the state file
+saved first: that says it's done, so the mark is never sent twice, and a later Mark as
+unread stays. A file that can't be saved is tried again at the next load. The stats aren't
+told, as the book wasn't finished that day.
+
 ## Page breaks
 
 `layout_version` in `src/screens/reader/page_store.zig`. Where each book's pages break,

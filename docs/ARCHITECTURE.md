@@ -653,6 +653,40 @@ the pace and what's kept with the book.
   unless it has a picture. The time left goes by the speed known as the sitting started,
   so it only falls while they read.
 
+## How the library keeps up
+
+The library (`screens/library.zig`) shows a page of its books (`screens/books.zig`) and does
+everything else on its ticks, one chore a tick, so a touch waits for one at most.
+`Browser.due` says which comes first, for `setting`, which ticks at once while any is due,
+and for `on_tick`, which does it.
+
+- **The list after waking, then the status.** What was on screen is drawn at once, and both
+  are read once it's shown. The status is begun on one tick and taken in on a later one, and
+  its strip is compared with the one drawn, not with the status last read, which the quick
+  panel may have read since.
+- **Covers.** A cover is made by the worker, beside the event loop, its record written on the
+  tick that takes it back. A record is written only into the build of the index it was asked
+  from, as another build may give its number to another book. One that can't be made yet, for
+  want of memory or room, is put off till the library is read again.
+- **The page drawn again.** Each page kept drawn holds what it was drawn from
+  (`library.Drawn`). Once that's no longer what it would be drawn from, it's drawn again and
+  only the part that differs refreshed, but not under a finger. A download heard to land has
+  the catalog looked at first, so the badge and the book's cover change together.
+- **The pages either side**, a step a tick, the way the reader last turned first: their
+  covers, the page shown's before them, then each page. A turn to one is then a copy.
+- **What's looked at by the clock:** the status as a minute begins, the device's syncs and
+  downloads while something is wrong with them, the catalog, and the reading lists. The wall
+  clock can be set back, so a decision reads it once (`Now`) and passes it on.
+
+The covers' scratch, the reading lists' fetches and an open book share memory (`setup.zig`),
+so `Browser.free_book_region` finishes the cover being made and stops the lists before a book
+or a card that reads into it opens. A check of the lists stopped so starts again; a getting
+the reader asked for doesn't, and what it had saved is listed once the library is in front.
+
+Hidden books come into sight in one way, `Library.unlock_hidden`, once their PIN is typed.
+Another filter, a search or a lock puts them behind it again. No search finds them and none
+leads as the book to continue.
+
 ## Drawing and pictures
 
 How the parts of `src/gfx/` that aren't told by one file alone work together.

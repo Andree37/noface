@@ -823,7 +823,7 @@ test "a @media for screens has its rules read, another passed over" {
 }
 
 test "an attribute is asked for by its name, and its value where one is written" {
-    const attributes = " epub:type='note' data-type='part one' hidden='' class='x'";
+    const attributes = " epub:type='note' data-type='part one' hidden class='x'";
     const element: Element = .of("div", attributes);
     const cases = [_]struct { []const u8, ?bool }{
         .{ "[hidden]", true },                       .{ "div.x[data-type=\"part one\"]", true },

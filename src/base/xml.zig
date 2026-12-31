@@ -150,7 +150,7 @@ fn skip_whitespace(text: []const u8, from: u32) u32 {
     return at;
 }
 
-/// A tag's attributes that have a value, read from its raw attribute text one at a time.
+/// A tag's attributes, read from its raw attribute text one at a time.
 pub const Attributes = struct {
     text: []const u8,
     at: u32 = 0,
@@ -169,37 +169,37 @@ pub const Attributes = struct {
         assert(a.text.len <= data_size_max);
         assert(a.at <= a.text.len);
         const text = a.text;
-        while (a.at < text.len) {
-            const start = a.at;
-            a.at = skip_whitespace(text, a.at);
-            const name_start = a.at;
-            while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
-            const written = text[name_start..a.at];
-            a.at = skip_whitespace(text, a.at);
-            if (a.at >= text.len or text[a.at] != '=') {
-                const is_stray_byte = a.at == name_start;
-                if (is_stray_byte) a.at += 1;
-                assert(a.at > start);
-                continue;
-            }
-            a.at = skip_whitespace(text, a.at + 1);
-            if (a.at >= text.len) return null;
-            const quote = text[a.at];
-            var value: []const u8 = undefined;
-            if (quote == '"' or quote == '\'') {
-                const end = std.mem.indexOfScalarPos(u8, text, a.at + 1, quote) orelse text.len;
-                value = text[a.at + 1 .. end];
-                a.at = @intCast(@min(text.len, end + 1));
-            } else {
-                const rest = text[a.at..];
-                const end = std.mem.indexOfAny(u8, rest, whitespace) orelse rest.len;
-                value = rest[0..end];
-                a.at += @intCast(end);
-            }
-            assert(a.at > start);
-            return .{ .name = local_name(written), .written = written, .value = value };
+        const start = skip_whitespace(text, a.at);
+        a.at = start;
+        if (start == text.len) return null;
+        while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
+        const written = text[start..a.at];
+        const value = a.next_value();
+        assert(a.at > start);
+        return .{ .name = local_name(written), .written = written, .value = value };
+    }
+
+    /// The value of the name just read: empty for a name alone.
+    fn next_value(a: *Attributes) []const u8 {
+        // HTML 13.1.2.3
+        const text = a.text;
+        const name_end = a.at;
+        a.at = skip_whitespace(text, name_end);
+        assert(a.at >= name_end);
+        if (a.at == text.len or text[a.at] != '=') return "";
+        a.at = skip_whitespace(text, a.at + 1);
+        if (a.at == text.len) return "";
+        const start = a.at;
+        const quote = text[start];
+        if (quote == '"' or quote == '\'') {
+            const end = std.mem.indexOfScalarPos(u8, text, start + 1, quote) orelse text.len;
+            a.at = @intCast(@min(text.len, end + 1));
+            return text[start + 1 .. end];
         }
-        return null;
+        const end = std.mem.indexOfAnyPos(u8, text, start, whitespace) orelse text.len;
+        a.at = @intCast(end);
+        assert(a.at > start);
+        return text[start..end];
     }
 };
 
@@ -317,6 +317,18 @@ test "attributes read with any quoting, and missing ones are null" {
     try std.testing.expectEqualStrings("en", attribute(a, "lang").?);
     try std.testing.expectEqualStrings("y", attribute(a, "data-x").?);
     try std.testing.expect(attribute(a, "src") == null);
+}
+
+test "an attribute without a value is there, its value empty, and those after it are read" {
+    // HTML 13.1.2.3
+    const a = " hidden id = 'x' reversed\nstart=3 open=";
+    for ([_][]const u8{ "hidden", "reversed", "open" }) |name| {
+        try std.testing.expectEqualStrings("", attribute(a, name).?);
+    }
+    try std.testing.expectEqualStrings("x", attribute(a, "id").?);
+    try std.testing.expectEqualStrings("3", attribute(a, "start").?);
+    var none: Attributes = .{ .text = " \n" };
+    for (0..2) |_| try std.testing.expect(none.next() == null);
 }
 
 test "an XML declaration's encoding is read from it, past a byte order mark" {

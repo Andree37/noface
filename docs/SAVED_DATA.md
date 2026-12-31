@@ -108,7 +108,8 @@ a size or a typeface finds them, and the words counted once for all of them.
   last of them no longer lost (render/svg_text.zig), so its lines count their words
   otherwise.
 - **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
-  from its `!`, and a rule for elements with several attributes (text/css.zig).
+  from its `!`, and a rule for elements with several attributes (text/css.zig); an
+  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig).
 
 ## A PDF's text and measures
 

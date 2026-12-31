@@ -629,17 +629,25 @@ const Out = struct {
 /// A picture's address as its `img` gives it: its `src`, or what a script swaps a placeholder
 /// there for (`data-src`, lazy loading), or the first of its `srcset`.
 fn picture_source(attributes: []const u8) ?[]const u8 {
-    const src = html_mod.attribute(attributes, "src");
-    const lazy = html_mod.attribute(attributes, "data-src") orelse
-        html_mod.attribute(attributes, "data-original");
+    const src = address_in(attributes, "src");
+    const lazy = address_in(attributes, "data-src") orelse
+        address_in(attributes, "data-original");
     if (src) |given| {
         const is_placeholder = std.mem.startsWith(u8, given, "data:");
         if (!is_placeholder) return given;
     }
     if (lazy) |given| return given;
-    const set = html_mod.attribute(attributes, "srcset") orelse return src;
+    const set = address_in(attributes, "srcset") orelse return src;
     var candidates = std.mem.tokenizeAny(u8, set, " \t\r\n,");
     return candidates.next() orelse src;
+}
+
+/// The address an `img` gives in attribute `name`: null for none, or an empty one, which names
+/// nothing (HTML 4.8.3).
+fn address_in(attributes: []const u8, name: []const u8) ?[]const u8 {
+    assert(name.len > 0);
+    const given = html_mod.attribute(attributes, name) orelse return null;
+    return if (std.mem.trim(u8, given, xml.whitespace).len > 0) given else null;
 }
 
 /// `text`, a page's, as XHTML text or an attribute's value: its markup characters escaped, the
@@ -888,6 +896,20 @@ test "broken markup is read as well as it goes, every tag written closed" {
     try std.testing.expectEqual(@as(i32, 0), depth);
     const nested = "<strong>bold <em>both</em></strong>";
     try std.testing.expect(std.mem.indexOf(u8, article.body, nested) != null);
+}
+
+test "a picture's address is one it gives: an empty `src` leaves it to what a script swaps in" {
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ " src data-src='a.png'", "a.png" },
+        .{ " src='' srcset='b.png 2x, c.png 3x'", "b.png" },
+        .{ " src='d.png' data-src='a.png'", "d.png" },
+        .{ " src alt='none'", null },
+    };
+    for (cases) |case| {
+        const source = picture_source(case[0]);
+        try std.testing.expectEqual(case[1] == null, source == null);
+        if (case[1]) |wanted| try std.testing.expectEqualStrings(wanted, source.?);
+    }
 }
 
 test "a page with no text has no article" {

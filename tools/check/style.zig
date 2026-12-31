@@ -1036,10 +1036,9 @@ fn note_comments(scan: *Scan, source: []const u8) !void {
     }
 }
 
-/// Whether the function `code` starts with asks a question of values alone, one every
-/// value has an answer to: it answers with a bool, an optional or an error, and is given
-/// nothing it could find in a wrong state or leave in one (a pointer, memory to fill).
-fn is_question(code: []const u8) bool {
+/// Whether the function `code` starts with only works out an answer: it gives one back, and
+/// is given nothing it could change (a pointer to write to, memory to fill or to take).
+fn only_answers(code: []const u8) bool {
     const open = std.mem.indexOfScalar(u8, code, '(') orelse return false;
     var depth: u32 = 0;
     const close = for (code[open..], open..) |c, at| {
@@ -1050,20 +1049,19 @@ fn is_question(code: []const u8) bool {
     assert(close > open);
     const given = code[open + 1 .. close];
     if (std.mem.trim(u8, given, " \n").len == 0) return false;
-    for ([_][]const u8{ "*", "Allocator", "anytype" }) |state| {
+    for ([_][]const u8{ "Allocator", "anytype" }) |state| {
         if (std.mem.indexOf(u8, given, state) != null) return false;
     }
-    if (writes_slice(given, "[]") or writes_slice(given, "[:0]")) return false;
+    for ([_][]const u8{ "*", "[]", "[:0]" }) |lead| if (may_write(given, lead)) return false;
     const rest = std.mem.trimStart(u8, code[close + 1 ..], " \n");
     assert(rest.len + given.len < code.len);
-    const answer = rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
-    return std.mem.startsWith(u8, answer, "bool ") or std.mem.startsWith(u8, answer, "?") or
-        std.mem.indexOfScalar(u8, answer, '!') != null;
+    const answer = rest[0 .. std.mem.indexOfScalar(u8, rest, '{') orelse rest.len];
+    return !std.mem.endsWith(u8, std.mem.trimEnd(u8, answer, " \n"), "void");
 }
 
-/// Whether one of a function's parameters is a `slice` it may write to.
-fn writes_slice(given: []const u8, slice: []const u8) bool {
-    var after = std.mem.splitSequence(u8, given, slice);
+/// Whether what `lead` points at, in a function's parameters, may be written to.
+fn may_write(given: []const u8, lead: []const u8) bool {
+    var after = std.mem.splitSequence(u8, given, lead);
     _ = after.first();
     while (after.next()) |rest| if (!std.mem.startsWith(u8, rest, "const ")) return true;
     return false;
@@ -1088,7 +1086,7 @@ fn close_functions(scan: *Scan, line_number: u32) !void {
         const short = length <= short_function_lines_max;
         if (open.excused_at) |marker_line| {
             if (!light or short) try scan.note(.marker_unused, marker_line, 1);
-        } else if (short or (light and scan.clean and is_question(scan.code[open.start..]))) {
+        } else if (short or (light and scan.clean and only_answers(scan.code[open.start..]))) {
             assert(length > 0);
         } else {
             scan.functions += 1;
@@ -1372,8 +1370,8 @@ fn advice(rule: Rule) []const u8 {
         .function_length => "functions are at most 70 lines: split it",
         .function_name => "functions are snake_case",
         .assertion_density => "two assertions per function on average: state, where listed, " ++
-            "what callers must give and what they get back; or ask a question of values " ++
-            "alone (a bool, an optional or an error back), which any value has an answer to",
+            "what callers must give and what they get back; or part what works out an answer, " ++
+            "which isn't counted, from what changes something",
         .recursion => "no recursion: walk with an explicit, bounded stack",
         .compound_assertion => "split it: `assert(a); assert(b);`",
         .assertion_restated => "remove it, or assert something the line above doesn't say",
@@ -1657,13 +1655,15 @@ test "assertions average per file; a signature may run over lines; nesting" {
     try std.testing.expectEqual(@as(u32, 1), try count_in(nested, .assertion_density));
 }
 
-test "in a clean file a question of values alone isn't short of assertions, nothing marked is" {
+test "in a clean file what only answers isn't short of assertions, nothing marked is" {
     const body = " {\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n}\n";
     const cases = [_]struct { []const u8, u32 }{
         .{ "fn f(text: []const u8, at: u32) ?u32", 0 }, .{ "fn f(a: Item) bool", 0 },
-        .{ "fn f(\n    a: u8,\n) error{Bad}!u8", 0 },   .{ "fn f(a: u32) u32", 1 },
-        .{ "fn f(a: *Item) bool", 1 },                  .{ "fn f(out: []u8) ?u32", 1 },
-        .{ "fn f(alloc: Allocator) !u32", 1 },          .{ "fn f() !void", 1 },
+        .{ "fn f(\n    a: u8,\n) error{Bad}!u8", 0 },   .{ "fn f(a: u32) u32", 0 },
+        .{ "fn f(a: *const Item) u32", 0 },             .{ "fn f(a: u32) void", 1 },
+        .{ "fn f(a: u32) !void", 1 },                   .{ "fn f(a: *Item) bool", 1 },
+        .{ "fn f(out: []u8) ?u32", 1 },                 .{ "fn f(alloc: Allocator) !u32", 1 },
+        .{ "fn f() !void", 1 },
     };
     for (cases) |case| {
         const source = try std.mem.concat(std.testing.allocator, u8, &.{ case[0], body });
@@ -1673,7 +1673,7 @@ test "in a clean file a question of values alone isn't short of assertions, noth
         try std.testing.expectEqual(case[1], @as(u32, @intCast(breaks.len)));
         try std.testing.expectEqual(@as(u32, 1), try count_in(source, .assertion_density));
     }
-    const marked = "// Assertions: it can't.\nfn f(a: u32) u32" ++ body;
+    const marked = "// Assertions: it can't.\nfn f(a: *Item) u32" ++ body;
     const breaks = try check_zig("src/text/a.zig", marked, std.testing.allocator);
     defer std.testing.allocator.free(breaks);
     try std.testing.expectEqual(@as(usize, 1), breaks.len);

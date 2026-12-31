@@ -63,10 +63,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 - **Assertions.** At least **two per function on average [checked]**, counted per
   file, as Tiger Style has it. A file short of that fails with each of its functions
-  below two listed, as the places to add them. In a file clear of comments, a function
-  that asks a question of values alone is left out of the average: given no pointer,
-  allocator or memory to fill, and answering with a bool, an optional or an error, it
-  has an answer to every input and no state of ours to find wrong. A function of at most five lines of body is
+  below two listed, as the places to add them. In a file clear of comments, only functions
+  that change something count: one given nothing to write to and no allocator, and giving
+  back an answer, is shown right by tests, and may assert too. A function of at most five lines of body is
   left out of the average, as a marked one is: it does one thing, and an assertion
   there mostly repeats its line. Never pad a function to meet the average; an
   assertion states something that would be a bug if false. Counted as assertions: `assert`, `check.that`,

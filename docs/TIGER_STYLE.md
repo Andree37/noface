@@ -19,25 +19,8 @@ the reader is left with a device that doesn't answer.
 in any file, fails the check, which lists each one by file and line. Code follows every
 rule from its first line.
 
-Files listed in `tools/check/comments.zig` have no exceptions: nothing in them may mark a
-break as allowed ([Comments](#comments-and-commits)). The others still hold markers from
-before that rule, which go as each folder is cleared, and no new one is added. Until then
-the check accepts these six and nothing else, and a marker with nothing to excuse is
-itself a break. A reviewer finds them all with
-`grep -rn "// usize:\|// Assertions:\|// Unbounded:\|// Ignored:\|// Not a size:\|// System memory:" src tools build.zig`.
-
-| Marker | Where | Allowed only for |
-|---|---|---|
-| `// Unbounded: <why>` | just above the loop | a loop that by design never ends: an event loop |
-| `// Ignored: <why>` | on the line | an error whose only effect is something missing, nothing worse |
-| `// usize: <why>` | on the line, or just above it | a `usize` the language, C or the kernel's ABI requires: a syscall's signature, C's `size_t`, the panic handler's or `std.mem.Allocator`'s interface |
-| `// Assertions: <why>` | just above the function (with its doc comment) | a function that can't honestly make two assertions, when its file's average needs it: it only reads outside data, or is a one-line call to C or lipc, or reads or sets fields every value of which is valid |
-| `// Not a size: <why>` | on the line, or just above it | a number in the screens' code that the size check takes for a length on the screen but isn't one: a step of a setting, a row's place, a test page's own size |
-| `// System memory: <why>` | on the line, or just above it | memory taken outside the budgets of `src/base/memory.zig` |
-
-An `// Assertions:` function is left out of its file's average, its assertions with
-it. Never pad a function with assertions that check nothing to avoid one; never assert
-on outside data to avoid one either.
+Nothing marks a break as allowed: a comment beside it is one more break
+([Comments](#comments-and-commits)).
 
 Test blocks are checked for their imports, line length and comments only: a test
 states what must hold with `expect`, builds odd inputs on purpose and may drop what it
@@ -62,23 +45,23 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   A position in a book, a count of pages, a size on disk: `u32` or `u64`,
   chosen by the largest value it can hold, which the code asserts.
 
-- **Assertions.** At least **two per function on average [checked]**, counted per
-  file, as Tiger Style has it. A file short of that fails with each of its functions
-  below two listed, as the places to add them. In a file clear of comments, only functions
-  that change something count: one that's given nothing to write to, gives back an answer
-  and uses the result of every call it makes is shown right by tests, and may assert too.
-  A function of at most five lines of body is left out of the average, as a marked one is:
-  it does one thing, and an assertion there mostly repeats its line. Never pad a function to meet the average; an
-  assertion states something that would be a bug if false. Counted as assertions: `assert`, `check.that`,
+- **Assertions.** At least **two per function on average [checked]**, counted per file,
+  as Tiger Style has it. A file short of that fails with each of its functions below two
+  listed, as the places to add them. Only functions that change something count: one
+  that's given nothing to write to, gives back an answer and uses the result of every
+  call it makes is shown right by tests, and may assert too. A function of at most five
+  lines of body is left out of the average: it does one thing, and an assertion there
+  mostly repeats its line. Never pad a function to meet the average; an assertion states
+  something that would be a bug if false. Counted as assertions: `assert`, `check.that`,
   `check.thatf`, `@compileError`, and a call to `invariants()`, a struct's method that
-  asserts what holds of it between calls. In `src/scenarios.zig` and `src/scenarios/`, `expect` too: the
-  scenarios are tests that also ship as `noface selftest`, so a failed check reports
-  and goes on to the next scenario instead of stopping, and `expect` is their
-  assertion. `std.debug.assert` for invariants; `check.that` / `check.thatf` (`src/base/check.zig`)
-  when a message helps whoever reads the crash log. noface builds in ReleaseSafe, so
-  both are checked on the Kindle. They state *our* invariants. Data from outside
-  (a book, the catalog, settings files, lipc answers) is never asserted: it's handled
-  as an error, because a broken book must not take the reader down.
+  asserts what holds of it between calls. In `src/scenarios.zig` and `src/scenarios/`,
+  `expect` too: the scenarios are tests that also ship as `noface selftest`, so a failed
+  check reports and goes on to the next scenario instead of stopping, and `expect` is
+  their assertion. `std.debug.assert` for invariants; `check.that` / `check.thatf`
+  (`src/base/check.zig`) when a message helps whoever reads the crash log. noface builds
+  in ReleaseSafe, so both are checked on the Kindle. They state *our* invariants. Data
+  from outside (a book, the catalog, settings files, lipc answers) is never asserted:
+  it's handled as an error, because a broken book must not take the reader down.
   - Assert every function's arguments and return value, its pre- and postconditions,
     and invariants.
   - Pair assertions: check a property where it's produced and where it's used (a page
@@ -204,8 +187,7 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
 ### Comments and commits
 
-- **No comments in or beside code [checked: `tools/check/comments.zig`, in the files it
-  lists].** Tiger Style asks for comments that say why; here they had become the place
+- **No comments in or beside code [checked: `tools/check/comments.zig`].** Tiger Style asks for comments that say why; here they had become the place
   where a special case is excused rather than mended. What a comment would say goes where
   it can be checked:
 
@@ -222,8 +204,8 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   sections and no other word. **A description** above a file, 4 lines at most, or a
   declaration, 2 at most, which says what it is; words that tell of a case apart or give
   a reason (`except`, `unless`, `because`, `otherwise`, …) are breaks, outside backticks.
-- In files not listed yet, comments are sentences: a capital letter, a full stop
-  **[checked: the space after `//` and the capital]**.
+- A description is a sentence: a capital letter, a full stop **[checked: the space after
+  its slashes and the capital]**.
 - Commit messages say what changed and why, in a line a reader can scan in `git log`.
 
 ### By the numbers

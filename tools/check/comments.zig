@@ -3,83 +3,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// The files and folders held to these rules, a folder ending in `/`.
-pub const clean = [_][]const u8{
-    "build.zig",
-    "src/app.zig",
-    "src/article_download.zig",
-    "src/base/",
-    "src/battery_log.zig",
-    "src/core.zig",
-    "src/dict_download.zig",
-    "src/display.zig",
-    "src/doctor.zig",
-    "src/epd/",
-    "src/epub/",
-    "src/font_files.zig",
-    "src/formats.zig",
-    "src/gfx/",
-    "src/input/",
-    "src/kindle/",
-    "src/languages.zig",
-    "src/launch.zig",
-    "src/launcher/",
-    "src/layout/",
-    "src/layouts.zig",
-    "src/library/",
-    "src/logging.zig",
-    "src/main.zig",
-    "src/model/",
-    "src/opds_catalogs.zig",
-    "src/panels/",
-    "src/pdf/",
-    "src/platform.zig",
-    "src/platform/",
-    "src/pretend/",
-    "src/reading_lists.zig",
-    "src/regions.zig",
-    "src/render/",
-    "src/scenarios.zig",
-    "src/scenarios/",
-    "src/screens/",
-    "src/setup.zig",
-    "src/source_lines.zig",
-    "src/sys/",
-    "src/testdata/",
-    "src/testing/",
-    "src/tests.zig",
-    "src/text/",
-    "src/typefaces.zig",
-    "src/ui/",
-    "src/user_data.zig",
-    "src/web/",
-    "src/wifi_saver.zig",
-    "tools/build_dictionary.zig",
-    "tools/check/",
-    "tools/cjk_tables.zig",
-    "tools/conformance.zig",
-    "tools/conformance/",
-    "tools/e2e.zig",
-    "tools/fbcap.zig",
-    "tools/fbrec.zig",
-    "tools/fuzz.zig",
-    "tools/fuzz/",
-    "tools/line_break_table.zig",
-    "tools/package.zig",
-    "tools/panelshot.zig",
-    "tools/pdf_bench.zig",
-    "tools/pgm2png.zig",
-    "tools/picture_bench.zig",
-    "tools/strip.zig",
-    "tools/touchsim.zig",
-    "tools/tour.zig",
-    "tools/tour/",
-    "tools/walk_bench.zig",
-    "tools/web_article.zig",
-    "tools/xtap.zig",
-    "tools/zip_table.zig",
-};
-
 pub const Kind = enum { comment_in_code, description_long, description_excuse };
 
 /// A comment that breaks a rule, on a line counted from 1.
@@ -115,16 +38,6 @@ const specs = [_][]const u8{
 };
 /// The words a citation may have between its sections.
 const between_sections = [_][]const u8{ "and", "annex", "figure", "table", "to" };
-
-/// Whether the file at `path` is held to these rules.
-pub fn is_clean(path: []const u8) bool {
-    for (clean) |place| {
-        const folder = std.mem.endsWith(u8, place, "/");
-        if (folder and std.mem.startsWith(u8, path, place)) return true;
-        if (std.mem.eql(u8, path, place)) return true;
-    }
-    return false;
-}
 
 /// The comments in `source` that break a rule, in order. The caller frees the list.
 pub fn check(source: [:0]const u8, gpa: std.mem.Allocator) ![]Found {
@@ -414,11 +327,4 @@ test "an excuse is found over a line's end, whole words only, not in code's own 
     try expect_found(&broken, "/// The width. TODO: measure.\nconst a = 1;");
     try expect_found(&.{}, "/// The todo service's temporary file.\nconst a = 1;");
     try expect_found(&.{}, "/// Its exceptions, and `unless`, a hackney.\nconst a = 1;");
-}
-
-test "a folder is clean with all in it, a file alone" {
-    try std.testing.expect(is_clean("src/text/css.zig"));
-    try std.testing.expect(is_clean("tools/check/comments.zig"));
-    try std.testing.expect(!is_clean("src/textual.zig"));
-    try std.testing.expect(!is_clean("tools/checked.zig"));
 }

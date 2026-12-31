@@ -15,8 +15,8 @@ Needs [Zig](https://ziglang.org) 0.17.
 - `zig build check`: the ownership boundaries ([ARCHITECTURE.md](ARCHITECTURE.md#folders)),
   that every file with tests is listed in `src/tests.zig` (a file left out would have
   its tests never run), `zig fmt`, and Tiger Style with zero tolerance: any break
-  anywhere fails, listed by file and line, short of an exception marked in the code
-  with its reason ([TIGER_STYLE.md](TIGER_STYLE.md#how-its-kept)).
+  anywhere fails, listed by file and line, with how to mend its cause
+  ([TIGER_STYLE.md](TIGER_STYLE.md#how-its-kept)).
 - `zig build scenarios`: scripted runs of the real app ([Tests](#tests)).
 - `zig build tools`: development tools, also for the device.
 - `zig build layouts`: the whole interface laid out for every other model's screen

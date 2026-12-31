@@ -252,7 +252,7 @@ fn made_gray(
         const until_made: Making = .short_of_memory;
         found.value_ptr.* = until_made;
         const asked: Asked = .{ .wanted = wanted, .part = part };
-        const keeping: Keeping = .{ .kept = made.kept, .data = stream.data.ptr };
+        const keeping: Keeping = .{ .kept = made.kept, .data = data };
         found.value_ptr.* = try making_of(painter, doc, info, stream, codec, asked, keeping);
     }
     assert(made.grays.count() > 0);

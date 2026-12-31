@@ -2413,6 +2413,38 @@ test "shapes scattered over a page in one pattern are each painted, and nothing 
     };
 }
 
+test "shapes scattered over a page in one pattern share tiles, each costing a drawing of its cell" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const lines_a_cell = 200;
+    const cell: [lines_a_cell]["0 5 m 100 5 l S ".len]u8 = @splat("0 5 m 100 5 l S ".*);
+    const squares_a_side = 8;
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "/Pattern cs /P scn 0 0 4 4 re f ");
+    const one = try pattern_work(alloc, content.items, std.mem.sliceAsBytes(&cell));
+    for (1..squares_a_side * squares_a_side) |index| {
+        const column = index % squares_a_side;
+        const row = index / squares_a_side;
+        try content.print(alloc, "{d} {d} 4 4 re f ", .{ column * 5, row * 5 });
+    }
+    const all = try pattern_work(alloc, content.items, std.mem.sliceAsBytes(&cell));
+    const tile_for_each = one * squares_a_side * squares_a_side;
+    try std.testing.expect(all < tile_for_each / 2);
+}
+
+/// The work a page of `content` takes, its pattern `/P` of the content `cell`.
+fn pattern_work(alloc: std.mem.Allocator, content: []const u8, cell: []const u8) !u64 {
+    const dict = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 100 /YStep 100 " ++
+        "/BBox [0 0 100 100]";
+    const page = try drawn_square(alloc, "<< /Pattern << /P 5 0 R >> >>", content, &.{
+        try test_files.stream(alloc, dict, cell),
+    });
+    try std.testing.expect(page.failed == null);
+    assert(page.left > 0);
+    return page_work_max - page.left;
+}
+
 test "a pattern whose box starts inside the page takes a tile of what shows of it alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

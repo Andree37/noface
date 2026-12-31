@@ -130,15 +130,15 @@ pub const Encryptor = struct {
         return e;
     }
 
-    /// `block` encrypted in place (5.1, Cipher), nothing of it or the key left in memory.
+    /// `block` encrypted in place (5.1, Cipher), nothing of it on the way left in memory.
     pub fn encrypt(e: *const Encryptor, block: *[block_len]u8) void {
         var state: State = undefined;
         for (&state, 0..) |*column, c| {
             column.* = std.mem.readInt(u32, block[c * rows ..][0..rows], .big) ^ e.round_keys[c];
         }
+        var next: State = undefined;
         for (1..rounds) |round| {
             const keys = e.round_keys[round * block_words ..][0..block_words];
-            var next: State = undefined;
             for (&next, keys, 0..) |*column, key, c| {
                 var mixed = key;
                 inline for (0..rows) |row| {
@@ -159,6 +159,7 @@ pub const Encryptor = struct {
             std.mem.writeInt(u32, block[c * rows ..][0..rows], unmixed ^ key, .big);
         }
         std.crypto.secureZero(u32, &state);
+        std.crypto.secureZero(u32, &next);
     }
 
     /// The schedule overwritten with zeros, once the key is used.

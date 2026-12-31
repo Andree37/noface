@@ -2025,7 +2025,10 @@ test "a soft mask's group run before a form leaves it the forms' bytes, drawn as
     const drawn = try walked_whole(alloc, &bodies, .{ .mask = .{ .num = 6, .gen = 0 } });
     const text_read = try walked_whole(alloc, &bodies, .{});
     const mask_begun = "mask_begun ";
-    try std.testing.expect(std.mem.indexOf(u8, drawn.recorder.commands.items, mask_begun) != null);
+    const drawn_commands = drawn.recorder.commands.items;
+    try std.testing.expectEqual(1, std.mem.count(u8, drawn_commands, mask_begun));
+    const text_commands = text_read.recorder.commands.items;
+    try std.testing.expectEqual(0, std.mem.count(u8, text_commands, mask_begun));
     try std.testing.expectEqual(1, drawn.collector.list.items.len);
     try std.testing.expectEqualSlices(
         u8,

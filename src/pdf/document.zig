@@ -296,6 +296,24 @@ pub const Document = struct {
         return .null;
     }
 
+    /// The last reference of the chain `given` begins, the same for every way to one object;
+    /// `given` itself when it's no reference.
+    fn last_reference(doc: *Document, given: Object) error{OutOfMemory}!Object {
+        assert(doc.nesting <= nesting_max);
+        var last = given;
+        for (0..ref_chain_max) |_| {
+            if (last != .ref) break;
+            const next = doc.value_kept(last.ref) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Malformed, error.Unsupported, error.TooLarge => break,
+            };
+            if (next != .ref) break;
+            last = next;
+        }
+        assert(last == .ref or given != .ref);
+        return last;
+    }
+
     /// Where object `ref` is in the table: null for one not in use, or for a generation
     /// older than the one in use, which was deleted (7.3.10). A newer one is the one in use.
     fn locate(doc: *const Document, ref: Ref) ?u32 {
@@ -728,13 +746,13 @@ pub const Document = struct {
             const kid_object = top.kids[top.next];
             top.next += 1;
             const kid = try doc.dict_of(kid_object) orelse continue;
+            const leaf = is_page(kid);
+            if (!leaf and depth == tree_depth_max) continue;
+            if (!try entered.enter(kid_object)) continue;
             const inherited = try doc.inherit(top.inherited, kid);
-            if (is_page(kid)) {
-                if (!entered.enter(kid_object)) continue;
+            if (leaf) {
                 try pages.append(doc.alloc, try doc.page(kid, inherited));
             } else {
-                if (depth == tree_depth_max) continue;
-                if (!entered.enter(kid_object)) continue;
                 stack[depth] = .{ .kids = try doc.kids(kid, &entered), .inherited = inherited };
                 depth += 1;
             }
@@ -752,7 +770,7 @@ pub const Document = struct {
         const given = node.get("Kids") orelse return &.{};
         const found = try doc.deref(given);
         if (found != .array) return &.{};
-        if (!entered.enter(given)) return &.{};
+        if (!try entered.enter(given)) return &.{};
         return found.array;
     }
 
@@ -1093,20 +1111,21 @@ const Inherited = struct {
 
 /// The objects a walk of the page tree has entered, by their places in the table.
 const Entered = struct {
-    doc: *const Document,
+    doc: *Document,
     set: std.DynamicBitSetUnmanaged,
 
-    fn init(doc: *const Document) error{OutOfMemory}!Entered {
+    fn init(doc: *Document) error{OutOfMemory}!Entered {
         const count = doc.table.entries.len;
         return .{ .doc = doc, .set = try .initEmpty(doc.alloc, count) };
     }
 
-    /// Whether `reached`, given as the tree gives it, is met for the first time, marking
-    /// it: always for one given in place, as only a reference can be met again.
-    fn enter(entered: *Entered, reached: Object) bool {
+    /// Whether the object `reached` leads to is met for the first time, marking it: always
+    /// for one given in place, as only a reference can be met again.
+    fn enter(entered: *Entered, reached: Object) error{OutOfMemory}!bool {
         assert(entered.set.bit_length == entered.doc.table.entries.len);
-        if (reached != .ref) return true;
-        const index = entered.doc.table.find(reached.ref.num) orelse return true;
+        const last = try entered.doc.last_reference(reached);
+        if (last != .ref) return true;
+        const index = entered.doc.table.find(last.ref.num) orelse return true;
         assert(index < entered.set.bit_length);
         if (entered.set.isSet(index)) return false;
         entered.set.set(index);
@@ -1275,6 +1294,21 @@ test "a page tree of many nodes is read whole; one that loops back lists what it
     const first_page_and_node_again = "<< /Type /Pages /Kids [3 0 R 2 0 R] >>";
     bodies[bodies.len - 2] = first_page_and_node_again;
     try std.testing.expectEqual(nodes - 1, try test_pages_listed(alloc, bodies));
+}
+
+test "a page or node led to by several references, some to references, is listed once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bodies = [_][]const u8{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [5 0 R 6 0 R 3 0 R 7 0 R 4 0 R] >>",
+        "<< /Type /Pages /Kids [4 0 R << /Type /Page >>] >>",
+        "<< /Type /Page >>",
+        "3 0 R",
+        "5 0 R",
+        "4 0 R",
+    };
+    try std.testing.expectEqual(2, try test_pages_listed(arena.allocator(), &bodies));
 }
 
 test "a page that can't be read is left out, the rest listed; a tree of a page alone is it" {

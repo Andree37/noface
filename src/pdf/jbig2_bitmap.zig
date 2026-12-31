@@ -135,7 +135,8 @@ pub const Work = struct {
 const renormalisation_pieces = 5;
 /// The pieces a refined pixel's template takes past its decision (6.3.5.3).
 pub const refined_pixel_pieces = 2;
-/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`).
+/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`): one more than pictures'
+/// do on average, as CCITT data's slowest take 15 ns each (render/picture.zig).
 pub const mmr_code_pieces = 5;
 /// The pieces a Huffman coded bit takes (Annex B).
 pub const huffman_bit_pieces = 1;

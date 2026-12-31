@@ -13,8 +13,8 @@ const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 
-/// The most operands an operator takes: as many as a DeviceN's colour components (annex
-/// C, table C.1). A stream ends at more.
+/// The most operands read for an operator: a DeviceN's most colour components (annex C,
+/// table C.1). A stream ends at more, as at a pattern's name after that many.
 pub const operands_max = 32;
 
 /// A content stream's operators (annex A), each by its own name; `unknown` for any other

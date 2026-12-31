@@ -803,6 +803,35 @@ What noface keeps of each book (its place, time read) is merged into the records
 load (`builder.sync_states`), from one listing of the data folder. A place that is there but
 can't be read leaves the record as it was, so the book isn't shown unread.
 
+## How a PDF's page is drawn
+
+One walk reads the page's content (`pdf/walk.zig`) and hands what it reads to a drawing
+(`render/page.zig`), which paints it through the painter (`render/painter.zig`). A page
+drawn for a cover, or small to find its margins (`draw_fitted`), fails when a picture
+doesn't fit in memory: without it, a cover would be saved blank and never made again. A
+page shown to read (`draw_shown`) has a gray box there and goes on.
+
+What a page may take is in `render/page_work.zig`. Its work is counted against the time
+a page may take on the device, and once that's spent the rest is passed over. Each kind
+of thing it draws has the most of its memory it may take, and these add up to more than
+the whole: none is kept for its kind, as a page seldom has large pictures, tiles and
+layers at once. One that doesn't fit is passed over alone: a picture is boxed, a tile is
+its pattern's gray, a group is drawn straight. Shapes and paths have rooms apart from the
+page's memory, made once by whoever draws pages.
+
+A tiling pattern's cell is drawn once into a tile (`render/tile.zig`), made for what the
+operator painting in it reaches. A few shapes in a pattern so take small tiles of their
+own; once those take as much memory as a larger one would, the larger one is made, so
+shapes scattered over a page share a few tiles, and all of a pattern's take at most twice
+the memory their own would. The cell's content is unpacked on top of that of the cells it's
+drawn inside, and let go of with its tile, where a form's or a glyph's is kept for the
+page, as each is drawn again and again.
+
+A scan's one JBIG2 picture is most of the work of its page, so it's kept from the page
+measured to the page shown (`render/picture_kept.zig`). A drawing that finds it kept is
+still charged what decoding it took: what a page draws never hangs on what was drawn
+before it.
+
 ## Files on the drive
 
 A file noface keeps is written beside the old one, synced, and only then renamed over it

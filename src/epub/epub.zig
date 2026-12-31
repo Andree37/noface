@@ -341,7 +341,7 @@ const Builder = struct {
         const c = &b.chapter;
         var image = found;
         image.data = try b.alloc.dupe(u8, markup);
-        image.styles = try b.styles.kept_text(b.alloc);
+        image.styles = try b.styles.kept_sheets(b.alloc);
         image = try b.pictures.with_parts(image, c.dir());
         // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
         try b.add_image(image, c.skipped_by_0_2 or image.parts.len == 0);
@@ -1253,10 +1253,12 @@ test "a chapter's styles reach the SVGs written into it, one copy for all, and n
     const p = (try parse(alloc, &scratch, data)).paragraphs;
     try std.testing.expectEqual(@as(usize, 4), p.len);
     const styles = p[0].image.?.styles;
-    try std.testing.expectEqualStrings(".a{fill:red}.b{}", styles); // Not the SVGs' own
+    try std.testing.expectEqual(@as(usize, 2), styles.len); // Not the SVGs' own
+    try std.testing.expectEqualStrings(".a{fill:red}", styles[0]);
+    try std.testing.expectEqualStrings(".b{}", styles[1]);
     try std.testing.expectEqual(styles.ptr, p[1].image.?.styles.ptr); // Kept once
-    try std.testing.expectEqualStrings("", p[2].image.?.styles); // A file of its own
-    try std.testing.expectEqualStrings("", p[3].image.?.styles); // Another chapter's
+    try std.testing.expectEqual(@as(usize, 0), p[2].image.?.styles.len); // A file of its own
+    try std.testing.expectEqual(@as(usize, 0), p[3].image.?.styles.len); // Another chapter's
 }
 
 /// An EPUB of `parts`, each a file's path and contents, stored, with a container

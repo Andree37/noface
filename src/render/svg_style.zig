@@ -174,6 +174,66 @@ pub const Viewport = struct {
     }
 };
 
+/// The most names kept of a document's elements: past them any rule may be for one.
+const names_max = 1 << 14;
+
+/// The types, classes and ids of a document's elements, by which rules that pick none of
+/// them are told: most of a chapter's, whose sheets are written for its text.
+pub const Names = struct {
+    hashed: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// There are more than are kept.
+    more: bool = false,
+
+    const Kind = enum(u8) { type, class, id };
+
+    pub fn add(
+        names: *Names,
+        alloc: std.mem.Allocator,
+        element: *const css.Element,
+    ) error{OutOfMemory}!void {
+        assert(element.name.len > 0);
+        assert(names.hashed.count() <= names_max);
+        try names.add_one(alloc, .type, element.name);
+        if (element.id) |id| try names.add_one(alloc, .id, id);
+        var classes = std.mem.tokenizeAny(u8, element.classes, css.whitespace);
+        while (classes.next()) |class| try names.add_one(alloc, .class, class);
+    }
+
+    fn add_one(
+        names: *Names,
+        alloc: std.mem.Allocator,
+        kind: Kind,
+        name: []const u8,
+    ) error{OutOfMemory}!void {
+        if (names.more) return;
+        const slot = try names.hashed.getOrPut(alloc, print(kind, name));
+        assert(names.hashed.count() > 0);
+        names.more = !slot.found_existing and names.hashed.count() == names_max;
+    }
+
+    /// Whether an element here may be one `subject` selects: none is when a name it asks
+    /// for is none's.
+    fn may_have(names: *const Names, subject: *const css.Simple) bool {
+        assert(names.hashed.count() <= names_max);
+        if (names.more) return true;
+        if (subject.name) |name| if (!names.has(.type, name)) return false;
+        if (subject.id) |id| if (!names.has(.id, id)) return false;
+        for (subject.classes[0..subject.class_count]) |class| {
+            if (!names.has(.class, class)) return false;
+        }
+        return true;
+    }
+
+    fn has(names: *const Names, kind: Kind, name: []const u8) bool {
+        assert(!names.more);
+        return names.hashed.contains(print(kind, name));
+    }
+
+    fn print(kind: Kind, name: []const u8) u64 {
+        return std.hash.Wyhash.hash(@backingInt(kind), name);
+    }
+};
+
 /// The rules of a document's style sheets, in the order they're written, source after
 /// source: each source has room of its own, so a chapter's many rules never crowd out
 /// those of an SVG written into it.
@@ -196,15 +256,16 @@ pub const Sheet = struct {
         assert(sheet.count_most <= sheet.selectors.len);
     }
 
-    /// The rules in a style sheet's `text` added after those before: what isn't a rule
-    /// of selectors read passed over. None once `budget` can't pay for reading it.
-    pub fn add(sheet: *Sheet, text: []const u8, budget: *Budget) void {
+    /// The rules in a style sheet's `text` added after those before: what isn't a rule of
+    /// selectors read passed over, as is one for none of the elements `names` are of. None
+    /// once `budget` can't pay for reading it.
+    pub fn add(sheet: *Sheet, text: []const u8, names: *const Names, budget: *Budget) void {
         assert(sheet.count_most > 0); // A source is begun
         assert(sheet.count <= sheet.count_most);
         if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
         var groups: css.Groups = .{ .text = text };
         // Bounded: each is further through the text
-        while (groups.next()) |group| sheet.add_group(&group);
+        while (groups.next()) |group| sheet.add_group(&group, names);
         assert(sheet.count <= sheet.count_most);
     }
 
@@ -220,7 +281,7 @@ pub const Sheet = struct {
     /// for declarations of nothing noface draws by, which most of a chapter's rules are,
     /// set for its text.
     // Assertions: it reads the file's own style, which may hold anything.
-    fn add_group(sheet: *Sheet, group: *const css.Group) void {
+    fn add_group(sheet: *Sheet, group: *const css.Group, names: *const Names) void {
         if (sheet.count == sheet.count_most) return;
         var read: Declared = .{};
         read.from_text(group.declarations);
@@ -230,6 +291,7 @@ pub const Sheet = struct {
         var selectors = group.each();
         while (selectors.next()) |selector| {
             if (sheet.count == sheet.count_most) return;
+            if (!names.may_have(&selector.subject)) continue;
             sheet.selectors[sheet.count] = selector;
             sheet.declarations[sheet.count] = group.declarations;
             if (selector.nested()) sheet.nested = true;
@@ -688,13 +750,16 @@ test "colours are read in every way SVG writes them, made gray as RGB is" {
     try std.testing.expect(red.gray < 255);
 }
 
+/// Of elements any rule may be for.
+const any_names: Names = .{ .more = true };
+
 test "a style comes from its style attribute, the sheet's rules, its attributes, its parent" {
     var budget: Budget = .unlimited;
     var sheet: Sheet = .{};
     sheet.source_begun();
     sheet.add("/* made */ @media print { .x { fill: blue } } .fil0 {fill:red} " ++
         "path.fil0 { stroke: #00f } #a, g > p { stroke-width: 3 } " ++
-        ".text{font-size:1500px}", &budget);
+        ".text{font-size:1500px}", &any_names, &budget);
     try std.testing.expectEqual(@as(u32, 5), sheet.count);
     const parent: Style = .{ .fill_rule = .even_odd };
     sheet.settle();
@@ -741,10 +806,10 @@ test "a source's rules past its room are passed over, never the next source's" {
     var budget: Budget = .unlimited;
     var sheet: Sheet = .{};
     sheet.source_begun();
-    sheet.add(text.items, &budget);
+    sheet.add(text.items, &any_names, &budget);
     try std.testing.expectEqual(@as(u32, rules_max), sheet.count); // No margin's among them
     sheet.source_begun();
-    sheet.add("p { fill: white }", &budget);
+    sheet.add("p { fill: white }", &any_names, &budget);
     try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
     sheet.settle();
     const declared: Declared = .of(.of("p", ""), &.{}, &sheet, &budget);
@@ -758,7 +823,7 @@ test "reading a rule's declarations stops once the picture's time is spent" {
     const rules = "p { fill: white } p { fill: red; stroke: red }";
     const matched = "fill: white ".len * 2;
     var budget: Budget = .{ .left = (rules.len + matched) * declaration_byte_work };
-    sheet.add(rules, &budget);
+    sheet.add(rules, &any_names, &budget);
     try std.testing.expectEqual(@as(u64, matched * declaration_byte_work), budget.left);
     sheet.settle();
     const declared: Declared = .of(.of("p", ""), &.{}, &sheet, &budget);
@@ -766,6 +831,6 @@ test "reading a rule's declarations stops once the picture's time is spent" {
     try std.testing.expect(declared.get(.stroke) == null);
     try std.testing.expectEqual(@as(u64, 0), budget.left);
     sheet.source_begun();
-    sheet.add(rules, &budget); // Nothing left to read another sheet with
+    sheet.add(rules, &any_names, &budget); // Nothing left to read another sheet with
     try std.testing.expectEqual(@as(u32, 2), sheet.count);
 }

@@ -65,7 +65,7 @@ pub const Format = common.FileFormat(struct {
             .height = 1 + random.uintLessThan(u32, side_most),
         };
         const parts = [_]core.book.Part{.{ .href = "p.png", .image = part }};
-        const source: core.svg.Source = .{ .bytes = input, .parts = &parts, .styles = styles };
+        const source: core.svg.Source = .{ .bytes = input, .parts = &parts, .styles = &.{styles} };
         const pixels = core.svg.draw(
             gpa,
             core.decoder_memory.lent(),

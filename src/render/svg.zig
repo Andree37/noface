@@ -76,13 +76,13 @@ pub const Error = error{ OutOfMemory, Undecodable };
 
 /// An SVG as a book keeps it: its bytes, deflated or not (`inflate_to`, as a picture's),
 /// and the pictures its `<image>` elements name, read by the book (model/book.zig
-/// `Part`); and, written into a chapter, the chapter's own style sheet, the one document
-/// they make sharing one cascade (6.4).
+/// `Part`); and, written into a chapter, the chapter's style sheets, the one document they
+/// make sharing one cascade (6.4).
 pub const Source = struct {
     bytes: []const u8,
     inflate_to: ?u32 = null,
     parts: []const book.Part = &.{},
-    styles: []const u8 = "",
+    styles: []const []const u8 = &.{},
 
     /// An SVG among a book's pictures.
     pub fn of(kept: *const book.Image) Source {
@@ -207,7 +207,7 @@ pub fn draw(
 pub fn document(
     work: std.mem.Allocator,
     data: []const u8,
-    styles: []const u8,
+    styles: []const []const u8,
     budget: *Budget,
 ) Error!svg_tree.Document {
     // A tree past what its memory holds never fits
@@ -1054,7 +1054,7 @@ test "a chapter's rules style an SVG written into it, before its own" {
         "<rect class='a' width='10' height='10'/><rect class='b' x='10' width='10' " ++
         "height='10'/><rect id='c' x='20' width='10' height='10'/></svg>";
     const styles = "p { margin: 0 } .a { fill: url(#p) } .b, #c { fill: white }";
-    const pixels = try test_source(&.{ .bytes = svg, .styles = styles }, 30, 10);
+    const pixels = try test_source(&.{ .bytes = svg, .styles = &.{styles} }, 30, 10);
     defer std.testing.allocator.free(pixels);
     try expect_gray(0, pixels, 30, 5, 1); // The chapter's, in the SVG's own pattern
     try expect_gray(255, pixels, 30, 5, 3);
@@ -1200,6 +1200,23 @@ test "a pattern's view box overrides its content's units, on a line of no box to
     try expect_gray(0, pixels, 20, 10, 10);
 }
 
+test "a chapter's sheets for its text leave room for those for its SVGs, each read alone" {
+    const alloc = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    for (0..1000) |i| try text.print(alloc, ".t{d}{{font-size:9px}} p.a{{fill:red}}", .{i});
+    const own = "\u{feff}.a{fill:white}";
+    // What a sheet leaves open, or closes too often, is no other's
+    for ([_][]const u8{ "", ".x{fill:red", "}", "/* open" }) |ending| {
+        const sheet = try std.mem.concat(alloc, u8, &.{ text.items, ending });
+        defer alloc.free(sheet);
+        const svg = "<svg width='9' height='9'><rect class='a' width='9' height='9'/></svg>";
+        const pixels = try test_source(&.{ .bytes = svg, .styles = &.{ sheet, own } }, 9, 9);
+        defer alloc.free(pixels);
+        try expect_gray(255, pixels, 9, 4, 4);
+    }
+}
+
 test "a style sheet's text, however long, is charged to the picture's time" {
     // Each of thousands of elements matched by a rule of a megabyte: once uncounted
     const alloc = std.testing.allocator;
@@ -1212,7 +1229,7 @@ test "a style sheet's text, however long, is charged to the picture's time" {
     try svg.appendSlice(alloc, "<svg width='20' height='20'><path d='M0 0h20v20h-20z'/>");
     for (0..5000) |_| try svg.appendSlice(alloc, "<rect width='20' height='20'/>");
     try svg.appendSlice(alloc, "</svg>");
-    const pixels = try test_source(&.{ .bytes = svg.items, .styles = styles.items }, 20, 20);
+    const pixels = try test_source(&.{ .bytes = svg.items, .styles = &.{styles.items} }, 20, 20);
     defer alloc.free(pixels);
     // The first rectangles white over the path, the rest never reached, nor in seconds
     try expect_gray(255, pixels, 20, 10, 10);

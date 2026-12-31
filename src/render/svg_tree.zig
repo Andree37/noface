@@ -25,8 +25,7 @@ pub const depth_max = 64;
 /// ends there too.
 pub const chain_max = 8;
 /// The work visiting an element takes; looking past one of its attributes each time
-/// another is looked for, and past or through a byte of them; and matching one of the
-/// style sheet's rules against it.
+/// another is looked for, and past or through a byte of them.
 const visit_work = 2_000;
 const attribute_work = 4_500;
 const attribute_byte_work = 180;
@@ -229,6 +228,8 @@ const Reading = struct {
     passing: u32 = 0,
     /// Inside a `<style>` element: its text is its rules.
     in_style: bool = false,
+    styles: std.ArrayList([]const u8) = .empty, // Its own sheets' texts
+    names: svg_style.Names = .{},
 
     /// Whether what's read next is a text's: straight in it, or in the `tspan`s and links
     /// (17.1) of one. A link round shapes has no text of its own.
@@ -247,20 +248,17 @@ const Reading = struct {
 };
 
 /// The document in `data`, read into `work`: null when it isn't an SVG (its first
-/// element isn't `svg`). `styles` is the style sheet of the chapter it's written into,
-/// its rules before the document's own; empty for one that's a file of its own. Reading
+/// element isn't `svg`). `styles` are the style sheets of the chapter it's written into,
+/// their rules before the document's own; none for one that's a file of its own. Reading
 /// the rules is charged to `budget`, as a chapter's are read again for each SVG in it.
 pub fn parse(
     work: std.mem.Allocator,
     data: []const u8,
-    styles: []const u8,
+    styles: []const []const u8,
     budget: *Budget,
 ) error{OutOfMemory}!?Document {
     const sheet = try work.create(svg_style.Sheet);
     sheet.* = .{};
-    sheet.source_begun();
-    sheet.add(styles, budget);
-    sheet.source_begun();
     var reading: Reading = .{ .nodes = .empty };
     // Each node a tag or the text after one at most: made once, never outgrown
     const tags = std.mem.count(u8, data, "<");
@@ -274,9 +272,14 @@ pub fn parse(
             try opened(work, &reading, &ids, &tag);
         },
         .close => |name| closed(&reading, name),
-        .text => |text| try text_read(work, &reading, sheet, text, budget),
+        .text => |text| try text_read(work, &reading, text),
     };
     if (reading.nodes.items.len == 0) return null;
+    // Its elements all known, the rules that may be for one of them
+    sheet.source_begun();
+    for (styles) |text| sheet.add(text, &reading.names, budget);
+    sheet.source_begun();
+    for (reading.styles.items) |text| sheet.add(text, &reading.names, budget);
     sheet.settle();
     const doc: Document = .{ .nodes = reading.nodes.items, .sheet = sheet, .ids = ids };
     assert(doc.nodes[0].kind == .svg);
@@ -309,6 +312,7 @@ fn opened(
         return;
     }
     const element: css.Element = .of(tag.name, tag.attributes);
+    try reading.names.add(work, &element);
     const index = try add(work, reading, .{
         .kind = kind.?,
         .name = element.name,
@@ -351,16 +355,14 @@ fn closed(reading: *Reading, name: []const u8) void {
     assert(reading.open_count < depth_max);
 }
 
-/// Text: a style sheet's rules, or a text's characters, or nothing.
+/// Text: a style sheet's, or a text's characters, or nothing.
 fn text_read(
     work: std.mem.Allocator,
     reading: *Reading,
-    sheet: *svg_style.Sheet,
     text: []const u8,
-    budget: *Budget,
 ) error{OutOfMemory}!void {
     if (reading.passing > 0) return;
-    if (reading.in_style) return sheet.add(text, budget);
+    if (reading.in_style) return reading.styles.append(work, text);
     if (reading.open_count == 0) return;
     if (!reading.in_text()) return;
     if (reading.nodes.items.len == elements_max) return;
@@ -398,14 +400,14 @@ test "a document is read into the elements drawn, those that aren't left out wit
     defer arena.deinit();
     const svg =
         \\<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">
-        \\<style><![CDATA[ .a { fill: red } ]]></style>
+        \\<style><![CDATA[ .a { fill: red } .none { fill: red } ]]></style>
         \\<filter id="f"><feGaussianBlur id="blur"/></filter>
-        \\<g id="g1"><rect id="r"/><text>Hello <tspan>there</tspan></text></g>
+        \\<g id="g1"><rect id="r" class="a"/><text>Hello <tspan>there</tspan></text></g>
         \\<path></svg>
     ;
     var budget: Budget = .unlimited;
-    const doc = (try parse(arena.allocator(), svg, "g { fill: blue }", &budget)).?;
-    try std.testing.expectEqual(@as(u32, 2), doc.sheet.count); // The chapter's, and its own
+    const doc = (try parse(arena.allocator(), svg, &.{"g { fill: blue }"}, &budget)).?;
+    try std.testing.expectEqual(@as(u32, 2), doc.sheet.count); // Those for one of them
     try std.testing.expect(doc.by_id("blur") == null); // Inside a filter: not kept
     try std.testing.expect(doc.by_id("f") == null);
     const g = doc.by_id("g1").?;
@@ -421,7 +423,7 @@ test "a document is read into the elements drawn, those that aren't left out wit
     // The path left open closes with the root, and is its last child
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
     const page = "<html><svg/></html>";
-    try std.testing.expect(try parse(arena.allocator(), page, "", &budget) == null);
+    try std.testing.expect(try parse(arena.allocator(), page, &.{}, &budget) == null);
 }
 
 test "an element is styled by what it's in, in the document" {
@@ -431,7 +433,7 @@ test "an element is styled by what it's in, in the document" {
         "<rect id='out'/></svg>";
     var budget: Budget = .unlimited;
     const sheet = ".k rect { font-size: 20px } .k > rect { font-size: 30px }";
-    const doc = (try parse(arena.allocator(), svg, sheet, &budget)).?;
+    const doc = (try parse(arena.allocator(), svg, &.{sheet}, &budget)).?;
     const viewport: svg_style.Viewport = .{ .width = 10, .height = 10 };
     const cases = [_]struct { []const u8, f32 }{
         .{ "in", 20 }, .{ "child", 30 }, .{ "out", numbers.font_size_default },
@@ -448,7 +450,7 @@ test "a sheet of its own for print isn't read, one for screens is" {
     const svg = "<svg><style media='print'>rect{fill:red} g{fill:red}</style>" ++
         "<style media='print, screen'>rect{fill:blue}</style><rect id='r'/></svg>";
     var budget: Budget = .unlimited;
-    const doc = (try parse(arena.allocator(), svg, "", &budget)).?;
+    const doc = (try parse(arena.allocator(), svg, &.{}, &budget)).?;
     try std.testing.expectEqual(@as(u32, 1), doc.sheet.count);
     try std.testing.expect(doc.by_id("r") != null); // Read on past the sheet left out
 }
@@ -464,7 +466,7 @@ test "elements past the depth kept aren't, nor what's inside them" {
     for (0..depth_max + 10) |_| try markup.appendSlice(alloc, "</g>");
     try markup.appendSlice(alloc, "<rect id='after'/></svg>");
     var budget: Budget = .unlimited;
-    const doc = (try parse(alloc, markup.items, "", &budget)).?;
+    const doc = (try parse(alloc, markup.items, &.{}, &budget)).?;
     // The root and the groups inside it to the depth kept, and the rectangle after them
     try std.testing.expectEqual(@as(usize, depth_max + 1), doc.nodes.len);
     try std.testing.expect(doc.by_id("deep") == null);

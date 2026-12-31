@@ -22,6 +22,8 @@ const selector_classes_max = 4;
 /// those before the last are written in, read again each time the last matches.
 const selector_parts_max = 16;
 const around_bytes_max = 1024;
+/// The most `@media` blocks inside each other: one deeper is passed over.
+const media_depth_max = 8;
 /// Specificity (6.4.3) as one number: an id counts past any count of classes a selector
 /// here has, a class past any count of types.
 const specificity_id = 1 << 16;
@@ -53,7 +55,7 @@ pub const Element = struct {
 
 /// An attribute a selector asks for (5.8): of `value`, or any when null.
 const Attribute = struct {
-    name: []const u8,
+    name: []const u8, // Without a prefix, so of an attribute without one
     value: ?[]const u8,
 
     /// One as written between its brackets: null for a kind not read (`~=`, `|=`).
@@ -75,6 +77,19 @@ const Attribute = struct {
     }
 };
 
+/// The value of the attribute an element has under `name` just as written: `[type]` asks
+/// for no `epub:type` (CSS Namespaces 3, 5.3).
+pub fn attribute_of(attributes: []const u8, name: []const u8) ?[]const u8 {
+    assert(name.len > 0);
+    var all: xml.Attributes = .{ .text = attributes };
+    // An attribute a turn
+    while (all.next()) |one| {
+        assert(one.name.len <= one.written.len);
+        if (std.mem.eql(u8, one.written, name)) return one.value;
+    }
+    return null;
+}
+
 fn is_name(text: []const u8) bool {
     if (text.len == 0) return false;
     for (text) |byte| if (!name_byte(byte)) return false;
@@ -83,7 +98,7 @@ fn is_name(text: []const u8) bool {
 
 /// A simple selector (5.2): a type or `*`, an id, classes and an attribute, each when
 /// given.
-const Simple = struct {
+pub const Simple = struct {
     name: ?[]const u8 = null,
     id: ?[]const u8 = null,
     classes: [selector_classes_max][]const u8 = undefined,
@@ -118,6 +133,7 @@ const Simple = struct {
                 selector.classes[selector.class_count] = part;
                 selector.class_count += 1;
             } else if (lead == '#') {
+                if (selector.id != null) return null; // An element has one
                 selector.id = part;
             } else if (at == 0) {
                 selector.name = part;
@@ -290,44 +306,49 @@ pub const Selectors = struct {
 pub const Groups = struct {
     text: []const u8,
     at: u32 = 0,
-    media: u32 = 0, // How many `@media` blocks are open
+    /// Where the `@media` blocks open end, each inside the one before.
+    media: [media_depth_max]Block = undefined,
+    media_count: u32 = 0,
 
     pub fn next(groups: *Groups) ?Group {
-        const text = groups.text;
-        assert(text.len <= std.math.maxInt(u32));
-        assert(groups.at <= text.len);
+        assert(groups.text.len <= std.math.maxInt(u32));
+        assert(groups.at <= groups.text.len);
         // A byte order mark, before all else, is no part of its first rule
-        if (groups.at == 0) groups.at = @intCast(text.len - xml.without_mark(text).len);
+        if (groups.at == 0) {
+            groups.at = @intCast(groups.text.len - xml.without_mark(groups.text).len);
+        }
         // Bounded: each pass moves past an at-rule, or ends
-        while (groups.at < text.len) {
+        while (groups.at < groups.text.len) {
+            // What's in a block is read as if it were all there is: nothing in it left
+            // open reaches past it
+            const count = groups.media_count;
+            const block = if (count > 0) groups.media[count - 1] else null;
+            const text = groups.text[0..if (block) |b| b.inside_end else groups.text.len];
             const at = skip_space_and_comments(text, groups.at);
             groups.at = at;
-            if (at >= text.len) return null;
-            if (text[at] == '}' and groups.media > 0) {
-                groups.media -= 1;
-                groups.at = at + 1;
+            if (at >= text.len) {
+                groups.at = (block orelse return null).end;
+                assert(groups.at >= at);
+                groups.media_count -= 1;
                 continue;
             }
             if (text[at] == '@') {
-                if (media_start(text, at)) |start| {
-                    groups.media += 1;
-                    groups.at = start;
+                const open = media_open(text, at);
+                if (open != null and groups.media_count < media_depth_max) {
+                    groups.media[groups.media_count] = block_of(text, open.?);
+                    groups.media_count += 1;
+                    groups.at = open.? + 1;
                 } else groups.at = at_rule_end(text, at);
                 assert(groups.at > at);
                 continue;
             }
             const open = find(text, at, "{");
-            if (open == text.len) {
-                groups.at = open;
-                return null;
-            }
-            const close = block_end(text, open);
-            assert(close > open);
-            groups.at = close;
-            // Inside its braces, or to the text's end where it never closes
-            const closed = text[close - 1] == '}' and close - 1 > open;
-            const inside_end = if (closed) close - 1 else close;
-            return .{ .selectors = text[at..open], .declarations = text[open + 1 .. inside_end] };
+            groups.at = open;
+            if (open == text.len) continue; // No rule
+            const rule = block_of(text, open);
+            groups.at = rule.end;
+            const declarations = text[open + 1 .. rule.inside_end];
+            return .{ .selectors = text[at..open], .declarations = declarations };
         }
         return null;
     }
@@ -442,14 +463,16 @@ pub const Matching = struct {
         assert(wanted.name.len > 0);
         const work = 1 + element.attributes.len / names_bytes;
         if (!matching.spend(work)) return false;
-        const own = xml.attribute(element.attributes, wanted.name) orelse return false;
+        const own = attribute_of(element.attributes, wanted.name) orelse return false;
         return std.mem.eql(u8, own, wanted.value orelse return true);
     }
 
     fn spend(matching: *Matching, work: u64) bool {
         assert(work > 0);
-        const enough = work <= matching.work_left;
-        matching.work_left = if (enough) matching.work_left - @as(u32, @intCast(work)) else 0;
+        const left = matching.work_left;
+        const enough = work <= left;
+        matching.work_left = if (enough) left - @as(u32, @intCast(work)) else 0;
+        assert(matching.work_left <= left);
         return enough;
     }
 
@@ -537,12 +560,14 @@ fn comment_end(text: []const u8, at: u32) ?u32 {
     assert(at < text.len);
     if (!std.mem.startsWith(u8, text[at..], "/*")) return null;
     const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
+    assert(end >= at + 2);
     return @intCast(end + 2);
 }
 
 /// Past the string that opens at `at`; one never closed ends with its line (4.2).
 fn string_end(text: []const u8, at: u32) u32 {
     const quote = text[at];
+    assert(at < text.len);
     assert(quote == '"' or quote == '\'');
     var end = at + 1;
     while (end < text.len) : (end += 1) {
@@ -587,9 +612,9 @@ fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     return at;
 }
 
-/// Where the rules of the `@media` at `at` start, when it's one for screens (7.2.1): null
+/// Where the block of the `@media` at `at` opens, when it's one for screens (7.2.1): null
 /// for any other at-rule, or one with no block.
-fn media_start(text: []const u8, at: u32) ?u32 {
+fn media_open(text: []const u8, at: u32) ?u32 {
     assert(text[at] == '@');
     const keyword = "@media";
     if (!std.ascii.startsWithIgnoreCase(text[at..], keyword)) return null;
@@ -598,7 +623,7 @@ fn media_start(text: []const u8, at: u32) ?u32 {
     if (end == text.len or text[end] == ';') return null;
     if (from < end and name_byte(text[from])) return null; // Another's longer name
     assert(end >= from);
-    return if (lists_screens(text[from..end])) end + 1 else null;
+    return if (lists_screens(text[from..end])) end else null;
 }
 
 /// Past an at-rule (CSS 2.1, 4.1.5): to its `;`, or past its block.
@@ -607,11 +632,14 @@ fn at_rule_end(text: []const u8, at: u32) u32 {
     assert(text[at] == '@');
     const end = find(text, at, ";{");
     if (end == text.len) return end;
-    return if (text[end] == '{') block_end(text, end) else end + 1;
+    return if (text[end] == '{') block_of(text, end).end else end + 1;
 }
 
-/// Past the block that opens at `open`, its nested blocks within it.
-fn block_end(text: []const u8, open: u32) u32 {
+/// Where what's in a block ends, and the block: both the text's end where it never closes.
+const Block = struct { inside_end: u32, end: u32 };
+
+/// The block that opens at `open`, its nested blocks within it.
+fn block_of(text: []const u8, open: u32) Block {
     assert(open < text.len);
     assert(text[open] == '{');
     var depth: u32 = 0;
@@ -621,9 +649,11 @@ fn block_end(text: []const u8, open: u32) u32 {
         at = find(text, at, "{}");
         if (at == text.len) break;
         if (text[at] == '{') depth += 1 else depth -= 1;
-        if (depth == 0) return at + 1;
+        if (depth == 0) return .{ .inside_end = at, .end = at + 1 };
     }
-    return @intCast(text.len);
+    assert(depth > 0);
+    const end: u32 = @intCast(text.len);
+    return .{ .inside_end = end, .end = end };
 }
 
 test "a sheet's rules are read past comments and at-rules, to a block never closed" {
@@ -767,8 +797,8 @@ test "a selector of parts is as specific as them together, and none with a part 
 
 test "a @media for screens has its rules read, another passed over" {
     var groups: Groups = .{ .text = "@media print{a{}} @MEDIA screen, print { b{} " ++
-        "@media all{c{}} } @media screen and (color){d{}} @mediator{e{}} } " ++
-        "f{} @media screen{ g{}" };
+        "@media all{c{}} } @media screen and (color){d{}} @mediator{e{}} " ++
+        "@media screen{ @import 'x' } } f{} @media screen{ g{}" };
     for ([_][]const u8{ "b", "c", "} f", "g" }) |name| {
         const group = groups.next().?;
         try std.testing.expectEqualStrings(name, std.mem.trim(u8, group.selectors, whitespace));
@@ -777,7 +807,8 @@ test "a @media for screens has its rules read, another passed over" {
 }
 
 test "an attribute is asked for by its name, and its value where one is written" {
-    const element: Element = .of("div", " data-type='part one' hidden='' class='x'");
+    const attributes = " epub:type='note' data-type='part one' hidden='' class='x'";
+    const element: Element = .of("div", attributes);
     const cases = [_]struct { []const u8, ?bool }{
         .{ "[hidden]", true },                       .{ "div.x[data-type=\"part one\"]", true },
         .{ "[data-type = 'part one'].x", true },     .{ "[data-type=part]", false },

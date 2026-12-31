@@ -812,6 +812,54 @@ faults the program on its next read of the mapping, so a file noface may replace
 it's in use is read into memory, and the library's index, which is mapped, is closed
 before its new files are put in place.
 
+## How the screen is refreshed
+
+`epd/screen.zig` owns the framebuffer, the one update in flight and what's kept behind it;
+a panel driver (`src/panels/`) sends updates and waits for them.
+
+- **One update at a time.** Two sent over each other can collide in the Kindle's driver
+  and wedge it until the device restarts, so each is waited for before the next is sent,
+  the device's own among them (`settle_driver`, before noface draws over its lock screen).
+  A wait a signal cuts short is made again: taken for the end, it would send the next
+  update over one still running.
+- **A thread waits.** The driver only has a wait that blocks, so one thread, the
+  `Waiter`, makes it, with every signal blocked. It's started before memory is sealed, as
+  its stack is asked of the system. It tells of each update's end by a futex, for a caller
+  that waits, and by a byte down a pipe (`wake_fd`), for the event loop's poll. Whoever
+  sent the update can work meanwhile (`show_ahead`).
+- **What's kept is never joined across kinds.** One waveform sent over two kinds' areas
+  would show one of them as it wasn't asked for: a strip of grays by the page's would
+  blink black. For the same reason no two areas kept overlap.
+- **Each row has a print**, taken as the row is sent. The framebuffer is shared with the
+  device's own software, and a row whose print differs was drawn by another program, or by
+  noface and not sent yet. The prints are taken just after the send, so the panel doesn't
+  wait for them: what another program draws in that moment is taken for noface's. That can
+  only keep the wrong picture to put back after a lock, never send an update over
+  another's, as a lock and a wake wait for the driver whatever the prints say.
+
+What the Kindle's panel does, measured on the device (`panels/kindle_hwtcon.zig`): only
+black and white change cleanly, and a gray coming or going blinks black first, by any
+waveform. So a highlight is a black line, not a gray band. DU follows a finger and leaves no
+ghost. A2 makes about half again as many updates a second, but leaves any gray it meets, so
+a slider's strip is made pure black and white by a DU first. GC16 settles grays, with a
+flash only when it's sent as a full update.
+
+The driver can't be asked whether it's busy, nor which update it runs. What it has is a
+queue of 512 markers, one of each update as it finishes (none for an update that changed
+nothing, and none in its night and fast modes), and a collect that takes 64 of them, or
+waits up to two seconds for one. (With `FLAG_CHECK` it answers which REAGL features there
+are, not whether it would wait.) Two things follow:
+
+- The window manager that reads the queue is paused while noface runs. Unread, the queue
+  fills, and past half the driver warns in the kernel's log at every update. So the screen
+  collects once as many updates have finished as a collect takes (`collect_done`): one made
+  sooner could find none queued and wait out the two seconds.
+- To wait for another program's update, `wait_idle` empties the queue, timing each collect.
+  One that took time waited for the update running, which has then finished. One that came
+  back at once with less than it can take emptied the queue, and says nothing of what's
+  running: it's given the time of the longest full refresh, never another collect, which
+  with nothing running would take the two seconds.
+
 ## Where common changes go
 
 Most changes are one entry in one table; the code around it places, draws and saves

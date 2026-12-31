@@ -57,10 +57,10 @@ pub fn keeps_done(fd: i32) bool {
 
 pub const CollectError = error{};
 
-/// Never made, as `keeps_done` says none are kept.
+/// Never called: `keeps_done` says there's nothing to collect.
 pub fn collect(fd: i32) CollectError!u32 {
     assert(fd >= 0);
-    unreachable; // `keeps_done` is asked first
+    unreachable;
 }
 
 test "the pretend driver is told by its own name alone" {

@@ -1,8 +1,7 @@
-//! The system calls noface makes, under Linux's names. On Linux (the devices, and the
-//! tests on GitHub) they are Linux's own, made directly, exactly as before. Anywhere
-//! else (a Mac running the tests) the same names go through the C library, and
-//! report errors the way Linux does: as values in the top 4096 of the range, so
-//! `os.failed` reads both alike. Only what noface uses is here.
+//! The system calls noface makes, under Linux's names: Linux's own, made directly, on
+//! Linux (the devices, and the tests on GitHub), the C library's anywhere else (a Mac
+//! running the tests), their errors reported as Linux does, so `os.failed` reads both
+//! alike. Only what noface uses is here.
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
@@ -11,6 +10,8 @@ const linux = std.os.linux;
 const c = std.c;
 const os = @import("os.zig");
 const failed = os.failed;
+
+const log = std.log.scoped(.calls);
 
 pub const is_linux = builtin.os.tag == .linux;
 
@@ -30,13 +31,12 @@ pub const SEEK = chosen.SEEK;
 pub const llseek = if (!is_linux or builtin.target.ptrBitWidth() == 32) chosen.llseek else lseek64;
 
 /// The lseek call under llseek's signature, for 64-bit Linux.
-// usize: Linux's syscall ABI
 fn lseek64(fd: i32, offset: u64, result: *linux.off_t, whence: usize) usize {
     assert(whence == SEEK.SET or whence == SEEK.CUR or whence == SEEK.END);
     const rc = linux.lseek(fd, @bitCast(offset), @intCast(whence));
     if (failed(rc)) return rc;
     result.* = @intCast(rc);
-    assert(result.* >= 0); // An offset is never before the file's start
+    assert(result.* >= 0);
     return 0;
 }
 pub const mmap = chosen.mmap;
@@ -62,12 +62,12 @@ pub const poll = chosen.poll;
 pub const F = chosen.F;
 pub const fcntl = chosen.fcntl;
 
-/// Makes reads of `fd` return at once when nothing's there, instead of waiting: false
+/// Makes reads of `fd` return at once when nothing's there, never waiting: false
 /// when it couldn't be (its flags unread, or not set).
 pub fn set_nonblocking(fd: i32) bool {
     assert(fd >= 0);
     const flags = fcntl(fd, F.GETFL, 0);
-    if (failed(flags)) return false; // Unknown flags aren't set over
+    if (failed(flags)) return false;
     const nonblocking: u32 = if (is_linux)
         @bitCast(linux.O{ .NONBLOCK = true })
     else
@@ -89,22 +89,16 @@ pub const sigaction = chosen.sigaction;
 /// The signals a thread blocks, as `block_signals` hands them back to restore.
 pub const SignalMask = if (is_linux) linux.sigset_t else portable.SignalMask;
 
-/// Blocks every signal on the calling thread alone but the faults its own code raises
-/// (`faults`), and returns those it blocked before, for `restore_signals`. A thread
-/// started meanwhile starts with them blocked, as a new thread takes its starter's: for
-/// a thread that must never be cut short, from its first instruction, a signal then
-/// going to a thread that takes it (the main one, which handles it). A fault is the
-/// faulting thread's alone, and blocked the kernel ends the process with no handler
-/// run, so no crash report: it's left to the handler.
+/// Blocks every signal but `faults` on the calling thread, and so on any it starts till
+/// `restore_signals` is given what this returns: the signals blocked before.
 pub const block_signals = if (is_linux) block_signals_linux else portable.block_signals;
 
 /// Sets the calling thread's blocked signals back to `before`, as `block_signals`
 /// returned them.
 pub const restore_signals = if (is_linux) restore_signals_linux else portable.restore_signals;
 
-/// A write to a pipe nobody reads fails with an error from then on, rather than ending
-/// the process: for a program whose printing is only to be seen, by a reader that may
-/// go away before it's done.
+/// Lets this process live on when it writes to a pipe nobody reads, the write failing: for
+/// a program whose reader may go away before it's done printing.
 pub const ignore_broken_pipe = if (is_linux)
     ignore_broken_pipe_linux
 else
@@ -114,11 +108,11 @@ fn ignore_broken_pipe_linux() void {
     var action = std.mem.zeroes(linux.Sigaction);
     action.handler = .{ .handler = linux.SIG.IGN };
     const rc = linux.sigaction(linux.SIG.PIPE, &action, null);
-    assert(!failed(rc)); // PIPE may be ignored, and the action is a valid one
+    assert(!failed(rc));
 }
 
-/// The signals a thread's own code raises, at the instruction that faults: a bad
-/// address, a mapped file cut short under it, a bad instruction, a division, a trap.
+/// The signals a thread's own code raises, at the instruction that faults. Blocked, the
+/// kernel ends the process with no handler run, so with no crash report.
 const faults = [_]linux.SIG{ .SEGV, .BUS, .ILL, .FPE, .TRAP };
 
 fn block_signals_linux() SignalMask {
@@ -126,13 +120,13 @@ fn block_signals_linux() SignalMask {
     for (faults) |fault| linux.sigdelset(&all, fault);
     var before = linux.sigemptyset();
     const rc = linux.sigprocmask(linux.SIG.BLOCK, &all, &before);
-    assert(!failed(rc)); // A full set, of the kernel's own size: never refused
+    assert(!failed(rc));
     return before;
 }
 
 fn restore_signals_linux(before: SignalMask) void {
     const rc = linux.sigprocmask(linux.SIG.SETMASK, &before, null);
-    assert(!failed(rc)); // A set the kernel gave: never refused
+    assert(!failed(rc));
 }
 
 /// Sleeps while `word` holds `expected`, until a `futex_wake` on it: the caller looks
@@ -144,15 +138,16 @@ pub const futex_wake = if (is_linux) futex_wake_linux else portable.futex_wake;
 
 fn futex_wait_linux(word: *const std.atomic.Value(u32), expected: u32) void {
     const op: linux.FUTEX_OP = .{ .cmd = .WAIT, .private = true };
-    // Ignored: woken, the word changed before it slept, or a signal: the caller looks
-    // again whichever it was
-    _ = linux.futex_4arg(&word.raw, op, expected, null);
+    const rc = linux.futex_4arg(&word.raw, op, expected, null);
+    const word_had_changed = failed(rc) and os.errno_of(rc) == .AGAIN;
+    if (!failed(rc) or word_had_changed or os.interrupted(rc)) return;
+    log.info("futex not waited on: error {d}", .{os.errno_number(rc)});
 }
 
 fn futex_wake_linux(word: *const std.atomic.Value(u32)) void {
     const op: linux.FUTEX_OP = .{ .cmd = .WAKE, .private = true };
     const woken = linux.futex_3arg(&word.raw, op, std.math.maxInt(i32));
-    assert(!failed(woken)); // A word of this process's own, always there
+    assert(!failed(woken));
 }
 
 pub const Facts = portable.Facts;
@@ -190,6 +185,13 @@ fn statx_facts(fd: i32, path: [*:0]const u8, flags: u32) ?Facts {
     return result;
 }
 
+test "a call on the descriptor of a device that isn't there fails, on any system" {
+    var byte: [1]u8 = undefined;
+    const no_device = -1;
+    try std.testing.expectEqual(std.posix.E.BADF, os.errno_of(read(no_device, &byte, 1)));
+    try std.testing.expectEqual(std.posix.E.BADF, os.errno_of(close(no_device)));
+}
+
 test "a file's size and change time" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "facts");
@@ -202,21 +204,25 @@ test "a file's size and change time" {
     const got = facts(fd) orelse return error.NoFacts;
     try std.testing.expectEqual(@as(u64, 5), got.size);
     try std.testing.expectEqual(got, facts_at(path) orelse return error.NoFacts);
-    // Written just now: within a day of the clock, whatever the file system's rounding
-    var now: timespec = undefined;
-    _ = clock_gettime(.REALTIME, &now);
-    try std.testing.expect(@abs(got.modified_s - now.sec) < 86400);
+    const now: i64 = @intCast(os.unix_time());
+    const file_system_rounding_s = 10;
+    try std.testing.expect(@abs(got.modified_s - now) <= file_system_rounding_s);
 }
 
 /// The most names read from one folder. noface's folders hold far fewer: a folder
 /// with more is listed only this far.
 const entries_max = 1 << 20;
 
-/// How much of a folder `each_entry` listed: all of it; none or part, for a reason that
-/// lasts while the folder stays so (`unreadable`: gone, not a folder, not noface's to
-/// read, or more names than are read); or part, for one that passes (`cut_short`: out
-/// of descriptors or memory, the drive failing), to be listed again.
-pub const Listing = enum { whole, unreadable, cut_short };
+/// How much of a folder `each_entry` listed.
+pub const Listing = enum {
+    whole,
+    /// None or part, for a reason that lasts while the folder stays so: it's gone, no
+    /// folder, not noface's to read, or has more names than are read.
+    unreadable,
+    /// Part, for a reason that passes (out of descriptors or memory, the drive failing, a
+    /// record damaged): to be listed again.
+    cut_short,
+};
 
 /// What a folder's open or read failing with `errno` says of its listing: only its
 /// being gone, not a folder, or not noface's to read lasts.
@@ -225,21 +231,22 @@ pub fn listing_after(errno: std.posix.E) Listing {
         .ACCES, .NOTDIR, .NOENT => .unreadable,
         else => .cut_short,
     };
-    assert(result != .whole); // A failure lists nothing whole
+    assert(result != .whole);
     return result;
 }
 
-test "a folder gone, not one, or not readable is unreadable; one that ran out is cut short" {
+test "a folder gone, not one, or not readable is unreadable; one that ran out is listed again" {
     try std.testing.expectEqual(Listing.unreadable, listing_after(.ACCES));
     try std.testing.expectEqual(Listing.unreadable, listing_after(.NOTDIR));
     try std.testing.expectEqual(Listing.unreadable, listing_after(.NOENT));
-    // Out of descriptors, memory, or the drive failing: to be listed again
     try std.testing.expectEqual(Listing.cut_short, listing_after(.MFILE));
     try std.testing.expectEqual(Listing.cut_short, listing_after(.NFILE));
     try std.testing.expectEqual(Listing.cut_short, listing_after(.NOMEM));
     try std.testing.expectEqual(Listing.cut_short, listing_after(.IO));
     try std.testing.expectEqual(Listing.cut_short, listing_after(.INTR));
-    // As the system says them, through each way it can fail to list
+}
+
+test "a folder missing and a file are unreadable as the system says it, one there is whole" {
     const Nothing = struct {
         fn entry(_: *u32, _: []const u8, _: bool) void {}
     };
@@ -256,17 +263,14 @@ test "a folder gone, not one, or not readable is unreadable; one that ran out is
     try std.testing.expectEqual(Listing.whole, each_entry("/tmp", &unused, Nothing.entry));
 }
 
-/// The names in a folder, each passed to `each` with whether it's a folder (without
-/// "." and ".."). Linux reads them with getdents64; elsewhere the C library's readdir.
-/// How much was listed (`Listing`): a caller that acts on what's missing from a folder
-/// must not take one not listed whole for empty.
+/// The names in a folder but "." and "..", each passed to `each` with whether it's a
+/// folder. One not listed whole must not be taken for empty.
 pub fn each_entry(
     dir: [*:0]const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), []const u8, bool) void,
 ) Listing {
     assert(dir[0] != 0);
-    // `each` keeps what it's given through the context, so it must point somewhere
     comptime assert(@typeInfo(@TypeOf(context)) == .pointer);
     if (is_linux) return each_entry_linux(dir, context, each);
     return each_entry_libc(dir, context, each);
@@ -297,19 +301,16 @@ fn each_entry_linux(
     const rc = linux.open(dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (failed(rc)) return listing_after(os.errno_of(rc));
     const fd: i32 = @intCast(rc);
-    // Ignored: only read
-    defer _ = linux.close(fd);
+    defer os.close(fd);
     var buffer: [dirents_bytes]u8 align(8) = undefined;
-    // Each read gives at least one name, so this many reads list every name allowed
     for (0..entries_max) |_| {
         const got = linux.getdents64(fd, &buffer, buffer.len);
-        if (got == 0) return .whole; // The end: every name passed on
+        if (got == 0) return .whole;
         if (failed(got)) return listing_after(os.errno_of(got));
         assert(got <= buffer.len);
-        // A record the kernel wrote damaged: read again, it may not be
         if (!each_entry_linux_records(buffer[0..got], context, each)) return .cut_short;
     }
-    return .unreadable; // More names than are read, at every listing
+    return .unreadable;
 }
 
 /// Passes on each name in what getdents64 read. False when a record is damaged.
@@ -342,26 +343,30 @@ fn each_entry_libc(
     comptime assert(!is_linux);
     assert(dir[0] != 0);
     const stream = c.opendir(dir) orelse return listing_after(c_errno());
-    // Ignored: only read from: a close that fails loses nothing
-    defer _ = c.closedir(stream);
+    defer if (c.closedir(stream) != 0) log.info("{s}: not closed", .{dir});
     for (0..entries_max) |_| {
-        // Its end and an error both read as none: told apart by errno, cleared first
-        std.c._errno().* = 0;
-        const entry = c.readdir(stream) orelse {
-            // Not the whole listing: why says whether it lasts
-            if (std.c._errno().* != 0) return listing_after(c_errno());
-            break;
-        };
+        const next = next_entry(stream) catch return listing_after(c_errno());
+        const entry = next orelse return .whole;
         const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&entry.name)), 0);
         if (is_listed(name)) each(context, name, entry.type == dirent_type_folder);
-    } else return .unreadable; // More names than are read, at every listing
-    return .whole;
+    }
+    return .unreadable;
+}
+
+/// The next entry of a folder, null at its end: the C library gives none for an error too,
+/// told from the end by its errno alone.
+fn next_entry(stream: *c.DIR) error{ReadFailed}!?*c.dirent {
+    const no_error = 0;
+    std.c._errno().* = no_error;
+    if (c.readdir(stream)) |entry| return entry;
+    if (std.c._errno().* != no_error) return error.ReadFailed;
+    return null;
 }
 
 /// The C library's errno, as the system's error.
 fn c_errno() std.posix.E {
     const number = std.c._errno().*;
-    assert(number > 0); // Set by the call that failed
+    assert(number > 0);
     const Number = @typeInfo(std.posix.E).@"enum".tag_type;
     return @fromBackingInt(@intCast(@as(Number, @intCast(number))));
 }

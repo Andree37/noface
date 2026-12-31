@@ -1,9 +1,7 @@
-//! Amazon's KFX book format: the container, its entities, and the parser that turns
-//! one into a model.Book.
-//!
-//! Every byte read here comes from a book file, so none of it is asserted: a broken
-//! book is an error, a skipped part or a missing reference, never a crash. The
-//! assertions state the parser's own invariants.
+//! Amazon's KFX book format: the container, its entities, and the parser that turns one into a
+//! model.Book. Every byte read comes from a book file, so a broken book is an error, a skipped
+//! part or a missing reference, never a crash; the assertions state the parser's own
+//! invariants alone.
 const std = @import("std");
 const assert = std.debug.assert;
 const ion = @import("ion.zig");
@@ -11,7 +9,7 @@ const records = @import("../base/record.zig");
 const book = @import("../model/book.zig");
 const notes = @import("../model/notes.zig");
 
-// Field symbols: the keys of the structs a book is made of.
+/// The field symbols (`f_`), the keys of the structs a book is made of, from the smallest.
 pub const f_name = 4;
 pub const f_font_style = 12;
 pub const f_font_weight = 13;
@@ -54,7 +52,7 @@ pub const f_width = 422;
 pub const f_height = 423;
 pub const f_heading_level = 790;
 
-// Entity types: what each entity in the container's index is.
+/// The entity types (`t_`), what each entity in the container's index is, from the smallest.
 pub const t_content = 145;
 pub const t_style = 157;
 pub const t_resource = 164;
@@ -76,7 +74,6 @@ const entity_types = [_]u32{
     t_section_positions, t_document, t_section_map,
 };
 
-// Symbols used as values.
 const nav_contents = 212;
 const type_image = 271;
 const unit_lines = 310;
@@ -89,26 +86,26 @@ const weight_semibold = 362;
 const style_italic = 382;
 const unit_rem = 505;
 
-/// The container's header, at the file's start, little-endian as all its numbers: its
-/// signature, a version, the header's size (where the body starts), and where the
-/// info that places the index is, and its size.
+/// The container's header, at the file's start, little-endian as all its numbers.
 pub const ContainerHeader = extern struct {
     signature: [4]u8 align(1),
     version: u16 align(1),
+    /// Where the body starts.
     header_size: u32 align(1),
+    /// Where the info that places the index is, and its size.
     info_offset: u32 align(1),
     info_size: u32 align(1),
 };
 pub const container_signature = "CONT";
-/// An entity's header, before its value: its signature, a version, and the header's
-/// size (where the value starts).
+/// An entity's header, before its value.
 pub const EntityHeader = extern struct {
     signature: [4]u8 align(1),
     version: u16 align(1),
+    /// Where the value starts.
     header_size: u32 align(1),
 };
 pub const entity_signature = "ENTY";
-/// An index row: entity id, type, and the offset and size of its bytes in the body.
+/// An index row: an entity, and where its bytes are in the body.
 pub const IndexRow = extern struct {
     id: u32 align(1),
     kind: u32 align(1),
@@ -119,12 +116,13 @@ const container_header_size = @sizeOf(ContainerHeader);
 const entity_header_size = @sizeOf(EntityHeader);
 const row_size = @sizeOf(IndexRow);
 
-/// How deep the reading order may nest. Deeper is a broken book, or one whose stories
-/// include themselves.
+/// How deep the reading order may nest. Deeper is a broken book, or one whose stories include
+/// themselves.
 const walk_depth_max = 32;
-/// An item leaves at most two lists to walk one level down (its story's children and
-/// its own), and only the item being walked at each depth has lists left.
-const walk_frames_max = 2 * (walk_depth_max + 1);
+/// The most lists an item leaves to walk one level down: its story's children and its own.
+const lists_an_item_max = 2;
+/// Only the item being walked at each depth has lists left.
+const walk_frames_max = lists_an_item_max * (walk_depth_max + 1);
 /// How deep the table of contents is read; deeper entries are left out.
 const chapters_depth_max = 8;
 /// The most space around a paragraph, in tenths of a line.
@@ -134,14 +132,18 @@ comptime {
     assert(row_size == 24);
     assert(container_header_size == 18);
     assert(entity_header_size == 10);
-    assert(walk_frames_max == 2 * (walk_depth_max + 1));
-    assert(chapters_depth_max < std.math.maxInt(u8)); // Chapter.depth is a u8
-    assert(tenths_max <= std.math.maxInt(u8)); // Look.space_before is a u8
-    // Entities are keyed by id and type, so types must not share a symbol.
+    assert(chapters_depth_max < std.math.maxInt(@FieldType(book.Chapter, "depth")));
+    assert(tenths_max <= std.math.maxInt(@FieldType(book.Look, "space_before")));
     for (entity_types, 0..) |a, i| {
-        for (entity_types[i + 1 ..]) |b| assert(a != b);
+        for (entity_types[i + 1 ..]) |b| {
+            const told_apart_by_type = a != b;
+            assert(told_apart_by_type);
+        }
     }
 }
+
+/// The number no element has: a paragraph Amazon doesn't number is of this one.
+const no_element = 0;
 
 /// A link as found in the text, before its anchor is turned into a paragraph.
 const RawLink = struct { para: u32, start: u32, end: u32, anchor: u32 };
@@ -150,25 +152,23 @@ const Key = struct { id: u32, kind: u32 };
 
 const MapRow = struct { delta: u32, element: ?u32 };
 
+/// A row of a position map; null for a broken book's, its numbers past 32 bits.
 fn read_map_row(row: ion.Value) ?MapRow {
     assert(row.kind != .pad);
-    // Numbers past 32 bits can only come from a broken book: skip the row.
     if (row.unsigned()) |delta| {
         return .{ .delta = std.math.cast(u32, delta) orelse return null, .element = null };
     }
     var fields = row.items();
     const delta = (fields.next() orelse return null).unsigned() orelse return null;
     const element = (fields.next() orelse return null).unsigned() orelse return null;
-    const result = MapRow{
+    return .{
         .delta = std.math.cast(u32, delta) orelse return null,
         .element = std.math.cast(u32, element) orelse return null,
     };
-    assert(result.element != null); // Only a bare number leaves its element unnamed
-    return result;
 }
 
-/// A section's position map is delta encoded. Each row moves the position on, and
-/// names its element, or a bare number means the element after the previous one.
+/// A section's position map is delta encoded. Each row moves the position on, and names its
+/// element, or a bare number means the element after the previous one.
 const MapWalker = struct {
     position: u32,
     element: u32 = 0,
@@ -177,7 +177,6 @@ const MapWalker = struct {
 
     fn next(w: *MapWalker, row: MapRow) At {
         const position_before = w.position;
-        // A broken book's deltas could run past 32 bits: stop at the end, don't crash.
         w.position +|= row.delta;
         w.element = row.element orelse w.element +| 1;
         assert(w.position >= position_before);
@@ -190,7 +189,7 @@ const MapWalker = struct {
 const Span = struct { offset: u64, length: u64 };
 
 fn event_span(event: ion.Value) ?Span {
-    assert(event.kind == .struct_); // A field was found in it: only structs have fields
+    assert(event.kind == .struct_);
     const offset = (event.get(f_event_offset) orelse return null).unsigned() orelse return null;
     const length = (event.get(f_event_length) orelse return null).unsigned() orelse return null;
     return .{ .offset = offset, .length = length };
@@ -230,16 +229,20 @@ const Parser = struct {
     alloc: std.mem.Allocator,
     index: std.AutoHashMapUnmanaged(Key, []const u8) = .empty,
     paragraphs: std.ArrayList(book.Paragraph) = .empty,
-    positions: std.AutoHashMapUnmanaged(u64, u32) = .empty, // Element ID to paragraph
+    /// Element ID to paragraph.
+    positions: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     raw_links: std.ArrayList(RawLink) = .empty,
     section: u32 = 0,
-    starts: book.PageStarts = .{}, // Which paragraphs start a page
-    in_heading: bool = false, // The item walked is a heading, or inside one
-    looks: std.AutoHashMapUnmanaged(u32, book.Look) = .empty, // Style name to how it sets text
-    images: std.AutoHashMapUnmanaged(u32, book.Image) = .empty, // Resource name to picture
+    /// Which paragraphs start a page.
+    starts: book.PageStarts = .{},
+    /// The item walked is a heading, or inside one.
+    in_heading: bool = false,
+    /// Style name to how it sets text.
+    looks: std.AutoHashMapUnmanaged(u32, book.Look) = .empty,
+    /// Resource name to picture.
+    images: std.AutoHashMapUnmanaged(u32, book.Image) = .empty,
 
-    /// Lists every entity by id and type. One outside the file means the book is cut
-    /// short.
+    /// Lists every entity by id and type. One outside the file means the book is cut short.
     fn read_index(p: *Parser, container: *const Container) !void {
         assert(p.index.count() == 0);
         assert(container.index.len <= ion.size_max);
@@ -252,8 +255,8 @@ const Parser = struct {
         assert(p.index.count() <= @divFloor(container.index.len, row_size));
     }
 
-    /// Pairs each image resource with its bytes. Converted books list both in the
-    /// same order, so the n-th resource is the n-th piece of raw media.
+    /// Pairs each image resource with its bytes. Converted books list both in the same order, so
+    /// the n-th resource is the n-th piece of raw media.
     fn read_images(p: *Parser) !void {
         assert(p.images.count() == 0);
         var resources: std.ArrayList(u32) = .empty;
@@ -264,7 +267,8 @@ const Parser = struct {
             if (key.kind == t_resource) try resources.append(p.alloc, key.id);
             if (key.kind == t_raw_media) try media.append(p.alloc, key.id);
         }
-        if (resources.items.len != media.items.len) return; // Can't pair them safely
+        const can_be_paired = resources.items.len == media.items.len;
+        if (!can_be_paired) return;
         std.mem.sort(u32, resources.items, {}, std.sort.asc(u32));
         std.mem.sort(u32, media.items, {}, std.sort.asc(u32));
         for (resources.items, media.items) |r, m| {
@@ -303,7 +307,6 @@ const Parser = struct {
 
     fn look_for(p: *const Parser, style: u32) book.Look {
         const look = p.looks.get(style) orelse book.Look{};
-        // Paired with look_of, which makes every look kept.
         assert(look.space_before <= tenths_max);
         assert(look.space_after <= tenths_max);
         return look;
@@ -319,9 +322,10 @@ const Parser = struct {
             var rows = (table.get(f_position_rows) orelse continue).items();
             while (rows.next()) |row| try p.resolve_positions_section(&starts, row);
         }
-        assert(starts.get(0) == null); // Element 0 is no element
+        assert(starts.get(no_element) == null);
         for (p.paragraphs.items) |*para| {
-            para.position = starts.get(para.element); // None for one Amazon doesn't number
+            const position_if_numbered = starts.get(para.element);
+            para.position = position_if_numbered;
         }
     }
 
@@ -341,14 +345,15 @@ const Parser = struct {
         while (rows_in_map.next()) |row_in_map| {
             const step = read_map_row(row_in_map) orelse continue;
             const at = walker.next(step);
-            if (at.element == 0) continue;
+            if (at.element == no_element) continue;
             const slot = try starts.getOrPut(p.alloc, at.element);
             if (!slot.found_existing) slot.value_ptr.* = at.position;
         }
         assert(walker.position >= start_position);
     }
 
-    /// Reads a paragraph's bold and italic runs, and the links in it.
+    /// Reads a paragraph's bold and italic runs, and the links in it, each in the order they
+    /// start, as the layout takes them.
     fn collect_links(p: *Parser, item: ion.Value, para: u32) !void {
         assert(item.kind == .struct_);
         assert(para < p.paragraphs.items.len);
@@ -359,7 +364,6 @@ const Parser = struct {
         const links_start = p.raw_links.items.len;
         var it = events.items();
         while (it.next()) |event| {
-            // Bold or italic over a stretch of the paragraph.
             if (event.get(f_style)) |style| {
                 const look = p.look_for(style.symbol() orelse 0);
                 const span = event_span(event) orelse continue;
@@ -383,7 +387,6 @@ const Parser = struct {
                 .anchor = anchor,
             });
         }
-        // As the layout takes them: in the order they start
         std.sort.block(book.Run, runs.items, {}, run_first);
         std.sort.block(RawLink, p.raw_links.items[links_start..], {}, link_first);
     }
@@ -404,7 +407,6 @@ const Parser = struct {
         while (index < raw_links.len) {
             const para = raw_links[index].para;
             assert(para < p.paragraphs.items.len);
-            // Links are collected a paragraph at a time, so each paragraph's are together.
             if (para_previous) |previous| assert(previous < para);
             para_previous = para;
             var links: std.ArrayList(book.Link) = .empty;
@@ -417,22 +419,22 @@ const Parser = struct {
         assert(index == raw_links.len);
     }
 
-    /// The paragraph a link's anchor points at, if it's in the text.
+    /// The paragraph a link's anchor points at, if it's in the text: an id with nothing after
+    /// it (a trailing empty container) has none.
     fn resolve_link(p: *Parser, raw: RawLink) ?book.Link {
-        assert(raw.start <= raw.end); // Paired with span_bytes
+        assert(raw.start <= raw.end);
         assert(raw.para < p.paragraphs.items.len);
         const anchor = p.entity(raw.anchor, t_anchor) orelse return null;
         const position = anchor.get(f_anchor_position) orelse return null;
         const id = (position.get(f_id) orelse return null).unsigned() orelse return null;
         const target = p.positions.get(id) orelse return null;
-        // An id on nothing after it (a trailing empty container) points past the last
-        // paragraph: no link, so every link of a book points at one of its paragraphs
-        if (target >= p.paragraphs.items.len) return null;
+        const past_the_last = target >= p.paragraphs.items.len;
+        if (past_the_last) return null;
         return .{ .start = raw.start, .end = raw.end, .target = target };
     }
 
-    /// The book's table of contents, from its navigation. Entries whose target
-    /// isn't in the text are skipped.
+    /// The book's table of contents, from its navigation. Entries whose target isn't in the text
+    /// are skipped.
     fn read_contents(p: *Parser) ![]book.Chapter {
         var out: std.ArrayList(book.Chapter) = .empty;
         var it = p.index.iterator();
@@ -473,7 +475,6 @@ const Parser = struct {
         var stack: [chapters_depth_max + 1]Frame = undefined;
         stack[0] = .{ .entries = (parent.get(f_nav_entries) orelse return).items(), .depth = 0 };
         var count: u32 = 1;
-        // Bounded: each step reads an entry or drops a finished list.
         while (count > 0) {
             const frame = &stack[count - 1];
             assert(frame.depth == count - 1);
@@ -551,7 +552,6 @@ const Parser = struct {
     fn walk(p: *Parser, first: ion.Value) !void {
         var stack: WalkStack = .{};
         try p.walk_item(first, 0, false, &stack);
-        // Bounded: each step walks one item or drops a finished list.
         while (stack.count > 0) {
             assert(stack.count <= walk_frames_max);
             const frame = &stack.frames[stack.count - 1];
@@ -566,8 +566,7 @@ const Parser = struct {
     }
 
     /// Adds one item of the reading order, and leaves its children on the stack: its
-    /// story's on top, as they come first, then its own.
-    /// `in_heading`: the item is inside a heading, its children with it.
+    /// story's on top, as they come first, then its own, inside a heading if it is.
     fn walk_item(
         p: *Parser,
         item: ion.Value,
@@ -576,7 +575,7 @@ const Parser = struct {
         stack: *WalkStack,
     ) !void {
         assert(depth <= walk_depth_max);
-        assert(stack.count <= 2 * depth);
+        assert(stack.count <= lists_an_item_max * depth);
         assert(p.section > 0);
         if (item.text()) |text| {
             const index: u32 = @intCast(p.paragraphs.items.len);
@@ -589,19 +588,14 @@ const Parser = struct {
         }
         if (item.kind != .struct_) return;
         const style = if (item.get(f_style)) |s| s.symbol() orelse 0 else 0;
-        // An id is a number: one of another kind would key as 0, another element's
-        const element_id = if (item.get(f_id)) |field| field.unsigned() else null;
-        if (element_id) |id| {
+        if (element_id_of(item)) |id| {
             const slot = try p.positions.getOrPut(p.alloc, id);
             if (!slot.found_existing) slot.value_ptr.* = @intCast(p.paragraphs.items.len);
         }
-        // A heading's level: the book's top heading, a title, may start a page, from
-        // what leads into it, its picture (made first) with it
-        const level = if (item.get(f_heading_level)) |field| field.unsigned() else null;
-        p.in_heading = in_heading or level != null;
-        if (level == 1 and !in_heading) {
-            if (p.starts.top_heading()) |lead| p.paragraphs.items[lead].page_start = true;
-        }
+        const heading_level = if (item.get(f_heading_level)) |field| field.unsigned() else null;
+        p.in_heading = in_heading or heading_level != null;
+        const top_heading = heading_level == 1 and !in_heading;
+        if (top_heading) p.start_page_at_title();
         const item_type = if (item.get(f_type)) |t| t.symbol() else null;
         if (item_type == type_image) try p.walk_item_image(item, style);
         if (item.get(f_content_ref)) |ref| {
@@ -609,13 +603,28 @@ const Parser = struct {
         }
         if (item.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
         if (item.get(f_story)) |story| {
-            // A story names itself in this same field, so only descend into its children.
             const loaded = if (story.symbol()) |id| p.entity(id, t_story) else null;
-            if (loaded) |s| {
-                if (s.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
-            }
+            const inside = if (loaded) |s| s.get(f_children) else null;
+            if (inside) |children| stack.push(children, depth + 1, p.in_heading);
         }
-        assert(stack.count <= 2 * (depth + 1));
+        assert(stack.count <= lists_an_item_max * (depth + 1));
+    }
+
+    /// The id of `item`'s element: null for none, or one of another kind than a number, which
+    /// would key as 0, another element's.
+    fn element_id_of(item: ion.Value) ?u64 {
+        assert(item.kind == .struct_);
+        const field = item.get(f_id) orelse return null;
+        return field.unsigned();
+    }
+
+    /// The book's top heading, a title, may start a page, from what leads into it, its
+    /// picture (made first) with it.
+    fn start_page_at_title(p: *Parser) void {
+        assert(p.in_heading);
+        const lead = p.starts.top_heading() orelse return;
+        assert(lead < p.paragraphs.items.len);
+        p.paragraphs.items[lead].page_start = true;
     }
 
     /// Adds an image item's picture, if its resource is one.
@@ -623,7 +632,6 @@ const Parser = struct {
         assert(item.kind == .struct_);
         const resource = (item.get(f_resource) orelse return).symbol() orelse return;
         const image = p.images.get(resource) orelse return;
-        // Paired with read_images, which keeps no empty picture.
         assert(image.width > 0);
         assert(image.height > 0);
         try p.paragraphs.append(p.alloc, .{
@@ -641,8 +649,9 @@ const Parser = struct {
         assert(p.paragraphs.items.len > 0);
         const para: u32 = @intCast(p.paragraphs.items.len - 1);
         p.paragraphs.items[para].section = p.section;
-        const element_id = if (item.get(f_id)) |field| field.unsigned() else null;
-        if (element_id) |id| p.paragraphs.items[para].element = std.math.cast(u32, id) orelse 0;
+        if (element_id_of(item)) |id| {
+            p.paragraphs.items[para].element = std.math.cast(u32, id) orelse no_element;
+        }
         try p.collect_links(item, para);
     }
 };
@@ -686,8 +695,8 @@ fn look_of(v: ion.Value) book.Look {
     return look;
 }
 
-/// A KFX container: its header info, the entity index (24-byte rows), and the
-/// body the index points into.
+/// A KFX container: its header info, the entity index (24-byte rows), and the body the index
+/// points into.
 const Container = struct { info: ion.Value, index: []const u8, body: []const u8 };
 
 fn open_container(data: []const u8) !Container {
@@ -702,11 +711,8 @@ fn open_container(data: []const u8) !Container {
     if (info_size > data.len - info_offset) return error.Truncated;
     if (header_size > data.len) return error.Truncated;
     const info = try ion.parse(data[info_offset..][0..info_size]);
-    // Numbers only as numbers: a field of another kind reads 0 as `.int`, a place it isn't
-    const index_offset = (info.get(f_index_offset) orelse return error.BadHeader).unsigned() orelse
-        return error.BadHeader;
-    const index_size = (info.get(f_index_length) orelse return error.BadHeader).unsigned() orelse
-        return error.BadHeader;
+    const index_offset = try info_number(info, f_index_offset);
+    const index_size = try info_number(info, f_index_length);
     if (index_offset > data.len) return error.Truncated;
     if (index_size > data.len - index_offset) return error.Truncated;
     const container = Container{
@@ -717,6 +723,13 @@ fn open_container(data: []const u8) !Container {
     assert(container.index.len <= data.len);
     assert(container.body.len <= data.len);
     return container;
+}
+
+/// The number the container's info has as `name`. One of another kind makes a bad header: it
+/// would read as 0, a place it isn't, or uncompressed and unencrypted whatever it said.
+fn info_number(info: ion.Value, comptime name: u32) error{BadHeader}!u64 {
+    const value = info.get(name) orelse return error.BadHeader;
+    return value.unsigned() orelse error.BadHeader;
 }
 
 /// The row at `offset` in the index, a whole row from its start.
@@ -746,7 +759,6 @@ pub fn entity_value(raw: []const u8) ?ion.Value {
     const header_size = header.header_size;
     if (header_size > raw.len) return null;
     const value = ion.parse(raw[header_size..]) catch return null;
-    // Paired with ion.parse: no padding, and a value lies inside the bytes it was read from.
     assert(value.kind != .pad);
     assert(value.body.len <= raw.len - header_size);
     return value;
@@ -777,14 +789,13 @@ pub const Entities = struct {
 
 pub fn entities(data: []const u8) !Entities {
     const container = try open_container(data);
-    // Paired with open_container: offsets in the index fit in a u32.
     assert(container.index.len <= ion.size_max);
     assert(container.body.len <= ion.size_max);
     return .{ .container = container };
 }
 
-/// True when every entity the index lists is inside the file. A download still in
-/// progress fails this, and checking it is far cheaper than parsing the book.
+/// True when every entity the index lists is inside the file. A download still in progress
+/// fails this, and checking it is far cheaper than parsing the book.
 pub fn is_complete(data: []const u8) bool {
     const container = open_container(data) catch return false;
     assert(container.index.len <= ion.size_max);
@@ -818,21 +829,18 @@ pub fn cover_image(data: []const u8) ?[]const u8 {
     return null;
 }
 
+/// The book in `data`, its texts and pictures borrowed from it. One with nothing to read, its
+/// sections missing, say, is refused, as an EPUB without any is.
 pub fn parse(alloc: std.mem.Allocator, data: []const u8) !book.Book {
     const container = try open_container(data);
-    // Unsigned numbers, or the book isn't read: one of another kind would read as 0,
-    // uncompressed and unencrypted, whatever it said
-    const compression = container.info.get(f_compression) orelse return error.BadHeader;
-    if ((compression.unsigned() orelse return error.BadHeader) != 0) return error.Compressed;
-    const drm = container.info.get(f_drm) orelse return error.BadHeader;
-    if ((drm.unsigned() orelse return error.BadHeader) != 0) return error.Encrypted;
+    if (try info_number(container.info, f_compression) != 0) return error.Compressed;
+    if (try info_number(container.info, f_drm) != 0) return error.Encrypted;
 
     var p = Parser{ .alloc = alloc };
     try p.read_index(&container);
     try p.read_looks();
     try p.read_images();
     const sections = try parse_sections(&p);
-    // Nothing to read (its sections missing, say): refused, as an EPUB without any is
     if (p.paragraphs.items.len == 0) return error.EmptyBook;
     try p.resolve_links();
     try p.resolve_positions();
@@ -848,7 +856,8 @@ pub fn parse(alloc: std.mem.Allocator, data: []const u8) !book.Book {
     return result;
 }
 
-/// Walks every section of the first reading order. Returns how many there were.
+/// Walks every section of the first reading order, each by its first template, as later ones
+/// are conditional alternatives of it. Returns how many sections there were.
 fn parse_sections(p: *Parser) !u32 {
     assert(p.section == 0);
     assert(p.paragraphs.items.len == 0);
@@ -864,8 +873,7 @@ fn parse_sections(p: *Parser) !u32 {
         count += 1;
         p.section = count;
         var templates = (section.get(f_section_item) orelse continue).items();
-        // Later templates are conditional alternatives of the first.
-        p.starts.section(); // A section starts a page
+        p.starts.section();
         if (templates.next()) |first| try p.walk(first);
     }
     assert(p.section == count);
@@ -873,14 +881,14 @@ fn parse_sections(p: *Parser) !u32 {
 }
 
 fn find_document(p: *Parser) ?ion.Value {
-    assert(p.section == 0); // Read before any section is walked
+    assert(p.section == 0);
     var it = p.index.iterator();
     while (it.next()) |entry| {
         const kind = entry.key_ptr.kind;
         if (kind != t_document and kind != t_book_nav) continue;
         if (p.entity(entry.key_ptr.id, kind)) |v| {
             if (v.get(f_reading_orders) != null) {
-                assert(v.kind == .struct_); // Only a struct has fields
+                assert(v.kind == .struct_);
                 return v;
             }
         }
@@ -888,8 +896,8 @@ fn find_document(p: *Parser) ?ion.Value {
     return null;
 }
 
-/// A container's header with the info at `info_offset`, `info_size` long, and its body
-/// at `header_size`, as a test writes one.
+/// A container's header with the info at `info_offset`, `info_size` long, and its body at
+/// `header_size`, as a test writes one.
 fn test_container_header(
     header_size: u32,
     info_offset: u32,
@@ -915,8 +923,8 @@ test "cover lookup refuses files that aren't books" {
     try std.testing.expect(cover_image(&d) == null);
 }
 
-test "position map finds element 80 where the Kindle stored it" {
-    // Section 870 of a real book. Kindle records this element at 377338.
+test "a real book's position map finds element 80 where the Kindle records it" {
+    const kindle_records_it_at = 377338;
     const rows = [_]MapRow{
         .{ .delta = 0, .element = 120 },
         .{ .delta = 1, .element = 74 },
@@ -931,7 +939,7 @@ test "position map finds element 80 where the Kindle stored it" {
     var last: MapWalker.At = undefined;
     for (rows) |r| last = walker.next(r);
     try std.testing.expectEqual(@as(u32, 80), last.element);
-    try std.testing.expectEqual(@as(u32, 377338), last.position);
+    try std.testing.expectEqual(@as(u32, kindle_records_it_at), last.position);
 }
 
 test "numbers too large for a position are skipped, not a crash" {
@@ -945,7 +953,8 @@ test "numbers too large for a position are skipped, not a crash" {
 test "a book cut short is not complete" {
     var d = std.mem.zeroes([32]u8);
     try std.testing.expect(!is_complete(&d));
-    d[0..container_header_size].* = test_container_header(40, 0, 0); // Longer than the file
+    const longer_than_the_file = d.len + 8;
+    d[0..container_header_size].* = test_container_header(longer_than_the_file, 0, 0);
     try std.testing.expect(!is_complete(&d));
 }
 
@@ -958,8 +967,8 @@ test "random and broken books are refused, never crash" {
     for (0..5_000) |_| {
         const len = random.uintLessThan(usize, buf.len);
         random.bytes(buf[0..len]);
-        // Most rounds look like a container, with offsets that point somewhere inside it.
-        if (len >= container_header_size and random.boolean()) {
+        const like_a_container = len >= container_header_size and random.boolean();
+        if (like_a_container) {
             const bound: u32 = @intCast(len + 8);
             buf[0..container_header_size].* = test_container_header(
                 random.uintLessThan(u32, bound),

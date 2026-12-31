@@ -1,8 +1,6 @@
-//! The radio switch of a device family that has none noface may turn: conforms to
-//! platform/contracts.zig `Radio`. Its verbs are reached only from the panel's airplane
-//! and Wi-Fi tiles, which aren't offered, and from the Wi-Fi saver, which is the
-//! stand-in platform/absent/wifi_saver.zig for such a family: they panic, never
-//! reached.
+//! The radio switch of a device family that has none noface may turn (platform/contracts.zig
+//! `Radio`). The panel's airplane and Wi-Fi tiles aren't offered, and the Wi-Fi saver is the
+//! stand-in platform/absent/wifi_saver.zig.
 
 /// Turning nothing off cuts nothing.
 pub const cuts_bluetooth: bool = false;

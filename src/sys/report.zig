@@ -7,6 +7,8 @@ const file = @import("file.zig");
 const linux = @import("calls.zig");
 const os = @import("os.zig");
 
+const log = std.log.scoped(.report);
+
 /// The longest line a report writes: one longer is left out rather than cut short.
 const line_bytes_max = 256;
 
@@ -25,8 +27,8 @@ pub const Report = struct {
         assert(r.fd >= 0);
         const text = std.fmt.bufPrint(&r.buffer, format ++ "\n", arguments) catch return;
         assert(text.len <= r.buffer.len);
-        // Ignored: A report that can't be written has nowhere to say so either
-        _ = linux.write(r.fd, text.ptr, text.len);
+        const written = linux.write(r.fd, text.ptr, text.len);
+        if (os.failed(written)) log.info("report: a line couldn't be written", .{});
     }
 };
 

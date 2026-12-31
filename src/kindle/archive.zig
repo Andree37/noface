@@ -1,15 +1,9 @@
-//! The Kindle's `archive` service, which turns what's new in the reader's Amazon
-//! library into the catalog's books in the cloud, as a sync asks it (`archive.sync`,
-//! sent by the delivery service, which doesn't ask again if it isn't there). Upstart
-//! starts it at boot, once lab126 and dpmd have started, and stops it with dpmd; when
-//! dpmd is started again on its own (as it was once, the Kindle out of memory), archive
-//! stays stopped until the next boot, and sent books stop arriving, in noface and in
-//! the Kindle's own screens alike. So before every sync it's started again if it's
-//! stopped, and only as its own job would be: with dpmd running, and taken as started
-//! once it answers.
+//! The Kindle's `archive` service, which turns what's new in the reader's Amazon library into
+//! the catalog's books in the cloud, as a sync asks it. It stays stopped once dpmd, which it
+//! runs on, has been started again on its own (docs/ARCHITECTURE.md), so noface starts it
+//! before every sync.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.archive);
 const process = @import("../sys/process.zig");
 const os = @import("../sys/os.zig");
@@ -31,17 +25,15 @@ const answer_check_ms = 20;
 const answer_checks_max = start_ms_max / answer_check_ms;
 
 comptime {
-    assert(lipc_probe[0] == '/'); // Never found through a search path
+    assert(lipc_probe[0] == '/');
     assert(answer_checks_max * answer_check_ms <= start_ms_max);
 }
 
-/// Starts `archive` if it's stopped, dpmd is running and nothing else is under way,
-/// and waits until it answers; else does nothing. Logged when it had to, so a Kindle
-/// that keeps losing it is seen.
-// Assertions: it asks upstart, whose answers are outside data.
+/// Starts `archive` if it's stopped, as its own job would be, with dpmd running, and waits
+/// till it answers. Logged when it had to, so a Kindle that keeps losing it is seen.
 pub fn ensure_running() void {
-    if (jobs.state_of(job) != .stopped) return; // Or upstart can't say: left alone
-    // As its job starts it: never without its base, which a later start of that wouldn't fix
+    const known_stopped = jobs.state_of(job) == .stopped;
+    if (!known_stopped) return;
     if (jobs.state_of(base) != .running) {
         log.info("archive: stopped, left so while {s} isn't running", .{base});
         return;

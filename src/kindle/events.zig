@@ -1,11 +1,9 @@
 //! What noface hears on a Kindle besides touches, and owes others while it waits:
 //! powerd's lock, wake and charger news, a computer on USB, the power key, and a word
-//! to powerd now and then. The Kindle's event sources, conforming to
-//! platform/contracts.zig `Events`: `Sources` is the state, which the input owns
-//! (input/input.zig `Input`) and reaches only through the verbs here.
+//! to powerd now and then (platform/contracts.zig `Events`). `Sources` is the state, which
+//! the input owns (input/input.zig `Input`) and reaches only through the verbs here.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.events);
 const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
@@ -36,25 +34,29 @@ const activity_fresh_us = 5 * 1000 * 1000;
 const powerd_lock_after_us = 10 * 60 * 1000 * 1000;
 
 comptime {
-    // A fresh touch is fresher than the last word to powerd can be old
+    const told_before_it_locks_mid_book = activity_every_us < powerd_lock_after_us;
+    assert(told_before_it_locks_mid_book);
     assert(activity_fresh_us < activity_every_us);
-    // Told this often, powerd never locks the Kindle mid-book
-    assert(activity_every_us < powerd_lock_after_us);
     assert(watcher_retry_ms > 0);
 }
 
-/// The Kindle's event sources: the power key, and the lipc-wait-event children whose
-/// lines are powerd's events (lock, unlock, the charger) and the volume manager's (a
-/// computer on USB), while they run.
+/// The Kindle's event sources: the power key, and two lipc-wait-event children, while they
+/// run.
 pub const Sources = struct {
-    power: i32, // The power key's device; -1 in a scenario
+    /// The power key's device; -1 in a scenario.
+    power: i32,
+    /// Its lines are powerd's events: lock, unlock, the charger.
     power_watcher: ?process.Child = null,
+    /// Its lines are the volume manager's events: a computer on USB.
     usb_watcher: ?process.Child = null,
     /// The last word to powerd that the reader is active, while it may still be running.
     powerd_nudge: ?process.Child = null,
-    watcher_retry_us: u64 = 0, // When to restart a power-event watcher that died
-    usb_retry_us: u64 = 0, // When to restart a USB watcher that died, or never started
-    told_powerd_us: u64 = 0, // When powerd last heard the reader is active
+    /// When to restart a power watcher that died.
+    watcher_retry_us: u64 = 0,
+    /// When to restart a USB watcher that died, or never started.
+    usb_retry_us: u64 = 0,
+    /// The touch powerd last heard of.
+    told_powerd_us: u64 = 0,
 
     pub fn invariants(s: *const Sources) void {
         if (s.power_watcher) |w| assert(w.out >= 0);
@@ -75,19 +77,15 @@ pub const lock_repaints: input.LockRepaints = .{
 pub const find_inputs = devices.find_inputs;
 
 /// The touch panel's device file, as found, or the Paperwhite's when none is.
-pub fn touch_path(buffer: *inputs.InputPath, found: inputs.Found) [:0]const u8 {
-    const path = inputs.input_path(buffer, found.touch, device.input_fallback(device.target).touch);
-    assert(path.len > 0);
-    return path;
+pub fn touch_path(found: inputs.Found) [:0]const u8 {
+    return inputs.input_path(found.touch, device.input_fallback(device.target).touch);
 }
 
 pub const OpenError = error{InputOpen};
 
 /// The power key opened (as found, or the Paperwhite's), and the watchers started.
 pub fn open(found: inputs.Found) OpenError!Sources {
-    var buffer: inputs.InputPath = undefined;
-    const fallback = device.input_fallback(device.target).power;
-    const path = inputs.input_path(&buffer, found.power, fallback);
+    const path = inputs.input_path(found.power, device.input_fallback(device.target).power);
     log.info("input: power {s}", .{path});
     var s: Sources = .{ .power = try evdev.open_input(path) };
     assert(s.power >= 0);
@@ -111,16 +109,12 @@ pub fn release(s: *Sources) void {
     if (s.powerd_nudge) |nudge| process.stop(nudge.pid);
     for ([_]?process.Child{ s.power_watcher, s.usb_watcher }) |watcher| {
         const w = watcher orelse continue;
-        // Ignored: A watcher already gone needs neither: both are only to leave no child behind
-        _ = linux.kill(w.pid, linux.SIG.TERM);
-        var status: i32 = 0;
-        // Ignored: reaped, or gone already: noface is leaving either way
-        _ = linux.waitpid(w.pid, &status, 0);
-        _ = linux.close(w.out); // Ignored: only read, never written: nothing is lost
+        process.ask_to_end(w.pid);
+        os.close(w.out);
     }
     s.power_watcher = null;
     s.usb_watcher = null;
-    if (s.power >= 0) _ = linux.close(s.power); // Ignored: as a watcher's, only read
+    if (s.power >= 0) os.close(s.power);
     s.power = -1;
 }
 
@@ -128,8 +122,8 @@ pub fn release(s: *Sources) void {
 /// while locked with no watcher, as the way to unlock.
 pub fn poll_fds(s: *const Sources, m: Moment, fds: []linux.pollfd) void {
     assert(fds.len == slots);
-    const key_fd = if (m.locked and s.power_watcher == null) s.power else -1;
-    if (key_fd >= 0) assert(m.locked); // Read only while locked, as the way back
+    const key_is_the_way_back = m.locked and s.power_watcher == null;
+    const key_fd = if (key_is_the_way_back) s.power else -1;
     fds[0] = .{ .fd = fd_of(s.power_watcher), .events = linux.POLL.IN, .revents = 0 };
     fds[1] = .{ .fd = fd_of(s.usb_watcher), .events = linux.POLL.IN, .revents = 0 };
     fds[2] = .{ .fd = key_fd, .events = linux.POLL.IN, .revents = 0 };
@@ -143,9 +137,8 @@ pub fn locked_wait_ms(s: *const Sources) i32 {
     return ms;
 }
 
-/// After the wait, in order: the power key always drained, a dead power watcher
-/// restarted (which may find the Kindle awake), the USB watcher restarted, then what
-/// the USB watcher and powerd's said.
+/// After the wait, in order: the power key drained, dead watchers restarted (powerd's may
+/// find the Kindle awake), then what the USB watcher and powerd's said.
 pub fn after_wait(s: *Sources, m: Moment) Told {
     if (from_power_key(s, m)) |action| return .one(action);
     if (restart_watcher_if_dead(s, m)) |action| return .one(action);
@@ -179,9 +172,9 @@ fn start_usb_watcher(s: *Sources) void {
     s.usb_watcher = lipc.watch_usb_events();
 }
 
-/// Starts listening for lock and unlock, and the charger, from powerd.
+/// Starts listening for lock and unlock, and the charger, from powerd, once the last
+/// watcher is gone: two would hear every event twice.
 fn start_watcher(s: *Sources) void {
-    // Only once the last one is gone: two would hear every event twice
     assert(s.power_watcher == null);
     s.power_watcher = lipc.watch_power_events();
 }
@@ -189,7 +182,6 @@ fn start_watcher(s: *Sources) void {
 /// What noface owes powerd while it waits: as touches are grabbed and powerd can't see
 /// them, a word now and then so it doesn't lock the Kindle ten minutes into a book.
 pub fn before_wait(s: *Sources, m: Moment) void {
-    // What powerd heard of is a touch already made, on the same clock
     assert(s.told_powerd_us <= m.last_input_us);
     if (should_tell_powerd(m.locked, m.now_us, m.last_input_us, s.told_powerd_us)) {
         assert(!m.locked);
@@ -203,13 +195,13 @@ pub fn before_wait(s: *Sources, m: Moment) void {
 fn nudge_powerd(s: *Sources) void {
     if (s.powerd_nudge) |last| {
         if (process.exited(last.pid) == null) process.stop(last.pid);
-        _ = linux.close(last.out); // Ignored: our end of its pipe, never read
+        os.close(last.out);
     }
     s.powerd_nudge = power.tell_still_active();
 }
 
-/// The power key is powerd's to act on: it's read only so presses don't pile up,
-/// except while locked with no watcher, when a press is the only way to wake.
+/// The power key is powerd's to act on: it's read so presses don't pile up, and means
+/// something only while locked with no watcher, when a press is the one way to wake.
 fn from_power_key(s: *Sources, m: Moment) ?Action {
     var drained: [16]InputEvent = undefined;
     const got = linux.read(s.power, @ptrCast(&drained), @sizeOf(@TypeOf(drained)));
@@ -220,17 +212,16 @@ fn from_power_key(s: *Sources, m: Moment) ?Action {
     return if (power_pressed(events)) .unlock else null;
 }
 
-/// The power watcher died: start another now and then. A wake-up while no one
-/// listened is gone for good, so then powerd is asked instead.
+/// The power watcher died: start another now and then, and ask powerd about the wake-up it
+/// may have said while no one listened.
 fn restart_watcher_if_dead(s: *Sources, m: Moment) ?Action {
     if (s.power_watcher != null or now_us() < s.watcher_retry_us) return null;
     s.watcher_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
     start_watcher(s);
     log.info("power watcher restarted: {}", .{s.power_watcher != null});
     if (!m.locked) return null;
-    // No answer: still locked as far as anyone knows, till powerd's next event reaches
-    // the new watcher (there's no restart after this one to ask again)
-    const state = power.state() orelse return null;
+    const still_locked_till_next_event = null;
+    const state = power.state() orelse return still_locked_till_next_event;
     return switch (state) {
         .awake => .unlock,
         .asleep => null,
@@ -250,10 +241,9 @@ fn restart_usb_watcher_if_dead(s: *Sources) void {
 /// A computer setting up USB for files (not for a network, as SSH uses).
 fn from_usb_watcher(s: *Sources) ?Action {
     const w = s.usb_watcher orelse return null;
-    assert(w.out >= 0); // A running watcher's pipe
+    assert(w.out >= 0);
     var buffer: [512]u8 = undefined;
     const line = read_watcher(w.out, &buffer) orelse {
-        // That watcher died; handing over to the computer is lost until a restart
         reap(&s.usb_watcher);
         log.info("usb watcher stopped", .{});
         return null;
@@ -275,7 +265,6 @@ pub fn last_power_event(line: []const u8) ?PowerEvent {
     const unlock = std.mem.lastIndexOf(u8, line, unlock_name);
     if (unlock) |unlock_at| {
         assert(unlock_at < line.len);
-        // The two names can't overlap, so they never start at the same place
         if (lock) |lock_at| assert(lock_at != unlock_at);
         if (lock == null or unlock_at > lock.?) return .unlock;
     }
@@ -289,11 +278,10 @@ pub fn charger_changed(line: []const u8) bool {
     return charging or not_charging;
 }
 
-/// Locking, waking, and a charger coming or going, from powerd, with noface `locked`
-/// or not as it reads them (`power_told`).
+/// Locking, waking, and a charger coming or going, from powerd (`power_told`).
 fn from_power_watcher(s: *Sources, locked: bool) Told {
     const w = s.power_watcher orelse return .none;
-    assert(w.out >= 0); // A running watcher's pipe
+    assert(w.out >= 0);
     var buffer: [512]u8 = undefined;
     const line = read_watcher(w.out, &buffer) orelse {
         power_watcher_died(s);
@@ -303,24 +291,21 @@ fn from_power_watcher(s: *Sources, locked: bool) Told {
     return power_told(line, locked);
 }
 
-/// Everything powerd's `line` says, for noface `locked` or not as it reads it: a
-/// charger come or gone first, heard by the screen in front before a lock covers it;
-/// then the lock or wake it ended on (`last_power_event`), after the one it came
-/// through. A wake heard awake came through a lock, heard in this read or never: the
-/// lock comes first, so every screen does what a lock does (lock.zig, which, its wake
-/// told already, shows no cover). A lock heard locked came through a wake when the line
-/// has one, which comes first.
+/// Everything powerd's `line` says, in the order a screen acts on it: a charger, heard
+/// before a lock covers it, then the lock or wake it ended on, after the one before that.
 fn power_told(line: []const u8, locked: bool) Told {
     var told: Told = .none;
     if (charger_changed(line)) told.add(.charger);
     const last = last_power_event(line) orelse return told;
     switch (last) {
         .unlock => {
-            if (!locked) told.add(.lock);
+            const came_through_a_lock = !locked;
+            if (came_through_a_lock) told.add(.lock);
             told.add(.unlock);
         },
         .lock => {
-            if (locked and std.mem.indexOf(u8, line, unlock_name) != null) told.add(.unlock);
+            const woke_before = locked and std.mem.indexOf(u8, line, unlock_name) != null;
+            if (woke_before) told.add(.unlock);
             told.add(.lock);
         },
     }
@@ -329,22 +314,19 @@ fn power_told(line: []const u8, locked: bool) Told {
     return told;
 }
 
-/// Without closing it, the dead pipe would wake every wait at once, forever.
+/// Puts away the dead watcher, whose pipe would wake every wait at once from now on.
 fn power_watcher_died(s: *Sources) void {
     assert(s.power_watcher != null);
     reap(&s.power_watcher);
     s.watcher_retry_us = now_us() + watcher_retry_ms * 1000;
 }
 
-/// A watcher that died: its pipe closed, which frees the number (it's dead already),
-/// and it reaped. Only the watcher: any other child (a download, a lipc command) is
-/// waited for by whoever started it, which would otherwise find it gone. Its pipe
-/// closes as it dies, before it can be waited for: a wait that doesn't block can come
-/// too soon and leave it a zombie, so it's stopped and waited for, which is at once.
+/// Reaps a watcher that died, and it alone: other children are their starters' to wait
+/// for. Its pipe closes before it can be waited for, so it's waited for, not looked at.
 fn reap(watcher: *?process.Child) void {
     const w = watcher.* orelse return;
     assert(w.pid > 0);
-    _ = linux.close(w.out); // Ignored: dead already: closing only frees the number
+    os.close(w.out);
     process.stop(w.pid);
     watcher.* = null;
 }
@@ -352,7 +334,6 @@ fn reap(watcher: *?process.Child) void {
 /// Tell powerd about activity at most once a minute, and only just after a touch:
 /// later the Kindle may already be locking, and powerd refuses the call then.
 pub fn should_tell_powerd(locked: bool, now: u64, last_touch: u64, last_told: u64) bool {
-    // All three are times on the monotonic clock, taken in this order
     assert(last_told <= last_touch);
     assert(last_touch <= now);
     if (locked) return false;
@@ -382,40 +363,51 @@ pub fn read_watcher(fd: i32, buffer: []u8) ?[]const u8 {
 
 test "only a power key press counts" {
     try std.testing.expect(power_pressed(&.{ ev(0, 0, 0), ev(ev_key, key_power, 1) }));
-    try std.testing.expect(!power_pressed(&.{ev(ev_key, key_power, 0)})); // Release
+    const released = 0;
+    try std.testing.expect(!power_pressed(&.{ev(ev_key, key_power, released)}));
     try std.testing.expect(!power_pressed(&.{ev(ev_key, 30, 1)}));
     try std.testing.expect(!power_pressed(&.{}));
 }
 
 test "powerd hears about touches only while they're fresh" {
     const min = 60 * 1000 * 1000;
-    try std.testing.expect(should_tell_powerd(false, 10 * min, 10 * min - 1000, 8 * min));
-    // A touch a minute old
-    try std.testing.expect(!should_tell_powerd(false, 10 * min, 9 * min, 7 * min));
-    // Told just now
-    try std.testing.expect(!should_tell_powerd(false, 10 * min, 10 * min, 10 * min - 1000));
-    try std.testing.expect(!should_tell_powerd(true, 10 * min, 10 * min, 0)); // Locked
+    const now = 10 * min;
+    const just_now = now - 1000;
+    const minute_old = now - min;
+    try std.testing.expect(should_tell_powerd(false, now, just_now, 8 * min));
+    try std.testing.expect(!should_tell_powerd(false, now, minute_old, 7 * min));
 }
 
-test "every lock, wake and charger a read says is told, from where noface is" {
-    const T = struct {
-        fn expect(line: []const u8, locked: bool, want: []const Action) !void {
-            const told = power_told(line, locked);
-            try std.testing.expectEqualSlices(Action, want, told.said());
-        }
-    };
-    // A lock and its wake in one read: both, so the lock screen comes and goes
-    try T.expect("goingToScreenSaver\noutOfScreenSaver\n", false, &.{ .lock, .unlock });
-    // A charger with a lock: neither dropped, the charger first
-    try T.expect("charging\ngoingToScreenSaver\n", false, &.{ .charger, .lock });
-    // A wake heard awake, its lock unheard: the lock it came through, then the wake
-    try T.expect("outOfScreenSaver\n", false, &.{ .lock, .unlock });
-    try T.expect("outOfScreenSaver\n", true, &.{.unlock});
-    // Woken and locked again in one read, under the lock screen: both
-    try T.expect("outOfScreenSaver\ngoingToScreenSaver\n", true, &.{ .unlock, .lock });
-    try T.expect("goingToScreenSaver\n", true, &.{.lock});
-    try T.expect("notCharging\n", true, &.{.charger});
-    try T.expect("something else\n", false, &.{});
+test "powerd isn't told again within a minute, nor while the Kindle is locked" {
+    const min = 60 * 1000 * 1000;
+    const now = 10 * min;
+    const just_now = now - 1000;
+    const locked = true;
+    try std.testing.expect(!should_tell_powerd(false, now, now, just_now));
+    try std.testing.expect(!should_tell_powerd(locked, now, now, 0));
+}
+
+/// Checks that powerd's `line`, read `locked` or not, is told as `want`.
+fn expect_told(line: []const u8, locked: bool, want: []const Action) !void {
+    const told = power_told(line, locked);
+    try std.testing.expectEqualSlices(Action, want, told.said());
+}
+
+test "a lock and its wake in one read are both told, and a wake and the lock after it" {
+    try expect_told("goingToScreenSaver\noutOfScreenSaver\n", false, &.{ .lock, .unlock });
+    try expect_told("outOfScreenSaver\ngoingToScreenSaver\n", true, &.{ .unlock, .lock });
+    try expect_told("goingToScreenSaver\n", true, &.{.lock});
+}
+
+test "a wake whose lock was never heard is told after a lock, so screens do what one does" {
+    try expect_told("outOfScreenSaver\n", false, &.{ .lock, .unlock });
+    try expect_told("outOfScreenSaver\n", true, &.{.unlock});
+}
+
+test "a charger is told before the lock it came with, and nothing else is told" {
+    try expect_told("charging\ngoingToScreenSaver\n", false, &.{ .charger, .lock });
+    try expect_told("notCharging\n", true, &.{.charger});
+    try expect_told("something else\n", false, &.{});
 }
 
 test "the newest power event wins" {

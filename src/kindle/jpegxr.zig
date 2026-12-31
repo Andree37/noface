@@ -35,10 +35,8 @@ pub const Gray = gray_picture.Gray;
 pub const is_mine = is_jpeg_xr;
 pub const decode_at = decode_jpeg_xr;
 
-/// Decodes a JPEG XR picture with the Kindle's own decoder, through the helper,
-/// which scales it to exactly `width` x `height`: the size it will be drawn. The pixels
-/// are inside a block made in `alloc`, a little past their start, so `alloc` is one
-/// that frees all at once (the book's own), never asked to free them alone.
+/// A JPEG XR picture at exactly `width` x `height`, by the Kindle's own decoder. Its pixels are
+/// inside a block made in `alloc`, so one that frees all at once (the book's own).
 pub fn decode_jpeg_xr(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -48,8 +46,8 @@ pub fn decode_jpeg_xr(
     return decode_through(alloc, data, .{ .width = width, .height = height, .input = jxr_input });
 }
 
-/// What `decode_through` decodes to, and the file the picture is handed over in: the
-/// one noface's own, a test's its own so tests running side by side don't share it.
+/// What `decode_through` decodes to, and the file the picture is handed over in: noface's own,
+/// or a test's, so tests running side by side don't share it.
 const Through = struct { width: u32, height: u32, input: [:0]const u8 };
 
 fn decode_through(alloc: std.mem.Allocator, data: []const u8, through: Through) ?Gray {
@@ -62,16 +60,13 @@ fn decode_through(alloc: std.mem.Allocator, data: []const u8, through: Through) 
         0o600,
     );
     if (failed(result)) return null;
-    // /tmp is RAM, shared with Amazon's services: a page-sized picture isn't left there
-    defer _ = linux.unlink(through.input); // Ignored: gone already: nothing is left to free
+    defer os.remove(through.input);
     const written = linux.write(@intCast(result), data.ptr, data.len);
-    // Ignored: the bytes are written; a close that fails loses nothing of them.
-    _ = linux.close(@intCast(result));
+    os.close(@intCast(result));
     if (failed(written) or written != data.len) return null;
     const pixel_count = std.math.mul(u32, width, height) catch return null;
     const out_size = std.math.add(u32, pixel_count, pgm_header_size_max) catch return null;
     const out = alloc.alloc(u8, out_size) catch return null;
-    // Given back unless the picture is returned, whose pixels are inside it
     var returned = false;
     defer if (!returned) alloc.free(out);
     var command_buffer: [160]u8 = undefined;
@@ -82,12 +77,11 @@ fn decode_through(alloc: std.mem.Allocator, data: []const u8, through: Through) 
         .{ width, height, through.input },
         0,
     ) catch return null;
-    assert(command.len < command_buffer.len); // Room for the sentinel
+    assert(command.len < command_buffer.len);
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command };
     const output_size = process.run(&argv, out) orelse return null;
     assert(output_size <= out.len);
     const gray = parse_pgm(out[0..output_size]) orelse return null;
-    // Paired with parse_pgm: the pixels are exactly the picture.
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     returned = true;
     return gray;
@@ -96,24 +90,27 @@ fn decode_through(alloc: std.mem.Allocator, data: []const u8, through: Through) 
 /// The helper's picture: its header read, its pixels where it says.
 fn parse_pgm(data: []u8) ?Gray {
     const head = pgm.read(data) orelse return null;
-    const size = head.width * head.height; // `read` checked it fits, and is all there
+    const size = head.width * head.height;
     const pixels = data[head.pixels_at..][0..size];
     return .{ .pixels = pixels, .width = head.width, .height = head.height };
 }
 
-test "the picture handed to the helper isn't left in /tmp, decoded or not" {
+test "a picture given up on after it was handed to the helper isn't left in /tmp" {
     var memory: [256]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&memory);
-    // A size past any picture: given up on after the picture was written for the helper
-    const side = std.math.maxInt(u32);
+    const past_any_picture = std.math.maxInt(u32);
     var input_buffer: [64]u8 = undefined;
     const input = try std.fmt.bufPrintSentinel(&input_buffer, "/tmp/noface-picture-{d}.jxr", .{
         linux.getpid(),
     }, 0);
-    const through: Through = .{ .width = side, .height = side, .input = input };
+    const through: Through = .{
+        .width = past_any_picture,
+        .height = past_any_picture,
+        .input = input,
+    };
     try std.testing.expect(decode_through(fixed.allocator(), "II\xbc\x01 a", through) == null);
     const opened = linux.open(input, .{ .ACCMODE = .RDONLY }, 0);
-    if (!failed(opened)) _ = linux.close(@intCast(opened)); // Only looked for
+    if (!failed(opened)) os.close(@intCast(opened));
     try std.testing.expect(failed(opened));
 }
 

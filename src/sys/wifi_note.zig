@@ -7,10 +7,8 @@ const path_in = @import("../base/path.zig").path_in;
 const file = @import("file.zig");
 const own_paths = @import("paths.zig");
 
-/// Where the note is kept: in the data folder noface was started with, a test's own, or
-/// the reader's own, where the launcher looks. Owned by whoever acts on the radio (the
-/// app, the launcher, a test), and handed to each verb of the Wi-Fi saver: noface keeps
-/// no note of its own in a global.
+/// Where the note is kept, in the data folder noface was started with. Owned by whoever
+/// acts on the radio (the app, the launcher, a test), and handed to the Wi-Fi saver.
 pub const NotePath = struct {
     buffer: [bytes_max]u8,
     len: u32,
@@ -45,7 +43,6 @@ pub const NotePath = struct {
 };
 
 comptime {
-    // A file's name, not a path: `NotePath` finds it after the last slash
     assert(own_paths.data.wifi_paused.len > 0);
     assert(std.mem.indexOfScalar(u8, own_paths.data.wifi_paused, '/') == null);
 }

@@ -28,9 +28,9 @@ pub fn find_inputs() inputs.Found {
 }
 
 /// The touch panel's device file, as found, or the model's own when none is.
-pub fn touch_path(buffer: *inputs.InputPath, found: inputs.Found) [:0]const u8 {
+pub fn touch_path(found: inputs.Found) [:0]const u8 {
     const fallback = device.input_fallback(device.target).touch;
-    const path = inputs.input_path(buffer, found.touch, fallback);
+    const path = inputs.input_path(found.touch, fallback);
     assert(path.len > 0);
     assert(path[0] == '/');
     return path;
@@ -52,42 +52,34 @@ pub fn scripted() Sources {
 }
 
 pub fn release(s: *Sources) void {
-    assert(@intFromPtr(s) != 0);
     s.opened = false;
 }
 
 /// The one slot, passed over.
-pub fn poll_fds(s: *const Sources, m: Moment, fds: []linux.pollfd) void {
+pub fn poll_fds(_: *const Sources, m: Moment, fds: []linux.pollfd) void {
     assert(fds.len == slots);
     assert(m.last_input_us <= m.now_us);
-    _ = s;
     fds[0] = .{ .fd = -1, .events = linux.POLL.IN, .revents = 0 };
 }
 
-/// Locked, it waits for a touch alone.
-pub fn locked_wait_ms(s: *const Sources) i32 {
-    assert(@intFromPtr(s) != 0);
-    const ms: i32 = -1;
-    assert(ms < 0); // Until a touch, however long
-    return ms;
+/// Locked, it waits for a touch alone, however long.
+pub fn locked_wait_ms(_: *const Sources) i32 {
+    const without_end_ms = -1;
+    return without_end_ms;
 }
 
 /// Owes nothing to anyone while it waits.
-pub fn before_wait(s: *Sources, m: Moment) void {
-    assert(@intFromPtr(s) != 0);
+pub fn before_wait(_: *Sources, m: Moment) void {
     assert(m.last_input_us <= m.now_us);
 }
 
 /// Has nothing to say.
-pub fn after_wait(s: *Sources, m: Moment) input.Told {
-    assert(@intFromPtr(s) != 0);
+pub fn after_wait(_: *Sources, m: Moment) input.Told {
     assert(m.last_input_us <= m.now_us);
     return .none;
 }
 
-pub fn news_waiting(s: *const Sources) bool {
-    assert(@intFromPtr(s) != 0);
-    assert(slots == 1);
+pub fn news_waiting(_: *const Sources) bool {
     return false;
 }
 

@@ -31,7 +31,6 @@ const now_us = os.now_us;
 const evdev = @import("../sys/evdev.zig");
 const gestures = @import("gestures.zig");
 const idle = @import("idle.zig");
-const inputs = @import("../sys/inputs.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const eviocgrab = evdev.eviocgrab;
 pub const turn_direction = touch_zones.turn_direction;
@@ -806,8 +805,7 @@ fn wait_for_events(comptime E: type, comptime I: type, in: *I, wakes: Wakes) voi
 /// sources: each let go of again on the way out of a failed open.
 fn open_input(comptime E: type, comptime I: type, width: u32, height: u32) !I {
     const found = E.find_inputs();
-    var touch_buffer: inputs.InputPath = undefined;
-    const touch_path = E.touch_path(&touch_buffer, found);
+    const touch_path = E.touch_path(found);
     log.info("input: touch {s}", .{touch_path});
     // Let go of on the way out of a failed open: closing ends a grab too
     const touch = try evdev.open_input(touch_path);

@@ -8,8 +8,8 @@ pub fn set_brightness(level: u32) void {
     control.send("light", level);
 }
 
-/// `pretend-ctl warmth <level>`: none of its models has warmth to set, and none asks.
-pub fn set_warmth(level: u32, scheduled: bool) void {
-    _ = scheduled; // No schedule keeps a level of its own
+/// `pretend-ctl warmth <level>`, the same scheduled or not: none of its models has warmth to
+/// set, and none asks.
+pub fn set_warmth(level: u32, _: bool) void {
     control.send("warmth", level);
 }

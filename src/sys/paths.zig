@@ -11,8 +11,10 @@ pub const ReaderArg = enum(u8) { library = 1, data = 2 };
 pub const reader_args_count = 1 + @typeInfo(ReaderArg).@"enum".field_names.len;
 
 comptime {
-    // Positions 1 to N, each once: argv's own after the program's name
-    for (std.enums.values(ReaderArg), 1..) |arg, position| assert(@backingInt(arg) == position);
+    const first_after_program = 1;
+    for (std.enums.values(ReaderArg), first_after_program..) |arg, position| {
+        assert(@backingInt(arg) == position);
+    }
 }
 /// The names of what noface keeps in the data folder.
 pub const data = struct {
@@ -72,14 +74,14 @@ pub const dry_run: [:0]const u8 = "/tmp/noface-dry-run";
 /// it's gone by the next (launcher/boot_guard.zig).
 pub const boot_mark: [:0]const u8 = "/tmp/noface-autostart-ran";
 
-/// Where a run of noface keeps what it writes (its data, its log, the boot count) and
-/// finds its books: the device's own, from its family's storage, or a test's
-/// (`noface-launch e2e <folder>`), so a test run never touches the reader's places,
-/// settings or books.
+/// Where a run of noface keeps what it writes and finds its books: the device's own, from
+/// its family's storage, or a test's (`noface-launch e2e <folder>`), apart from them.
 pub const Folders = struct {
     data: []const u8,
-    library: []const u8, // The book list noface reads
-    documents: ?[]const u8 = null, // The EPUBs, when not the device's own folder
+    /// The book list's file.
+    library: []const u8,
+    /// A test's folder of EPUBs: null for the device's own.
+    documents: ?[]const u8 = null,
 };
 
 /// Refreshed every 30 s while noface's loop runs; the launcher's watchdog reads it.

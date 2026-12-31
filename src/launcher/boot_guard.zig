@@ -1,13 +1,7 @@
-//! Opening noface when the device starts. The device's own startup file (the family's
-//! `start_at_boot`, platform/contracts.zig `StartAtBoot`) runs `noface-launch
-//! autostart`, which comes here, given the data folder. It never holds up boot: what
-//! waits runs in the background.
-//!
-//! Safety:
-//!   - Off unless the reader's settings say so.
-//!   - Crash guard: three boots in a row where noface didn't run for a minute turn
-//!     autostart off by themselves (the launcher clears the count after a good minute,
-//!     or when noface leaves on purpose).
+//! Opening noface when the device starts, by `noface-launch autostart` in the device's own
+//! startup file (platform/contracts.zig `StartAtBoot`), when the reader's settings say so.
+//! `attempts_max` boots in a row where noface didn't run well (supervisor.zig, which
+//! clears the count when it does) turn it off.
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
@@ -27,6 +21,11 @@ fn Files(comptime data_dir: [:0]const u8) type {
         const log: [:0]const u8 = data_dir ++ "/" ++ own_paths.data.log;
     };
 }
+const turned_off = std.fmt.comptimePrint(
+    "autostart: noface failed to start {d} boots in a row, autostart turned off\n",
+    .{attempts_max},
+);
+/// The count stays too then, so the next boot gives up again, never starting noface.
 const off_not_saved = "autostart: couldn't save it turned off, tried again next boot\n";
 const uncounted = "autostart: this boot couldn't be counted, so noface wasn't started\n";
 /// Boots in a row without noface running a minute before autostart turns itself off.
@@ -35,7 +34,8 @@ pub const attempts_max = 3;
 const settings_bytes_max = settings_model.file_bytes_max;
 
 comptime {
-    assert(attempts_max >= 2); // One bad boot alone never turns it off
+    const turned_off_by_one_bad_boot = attempts_max < 2;
+    assert(!turned_off_by_one_bad_boot);
 }
 
 pub const Decision = union(enum) {
@@ -43,8 +43,8 @@ pub const Decision = union(enum) {
     off,
     /// Too many failed starts: turn the setting off, and don't start.
     give_up,
-    /// On, but the count of failed boots can't be read: not started, as the guard
-    /// that stops a noface failing to start couldn't count this one.
+    /// On, but the count of failed boots can't be read or written: not started, as one
+    /// failing to start would then be started at every boot.
     uncounted,
     /// Start noface, noting this as attempt number `attempt`.
     start: u32,
@@ -67,9 +67,8 @@ pub fn parse_attempts(text: []const u8) u32 {
     return attempts;
 }
 
-/// Runs once per boot: the user drive comes back after every USB unplug. /tmp is in
-/// RAM, so the mark is gone on the next boot. True the first time: the one run that
-/// makes the mark, so two at once can't both start noface. Logged in `data_dir`.
+/// Whether this is the first run since the device started, as the user drive comes back
+/// after every USB unplug: the one that makes the mark, in RAM, so gone at the next boot.
 pub fn first_this_boot(comptime data_dir: [:0]const u8) bool {
     const log_path = Files(data_dir).log;
     const mark = own_paths.boot_mark;
@@ -77,14 +76,14 @@ pub fn first_this_boot(comptime data_dir: [:0]const u8) bool {
     const flags: calls.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true };
     const rc = calls.open(mark, flags, 0o644);
     if (!failed(rc)) {
-        _ = calls.close(@intCast(rc)); // Ignored: made: it says all it needs to
+        os.close(@intCast(rc));
         return true;
     }
-    if (file.exists(mark)) return false;
-    // Not made, and not there: start anyway, as a boot that can't be marked is still
-    // the first one
-    file.append_file(log_path, "autostart: couldn't mark this boot as started\n");
-    return true;
+    const marked_before = file.exists(mark);
+    if (!marked_before) {
+        file.append_file(log_path, "autostart: couldn't mark this boot as started\n");
+    }
+    return !marked_before;
 }
 
 /// Reads the setting and the count in data folder `data_dir`, and acts on them. True
@@ -96,10 +95,8 @@ pub fn should_start(comptime data_dir: [:0]const u8) bool {
     const log_path = files.log;
     var settings_buffer: [settings_bytes_max]u8 = undefined;
     var attempts_buffer: [32]u8 = undefined;
-    // The reader's settings: one unreadable reads as autostart off, and is never written
     var settings_file = file.Kept.at(settings_path);
     var settings = settings_model.parse(settings_file.read(&settings_buffer));
-    // The count is noface's own: one there but unreadable is no count (`decide`)
     const attempts: ?[]const u8 = file.read_small(attempts_path, &attempts_buffer) catch |err|
         switch (err) {
             error.NotFound => "",
@@ -112,40 +109,27 @@ pub fn should_start(comptime data_dir: [:0]const u8) bool {
             return false;
         },
         .give_up => {
-            // Written as noface writes it: every other setting stays as it was
             settings.autostart = false;
             const off = settings_model.format(&settings_buffer, &settings);
-            // Unwritten, autostart stays on: the count stays too, so the next boot gives
-            // up again and tries again, never starting noface meanwhile
-            if (!settings_file.write(&.{off})) {
-                file.append_file(log_path, off_not_saved);
-                return false;
-            }
-            // Ignored: gone already: the count starts over either way
-            _ = calls.unlink(attempts_path);
-            const message = "autostart: noface failed to start 3 boots in a row, " ++
-                "autostart turned off\n";
-            comptime assert(attempts_max == 3); // As the message says
-            file.append_file(log_path, message);
+            const saved = settings_file.write(&.{off});
+            if (saved) os.remove(attempts_path);
+            file.append_file(log_path, if (saved) turned_off else off_not_saved);
             return false;
         },
         .start => |attempt| {
             assert(attempt >= 1);
-            var text: [16]u8 = undefined;
-            comptime assert(text.len >= 10 + 1); // Any u32, and its newline
-            const count = std.fmt.bufPrint(&text, "{d}\n", .{attempt}) catch return true;
-            // Uncounted, a noface that fails to start would start on every boot: the
-            // guard that stops it can't count, so this boot doesn't start it
-            if (!file.write_small(attempts_path, count)) {
-                file.append_file(log_path, uncounted);
-                return false;
-            }
-            return true;
+            assert(attempt <= attempts_max);
+            var text: [std.fmt.count("{d}\n", .{attempts_max})]u8 = undefined;
+            const digits = std.fmt.printInt(&text, attempt, 10, .lower, .{});
+            text[digits] = '\n';
+            const counted = file.write_small(attempts_path, text[0 .. digits + 1]);
+            if (!counted) file.append_file(log_path, uncounted);
+            return counted;
         },
     }
 }
 
-test "autostart starts only when on, and gives up after three failed boots" {
+test "autostart starts only when on, and gives up after three failed boots, never uncounted" {
     const off = settings_model.parse("size 3\n");
     const on = settings_model.parse("size 3\nautostart on\n");
     try std.testing.expectEqual(Decision.off, decide(&off, ""));
@@ -153,9 +137,9 @@ test "autostart starts only when on, and gives up after three failed boots" {
     try std.testing.expectEqual(Decision{ .start = 3 }, decide(&on, "2\n"));
     try std.testing.expectEqual(Decision.give_up, decide(&on, "3\n"));
     try std.testing.expectEqual(Decision{ .start = 1 }, decide(&on, "junk"));
-    // A count that can't be read: off says nothing of it, on doesn't start
-    try std.testing.expectEqual(Decision.off, decide(&off, null));
-    try std.testing.expectEqual(Decision.uncounted, decide(&on, null));
+    const unreadable = null;
+    try std.testing.expectEqual(Decision.off, decide(&off, unreadable));
+    try std.testing.expectEqual(Decision.uncounted, decide(&on, unreadable));
 }
 
 test "giving up turns the setting off and keeps the rest, the reader's own typeface too" {

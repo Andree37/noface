@@ -1,9 +1,8 @@
-//! The home of a device family whose own screens noface doesn't hand back to: conforms
-//! to platform/contracts.zig `Home`. Every verb is neutral, as the launcher reaches
-//! them however noface starts and ends, and its panic handler on any crash: nothing is
-//! paused, so nothing is put back. The quick panel shows no way out (model/offers.zig
-//! `home_name` empty).
-/// No way out to name.
+//! The home of a device family whose own screens noface doesn't hand back to
+//! (platform/contracts.zig `Home`): neutral, as the launcher reaches every verb however
+//! noface starts and ends, and its panic handler on any crash.
+
+/// No way out to name, so the quick panel shows none (model/offers.zig `home_name`).
 pub const name: []const u8 = "";
 
 /// Nothing to pause.

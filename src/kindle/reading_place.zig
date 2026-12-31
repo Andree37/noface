@@ -1,21 +1,7 @@
-//! A book's reading places on a Kindle, in its annotation database: where the stock
-//! reader left it on this Kindle (`kindle.local_most_recent_read`, kept only here), and
-//! where Amazon has it from every device (`kindle.most_recent_read`, the place the
-//! Kindle apps open at, and `kindle.last_read`, the furthest read, which only moves
-//! forward). Read once as a book opens; kept as noface closes it or locks, queued for
-//! Amazon as the stock reader queues them, so the Kindle apps and other devices open
-//! where noface left off. A book is named as its highlights are (`annotations.name_of`).
-//!
-//! The database is laid out as firmware 5.20 has it. `local_most_recent_read` is a row
-//! of `nonsyncable_annotations`, never sent; Amazon's two, each with the name of the
-//! device that made it (`Local` for this Kindle), are sent from the `local_edit` outbox
-//! in a row the same shape as Amazon's own, as highlights are. A book's dataset id
-//! (whose last digit says whether it's owned) and its `book_data` are copied from its
-//! own rows, so a book the Kindle has never named is left alone. The database is asked
-//! once, read-only, waiting a moment for a write (annotation_db.zig): a reader that
-//! holds it makes the stock reader's own saves fail. The stock reader on this Kindle
-//! opens at a place of its own, in the book's `.sdr` sidecar, not at these, so a place
-//! noface keeps reaches it only through Amazon.
+//! A book's reading places on a Kindle, in its annotation database (docs/ARCHITECTURE.md
+//! says how it holds them): read once as a book opens, and kept as noface closes it or
+//! locks, queued for Amazon as the stock reader queues them, so the Kindle apps and other
+//! devices open where noface left off.
 const std = @import("std");
 const assert = std.debug.assert;
 const annotation_db = @import("annotation_db.zig");
@@ -49,8 +35,8 @@ const this_device_name = "Local";
 /// How long the question as a book opens may take: past it, nothing is known.
 const ask_ms_max = 1500;
 
-/// A book as Amazon's records name it, made as it opens: its dataset id and its JSON,
-/// copied, so nothing of the library's is borrowed while the book is open.
+/// A book as Amazon's records name it, as its highlights are (`annotations.name_of`): its
+/// dataset id and its JSON, copied, so nothing of the library's is borrowed while it's open.
 pub const Book = struct {
     id_bytes: [annotations.book_name_bytes_max]u8 = undefined,
     id_len: u16 = 0,
@@ -84,15 +70,14 @@ pub const Book = struct {
     }
 };
 
-/// What a book's opening found: its outside place, and the book as named to keep one,
-/// or null when nothing may be written (none known, or the answer wasn't whole).
+/// What a book's opening found: its outside place, and the book as named to keep one, or null
+/// when nothing may be written (none known, or the answer wasn't whole).
 pub const Found = struct { answer: place.Answer, book: ?Book };
 
 /// Asks the database once for `entry`'s places and its name there.
 pub fn look(entry: *const catalog.Entry, paragraphs: []const book_model.Paragraph) Found {
     assert(paragraphs.len > 0);
-    // An EPUB copied over the cable has no key: the database names nothing for it
-    if (!safe.safe_id(entry.key)) return .{ .answer = .none, .book = null };
+    if (!has_key(entry)) return .{ .answer = .none, .book = null };
     var sql_buf: [annotation_db.ask_command_bytes_max]u8 = undefined;
     const sql = question(&sql_buf, entry.key) catch return .{ .answer = .unknown, .book = null };
     var out: [answer_bytes_max]u8 = undefined;
@@ -101,32 +86,38 @@ pub fn look(entry: *const catalog.Entry, paragraphs: []const book_model.Paragrap
         return .{ .answer = .unknown, .book = null };
     assert(lines.len <= out.len);
     const rows = parse(lines);
-    // Device tests read places but write none (sys/dry_run.zig)
-    var book = if (dry_run.on()) null else Book.of(annotations.name_of(entry));
+    const may_write = !dry_run.on();
+    var book = if (may_write) Book.of(annotations.name_of(entry)) else null;
     if (book) |*b| b.furthest = rows.furthest;
     return .{ .answer = newest(rows, paragraphs), .book = book };
 }
 
-/// Keeps `short`, a place in Amazon's positions (`position`), as the book's place on
-/// this Kindle and queues it for Amazon, stamped `when_s`, the time noface saved it
-/// with. True when the database took it.
+/// Whether the database could name a book of `entry`'s: an EPUB copied over the cable has no
+/// key.
+fn has_key(entry: *const catalog.Entry) bool {
+    return safe.safe_id(entry.key);
+}
+
+/// Keeps `short`, a place in Amazon's positions, as the book's place on this Kindle and queues
+/// it for Amazon, stamped `when_s`, its save's time. True when the database took it.
 pub fn keep(book: *const Book, short: u32, when_s: u64) bool {
-    assert(when_s > 0); // A save's time
+    assert(when_s > 0);
     var buf: [keep_sql_bytes_max]u8 = undefined;
     const sql = keep_sql(&buf, book, short, when_s * std.time.ms_per_s) catch return false;
     return annotation_db.run_annotation_sql(sql);
 }
 
-/// The book's place outside noface back at its start, stamped `when_s`, the time of
-/// the mark that started it over: Amazon's furthest read stays, as it only moves on.
-/// True when the database took it, or there's no place outside noface to start over.
+/// The book's place outside noface back at its start, stamped `when_s`, the mark's time. True
+/// when the database took it, or there's no place outside noface to start over.
 pub fn start_over(entry: *const catalog.Entry, when_s: u64) bool {
-    assert(when_s > 0); // A save's time
-    // An EPUB copied over the cable has no key: no place of it is kept outside noface
-    if (!safe.safe_id(entry.key)) return true;
-    if (dry_run.on()) return true; // Device tests write none
+    assert(when_s > 0);
+    const kept_outside = has_key(entry);
+    if (!kept_outside) return true;
+    const may_write = !dry_run.on();
+    if (!may_write) return true;
     var book = Book.of(annotations.name_of(entry)) orelse return false;
-    book.furthest = std.math.maxInt(u32); // Never moved back
+    const never_moved_back = std.math.maxInt(u32);
+    book.furthest = never_moved_back;
     var buf: [keep_sql_bytes_max]u8 = undefined;
     const sql = keep_sql(&buf, &book, book_start, when_s * std.time.ms_per_s) catch return false;
     assert(std.mem.indexOf(u8, sql, Record.last_read.id()) == null);
@@ -136,11 +127,10 @@ pub fn start_over(entry: *const catalog.Entry, when_s: u64) bool {
 /// Where the book ends in Amazon's positions: the end of the last paragraph it numbers,
 /// or null for a book it numbers none of (an EPUB copied over the cable).
 pub fn end(paragraphs: []const book_model.Paragraph) ?u32 {
-    var para = paragraphs.len;
-    while (para > 0) { // Bounded by the paragraph count
-        para -= 1;
-        const p = &paragraphs[para];
-        if (highlights.short_at(p, @intCast(p.text.len))) |short| return short;
+    var before = paragraphs;
+    while (before.len > 0) : (before.len -= 1) {
+        const last = &before[before.len - 1];
+        if (highlights.short_at(last, @intCast(last.text.len))) |short| return short;
     }
     return null;
 }
@@ -154,39 +144,33 @@ pub fn position(paragraphs: []const book_model.Paragraph, at: book_model.Pos) ?u
     assert(at.para < paragraphs.len);
     assert(at.byte <= paragraphs[at.para].text.len);
     if (highlights.short_at(&paragraphs[at.para], at.byte)) |short| return short;
-    var para = at.para;
-    while (para > 0) { // Bounded by the paragraph count
-        para -= 1;
-        if (highlights.short_at(&paragraphs[para], 0)) |short| return short;
+    var before = paragraphs[0..at.para];
+    while (before.len > 0) : (before.len -= 1) {
+        if (highlights.short_at(&before[before.len - 1], 0)) |short| return short;
     }
     return null;
 }
-
-// The question
 
 /// One line a place: `<dataset>|<short>|<time ms>|<device>`, in any order.
 const question_format = "select dataset, " ++
     "json_extract(serialized_payload, '$.position.shortPosition'), " ++
     "modified_time, json_extract(serialized_payload, '$.device_name') " ++
-    "from server_view where {[match]s} and dataset in (4, 9) " ++
+    std.fmt.comptimePrint("from server_view where {{[match]s}} and dataset in ({d}, {d}) ", .{
+        @backingInt(Record.most_recent_read), @backingInt(Record.last_read),
+    }) ++
     "union all select dataset, json_extract(start_position, '$.shortPosition'), " ++
     "modified_time, '" ++ this_device_name ++ "' " ++
-    "from nonsyncable_annotations where {[book]s} and dataset = 8;";
+    std.fmt.comptimePrint("from nonsyncable_annotations where {{[book]s}} and dataset = {d};", .{
+        @backingInt(Record.local_most_recent_read),
+    });
 /// A book's rows, by the column naming the book: its key and the dash after it.
 const match_format = "substr({s}, 1, {d}) = '{s}-'";
 const match_bytes_max = match_format.len + 16 + safe.id_size_max;
 
-comptime {
-    // The datasets the question names are the records'
-    assert(@backingInt(Record.most_recent_read) == 4);
-    assert(@backingInt(Record.last_read) == 9);
-    assert(@backingInt(Record.local_most_recent_read) == 8);
-}
-
 fn question(buf: []u8, key: []const u8) ![]const u8 {
     assert(safe.safe_id(key));
     var match_buf: [match_bytes_max]u8 = undefined;
-    const prefix = key.len + 1; // The key and the dash after it
+    const prefix = key.len + "-".len;
     const match = try std.fmt.bufPrint(&match_buf, match_format, .{ "dataset_id", prefix, key });
     var book_buf: [match_bytes_max]u8 = undefined;
     const book = try std.fmt.bufPrint(&book_buf, match_format, .{ "book_id", prefix, key });
@@ -207,8 +191,7 @@ const Rows = struct {
     furthest: ?u32 = null,
 };
 
-// Assertions: the lines are the database's, outside data: a line that isn't what it
-// should be is passed over, never asserted on.
+/// The database's lines as places; one that isn't what it should be is passed over.
 fn parse(lines: []const u8) Rows {
     var rows: Rows = .{};
     var it = std.mem.tokenizeScalar(u8, lines, '\n');
@@ -258,10 +241,8 @@ fn outside(found: ?Place, paragraphs: []const book_model.Paragraph) ?place.Outsi
     };
 }
 
-// Keeping
-
-/// The place as the stock reader keeps it on this Kindle, and as it queues it for
-/// Amazon: the most recent read, and the furthest only when this is past it.
+/// The place as the stock reader keeps it on this Kindle, and as it queues it for Amazon: the
+/// most recent read, and the furthest only when this is past it.
 const keep_format = "begin;\n" ++
     "insert or replace into nonsyncable_annotations (annotation_id, book_id, dataset, " ++
     "start_position, end_position, created_time, modified_time, serialized_payload) " ++
@@ -305,12 +286,13 @@ fn keep_sql(buf: []u8, book: *const Book, short: u32, when_ms: u64) ![]const u8 
         .recent_row = recent,
         .furthest_row = furthest,
     });
-    assert(std.mem.endsWith(u8, sql, "commit;")); // One transaction, whole
+    assert(std.mem.endsWith(u8, sql, "commit;"));
     return sql;
 }
 
 fn queued(buf: []u8, record: Record, book: *const Book, pos: []const u8, when_ms: u64) ![]const u8 {
-    assert(record != .local_most_recent_read); // Kept only here, never queued
+    const kept_only_here = record == .local_most_recent_read;
+    assert(!kept_only_here);
     const row = try std.fmt.bufPrint(buf, queue_format, .{
         .id = record.id(),
         .dataset = @backingInt(record),

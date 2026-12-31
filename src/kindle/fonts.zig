@@ -1,9 +1,6 @@
-//! The Kindle's typefaces: its own, in its system folder, each family's four files in
-//! the order model/device.zig `typeface_names` names them; the reader's own, in the
-//! fonts folder on the Kindle's drive (the one the Kindle itself reads sideloaded fonts
-//! from); and its Chinese typeface, for characters the others haven't got. Data alone:
-//! what is done with them is src/font_files.zig's. Conforms to platform/contracts.zig
-//! `SystemFonts`.
+//! The Kindle's typefaces: its own, in the order model/device.zig `typeface_names` names
+//! them, the reader's own, in the folder the Kindle itself reads sideloaded fonts from, and
+//! its Chinese one. src/font_files.zig offers them (platform/contracts.zig `SystemFonts`).
 const paths = @import("paths.zig");
 
 const font_dir = paths.kindle_fonts ++ "/";

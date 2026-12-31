@@ -11,8 +11,8 @@ const id_extra = "-_.";
 const guid_extra = "!-_.";
 
 comptime {
-    // Nothing that could end a quoted string or start another command gets through.
-    for ("'\"`$;|&<>()\\ \t\n*?[]{}~#=%") |c| {
+    const ends_a_string_or_starts_a_command = "'\"`$;|&<>()\\ \t\n*?[]{}~#=%";
+    for (ends_a_string_or_starts_a_command) |c| {
         assert(std.mem.indexOfScalar(u8, id_extra, c) == null);
         assert(std.mem.indexOfScalar(u8, guid_extra, c) == null);
     }

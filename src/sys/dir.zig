@@ -18,18 +18,18 @@ const depth_max: u32 = file.path_bytes_max / 2;
 /// names): a device holds far fewer. A walk that reaches it stops there, and says so.
 const steps_max: u32 = 1 << 24;
 
-/// What a walk found: its files; the folders that couldn't be listed whole (one that
-/// won't open, or a listing the system broke off), what was listed of them passed on,
-/// which a walk again finds the same while they stay so; and whether it stopped short
-/// of the end, for want of memory or past `steps_max` names, which a walk with more
-/// memory doesn't.
-pub const Walked = struct { files: u32 = 0, unreadable: u32 = 0, cut_short: bool = false };
+/// What a walk found.
+pub const Walked = struct {
+    files: u32 = 0,
+    /// Folders that can't be read, and won't be by a walk again while they stay so.
+    unreadable: u32 = 0,
+    /// Whether it stopped short, for what another walk may not (no memory or descriptors,
+    /// the drive failing), or past `steps_max`.
+    cut_short: bool = false,
+};
 
-/// Calls `each(context, path)` for every file under `root` whose name ends with one of
-/// `suffixes` (ignoring case), as it's found. Hidden folders, and folders whose names end
-/// with one of `skipped` (the device's own beside its books, its family's to say), are
-/// passed over. `alloc` holds only the folders on the way down and the names of those
-/// still to walk beside them, never the files.
+/// Calls `each(context, path)` for every file under `root`, hidden folders and those in
+/// `skipped` passed over, whose name ends with one of `suffixes` in any case.
 pub fn walk(
     alloc: std.mem.Allocator,
     root: []const u8,
@@ -61,9 +61,10 @@ pub fn walk(
         const name = top.folders.items[top.folder_next];
         top.folder_next += 1;
         var path_buffer: [file.path_bytes_max]u8 = undefined;
-        const path = path_in(&path_buffer, top.path, name) catch
-            continue; // Longer than Linux opens: it can't hold a book either
-        assert(stack.items.len <= depth_max); // Each level adds to a path that fits
+        const path = path_in(&path_buffer, top.path, name) catch |err| switch (err) {
+            error.NoSpaceLeft => continue,
+        };
+        assert(stack.items.len <= depth_max);
         const frame = Frame.open(alloc, path, kinds, &walked, context, each) catch {
             walked.cut_short = true;
             continue;
@@ -95,7 +96,6 @@ pub fn find_files(
     }
     const walked = try walk(alloc, root, &.{suffix}, skipped, &found, Found.add);
     if (found.failed) return error.OutOfMemory;
-    // What was found is listed; that it isn't everything is said
     if (walked.cut_short) log.info("walk: {s} only partly listed", .{root});
     if (walked.unreadable > 0) {
         log.info("walk: {d} folders under {s} unreadable", .{ walked.unreadable, root });
@@ -157,10 +157,9 @@ const Frame = struct {
             failed: bool = false,
 
             fn entry(l: *@This(), name: []const u8, is_dir: bool) void {
-                assert(name.len > 0); // What calls.each_entry passes on: never "." or ".."
+                assert(name.len > 0);
                 if (name[0] == '.') return;
                 if (is_dir) {
-                    // Exactly as the device names its own: a name's case is its own
                     for (l.kinds.skipped) |suffix| {
                         if (std.mem.endsWith(u8, name, suffix)) return;
                     }
@@ -176,8 +175,9 @@ const Frame = struct {
                 }
                 if (!ends_with_one(name, l.kinds.suffixes)) return;
                 var path_buffer: [file.path_bytes_max]u8 = undefined;
-                // Longer than Linux opens
-                const path = path_in(&path_buffer, l.frame.path, name) catch return;
+                const path = path_in(&path_buffer, l.frame.path, name) catch |err| switch (err) {
+                    error.NoSpaceLeft => return,
+                };
                 l.walked.files += 1;
                 each(l.context, path);
             }
@@ -189,9 +189,6 @@ const Frame = struct {
             .walked = walked,
             .context = context,
         };
-        // A folder not listed whole: what's past where it stopped isn't known to be gone.
-        // Unreadable, it's the same at every walk while the folder stays so; cut short
-        // (no descriptors, memory, a drive failing), the next walk may list it all
         switch (sys.each_entry(frame.path, &listing, Listing.entry)) {
             .whole => {},
             .unreadable => walked.unreadable += 1,
@@ -210,8 +207,7 @@ const Frame = struct {
     }
 };
 
-test "files are found however deep their folders are, past the six levels once walked" {
-    const linux = sys;
+test "files are found however deep their folders are, but not in a folder to skip" {
     var root_buffer: [64]u8 = undefined;
     const root = try test_paths.folder_path(&root_buffer, "dir-test");
     defer test_paths.remove_folder(root);
@@ -219,30 +215,29 @@ test "files are found however deep their folders are, past the six levels once w
     @memcpy(path_buffer[0..root.len], root);
     var len: u32 = @intCast(root.len);
     path_buffer[len] = 0;
-    // Twenty folders deep, an EPUB at each level
-    for (0..20) |level| {
+    const levels = 20;
+    for (0..levels) |level| {
         const name = try std.fmt.bufPrintSentinel(path_buffer[len..], "/b{d}.epub", .{level}, 0);
-        const rc = linux.open(path_buffer[0 .. len + name.len :0], .{
+        const rc = sys.open(path_buffer[0 .. len + name.len :0], .{
             .ACCMODE = .WRONLY,
             .CREAT = true,
         }, 0o644);
         try std.testing.expect(!os.failed(rc));
-        _ = linux.close(@intCast(rc));
+        _ = sys.close(@intCast(rc));
         const folder = try std.fmt.bufPrintSentinel(path_buffer[len..], "/d{d}", .{level}, 0);
         len += @intCast(folder.len);
-        _ = linux.mkdir(path_buffer[0..len :0], 0o755);
+        _ = sys.mkdir(path_buffer[0..len :0], 0o755);
     }
-    // And one in a folder passed over, as a device's sidecars are
     var skipped_buffer: [file.path_bytes_max]u8 = undefined;
     const skipped = try std.fmt.bufPrintSentinel(&skipped_buffer, "{s}/b.sdr", .{root}, 0);
-    _ = linux.mkdir(skipped, 0o755);
+    _ = sys.mkdir(skipped, 0o755);
     var inside_buffer: [file.path_bytes_max]u8 = undefined;
     const inside = try std.fmt.bufPrintSentinel(&inside_buffer, "{s}/c.epub", .{skipped}, 0);
     try std.testing.expect(file.write_small(inside, "PK"));
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const found = try find_files(arena.allocator(), root, ".EPUB", &.{".sdr"});
-    try std.testing.expectEqual(@as(usize, 20), found.len);
+    try std.testing.expectEqual(@as(usize, levels), found.len);
 }
 
 test "a folder that can't be read is unreadable, not a walk cut short to try again" {
@@ -251,15 +246,15 @@ test "a folder that can't be read is unreadable, not a walk cut short to try aga
     defer test_paths.remove_folder(root);
     var path_buffer: [file.path_bytes_max]u8 = undefined;
     const closed = try path_in(&path_buffer, root, "closed");
-    _ = sys.mkdir(closed, 0o000); // Ignored: the walk below says
+    try std.testing.expect(!os.failed(sys.mkdir(closed, 0o000)));
     var out: [64]u8 = undefined;
     const open_again = [_:null]?[*:0]const u8{ "/bin/chmod", "755", closed };
-    defer _ = process.run(&open_again, &out); // Ignored: rm says if it can't remove it
+    defer _ = process.run(&open_again, &out);
     var found: Found = .{ .alloc = std.testing.allocator };
     defer found.list.deinit(std.testing.allocator);
     const walked = try walk(std.testing.allocator, root, &.{".epub"}, &.{}, &found, Found.add);
     try std.testing.expectEqual(@as(u32, 1), walked.unreadable);
-    try std.testing.expect(!walked.cut_short); // The same at the next walk: not retried
+    try std.testing.expect(!walked.cut_short);
 }
 
 /// Whether `name` ends with one of `suffixes`, ignoring case.

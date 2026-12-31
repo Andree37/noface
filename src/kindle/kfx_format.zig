@@ -12,8 +12,8 @@ pub const ParseError = @typeInfo(parse_returns).error_union.error_set;
 const parse_returns = @typeInfo(@TypeOf(kfx.parse)).@"fn".return_type.?;
 
 const container_magic = "CONT";
-/// What Amazon's protected books (most bought from it) start with: KFX all the same,
-/// which noface leaves to the Kindle's own reader.
+/// What Amazon's protected books (most bought from it) start with: KFX all the same, which
+/// noface leaves to the Kindle's own reader.
 const protected_magic = "\xeaDRMION\xee";
 
 /// Whether `data` starts as a KFX book does, protected or not.
@@ -23,25 +23,21 @@ pub fn sniff(data: []const u8) bool {
 }
 
 /// KFX's parts are read into `alloc` alone: no scratch is needed.
-pub fn parse(
-    alloc: std.mem.Allocator,
-    scratch: *memory.Region,
-    data: []const u8,
-) ParseError!book.Book {
-    _ = scratch;
-    assert(sniff(data)); // Asked only of what said it's one
-    assert(data.len >= container_magic.len); // Its magic at least, which sniff read
+pub fn parse(alloc: std.mem.Allocator, _: *memory.Region, data: []const u8) ParseError!book.Book {
+    assert(sniff(data));
+    assert(data.len >= container_magic.len);
     if (std.mem.startsWith(u8, data, protected_magic)) return error.Encrypted;
-    // A file of its magic alone is a book's bytes all the same: kfx.zig refuses it
     return kfx.parse(alloc, data);
 }
 
 /// The book's own cover picture, inside `data`, if it has one.
 pub fn cover(data: []const u8) ?[]const u8 {
     const picture = kfx.cover_image(data) orelse return null;
-    // A part of the book's own bytes, never a copy
-    assert(@intFromPtr(picture.ptr) >= @intFromPtr(data.ptr));
-    assert(@intFromPtr(picture.ptr) + picture.len <= @intFromPtr(data.ptr) + data.len);
+    const starts_inside = @intFromPtr(picture.ptr) >= @intFromPtr(data.ptr);
+    const picture_end = @intFromPtr(picture.ptr) + picture.len;
+    const ends_inside = picture_end <= @intFromPtr(data.ptr) + data.len;
+    assert(starts_inside);
+    assert(ends_inside);
     return picture;
 }
 

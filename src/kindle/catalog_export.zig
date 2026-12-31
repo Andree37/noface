@@ -1,12 +1,9 @@
-//! Writes the book list (library.tsv) from the Kindle's catalog: `noface-launch export`,
-//! run before noface starts and by noface itself to refresh (src/kindle/catalog.zig).
-//!
-//! The catalog is copied first, so sqlite3 never holds Amazon's own open, and the list
-//! is written beside the old one and renamed over it only when it has something in it.
+//! Writes the book list (library.tsv) from a copy of the Kindle's catalog, so sqlite3 never
+//! holds Amazon's own open: `noface-launch export`, run before noface starts and by noface
+//! itself to refresh (src/kindle/catalog.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.catalog_export);
 const process = @import("../sys/process.zig");
 const paths = @import("paths.zig");
@@ -23,39 +20,27 @@ const failed = os.failed;
 /// (src/launch.zig `device_folders`).
 pub const library_path = paths.data_dir ++ "/" ++ own_paths.data.library;
 const library_tmp = library_path ++ file.Beside.suffix;
-/// Where sqlite3 may be: busybox sh's own search path when none is set, which is how
-/// noface ran it before.
+/// Where sqlite3 may be: busybox sh's own search path when none is set.
 const sqlite_places = [_][*:0]const u8{
     "/sbin/sqlite3",
     "/usr/sbin/sqlite3",
     "/bin/sqlite3",
     "/usr/bin/sqlite3",
 };
-/// Longest the whole export may take, the copy and the query: past it sqlite3 is
-/// stopped and the copy removed, so whoever runs the export waits a little longer than
-/// this and it always cleans up after itself. A catalog of thousands of books takes
-/// well under a second.
+/// Longest the whole export may take, the copy and the query, before sqlite3 is stopped; one
+/// of thousands of books takes well under a second.
 pub const time_max_ms = 60_000;
 
-/// One line per book: its file, title, author, progress, last opened, read state,
-/// cover, when it was added (`added_date`), whether it's on the Kindle (0), in the
-/// cloud (1) or downloading (2), its ids for the store, whether it was copied onto the
-/// Kindle (1) rather than bought or sent (0), and Amazon's latest place for it from any
-/// device, its position and when, in ms (both empty when there's none).
-/// src/kindle/catalog.zig reads it. Each copy the export could make of the stock
-/// library's record and of Amazon's places is attached first, in the same sqlite3;
-/// without one, its columns are filled as a book that has none.
+/// One line per book, of `columns` and what the attached copies add, which
+/// src/kindle/catalog.zig reads. A copy that isn't there leaves its columns as for none.
 pub fn query(comptime with: Attached) [:0]const u8 {
     const attach_assets = "attach '" ++ paths.assets_copy ++ "' as assets; ";
     const attach_notes = "attach '" ++ paths.annotations_copy ++ "' as notes; ";
     const sql = (if (with.assets) attach_assets else "") ++
         (if (with.notes) attach_notes else "") ++
         columns ++ ", " ++
-        // Every book counts as bought or sent, as Amazon names all but a copied one
-        (if (with.assets) sideloaded_from_assets else "0") ++ ", " ++
-        (if (with.notes) outside_from_notes else "char(9)") ++ from_entries;
-    // The attached copies come first, then one select over the catalog's books: each
-    // check a step a byte, compared at build time
+        (if (with.assets) sideloaded_from_assets else bought_or_sent) ++ ", " ++
+        (if (with.notes) outside_from_notes else no_place) ++ from_entries;
     @setEvalBranchQuota(2 * sql.len);
     const first = if (with.assets) attach_assets else if (with.notes) attach_notes else columns;
     comptime assert(std.mem.startsWith(u8, sql, first));
@@ -66,24 +51,23 @@ pub fn query(comptime with: Attached) [:0]const u8 {
 /// Which copies the export made, to attach: the stock library's record, Amazon's places.
 pub const Attached = struct { assets: bool, notes: bool };
 
-/// Whether a book was copied onto the Kindle, by the stock library's own flag, read
-/// from the copy attached as `assets`.
+/// What stands in for `sideloaded_from_assets`: Amazon names all but a copied book.
+const bought_or_sent = "0";
+/// What stands in for `outside_from_notes`: its two columns, both empty.
+const no_place = "char(9)";
+/// Whether a book was copied onto the Kindle (1) or bought or sent (0), by the stock
+/// library's own flag, read from the copy attached as `assets`.
 const sideloaded_from_assets = "coalesce((select SIDELOAD from assets.Nodes " ++
     "where ASIN = p_cdeKey limit 1), 0)";
-/// Amazon's latest place for a book, `kindle.most_recent_read` from whichever device
-/// made it (src/kindle/reading_place.zig), from the copy attached as `notes`: its
-/// position, a tab and its time, two columns in one, or a tab alone for none.
+/// Amazon's latest place for a book from any device (reading_place.zig), from the copy
+/// attached as `notes`: its position, a tab and its time in ms, or a tab alone for none.
 const outside_from_notes = "coalesce((select " ++
     "json_extract(serialized_payload, '$.position.shortPosition') || char(9) || " ++
     "modified_time from notes.server_view where dataset = 4 and p_cdeKey != '' and " ++
     "substr(dataset_id, 1, length(p_cdeKey) + 1) = p_cdeKey || '-' " ++
     "order by modified_time desc limit 1), char(9))";
-/// The books listed: every KFX file; every book in the cloud the home screen shows; and a
-/// PDF the store sent, once downloaded, which the catalog keeps beside an archived row
-/// of its key (hidden from the home screen as it's here). So that PDF is listed by its
-/// key, as it was in the cloud, and a book hidden there stays hidden once downloaded
-/// (model/hidden.zig); a PDF copied over the cable has no such row, and is noface's
-/// walk's, by its path.
+/// The books listed: every KFX file, every book in the cloud the home screen shows, and a PDF
+/// the store sent, once downloaded, told by the archived row the catalog keeps of its key.
 const from_entries = " from Entries where p_location like '%.kfx'" ++
     " or (p_isArchived = 1 and p_isVisibleInHome = 1 and p_type = 'Entry:Item')" ++
     " or (p_location like '%.pdf' and p_type = 'Entry:Item' and p_cdeKey != '' and " ++
@@ -96,32 +80,28 @@ const columns = "select " ++
     "coalesce(p_percentFinished, 0), coalesce(p_lastAccess, 0), " ++
     "coalesce(p_readState, 0), " ++
     one_line("coalesce(p_thumbnail, '')") ++ ", " ++
-    added_date ++ ", " ++
-    "case when p_isDownloading = 1 then 2 " ++
-    "when coalesce(p_location, '') = '' then 1 else 0 end, " ++
+    added_date ++ ", " ++ where_it_is ++ ", " ++
     one_line("coalesce(p_cdeKey, '')") ++ ", " ++
     one_line("coalesce(p_cdeType, '')") ++ ", " ++
     one_line("coalesce(p_guid, '')");
 
-/// When a book was added: to the account, by the store's own date, which a book keeps in
-/// the cloud, coming down and here; else, for a book the account never had (one copied
-/// on), when the device first listed it. The device's date of change is set as a book
-/// downloads, and would move it to the top of the newest when the reader only asked for it.
-/// Both are seconds since 1970 in the catalog, as its last-opened date is (the test
-/// "a book is added when the account had it" holds rows of a catalog's shape). A date
-/// that isn't one (0 or below, which a catalog may hold where it has none) counts as
-/// none, so the next is taken, never a book added in 1970.
+/// Whether a book is on the Kindle (0), in the cloud (1) or downloading (2).
+const where_it_is = "case when p_isDownloading = 1 then 2 " ++
+    "when coalesce(p_location, '') = '' then 1 else 0 end";
+
+/// When a book was added, in seconds since 1970: to the account, by the store's own date, or
+/// for one it never had, when the device first listed it. The device's moves on a download.
 const added_date = "coalesce(" ++ positive("p_purchaseDate") ++ ", " ++
     positive("p_modificationTime") ++ ", 0)";
 
-/// `column` when it's above 0, else null, for `coalesce` to pass over.
+/// `column` when it's above 0, else null, for `coalesce` to pass over: a catalog may hold 0
+/// or below where it has no date.
 fn positive(comptime column: []const u8) []const u8 {
     return "case when " ++ column ++ " > 0 then " ++ column ++ " end";
 }
 
-/// A text column with its tabs, line feeds and carriage returns made spaces: sqlite3
-/// writes values as they are, so a title with a tab would shift every column after it,
-/// and one with a line break would split its book in two.
+/// A text column with its tabs and line breaks made spaces: sqlite3 writes values as they
+/// are, and a tab would shift every column after it, a line break split a book in two.
 fn one_line(comptime column: []const u8) []const u8 {
     const tab = "char(9)";
     const line_feed = "char(10)";
@@ -130,11 +110,8 @@ fn one_line(comptime column: []const u8) []const u8 {
         ", ' '), " ++ carriage_return ++ ", ' ')";
 }
 
-/// Where the catalog is copied for sqlite3 to read: RAM when it's small, as nearly
-/// every account's is; else the data folder on the user drive, slower but large. /tmp
-/// holds /var too, which Amazon's services write to, and is 64 MB with ~55 free: a
-/// copy of at most 8 MB always leaves them room. A catalog that can't be measured
-/// counts as large, so nothing goes to RAM unmeasured.
+/// The most copied to /tmp, which holds /var too, is 64 MB with about 55 free, and must
+/// leave Amazon's services room there.
 const copy_to_ram_bytes_max: u64 = 8 << 20;
 const copy_in_ram: [*:0]const u8 = paths.catalog_copy;
 const copy_on_drive: [*:0]const u8 = paths.data_dir ++ "/kf-cc.db";
@@ -143,8 +120,6 @@ const copy_on_drive: [*:0]const u8 = paths.data_dir ++ "/kf-cc.db";
 const sqlite_sidecars = [_][]const u8{ "-journal", "-wal", "-shm" };
 
 comptime {
-    // The copy goes to RAM first, which the Kindle has little of: it's removed straight
-    // after, and taken only with room to spare
     assert(std.mem.startsWith(u8, paths.catalog_copy, "/tmp/"));
     assert(std.mem.endsWith(u8, library_tmp, file.Beside.suffix));
     assert(copy_to_ram_bytes_max < 64 << 20);
@@ -163,16 +138,12 @@ pub fn run() void {
         return;
     }
     defer remove_copy(copy);
-    // Which books were copied on, from the stock library's record, and where Amazon has
-    // each from any device: copied too, and left out when there's none to copy, or it
-    // wouldn't fit in RAM
     const with: Attached = .{
         .assets = copy_small(paths.assets, paths.assets_copy),
         .notes = copy_annotations(),
     };
     defer if (with.assets) remove_copy(paths.assets_copy);
     defer if (with.notes) remove_copy(paths.annotations_copy);
-    if (with.notes) assert(file.exists(paths.annotations_copy));
     const sql: [*:0]const u8 = switch (with.assets) {
         inline else => |assets| switch (with.notes) {
             inline else => |notes| query(.{ .assets = assets, .notes = notes }),
@@ -183,26 +154,30 @@ pub fn run() void {
     const finished = finished: {
         const pid = service.spawn_to_file(&argv, &envp, library_tmp, .replace, false) orelse
             break :finished false;
-        // Its exit code isn't the measure, as it wasn't before: what it wrote is
-        break :finished process.wait_until(pid, deadline) != null;
+        const ended = process.wait_until(pid, deadline) != null;
+        break :finished ended;
     };
-    // Cut short, the list may be part of one: the old one stays
     if (!finished) {
         log.info("export: sqlite3 didn't finish", .{});
-        _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
+        os.remove(library_tmp);
         return;
     }
+    put_in_place();
+}
+
+/// Puts the list sqlite3 wrote in the old one's place, if it has something in it and isn't
+/// the same: one left as it was tells the library nothing changed.
+fn put_in_place() void {
+    comptime assert(std.mem.startsWith(u8, library_tmp, library_path));
+    comptime assert(library_tmp.len > library_path.len);
     if (file.size_of(library_tmp) == 0) return;
-    // The same list as before is left as it was, so the library sees nothing changed
-    // (by its size and change time) and needn't read every book again
     if (same_contents(library_tmp, library_path)) {
-        _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
+        os.remove(library_tmp);
         return;
     }
-    // On the drive before it's renamed over the old list, as sys/file.zig's `Beside`
     if (!file.sync(library_tmp)) {
         log.info("export: couldn't put {s} on the drive", .{library_tmp});
-        _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
+        os.remove(library_tmp);
         return;
     }
     if (failed(calls.rename(library_tmp, library_path))) {
@@ -214,18 +189,16 @@ pub fn run() void {
 /// enough. Whether it did.
 fn copy_small(source: [*:0]const u8, target: [*:0]const u8) bool {
     assert(std.mem.startsWith(u8, std.mem.sliceTo(target, 0), "/tmp/"));
-    const bytes = file.size_of(source);
-    if (bytes == 0) return false; // None, or not measured
-    if (bytes > copy_to_ram_bytes_max) return false;
-    return file.copy_file(source, target);
+    const fits_in_ram = copy_place(file.size_of(source)) == copy_in_ram;
+    return fits_in_ram and file.copy_file(source, target);
 }
 
-/// Copies Amazon's places, the current account's database: the one changed last, as
-/// an earlier account's folder can be there too. Whether it did.
+/// Copies Amazon's places, the current account's database: the one changed last, as an
+/// earlier account's folder can be there too. Whether it did.
 fn copy_annotations() bool {
     var newest: Newest = .{};
-    // Ignored: a folder listed in part still names the newest database it saw
-    _ = calls.each_entry(paths.annotations_dir, &newest, Newest.entry);
+    const listed = calls.each_entry(paths.annotations_dir, &newest, Newest.entry);
+    if (listed == .cut_short) log.info("export: {s} not listed whole", .{paths.annotations_dir});
     const found = newest.found() orelse return false;
     return copy_small(found, paths.annotations_copy);
 }
@@ -239,12 +212,13 @@ const Newest = struct {
     fn entry(n: *Newest, name: []const u8, is_dir: bool) void {
         assert(name.len > 0);
         if (!is_dir) return;
-        if (name[0] == '.') return; // The folder itself and the one above it
+        const itself_or_above = name[0] == '.';
+        if (itself_or_above) return;
         var folder_buffer: [annotations_path_bytes_max]u8 = undefined;
         const folder = path_in(&folder_buffer, paths.annotations_dir, name) catch return;
         var buffer: [annotations_path_bytes_max]u8 = undefined;
         const path = path_in(&buffer, folder, paths.annotations_name) catch return;
-        const facts = calls.facts_at(path) orelse return; // No database in this one
+        const facts = calls.facts_at(path) orelse return;
         if (facts.modified_s <= n.modified_s) return;
         @memcpy(n.buffer[0 .. path.len + 1], path[0 .. path.len + 1]);
         n.len = @intCast(path.len);
@@ -273,13 +247,13 @@ fn copy_place(catalog_bytes: u64) [*:0]const u8 {
 fn remove_copy(copy: [*:0]const u8) void {
     assert(copy[0] == '/');
     const name = std.mem.sliceTo(copy, 0);
-    _ = calls.unlink(copy); // Ignored: gone already: then there's nothing to remove
+    os.remove(copy);
     for (sqlite_sidecars) |suffix| {
         var buffer: [128]u8 = undefined;
         const beside = std.fmt.bufPrintSentinel(&buffer, "{s}{s}", .{ name, suffix }, 0) catch
             continue;
         assert(std.mem.startsWith(u8, beside, name));
-        _ = calls.unlink(beside); // Ignored: most are never made
+        os.remove(beside);
     }
 }
 
@@ -309,7 +283,12 @@ test "a small catalog is copied to RAM, a large or unmeasured one to the user dr
     try std.testing.expectEqual(copy_on_drive, copy_place(0));
 }
 
-test "every query lists the fourteen columns the library reads, the last two in one" {
+/// The columns the library reads (catalog.zig), the last two, a place and its time, made
+/// by one of the query's.
+const columns_read = 15;
+const columns_selected = columns_read - 1;
+
+test "every query lists the columns the library reads, the last two in one" {
     const queries = [_][]const u8{
         query(.{ .assets = true, .notes = true }),
         query(.{ .assets = true, .notes = false }),
@@ -317,7 +296,6 @@ test "every query lists the fourteen columns the library reads, the last two in 
         query(.{ .assets = false, .notes = false }),
     };
     for (queries) |q| {
-        // Commas outside brackets part the columns
         const start = std.mem.indexOf(u8, q, "select ").?;
         const select = q[start..std.mem.indexOf(u8, q, " from Entries").?];
         var count: u32 = 1;
@@ -325,40 +303,53 @@ test "every query lists the fourteen columns the library reads, the last two in 
         for (select) |c| {
             if (c == '(') depth += 1;
             if (c == ')') depth -= 1;
-            if (c == ',' and depth == 0) count += 1;
+            const parts_columns = c == ',' and depth == 0;
+            if (parts_columns) count += 1;
         }
-        try std.testing.expectEqual(@as(u32, 14), count);
+        try std.testing.expectEqual(@as(u32, columns_selected), count);
     }
 }
 
-test "a title with a tab or a line break stays one line of fifteen columns" {
+test "a title with a tab or a line break stays one line of the columns the library reads" {
     var out: [1024]u8 = undefined;
     const rows = try test_export(&out, "insert into Entries (p_location, p_titles_0_nominal) " ++
         "values ('/mnt/us/documents/a.kfx', 'One' || char(9) || 'Two' || char(10) || 'Three');");
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, rows, "\n")); // One book
-    try std.testing.expectEqual(@as(usize, 14), std.mem.count(u8, rows, "\t")); // Fifteen columns
+    const books = 1 + std.mem.count(u8, rows, "\n");
+    const columns_made = 1 + std.mem.count(u8, rows, "\t");
+    try std.testing.expectEqual(@as(usize, 1), books);
+    try std.testing.expectEqual(@as(usize, columns_read), columns_made);
     try std.testing.expect(std.mem.indexOf(u8, rows, "One Two Three") != null);
 }
 
-test "a book is added when the account had it, not when it came down, in seconds" {
+test "a book is added when the account had it, not when it came down" {
+    const in_the_cloud = "(null, null, 1780160239, 1780760436, 0, 1, 1, 'Entry:Item')";
+    const coming_down = "('/mnt/us/documents/b.kfx', 1796321661, 1780160239, 1796321662, " ++
+        "1, 0, 1, 'Entry:Item')";
+    try expect_added(in_the_cloud ++ ", " ++ coming_down, &.{ "1780160239", "1780160239" });
+}
+
+test "a book the store has no date for is added when the device listed it, never in 1970" {
+    const never_sold = "('/mnt/us/documents/c.kfx', 1764614178, null, 1764614178, " ++
+        "0, 0, 1, 'Entry:Item')";
+    const dated_zero = "('/mnt/us/documents/d.kfx', 1764614178, 0, 1764614178, " ++
+        "0, 0, 1, 'Entry:Item')";
+    const dated_below = "('/mnt/us/documents/e.kfx', 1764614178, -1, 1764614178, " ++
+        "0, 0, 1, 'Entry:Item')";
+    const listed = "1764614178";
+    const books = never_sold ++ ", " ++ dated_zero ++ ", " ++ dated_below;
+    try expect_added(books, &.{ listed, listed, listed });
+}
+
+/// Checks that the books of a catalog made of `books`, rows of its shape with the dates in
+/// seconds a Kindle's have, are listed as added at `expected`.
+fn expect_added(comptime books: []const u8, expected: []const []const u8) !void {
+    comptime assert(books.len > 0);
+    assert(expected.len > 0);
     var out: [1024]u8 = undefined;
-    // Rows of a catalog's shape: dates in seconds, a year or so apart, as a Kindle's are.
-    // In the cloud, then coming down, which the device dates; one copied on, which the
-    // store never sold; and two whose store date isn't one (0, and below), as a catalog
-    // may hold where it has none: added when the device listed them, never in 1970
     const rows = try test_export(&out, "insert into Entries (p_location, " ++
         "p_modificationTime, p_purchaseDate, p_lastAccess, p_isDownloading, " ++
-        "p_isArchived, p_isVisibleInHome, p_type) values " ++
-        "(null, null, 1780160239, 1780760436, 0, 1, 1, 'Entry:Item'), " ++
-        "('/mnt/us/documents/b.kfx', 1796321661, 1780160239, 1796321662, 1, 0, 1, " ++
-        "'Entry:Item'), " ++
-        "('/mnt/us/documents/c.kfx', 1764614178, null, 1764614178, 0, 0, 1, 'Entry:Item'), " ++
-        "('/mnt/us/documents/d.kfx', 1764614178, 0, 1764614178, 0, 0, 1, 'Entry:Item'), " ++
-        "('/mnt/us/documents/e.kfx', 1764614178, -1, 1764614178, 0, 0, 1, 'Entry:Item');");
+        "p_isArchived, p_isVisibleInHome, p_type) values " ++ books ++ ";");
     const added_column = 7;
-    const expected = [_][]const u8{
-        "1780160239", "1780160239", "1764614178", "1764614178", "1764614178",
-    };
     var lines = std.mem.splitScalar(u8, rows, '\n');
     for (expected) |added| {
         var fields = std.mem.splitScalar(u8, lines.next().?, '\t');
@@ -370,13 +361,14 @@ test "a book is added when the account had it, not when it came down, in seconds
 
 test "a PDF the store sent is listed once downloaded, by its key; one copied on isn't" {
     var out: [1024]u8 = undefined;
-    // The sent PDF downloaded, beside its archived row, hidden from the home screen; and
-    // a PDF copied over the cable, which the device lists by a key of its own
+    const sent_and_downloaded = "('/mnt/us/documents/Sent.pdf', 'KEYSENT', 'PDOC', 0, 1, " ++
+        "'Entry:Item')";
+    const its_archived_row = "(null, 'KEYSENT', 'PDOC', 1, 0, 'Entry:Item')";
+    const copied_by_cable = "('/mnt/us/documents/Copied.pdf', '*KEYCOPIED', 'PDOC', 0, 1, " ++
+        "'Entry:Item')";
     const rows = try test_export(&out, "insert into Entries (p_location, p_cdeKey, " ++
         "p_cdeType, p_isArchived, p_isVisibleInHome, p_type) values " ++
-        "('/mnt/us/documents/Sent.pdf', 'KEYSENT', 'PDOC', 0, 1, 'Entry:Item'), " ++
-        "(null, 'KEYSENT', 'PDOC', 1, 0, 'Entry:Item'), " ++
-        "('/mnt/us/documents/Copied.pdf', '*KEYCOPIED', 'PDOC', 0, 1, 'Entry:Item');");
+        sent_and_downloaded ++ ", " ++ its_archived_row ++ ", " ++ copied_by_cable ++ ";");
     var lines = std.mem.splitScalar(u8, rows, '\n');
     const sent = lines.next().?;
     try std.testing.expect(std.mem.startsWith(u8, sent, "/mnt/us/documents/Sent.pdf\t"));
@@ -384,16 +376,16 @@ test "a PDF the store sent is listed once downloaded, by its key; one copied on 
     try std.testing.expectEqual(null, lines.next());
 }
 
-/// The export's rows, without the last line break, from a catalog of Amazon's columns
-/// the library reads, its books made by `insert`: run by the sqlite3 there is, as on the
-/// Kindle, into `out`. None on this computer: nothing to run, and the test is skipped.
+/// The export's rows, without the last line break, into `out`, from a catalog of Amazon's
+/// columns with books made by `insert`; the test is skipped where there's no sqlite3.
 fn test_export(out: []u8, comptime insert: []const u8) ![]const u8 {
+    comptime assert(std.mem.startsWith(u8, insert, "insert into Entries "));
     const sqlite = for (sqlite_places) |place| {
         if (file.exists(place)) break place;
     } else return error.SkipZigTest;
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const db = try test_paths.file_path(&path_buffer, "catalog-test");
-    defer _ = calls.unlink(db); // Ignored: only /tmp is left fuller
+    defer os.remove(db);
     const schema = "create table Entries (p_location, p_titles_0_nominal, j_credits, " ++
         "p_percentFinished, p_lastAccess, p_readState, p_thumbnail, p_modificationTime, " ++
         "p_purchaseDate, p_isDownloading, p_cdeKey, p_cdeType, p_guid, p_isArchived, " ++

@@ -9,12 +9,13 @@ const safe = @import("safe.zig");
 /// The reader's books the store keeps, as the screens name it.
 pub const library_name: []const u8 = "Amazon library";
 
-/// Whether the store keeps book `e`'s read mark: every book the Kindle lists, never one
-/// noface found itself, whose mark noface keeps with its place. A book listed without a
-/// key can't be marked there, so it's offered no mark (ui/book_actions.zig `needs`).
+/// Whether the store keeps book `e`'s read mark: every book the Kindle lists, never one noface
+/// found itself. One listed without a key is offered no mark (ui/book_actions.zig `needs`).
 pub fn keeps_mark(e: *const catalog.Entry) bool {
     return e.origin != .walked;
 }
+
+const log = std.log.scoped(.store);
 
 const command_size_max = 320;
 
@@ -24,16 +25,15 @@ fn read_now_action(comptime prop: []const u8, comptime fields: []const u8, args:
     const format = "echo '{{ " ++ fields ++ " }}' | /usr/bin/lipc-hash-prop com.lab126.readnow " ++
         prop;
     const values = @typeInfo(@TypeOf(args)).@"struct".field_names.len;
-    // The command fits its buffer with every value, in place of its "{s}", at its longest.
-    comptime assert(format.len + values * (safe.id_size_max - "{s}".len) < command_size_max);
-    // Paired with the callers' checks: nothing unchecked reaches the shell.
+    const longest = format.len + values * (safe.id_size_max - "{s}".len);
+    comptime assert(longest < command_size_max);
     inline for (args) |value| assert(safe.safe_id(value));
     var buf: [command_size_max]u8 = undefined;
     const command = std.fmt.bufPrintSentinel(&buf, format, args, 0) catch return;
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command };
     var out: [64]u8 = undefined;
-    // Ignored: the store answers nothing worth reading; the book's state shows in the catalog.
-    _ = process.run(&argv, &out);
+    const asked = process.run(&argv, &out) != null;
+    if (!asked) log.info("store: {s} didn't run", .{prop});
 }
 
 /// Queues the book in the cloud the catalog names by `key` and `kind` for download.

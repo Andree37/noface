@@ -1,8 +1,7 @@
-//! What the launcher (src/launch.zig) needs from Linux beyond what the app uses:
-//! leaving its caller behind, starting a program with its output in a file, waking
-//! for signals without missing one, and finding processes by name, as busybox's
-//! `killall` and `pidof` do. Linux only, made directly: the launcher runs on the
-//! device alone, and only the pure helpers here are tested on a computer.
+//! What the launcher (src/launch.zig) needs from Linux beyond what the app uses: leaving
+//! its caller behind, starting a program with its output in a file, waking for signals,
+//! and finding processes by name, as busybox's `killall` and `pidof` do. Linux only, so
+//! only the pure helpers here are tested on a computer.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;
@@ -10,6 +9,10 @@ const os = @import("os.zig");
 const calls = @import("calls.zig");
 const file = @import("file.zig");
 
+const process = @import("process.zig");
+const pipe_bytes = @import("wake_pipe.zig").pipe_bytes;
+
+const log = std.log.scoped(.service);
 const failed = os.failed;
 
 pub const Side = enum { parent, child };
@@ -25,25 +28,23 @@ comptime {
     assert(cmdline_bytes_max > comm_length_max);
 }
 
-/// Forks. The child leaves its caller's session and terminal, reads nothing, and
-/// writes to `log`, appended (to /dev/null when that can't be opened, so a closed
-/// pipe of the caller's can never end it). The parent carries on as the caller.
-pub fn detach(log: [*:0]const u8) !Side {
-    assert(log[0] == '/');
+/// Forks. The child leaves its caller's session and terminal, reads nothing, and appends
+/// what it writes to `log_path`. The parent carries on as the caller.
+pub fn detach(log_path: [*:0]const u8) !Side {
+    assert(log_path[0] == '/');
     const pid = linux.fork();
     if (failed(pid)) return error.ForkFailed;
     if (pid != 0) return .parent;
-    // Ignored: A fresh child is never a group leader, so this can't fail
-    _ = linux.setsid();
+    if (failed(linux.setsid())) log.info("still in its caller's session", .{});
     redirect(0, "/dev/null", false);
-    redirect(1, log, true);
-    redirect(2, log, true);
+    redirect(1, log_path, true);
+    redirect(2, log_path, true);
     assert(linux.getpid() > 0);
     return .child;
 }
 
 /// Points `target` (0, 1 or 2) at `path`: read, or appended to. Falls back to
-/// /dev/null, so the descriptor is never left pointing at the caller's.
+/// /dev/null, as the caller's, a pipe it may close, would end this on its next write.
 fn redirect(target: i32, path: [*:0]const u8, append: bool) void {
     assert(target >= 0);
     assert(target <= 2);
@@ -53,16 +54,18 @@ fn redirect(target: i32, path: [*:0]const u8, append: bool) void {
         .{ .ACCMODE = .RDONLY };
     var rc = linux.open(path, flags, 0o644);
     if (failed(rc)) rc = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    if (failed(rc)) return; // No /dev/null: nothing better to point it at
+    if (failed(rc)) {
+        log.info("{d} still its caller's: {s} not opened", .{ target, path });
+        return;
+    }
     const fd: i32 = @intCast(rc);
     if (fd == target) return;
-    _ = linux.dup2(fd, target); // Ignored: failing leaves the old one, which is all there is
-    _ = linux.close(fd); // Ignored: the copy stays open as `target`
+    if (failed(linux.dup2(fd, target))) log.info("{d} still its caller's", .{target});
+    os.close(fd);
 }
 
 /// Starts `argv` with `envp`, its output appended to (or written over) the file at
-/// `output`, and its errors there too when `errors_too`; else they go where ours go.
-/// Null when it couldn't be started.
+/// `output`, its errors too when `errors_too`. Null when it couldn't be started.
 pub fn spawn_to_file(
     argv: [*:null]const ?[*:0]const u8,
     envp: [*:null]const ?[*:0]const u8,
@@ -84,26 +87,37 @@ pub fn spawn_to_file(
     const fd: i32 = @intCast(opened);
     const pid = linux.fork();
     if (pid == 0) {
-        // Ignored: the copies dup2 makes lose close-on-exec, so the program writes to them
-        _ = linux.dup2(fd, 1);
-        // Ignored: already 1, the file kept close-on-exec, which would lose what it writes
-        if (fd == 1) _ = linux.fcntl(1, linux.F.SETFD, 0);
-        // Ignored: the copies dup2 makes lose close-on-exec, so the program writes to them
-        if (errors_too) _ = linux.dup2(fd, 2);
-        _ = linux.execve(argv[0].?, argv, envp); // Ignored: returns only on failure
-        linux.exit(127);
+        keep_as(fd, 1);
+        if (errors_too) keep_as(fd, 2);
+        process.become(argv, envp);
     }
-    _ = linux.close(fd); // Ignored: the child holds its own copy
+    os.close(fd);
     if (failed(pid)) return null;
     assert(pid > 0);
     assert(pid <= std.math.maxInt(i32));
     return @intCast(pid);
 }
 
-/// Wake-ups: a signal handler writes a byte to a pipe, which the waiting side polls,
-/// so a signal arriving just before a wait still ends it.
-/// Null when it couldn't be made: the waiting side looks every second instead.
+/// Makes `target` the file open on `fd`, left open as the program starts: a copy dup2
+/// makes is, and the file itself is only once it's no longer closed on exec.
+fn keep_as(fd: i32, target: i32) void {
+    assert(fd >= 0);
+    assert(target == 1 or target == 2);
+    const no_flags = 0;
+    const kept = if (fd == target)
+        linux.fcntl(target, linux.F.SETFD, no_flags)
+    else
+        linux.dup2(fd, target);
+    if (failed(kept)) log.info("a program's {d} isn't in its file", .{target});
+}
+
+/// The pipe a caught signal writes a byte to and `wait_for_wake` polls, so one arriving
+/// just before a wait still ends it: null when it couldn't be made.
 var wake_pipe: ?[2]i32 = null;
+/// Set by a signal whose byte couldn't be written, so the next wait doesn't sleep.
+var wake_unwritten = std.atomic.Value(bool).init(false);
+/// Whether signals are caught, from `listen_for_signals` on.
+var listening = false;
 /// Set by INT, TERM or HUP; read and cleared by `take_stop_request`.
 var stop_requested = std.atomic.Value(bool).init(false);
 
@@ -111,41 +125,47 @@ fn on_signal(signal: linux.SIG) callconv(.c) void {
     if (signal != .CHLD) stop_requested.store(true, .release);
     const pipe = wake_pipe orelse return;
     const byte = [1]u8{0};
-    // Ignored: full pipe: a wake-up is already waiting, which is all a byte says
-    _ = linux.write(pipe[1], &byte, 1);
+    if (failed(linux.write(pipe[1], &byte, 1))) wake_unwritten.store(true, .release);
 }
 
-/// Catches INT, TERM and HUP (a request to stop) and CHLD (a child ended), so
-/// `wait_for_wake` returns for them. False when the wake-up pipe can't be made: the
-/// requests are still caught, and `take_stop_request` still sees them.
+/// Catches INT, TERM and HUP (a request to stop) and CHLD (a child ended), for
+/// `take_stop_request`, and `wait_for_wake` too when true: false without a wake-up pipe.
 pub fn listen_for_signals() bool {
-    assert(wake_pipe == null); // Once
+    assert(!listening);
+    assert(wake_pipe == null);
     var pipe: [2]i32 = undefined;
     const piped = !failed(linux.pipe2(&pipe, .{ .CLOEXEC = true, .NONBLOCK = true }));
-    // Made before any handler is, so a handler sees it whole or not at all
     if (piped) wake_pipe = pipe;
     var action = std.mem.zeroes(linux.Sigaction);
     action.handler = .{ .handler = on_signal };
     action.flags = linux.SA.NOCLDSTOP | linux.SA.RESTART;
     for ([_]linux.SIG{ .CHLD, .INT, .TERM, .HUP }) |signal| {
         const rc = linux.sigaction(signal, &action, null);
-        // Only KILL and STOP can't be caught, and a handler of ours is a valid address
         assert(!failed(rc));
     }
+    listening = true;
     return piped;
+}
+
+/// Whether a request to stop is kept for `take_stop_request`, rather than ending this.
+pub fn stop_requests_kept() bool {
+    return listening;
 }
 
 /// Waits up to `timeout_ms` for a signal, then empties the wake-up pipe.
 pub fn wait_for_wake(timeout_ms: u32) void {
-    const pipe = wake_pipe.?; // Waited on only once `listen_for_signals` made it
+    const pipe = wake_pipe.?;
     assert(timeout_ms <= std.math.maxInt(i32));
     var fds = [_]linux.pollfd{.{ .fd = pipe[0], .events = linux.POLL.IN, .revents = 0 }};
-    _ = linux.poll(&fds, 1, @intCast(timeout_ms)); // Ignored: interrupted or timed out: look anyway
+    const wait_ms = if (wake_unwritten.swap(false, .acq_rel)) 0 else timeout_ms;
+    const timed_out = linux.poll(&fds, 1, @intCast(wait_ms)) == 0;
+    if (timed_out) return;
     var drain: [64]u8 = undefined;
-    // The pipe is non-blocking and holds at most a few pages of wake-ups
-    for (0..1024) |_| {
+    const reads_when_full = pipe_bytes / drain.len;
+    for (0..reads_when_full) |_| {
         const got = linux.read(pipe[0], &drain, drain.len);
-        if (failed(got) or got < drain.len) break;
+        const empty = failed(got) or got < drain.len;
+        if (empty) break;
     }
 }
 
@@ -176,7 +196,7 @@ const Pids = struct {
     fn add(pids: *Pids, name: []const u8, is_dir: bool) void {
         assert(pids.count <= processes_max);
         if (!is_dir or pids.count == processes_max) return;
-        const id = std.fmt.parseInt(i32, name, 10) catch return; // Not a process
+        const id = std.fmt.parseInt(i32, name, 10) catch return;
         if (id <= 0 or id == pids.own) return;
         pids.ids[pids.count] = id;
         pids.count += 1;
@@ -202,8 +222,8 @@ pub fn each_named(
 ) u32 {
     assert(name.len > 0);
     var pids: Pids = .{ .own = linux.getpid() };
-    // Ignored: /proc lists what runs now; one missed has ended or is looked for again
-    _ = calls.each_entry("/proc", &pids, Pids.add);
+    const listing = calls.each_entry("/proc", &pids, Pids.add);
+    if (listing != .whole) log.info("/proc only partly listed, for {s}", .{name});
     var found: u32 = 0;
     for (pids.ids[0..pids.count]) |pid| {
         var comm_buffer: [32]u8 = undefined;
@@ -227,7 +247,11 @@ pub fn signal_named(name: []const u8, signal: linux.SIG) u32 {
     const send = struct {
         fn send(wanted: *const linux.SIG, pid: i32, _: []const u8) void {
             assert(pid > 0);
-            _ = linux.kill(pid, wanted.*); // Ignored: ended since it was found: nothing to signal
+            const rc = linux.kill(pid, wanted.*);
+            if (!failed(rc)) return;
+            const ended_since = os.errno_of(rc) == .SRCH;
+            if (ended_since) return;
+            log.info("{d} not signalled: error {d}", .{ pid, os.errno_number(rc) });
         }
     }.send;
     const count = each_named(name, &signal, send);
@@ -235,7 +259,7 @@ pub fn signal_named(name: []const u8, signal: linux.SIG) u32 {
     return count;
 }
 
-test "processes are found by their kernel name or their program's name" {
+test "processes are found by their kernel name or their program's, never an argument's" {
     try std.testing.expect(is_named("awesome\n", "awesome\x00-c\x00x", "awesome"));
     try std.testing.expect(is_named("x\n", "/usr/bin/jobman\x00", "jobman"));
     try std.testing.expect(is_named("lipc-wait-event\n", "", "lipc-wait-event"));

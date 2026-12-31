@@ -1,12 +1,12 @@
-//! Amazon's lipc services, as the Kindle's own parts ask them (status.zig, power.zig,
-//! lights.zig, radio.zig, bluetooth.zig, warmth_schedule.zig, cloud_sync.zig): a
-//! property read or set with the lipc command line tools, given up on after one short
-//! wait, and the watchers of its events.
+//! Amazon's lipc services, as the Kindle's own parts ask them: a property read or set with
+//! the lipc command line tools, given up on after one short wait, and the watchers of its
+//! events.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
+const log = std.log.scoped(.lipc);
 
 /// Reads a property.
 pub const get_program: [*:0]const u8 = "/usr/bin/lipc-get-prop";
@@ -51,9 +51,31 @@ pub fn get(comptime service: [*:0]const u8, comptime prop: [*:0]const u8, by: u6
 pub fn set(comptime service: [*:0]const u8, comptime prop: [*:0]const u8, value: u32) void {
     var text: [value_bytes_max]u8 = undefined;
     const argv = set_command(&text, service, prop, value);
+    tell(&argv);
+}
+
+/// Runs a command that changes something, given up on as every call is, so a hung lipc
+/// can't hold a screen. Its answer says nothing: whoever needs to know reads the value back.
+pub fn tell(argv: [*:null]const ?[*:0]const u8) void {
+    assert(argv[0] != null);
     var buffer: [32]u8 = undefined;
-    // Ignored: a set answers nothing worth reading: whoever needs to know reads the value back
-    _ = process.run_until(&argv, &buffer, deadline());
+    const answered = process.run_until(argv, &buffer, deadline()) != null;
+    if (!answered) log.info("not told:{f}", .{Told{ .argv = argv }});
+}
+
+/// A command as noface's log says it: what was told to which service, past the program.
+const Told = struct {
+    argv: [*:null]const ?[*:0]const u8,
+
+    pub fn format(t: Told, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        assert(t.argv[0] != null);
+        for (std.mem.span(t.argv)[1..]) |argument| try w.print(" {s}", .{argument.?});
+    }
+};
+
+test "a command not answered is logged by its service, property and value" {
+    const told: Told = .{ .argv = &.{ set_program, "-s", "com.lab126.x", "sync", "1" } };
+    try std.testing.expectFmt("not told: -s com.lab126.x sync 1", "not told:{f}", .{told});
 }
 
 /// Room for any u32's ten digits and the closing zero, so formatting never fails.
@@ -68,8 +90,8 @@ pub fn set_command(
 ) [4:null]?[*:0]const u8 {
     comptime assert(std.mem.startsWith(u8, std.mem.span(service), service_prefix));
     comptime assert(std.mem.span(prop).len > 0);
-    comptime assert(value_bytes_max >= 10 + 1);
-    // Ten digits at most, with room after for the closing zero
+    const digits_max = comptime std.fmt.count("{d}", .{std.math.maxInt(u32)});
+    comptime assert(value_bytes_max >= digits_max + 1);
     const digits = std.fmt.printInt(text[0 .. text.len - 1], value, 10, .lower, .{});
     assert(digits > 0);
     assert(digits < text.len);
@@ -95,8 +117,8 @@ pub fn get_text(
     return std.mem.trim(u8, buffer[0..length], " \n");
 }
 
-/// Starts a child that prints the named events of one lipc publisher, one per line.
-/// Its `out` pipe is non-blocking.
+/// Starts a child that prints the named events of one lipc publisher, one per line, its
+/// `out` pipe non-blocking, as the loop that polls it reads without waiting.
 fn watch_events(comptime publisher: [*:0]const u8, comptime events: [*:0]const u8) ?process.Child {
     comptime assert(std.mem.startsWith(u8, std.mem.span(publisher), service_prefix));
     comptime assert(std.mem.span(events).len > 0);
@@ -104,18 +126,16 @@ fn watch_events(comptime publisher: [*:0]const u8, comptime events: [*:0]const u
     const child = process.spawn(&argv) orelse return null;
     assert(child.pid > 0);
     assert(child.out >= 0);
-    // Read without waiting by the loop that polls it: one that would block is stopped
     if (!linux.set_nonblocking(child.out)) {
         process.stop(child.pid);
-        _ = linux.close(child.out); // Ignored: our end of a pipe now unused
+        os.close(child.out);
         return null;
     }
     return child;
 }
 
-/// What noface watches: a publisher, and its events, comma-separated as
-/// lipc-wait-event takes them. The launcher finds these watchers by them too
-/// (src/kindle/home.zig `is_noface_watcher`).
+/// What noface watches: a publisher, and its events, comma-separated as lipc-wait-event
+/// takes them. The launcher finds these watchers by them too (home.zig).
 pub const Watched = struct { publisher: [:0]const u8, events: [:0]const u8 };
 /// Locking and waking, and the charger's coming and going too, so the status bar's
 /// bolt follows at once.
@@ -128,16 +148,12 @@ pub const usb_watched: Watched = .{ .publisher = "com.lab126.volumd", .events = 
 
 /// Locking and waking, from powerd.
 pub fn watch_power_events() ?process.Child {
-    const child = watch_events(power_watched.publisher, power_watched.events);
-    if (child) |c| assert(c.pid > 0); // Its whole group is killed on the way out
-    return child;
+    return watch_events(power_watched.publisher, power_watched.events);
 }
 
 /// A computer setting up the USB connection, from the volume manager.
 pub fn watch_usb_events() ?process.Child {
-    const child = watch_events(usb_watched.publisher, usb_watched.events);
-    if (child) |c| assert(c.pid > 0); // Its whole group is killed on the way out
-    return child;
+    return watch_events(usb_watched.publisher, usb_watched.events);
 }
 
 /// True while USB carries a network (as Jobman's SSH does) rather than file transfer.

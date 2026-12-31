@@ -5,12 +5,13 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// Fails the build unless module `M` has every declaration of contract `C`, each of
-/// exactly the type `C` gives it, and declares no `pub var`.
+/// Fails the build when module `M` hasn't every declaration of contract `C`, each of exactly
+/// the type `C` gives it, or declares a `pub var`.
 pub fn conforms(comptime M: type, comptime C: type) void {
     comptime {
         const names = @typeInfo(C).@"struct".decl_names;
-        assert(names.len > 0); // A contract asks for something
+        const asks_for_something = names.len > 0;
+        assert(asks_for_something);
         for (names) |name| {
             if (!@hasDecl(M, name)) @compileError(@typeName(M) ++ " has no " ++ name);
             const want = @field(C, name);
@@ -27,14 +28,13 @@ pub fn conforms(comptime M: type, comptime C: type) void {
 /// The most types, a module and those declared inside it, looked into for a `pub var`.
 const types_max = 64;
 
-/// Fails the build if module `M`, or a type declared inside it, declares a `pub var`:
-/// a family's state is its own. Types it names from elsewhere (std, another module)
-/// aren't looked into: their state isn't the family's.
+/// Fails the build if module `M`, or a type declared inside it, declares a `pub var`: a
+/// family's state is its own. Types it names from elsewhere aren't looked into.
 fn no_vars(comptime M: type) void {
     comptime {
         @setEvalBranchQuota(100_000);
         const module = @typeName(M);
-        var found: [types_max]type = undefined; // Every type to look into, in turn
+        var found: [types_max]type = undefined;
         found[0] = M;
         var count: u32 = 1;
         var looked: u32 = 0;
@@ -73,10 +73,10 @@ const Conforming = struct {
         return n > 0;
     }
     pub fn end() void {}
-    pub const extra: u32 = 1; // More than asked is the module's own
+    pub const unasked: u32 = 1;
 };
 
-test "a module with every declaration, of exactly its type, conforms" {
+test "a module with every declaration, of exactly its type, conforms, whatever more it has" {
     comptime conforms(Conforming, Example);
     try std.testing.expect(Conforming.look(1));
     try std.testing.expect(!Conforming.look(0));

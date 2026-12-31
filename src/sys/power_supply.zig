@@ -8,17 +8,20 @@ const sysfs = @import("sysfs.zig");
 const supplies_max = 12;
 const supply_name_bytes_max = 31;
 
-/// A power supply's role, from its type. USB_WET is a moisture sensor in the port, not
-/// a charger, though it says it's online.
+/// The type of the moisture sensor in the port, which says it's online as a charger does.
+const kind_moisture_sensor = "USB_WET";
+
+/// Whether a power supply of type `kind` is a charger.
 pub fn is_charger(kind: []const u8) bool {
-    if (std.mem.eql(u8, kind, "USB_WET")) return false;
+    if (std.mem.eql(u8, kind, kind_moisture_sensor)) return false;
     const usb = std.mem.startsWith(u8, kind, "USB");
     return usb or std.mem.eql(u8, kind, "Mains") or std.mem.eql(u8, kind, "Wireless");
 }
 
 pub const Power = struct { level: u32, plugged: bool };
 
-/// The battery's level, and whether any charger is plugged in. Null without a battery.
+/// The battery's level, and whether any charger is plugged in, of the supplies listed at
+/// this look. Null without a battery.
 pub fn power() ?Power {
     var names: [supplies_max][supply_name_bytes_max + 1]u8 = undefined;
     var lengths: [supplies_max]u8 = undefined;
@@ -51,13 +54,12 @@ fn list_supplies(
     names: *[supplies_max][supply_name_bytes_max + 1]u8,
     lengths: *[supplies_max]u8,
 ) u32 {
-    comptime assert(supplies_max <= std.math.maxInt(u8)); // A count, kept in a u8 below
+    comptime assert(supply_name_bytes_max <= std.math.maxInt(u8));
     const Into = struct {
         names: *[supplies_max][supply_name_bytes_max + 1]u8,
         lengths: *[supplies_max]u8,
         count: u32 = 0,
         fn add(into: *@This(), name: []const u8, _: bool) void {
-            // `each_entry` passes no empty names, so there's a first character
             assert(name.len > 0);
             assert(into.count <= into.names.len);
             const hidden = name[0] == '.';
@@ -70,7 +72,6 @@ fn list_supplies(
         }
     };
     var into = Into{ .names = names, .lengths = lengths };
-    // A supply not listed is one not shown, until the next look
     _ = sysfs.each_entry("/sys/class/power_supply", &into, Into.add);
     assert(into.count <= names.len);
     return into.count;
@@ -79,6 +80,6 @@ fn list_supplies(
 test "a moisture sensor isn't a charger" {
     try std.testing.expect(is_charger("USB_CDP"));
     try std.testing.expect(is_charger("Mains"));
-    try std.testing.expect(!is_charger("USB_WET"));
+    try std.testing.expect(!is_charger(kind_moisture_sensor));
     try std.testing.expect(!is_charger("Battery"));
 }

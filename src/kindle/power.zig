@@ -1,6 +1,5 @@
-//! Whether the Kindle is awake, as powerd says, and keeping it so: the one owner of the
-//! question, asked by noface and by the launcher's watchdog (supervisor.zig) alike.
-//! Conforms to platform/contracts.zig `Power`.
+//! Whether the Kindle is awake, as powerd says, and keeping it so, for noface and the
+//! launcher's watchdog (supervisor.zig) alike (platform/contracts.zig `Power`).
 const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../sys/process.zig");
@@ -19,7 +18,6 @@ pub const awake_argv: [*:null]const ?[*:0]const u8 = &[_:null]?[*:0]const u8{
 
 /// The state powerd names in `text`. Null for one not listed (a state at boot, or one
 /// passing), and for no answer: unknown, which no caller takes as locked.
-// Assertions: `text` is powerd's answer, outside data, of any length
 pub fn state_of(text: []const u8) ?PowerState {
     if (std.mem.eql(u8, text, "active")) return .awake;
     const asleep = [_][]const u8{ "screenSaver", "readyToSuspend", "suspended" };
@@ -34,7 +32,7 @@ pub fn state_of(text: []const u8) ?PowerState {
 pub fn state() ?PowerState {
     var buffer: [32]u8 = undefined;
     const length = process.run_until(awake_argv, &buffer, lipc.deadline()) orelse return null;
-    assert(length <= buffer.len); // Read into `buffer`
+    assert(length <= buffer.len);
     return state_of(std.mem.trim(u8, buffer[0..length], " \n"));
 }
 
@@ -52,9 +50,8 @@ pub fn wake() void {
     lipc.set(powerd, "powerButton", 1);
 }
 
-/// Tells powerd the reader is active, so it doesn't lock while they read: noface holds
-/// the touchscreen, so powerd never sees the touches itself. Asked from the input loop
-/// (events.zig), so never waited for: its child, which the caller reaps.
+/// Tells powerd the reader is active, as it never sees the touches noface holds. Asked from
+/// the input loop (events.zig), so never waited for: its child, which the caller reaps.
 pub fn tell_still_active() ?process.Child {
     var text: [lipc.value_bytes_max]u8 = undefined;
     const argv = lipc.set_command(&text, powerd, "touchScreenSaverTimeout", 1);

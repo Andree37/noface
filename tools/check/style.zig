@@ -1005,6 +1005,7 @@ const system_signatures = [_][]const u8{
     "src/sys/calls_portable.zig",
     "src/sys/crash.zig",
     "src/sys/os.zig",
+    "tools/fuzz.zig",
 };
 
 fn holds_signatures(path: []const u8) bool {

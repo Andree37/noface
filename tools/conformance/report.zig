@@ -116,7 +116,7 @@ pub fn write(ctx: *const common.Context, rows: []const Row, suites: []const Suit
     try w.print("noface conformance report\n", .{});
     for (suites) |suite| try write_suite(ctx, w, rows, suite);
     try write_crashes(w, rows);
-    try write_later(w);
+    try w.writeAll(suites_not_built);
     const text = out.written();
     const path = try ctx.path(&.{"report.txt"});
     try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = text });
@@ -264,14 +264,12 @@ fn write_crashes(w: *std.Io.Writer, rows: []const Row) !void {
     if (count == 0) try w.print("  none\n", .{});
 }
 
-// Assertions: it prints a fixed text, with nothing of its own to check.
-fn write_later(w: *std.Io.Writer) !void {
-    try w.print(
-        \\
-        \\== Suites not built yet
-        \\  Unicode's UAX #29 (WordBreakTest.txt, GraphemeBreakTest.txt), JPEG's ISO
-        \\  10918-2 conformance streams, ITU-T T.4/T.6 (CCITT fax) and T.88 (JBIG2) test
-        \\  images.
-        \\
-    , .{});
-}
+/// The report's last words.
+const suites_not_built =
+    \\
+    \\== Suites not built yet
+    \\  Unicode's UAX #29 (WordBreakTest.txt, GraphemeBreakTest.txt), JPEG's ISO
+    \\  10918-2 conformance streams, ITU-T T.4/T.6 (CCITT fax) and T.88 (JBIG2) test
+    \\  images.
+    \\
+;

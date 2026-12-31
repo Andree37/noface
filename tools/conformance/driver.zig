@@ -26,9 +26,8 @@ pub const Job = struct {
     cwd: ?[]const u8 = null,
 };
 
-/// How a child ended: by itself (with its exit code), killed by a signal (a crash:
-/// a panic aborts, a bad address faults), out of time (killed for it), or never
-/// started.
+/// How a child ended: by itself, with its exit code; by a signal, as a panic and a bad address
+/// end it; out of time, killed for it; or it never started.
 pub const Ending = enum { exited, signalled, timed_out, not_started };
 
 pub const Outcome = struct {
@@ -185,8 +184,7 @@ pub const Crash = struct {
     }
 
     /// `crash` with the place and function of a frame line
-    /// (`/r/src/pdf/walk.zig:12:5: 0x1 in f (exe)`): the address between them is the
-    /// build's own, and left out.
+    /// (`/r/src/pdf/walk.zig:12:5: 0x1 in f (exe)`), without the address, the build's own.
     fn with_frame(crash: Crash, line: []const u8) Crash {
         assert(in_noface(line));
         const from = line[std.mem.lastIndexOf(u8, line, "/src/").? + "/src/".len ..];

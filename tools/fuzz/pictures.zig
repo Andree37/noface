@@ -1,7 +1,6 @@
-//! What the JPEG, JPEG 2000, PNG and WebP fuzzing share: one harness (`PictureFormat`),
-//! a picture's decoder run straight at a scale and size, and the picture layer the app
-//! draws with, which picks a decoder by the picture's first bytes, kept as it is and
-//! deflated as a book may keep it.
+//! What the JPEG, JPEG 2000, PNG and WebP fuzzing share: one harness (`PictureFormat`), a
+//! picture's decoder run straight at a scale and size, and the picture layer the app draws
+//! with, given the picture as it is and deflated as a book may keep it.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -27,8 +26,8 @@ pub fn any_size(random: std.Random) core.rows.Size {
     return size;
 }
 
-/// The most pixels a picture is decoded to at its own size: past it, a size at random
-/// instead, as a small file can say it's of hundreds of megapixels.
+/// The most pixels a picture is decoded to at its own size: a small file can say it's of
+/// hundreds of megapixels.
 const own_pixels_max = side_max * side_max;
 
 /// The picture's own size at `scale`, half the time, when it says one no larger than
@@ -57,8 +56,8 @@ pub fn at_scale(whole: core.rows.Size, scale: core.decoded.Scale) core.rows.Size
     return size;
 }
 
-/// How a picture is decoded straight: at a scale, its components read as a JPEG's are
-/// asked to be (a PNG's are read as they are, whatever's asked).
+/// How a picture is decoded straight: at a scale, its components read as a JPEG's are asked
+/// to be. A PNG's are read one way, whatever's asked.
 pub const Reading = struct {
     scale: core.decoded.Scale,
     colour: core.decoded.ColourReading,
@@ -76,9 +75,8 @@ pub const Decode = *const fn (
 /// gave its rows at, which its header says.
 pub const Decoded = struct { pixels: []u8, source: core.rows.Size };
 
-/// The picture's grays decoded straight as `reading` says, to `size`, its working
-/// memory in a workspace as the app's: null when it's refused, the sink then as it
-/// was given.
+/// The picture's grays decoded straight as `reading` says, to `size`, its working memory in
+/// a workspace as the app's: null when it's refused, which leaves the sink as it was given.
 pub fn decoded_at(
     gpa: std.mem.Allocator,
     decode: Decode,
@@ -112,9 +110,8 @@ const Ask = union(enum) {
     own: u64,
 };
 
-/// `input` through the picture layer as the app asks for a picture, and deflated in a
-/// random block structure as a book may keep it, which must come out exactly as the
-/// picture kept as it is, or be refused alike.
+/// `input` through the picture layer as the app asks for a picture, and deflated as a book
+/// may keep it, which must come out exactly as the picture kept as it is, or refused alike.
 pub fn through_image(
     gpa: std.mem.Allocator,
     random: std.Random,
@@ -126,7 +123,6 @@ pub fn through_image(
         1 => .{ .fitted = any_size(random) },
         else => .{ .own = 1 + random.uintLessThan(u64, pixels_max) },
     };
-    // Read as a book's pictures are, or as a PDF says
     const colour = random.enumValue(core.decoded.ColourReading);
     const plain = asked(gpa, .{ .bytes = input, .colour = colour }, ask);
     defer if (plain) |pixels| gpa.free(pixels);
@@ -178,17 +174,8 @@ fn asked(gpa: std.mem.Allocator, source: image.Encoded, ask: Ask) ?[]u8 {
     }
 }
 
-/// A picture format's fuzzing (common.FileFormat): each input decoded straight, at a
-/// reading chosen from its bytes, to its own size there or any other (`own_or_any`), its
-/// answer checked, then through the picture layer the app draws with. `Codec` declares:
-///   name, corpus: as FileFormat's;
-///   regressions: the makers of the inputs that once broke its decoder, run first;
-///   made(alloc, random, source): an input made from a starting file, as FileFormat's;
-///   reading_chosen(random) Reading: how an input is decoded straight;
-///   frame_size(input) ?Size: the size its header gives, null for none read;
-///   decode: its decoder's rows (`Decode`);
-///   answered(straight) error{OutOfMemory}!void: asserts the straight decoding gave the
-///     answer the format's own rules give it, refused or decoded.
+/// A picture format's fuzzing (common.FileFormat) from what `Codec` says of it: its inputs,
+/// how each is read (`Reading`), and what its answer must be (docs/DEVELOPING.md, "Fuzzing").
 pub fn PictureFormat(comptime Codec: type) type {
     comptime assert(Codec.name.len > 0);
     return struct {
@@ -263,18 +250,17 @@ pub const Straight = struct {
     picture: ?Decoded,
 };
 
-/// The maker of an input from a starting file a third of the time cut into its own
-/// parts and put together again by `restructured`, else damaged byte by byte, half the
-/// damage in its first `head_bytes`: as the JPEG, JPEG 2000 and WebP fuzzers make theirs.
+/// The maker of an input from a starting file: a third of the time `restructured`, else
+/// damaged byte by byte, half the damage in its first `head_bytes`.
 pub fn RestructuredOrDamaged(comptime head_bytes: u32, comptime restructured: Restructure) type {
     comptime assert(head_bytes > 0);
     return struct {
-        // Assertions: its source's bounds are FileFormat.make's, past this one
         pub fn made(
             alloc: std.mem.Allocator,
             random: *std.Random,
             source: []const u8,
         ) error{OutOfMemory}![]const u8 {
+            assert(source.len <= std.math.maxInt(u32));
             if (random.uintLessThan(u8, 3) == 0) return restructured(alloc, random, source);
             return mutate.damaged(alloc, random, source, head_bytes);
         }

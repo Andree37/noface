@@ -30,11 +30,8 @@ pub const result_tag = "RESULT\t";
 /// The longest result line a child prints: what's past it is cut.
 pub const line_bytes_max = 4096;
 
-/// What every part is given: the computer's allocator (safe across threads), its I/O,
-/// the folder the suites are kept and run in, the face text is drawn with, the CJK and
-/// symbols faces a PDF's fonts left out are drawn in where they need them
-/// (render/stand_in.zig), this program's own path (each test runs in a child process
-/// of it), and the knobs.
+/// What every part is given. `gpa` is safe across threads; `self` is this program's own path,
+/// which each test runs in a child process of.
 pub const Context = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -58,6 +55,16 @@ pub const Context = struct {
             try joined.appendSlice(ctx.gpa, part);
         }
         return joined.toOwnedSliceSentinel(ctx.gpa, 0);
+    }
+
+    /// Removes the file at `whole_path`, when there's one: left behind, it's only space in the
+    /// cache, so a failure is said.
+    pub fn remove(ctx: *const Context, whole_path: []const u8) void {
+        assert(whole_path.len > 0);
+        std.Io.Dir.cwd().deleteFile(ctx.io, whole_path) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => std.debug.print("{s} wasn't removed ({t})\n", .{ whole_path, err }),
+        };
     }
 
     /// Whether there's a file or a folder at `whole_path`.
@@ -101,8 +108,8 @@ pub fn print_result(status: Status, group: []const u8, detail: []const u8) void 
         out.* = if (c == '\t' or c == '\n' or c == '\r') ' ' else c;
     }
     line[head.len + kept.len] = '\n';
-    // A parent that stopped reading has nothing to be told: false is let go
-    _ = core.file.write_all(1, line[0 .. head.len + kept.len + 1]);
+    const printed = core.file.write_all(1, line[0 .. head.len + kept.len + 1]);
+    if (!printed) std.debug.print("the result wasn't printed: nobody reads it\n", .{});
 }
 
 /// A child's result read back from what it printed: its last result line's fields.

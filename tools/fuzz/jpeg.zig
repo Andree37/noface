@@ -1,8 +1,7 @@
-//! JPEG pictures made to break noface's decoder: the starting files damaged byte by
-//! byte, or segment by segment (dropped, repeated, swapped), decoded at every scale a
-//! JPEG decodes at itself (to an eighth: smaller, the picture layer scales its rows) to
-//! their own size or any other, straight and through the picture layer the app draws
-//! with. A picture decoded must have the size its header gives, read the same way.
+//! JPEG pictures made to break noface's decoder: the starting files damaged byte by byte, or
+//! segment by segment, decoded at every scale a JPEG decodes at itself (to an eighth: the
+//! picture layer scales its rows smaller), straight and through the picture layer the app
+//! draws with. A picture decoded must have the size its header gives.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -83,9 +82,8 @@ fn restructured(
     return again.bytes;
 }
 
-/// The picture's segments after its start marker as the decoder meets them
-/// (`core.jpeg.Pieces`), as far as its end marker or where its walk stops: a scan's
-/// coded data kept with its header.
+/// The picture's segments after its start marker, as far as its end marker or where the
+/// decoder's own walk (`core.jpeg.Pieces`) stops: a scan's coded data is kept with its header.
 fn segments(source: []const u8, pieces: *[pieces_max][]const u8) u32 {
     assert(source.len <= std.math.maxInt(u32));
     var walk = core.jpeg.Pieces.init(source) orelse return 0;

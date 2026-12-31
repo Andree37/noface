@@ -1,9 +1,6 @@
-//! The reference the suites' pictures are compared with: macOS's own CoreGraphics,
-//! which draws a PDF's page and decodes a PNG with code that is neither noface's nor
-//! under the GPL. A small Swift program, kept here as its source, is built into the
-//! cache the first time it's needed (`swiftc`, from Xcode's command line tools) and run
-//! once for each picture. It writes the width and height, then a byte a pixel: its
-//! gray, made from the colour with the weights noface uses.
+//! The reference the suites' pictures are compared with: macOS's own CoreGraphics, whose code
+//! is neither noface's nor under the GPL. A small Swift program, its source kept here, is
+//! built into the cache the first time it's needed (`swiftc`) and run once for each picture.
 const std = @import("std");
 const common = @import("common.zig");
 const driver = @import("driver.zig");
@@ -16,13 +13,8 @@ const run_timeout_ms = 60_000;
 /// The largest picture file read back.
 const picture_bytes_max = 64 << 20;
 
-/// The reference program. A PNG's samples are read as the file holds them, before any
-/// colour management, as noface reads them: gray from colour by 77, 150 and 29 out of
-/// 256, 16 bits taken to 8 by their high byte, over white by their alpha (PNG 13.16,
-/// as noface shows a picture's transparency, gfx/decoded.zig `over_white`), from
-/// premultiplied samples exactly as CoreGraphics gives them. A PDF's page is drawn
-/// whole in RGB on white and made gray by the same 77, 150 and 29 out of 256, as noface
-/// makes every colour gray (gfx/decoded.zig `luma`), its fraction dropped.
+/// The reference program: it writes the width and height, then a byte a pixel, its gray, made
+/// from the colour and the alpha as noface makes it (gfx/decoded.zig `luma`, `over_white`).
 const swift_source =
     \\import Foundation
     \\import CoreGraphics
@@ -175,9 +167,8 @@ pub const Picture = struct {
     }
 };
 
-/// Runs the reference with `arguments` (after the program), which writes its picture
-/// to `out`, the last of them, and reads that back. Null when it refused the file
-/// (the reason in `why`) or wrote something unreadable.
+/// Runs the reference with `arguments`, the last of them the file it writes its picture to,
+/// and reads that back: null when it refused (the reason in `why`) or wrote no picture.
 pub fn picture(
     ctx: *const common.Context,
     program: []const u8,
@@ -196,8 +187,7 @@ pub fn picture(
     const out = arguments[arguments.len - 1];
     const cwd = std.Io.Dir.cwd();
     const bytes = try cwd.readFileAlloc(ctx.io, out, ctx.gpa, .limited(picture_bytes_max));
-    // Ignored: a reference file left behind is only space in the cache
-    cwd.deleteFile(ctx.io, out) catch {};
+    ctx.remove(out);
     return parsed(bytes);
 }
 
@@ -237,11 +227,8 @@ pub fn compare_pixels(ours: []const u8, theirs: *const Picture, tolerance: u8) P
     return result;
 }
 
-/// How far two pages are apart, as an eye sees them: each picture averaged in square
-/// blocks (so dithering and a pixel's shift don't count), and the blocks compared for
-/// whether either has ink at all, and for grays far apart. noface draws text darker
-/// than it's given, on purpose (render/page.zig `text_gray`), and in its own face
-/// where a font isn't embedded, so a block's gray alone would flag every page of text.
+/// How far two pages are apart, as an eye sees them: blocks of each averaged, so dithering and
+/// a pixel's shift don't count. Text alone differs in gray: noface darkens it on purpose.
 pub const Blocks = struct {
     count: u32 = 0,
     /// Blocks with ink in either drawing.

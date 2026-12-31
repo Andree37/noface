@@ -1,10 +1,7 @@
 //! EPUBs made to break noface's EPUB reading: the starting books damaged as archives, or
-//! with one file inside damaged and the archive written again whole, so the damage
-//! reaches the markup readers. Each is read as the library reads a book (its title,
-//! author and cover) and as the reader opens one, its chapters read in the device's
-//! region for them, which each book leaves as it found it, its drawings' words found
-//! (render/svg_words.zig), and its pictures drawn as its pages draw them, an SVG's with the
-//! pictures it names.
+//! with one file inside damaged and the archive written again whole, so the damage reaches
+//! the markup readers. Each is read as the library reads a book, opened as the reader opens
+//! one, and its pictures drawn as its pages draw them.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -56,53 +53,55 @@ pub const Format = struct {
         assert(input.len <= std.math.maxInt(u32));
         f.memory.begin();
         defer f.memory.end();
-        // A book's memory comes from one arena here, as the app's from its book region:
-        // let go of whole once the book is closed, never piece by piece, so nothing
-        // freed or not inside it is a leak, and the leak check (`Memory.end`) sees the
-        // arena given back whole. What the reader takes for its chapters' markup comes
-        // from the scratch region instead, which each book must leave empty (below).
-        var arena = std.heap.ArenaAllocator.init(f.memory.gpa());
-        defer arena.deinit();
-        const alloc = arena.allocator();
-        var read = false;
-        if (core.epub_package.info(alloc, input, true)) |info| {
-            assert(info.title.len <= input.len);
-            read = true;
-        } else |_| {} // Ignored: refused, which `read` says
-        // Refused or read, either is an answer
-        _ = core.epub_package.cover_of(alloc, input) catch null;
-        if (core.epub.parse(alloc, &f.scratch, input)) |book| {
-            common.words_found(alloc, &f.scratch, book.paragraphs) catch |err| {
-                std.debug.panic("fuzz epub: {t}", .{err});
-            };
-            for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
-            for (book.paragraphs) |paragraph| {
-                const picture = paragraph.image orelse continue;
-                drawn(f.memory.gpa(), &picture) catch |err| {
-                    std.debug.panic("fuzz epub: {t}", .{err});
-                };
-            }
-        } else |_| {} // Ignored: refused, as `info` was or not
-        // Its chapters' markup read and let go of, as the app's is between books
-        assert(f.scratch.empty());
-        f.tally.note(if (read) .read else .refused);
+        var book_memory = std.heap.ArenaAllocator.init(f.memory.gpa());
+        defer book_memory.deinit();
+        const listed = read_for_the_library(book_memory.allocator(), input);
+        open_and_draw(f, book_memory.allocator(), input) catch |err| {
+            std.debug.panic("fuzz epub: {t}", .{err});
+        };
+        f.tally.note(listed);
     }
 };
+
+/// The book's title, author and cover read as the library reads them, in `book_memory`:
+/// whether they're read or refused.
+fn read_for_the_library(book_memory: Allocator, input: []const u8) common.Outcome {
+    assert(input.len <= std.math.maxInt(u32));
+    const info = core.epub_package.info(book_memory, input, true);
+    const cover_read = core.epub_package.cover_of(book_memory, input) catch null;
+    if (cover_read) |cover| assert(cover.len <= std.math.maxInt(u32));
+    const book = info catch return .refused;
+    assert(book.title.len <= input.len);
+    return .read;
+}
+
+/// The book opened as the reader opens it, its drawings' words found and its pictures drawn,
+/// or refused: its chapters' markup is let go of either way. An error is memory run out.
+fn open_and_draw(f: *Format, book_memory: Allocator, input: []const u8) error{OutOfMemory}!void {
+    assert(f.scratch.empty());
+    defer assert(f.scratch.empty());
+    const book = core.epub.parse(book_memory, &f.scratch, input) catch return;
+    try common.words_found(book_memory, &f.scratch, book.paragraphs);
+    for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
+    for (book.paragraphs) |paragraph| {
+        const picture = paragraph.image orelse continue;
+        try drawn(f.memory.gpa(), &picture);
+    }
+}
 
 /// The side of the box a book's pictures are drawn in: small, as a picture's work is
 /// mostly its own, whatever it's drawn at.
 const picture_side = 32;
 
-/// A book's picture drawn as its page draws it (render/book_picture.zig): decoded, or an
-/// SVG drawn with the pictures it names, as the book read them, or refused: either way
-/// an answer. An error only for the check's own memory running out, never the book's.
+/// A book's picture drawn as its page draws it (render/book_picture.zig), or refused, as the
+/// page shows a box for it. An error is the check's own memory running out.
 fn drawn(gpa: Allocator, picture: *const core.book.Image) error{OutOfMemory}!void {
     assert(picture.width > 0);
     assert(picture.height > 0);
     const size: core.rows.Size = .{ .width = picture_side, .height = picture_side };
     const pixels = core.book_picture.prepare(gpa, picture, size) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Undecodable => return, // Refused, as the page shows a box for it
+        error.Undecodable => return,
     };
     assert(pixels.len == picture_side * picture_side);
     gpa.free(pixels);

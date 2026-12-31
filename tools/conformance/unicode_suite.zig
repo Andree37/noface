@@ -1,8 +1,6 @@
-//! Unicode's own tests of its text algorithms, for the Unicode version noface's tables
-//! are made for: LineBreakTest.txt, the line breaking algorithm's (UAX #14), each
-//! line's text broken by noface's own reader of where lines may break
-//! (text/line_break.zig `Breaks`) and its places compared with the test's. Run here,
-//! not in a child: they're text alone, read in a moment.
+//! Unicode's own tests of its text algorithms, for the Unicode version noface's tables are
+//! made for: LineBreakTest.txt (UAX #14), each line broken by noface's own reader of where
+//! lines may break and its places compared with the test's.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -52,7 +50,8 @@ pub fn run(ctx: *const common.Context, rows: *std.ArrayList(report.Row)) !void {
         }
         try rows.append(ctx.gpa, row);
     }
-    assert(rows.items.len - rows_before <= number); // A row a line at most
+    const rows_added = rows.items.len - rows_before;
+    assert(rows_added <= number);
 }
 
 /// `line` up to its comment, trimmed: empty for a comment alone.
@@ -85,12 +84,12 @@ fn mismatch(gpa: std.mem.Allocator, body: []const u8) !?[]const u8 {
     }
     var found: std.ArrayList(u32) = .empty;
     var breaks: core.line_break.Breaks = .init(text.items);
-    // A break a character at most, and the end
-    for (0..characters + 1) |_| {
+    const end = 1;
+    for (0..characters + end) |_| {
         const place = breaks.next() orelse break;
         try found.append(gpa, place.at);
     }
-    assert(found.items.len <= characters + 1);
+    assert(found.items.len <= characters + end);
     if (std.mem.eql(u32, wanted.items, found.items)) return null;
     return try std.fmt.allocPrint(gpa, "breaks at bytes {any}, the test at {any}", .{
         found.items, wanted.items,

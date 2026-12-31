@@ -1,11 +1,7 @@
-//! Zip archives made to break noface's zip reader: the starting files damaged byte by
-//! byte (the more near the directory at their end), with one field of a record changed
-//! (the end record's counts, sizes, offsets and comment length, a file's headers'
-//! lengths, sizes, offset, flags and method), or written again from their files, each
-//! stored or deflated in a random block structure, its sizes in its local header or
-//! after its data as Go's archive/zip writes them. Every file of an archive is read: a
-//! deflated one must read exactly as the standard library inflates its data, whenever
-//! that inflates to its size, and never read when that doesn't.
+//! Zip archives made to break noface's zip reader: the starting files damaged byte by byte,
+//! with one field of a record changed, or written again from their files, stored or deflated
+//! in a random block structure. A deflated file must read exactly as the standard library
+//! inflates its data, whenever that inflates to its size, and never read when it doesn't.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -55,16 +51,15 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-/// Every file of the archive read, as far as it reads, each deflated one against the
-/// standard library's inflating of it.
+/// Every file of the archive read, whatever size it says, as far as it reads, each deflated
+/// one against the standard library's inflating of it.
 pub fn read_all(gpa: Allocator, data: []const u8) !common.Outcome {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const list = core.zip.entries(alloc, data) catch return .refused;
-    // Each file is a header in the directory, of 46 bytes at least
-    assert(list.len * @sizeOf(CentralHeader) <= data.len);
-    // Every file, whatever size it says: one its data can't make is turned down unread
+    const directory_bytes_min = list.len * @sizeOf(CentralHeader);
+    assert(directory_bytes_min <= data.len);
     for (list) |*entry| {
         const read = core.zip.read(alloc, entry) catch null;
         if (read) |contents| assert(contents.len == entry.size);
@@ -83,12 +78,13 @@ fn inflated_whole(alloc: Allocator, data: []const u8, size: u32) !?[]u8 {
     var input: std.Io.Reader = .fixed(data);
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);
     var inflater: std.compress.flate.Decompress = .init(&input, .raw, window);
-    const limit: std.Io.Limit = .limited(@as(usize, size) + 1); // usize: std.Io.Limit's
+    const up_to_one_past = @as(u64, size) + 1;
+    const limit: std.Io.Limit = .limited64(up_to_one_past);
     const inflated = inflater.reader.allocRemaining(alloc, limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.ReadFailed, error.StreamTooLong => return null,
     };
-    assert(inflated.len <= @as(u64, size) + 1);
+    assert(inflated.len <= up_to_one_past);
     return if (inflated.len == size) inflated else null;
 }
 
@@ -107,7 +103,6 @@ fn edited(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8
     var at: u64 = end.central_directory_offset;
     const headers = @min(end.record_count_total, entries_max);
     const chosen = random.uintLessThan(u32, @max(headers, 1));
-    // Each turn moves past one header and its names
     for (0..headers) |index| {
         if (at + @sizeOf(CentralHeader) > data.len) return data;
         const start: u32 = @intCast(at);
@@ -133,7 +128,8 @@ fn edited(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8
 fn edit_field(comptime Record: type, random: *std.Random, bytes: *[@sizeOf(Record)]u8) void {
     const info = @typeInfo(Record).@"struct";
     const chosen = random.uintLessThan(u32, info.field_names.len);
-    comptime assert(info.layout == .@"extern"); // Laid out as in the file
+    const laid_out_as_in_the_file = info.layout == .@"extern";
+    comptime assert(laid_out_as_in_the_file);
     inline for (info.field_names, info.field_types, 0..) |field_name, field_type, index| {
         if (index == chosen) {
             const at = @offsetOf(Record, field_name);

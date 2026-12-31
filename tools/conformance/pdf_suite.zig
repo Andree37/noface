@@ -1,14 +1,7 @@
-//! The pdf.js test corpus (https://github.com/mozilla/pdf.js, test/pdfs, Apache-2.0):
-//! the PDFs in the repository and a sample of those it links to, each opened through
-//! noface's own code as the reader opens a book: the document opened, every page's
-//! text read (render/../pdf/format.zig `parse`, what the reader's open does), then
-//! every page shown on the device's screen through the reader's own view
-//! (render/view.zig): measured, cropped, placed and drawn, and its words found
-//! (pdf/text.zig `words`). Its first pages are drawn again at
-//! a fixed width and compared with CoreGraphics' drawing of them (reference.zig);
-//! one that differs much is flagged as looking wrong. What the file uses that noface
-//! doesn't draw yet (JBIG2, CCITT, JPX, Type 3 fonts, shadings, blend modes and the
-//! like) is found by reading every object, and named as the file's group.
+//! The pdf.js test corpus (https://github.com/mozilla/pdf.js, test/pdfs, Apache-2.0): each
+//! PDF opened, its text read and every page shown through the reader's own view, its first
+//! pages compared with CoreGraphics' drawing of them (reference.zig), and one noface may draw
+//! wrong for what it uses named for that (`Feature`).
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -41,9 +34,8 @@ const compared_pages = 2;
 /// be for it, as a multiple of the width.
 const compare_width = 600;
 const compare_tall_max = 4;
-/// A page looks wrong when this share of its inked blocks differ from the
-/// reference's (reference.zig `Blocks`): a picture, a shading or a run of text
-/// missing, or drawn where the reference has none.
+/// A page looks wrong when this share of its inked blocks differ from the reference's
+/// (reference.zig `Blocks`): something missing, or drawn where the reference has nothing.
 const wrong_share = 0.25;
 /// And at least this many blocks differ: on a page of a word or two, the edges of its
 /// letters alone are a large share.
@@ -55,7 +47,8 @@ const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
 
 comptime {
     assert(compared_pages > 0);
-    assert(compare_width <= core.style.screen_width); // The view's raster is that wide
+    const view_raster_width = core.style.screen_width;
+    assert(compare_width <= view_raster_width);
     assert(wrong_share < 1);
 }
 
@@ -136,9 +129,8 @@ const Report = struct {
     not_compared: []const u8 = "",
 };
 
-/// In the child: opens `file` as the reader does, draws it, compares its first pages,
-/// and prints how it went. What's drawn for the comparison is kept in `out` when it
-/// looks wrong, with the stage it's at (a crash or a hang leaves it saying where).
+/// In the child: opens `file` as the reader does, draws it, compares its first pages, and
+/// prints how it went. In `out` it keeps the stage it's at, and what looks wrong.
 pub fn child(
     ctx: *const common.Context,
     file: []const u8,
@@ -166,11 +158,9 @@ pub fn child(
     report.pages = @intCast(doc.pages.len);
     var scratch = try memory.Region.reserve("scratch", .bump, core.setup.region_bytes.scratch);
     try stage(ctx, out, "parse", 0);
-    // Its pages' ink as their text lays it out, which the book's box is found from:
-    // none when its text can't be read
-    const none = try alloc.alloc(?core.page_ink.Shape, doc.pages.len);
-    @memset(none, null);
-    var ink: []const ?core.page_ink.Shape = none;
+    const pages_without_text = try alloc.alloc(?core.page_ink.Shape, doc.pages.len);
+    @memset(pages_without_text, null);
+    var ink: []const ?core.page_ink.Shape = pages_without_text;
     if (pdf.format.parse(alloc, &scratch, data)) |parsed| {
         ink = parsed.page_ink;
     } else |err| {
@@ -200,9 +190,8 @@ pub fn child(
     try finish(ctx, &report);
 }
 
-/// A file noface won't open: out of scope when the reference won't draw its first
-/// page either (a file damaged past reading, of which the corpus keeps several on
-/// purpose), a failure when it will.
+/// A file noface won't open: out of scope when the reference won't draw its first page
+/// either, as one the corpus keeps damaged on purpose, a failure when it will.
 fn refused(ctx: *const common.Context, paths: Paths, err: anyerror) !void {
     assert(paths.file.len > 0);
     assert(paths.program.len > 0);
@@ -269,7 +258,7 @@ fn draw_page(view: *View, budget: *memory.Budget, index: u32, page: Page) !u32 {
     assert(index < view.doc.pages.len);
     assert(page.holds_rows());
     const showing = view.show(budget, index, page);
-    if (showing.held == null) return 0; // Nothing of it on the screen
+    if (showing.held == null) return 0;
     const chars = try showing.drawn.?;
     const found = try budget.allocator().alloc(pdf.text.Word, words_max);
     const words = pdf.text.words(chars, found);
@@ -337,8 +326,19 @@ fn compare_page(
     const raster_lent = &view.raster;
     const draw = pdf.render.draw_shown;
     const decoders = view.decoders;
-    // Ignored: a page not drawn whole was counted as it was drawn at the device's size
-    draw(doc, work, decoders, index, page, device, fonts, pictures, raster_lent, null) catch {};
+    const no_collector = null;
+    draw(
+        doc,
+        work,
+        decoders,
+        index,
+        page,
+        device,
+        fonts,
+        pictures,
+        raster_lent,
+        no_collector,
+    ) catch |err| std.debug.print("page {d} compared as far as drawn ({t})\n", .{ index + 1, err });
     const theirs = try reference_page(ctx, paths, index, height, report) orelse return null;
     const blocks = reference.compare_blocks(pixels, &theirs);
     if (looks_wrong(&blocks)) try keep_pictures(ctx, paths.out, index, page, &theirs);
@@ -451,9 +451,8 @@ fn first_wrong(report: *const Report) ?Wrong {
     return null;
 }
 
-/// What the document uses that noface doesn't draw, found by reading each of its
-/// objects (at most `objects_scanned_max`): their dictionaries' filters, font types,
-/// shadings, patterns, blend modes, masks, groups and annotations.
+/// What the document uses that noface doesn't draw, or draws another way, found by reading
+/// its objects, `objects_scanned_max` at most.
 fn scan(doc: *Document) Features {
     assert(doc.table.nums.len == doc.table.entries.len);
     var found: Features = .empty;

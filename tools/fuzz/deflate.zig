@@ -1,10 +1,7 @@
-//! Deflate streams (RFC 1951) of a block structure chosen at random, for the fuzzers:
-//! the same bytes as stored blocks, as fixed-code blocks of literals, as the standard
-//! library's compressor's own blocks, with empty blocks and flushes between, ending in
-//! the last block of data or in an empty one after it, as Go's compress/flate and
-//! zlib's flushes end theirs. Every one inflates to the same bytes, so a reader that
-//! turns one down, or reads it differently, is wrong: byte damage alone never made an
-//! empty final block, which a reader once turned down.
+//! Deflate streams (RFC 1951) of a block structure chosen at random, for the fuzzers: stored,
+//! fixed-code and the standard library's own blocks, empty ones and flushes between, the last
+//! holding data or, as Go's compress/flate and zlib's flushes end theirs, empty. Every one
+//! inflates to the same bytes, so a reader that refuses one or reads it differently is wrong.
 const std = @import("std");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
@@ -34,7 +31,6 @@ const BitWriter = struct {
         assert(value >> count == 0);
         writer.bits |= value << writer.count;
         writer.count += count;
-        // Each turn writes a byte
         while (writer.count >= 8) {
             try writer.out.append(writer.gpa, @truncate(writer.bits));
             writer.bits >>= 8;
@@ -78,7 +74,6 @@ pub fn write(
     var writer = BitWriter{ .out = out, .gpa = gpa };
     const empty_last = data.len == 0 or random.uintLessThan(u8, 3) == 0;
     var rest = data;
-    // Each turn writes a piece of at least a byte, or the last
     for (0..data.len + 1) |_| {
         if (random.uintLessThan(u8, 4) == 0) try empty_block(random, &writer, false);
         if (rest.len == 0) break;
@@ -97,7 +92,6 @@ pub fn write(
     assert(rest.len == 0);
     if (empty_last) try empty_block(random, &writer, true);
     try writer.to_byte();
-    // Never empty: a stream has its last block at least
     assert(out.items.len > start);
 }
 
@@ -113,13 +107,11 @@ fn empty_block(random: std.Random, writer: *BitWriter, last: bool) error{OutOfMe
     assert(writer.count < 8);
 }
 
-/// `piece` as stored blocks, each as long as a block holds: one empty block for none.
-/// Its header's bits may start anywhere in a byte, so they're written here, then the
-/// rest of each block as the inflater's own stored blocks have it.
+/// `piece` as stored blocks, each as long as a block holds: one empty block for none. A
+/// header's bits may start anywhere in a byte, the lengths after them only at one.
 fn stored_blocks(writer: *BitWriter, piece: []const u8, last: bool) error{OutOfMemory}!void {
     assert(piece.len <= std.math.maxInt(u32));
     var rest = piece;
-    // Each turn writes a block, the last of the piece once the rest fits
     for (0..piece.len / stored_bytes_max + 1) |_| {
         const size: u16 = @intCast(@min(rest.len, stored_bytes_max));
         const final = last and size == rest.len;
@@ -149,9 +141,8 @@ fn fixed_block(writer: *BitWriter, piece: []const u8, last: bool) error{OutOfMem
     assert(writer.count < 8);
 }
 
-/// `piece` as the standard library's compressor writes it, its own blocks, fixed or
-/// dynamic or stored as it chooses, from a byte's edge, which a sync flush's marker
-/// brings it to. Left open with a flush unless it's the last.
+/// `piece` as the standard library's compressor writes it, from a byte's edge to a byte's
+/// edge: a stream left open with a flush, or ended when it's the last.
 fn compressed_blocks(
     gpa: std.mem.Allocator,
     writer: *BitWriter,
@@ -165,7 +156,6 @@ fn compressed_blocks(
     defer compressed.deinit();
     const window = try gpa.alloc(u8, flate.max_window_len);
     defer gpa.free(window);
-    // The writer fails only when it can't grow
     const into = &compressed.writer;
     var compress = flate.Compress.init(into, window, .raw, .default) catch return error.OutOfMemory;
     compress.writer.writeAll(piece) catch return error.OutOfMemory;
@@ -175,7 +165,7 @@ fn compressed_blocks(
         compress.writer.flush() catch return error.OutOfMemory;
     }
     try writer.out.appendSlice(gpa, compressed.written());
-    assert(writer.count == 0); // The compressor ends at a byte's edge too
+    assert(writer.count == 0);
 }
 
 test "a stream of any structure inflates to its data" {

@@ -1,17 +1,7 @@
-//! The W3C's EPUB 3 reading system tests (https://github.com/w3c/epub-tests): each test
-//! a small EPUB, built from its folder as the repository's own script builds them
-//! (tests/generateEpubs.sh, done by `fetch`), opened through the way the reader opens
-//! any book (formats.zig `parse`), laid out at the device's size with the reader's
-//! default settings and its pages drawn (layout/text.zig `render_page`), its words
-//! read back from where they were drawn.
-//!
-//! What a test is about comes from its own metadata (its package document's
-//! `dc:coverage`, and `belongs-to-collection` for MUST, SHOULD, MAY or deprecated), so
-//! scripting, media overlays, audio and video, and deprecated tests are out of scope
-//! by what they say they are. Whether one passes is decided here where the test says
-//! it in words a program can check (`expectations`): text shown or not, the book
-//! refused, its contents' entries, its title. Every other is left for an eye, with
-//! its first pages kept as PNGs.
+//! The W3C's EPUB 3 reading system tests (https://github.com/w3c/epub-tests): each a small
+//! EPUB opened, laid out and drawn as the reader does, its words read back from where they
+//! were drawn. One is judged here where it says in words a program can check whether it
+//! passes (`expectations`); every other is left for an eye, its first pages kept as PNGs.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -64,6 +54,10 @@ const Check = union(enum) {
 };
 
 const Expectation = struct { id: []const u8, check: Check };
+
+/// A reading system must say it can't show what it supports nothing of the fallback chain of
+/// (EPUB 3.3 Reading Systems, 5.4).
+const unsupported_chain: Check = .refused;
 
 const fails_if_seen = "Test fails if you see this.";
 const passes_if_seen = "Test passes if you see this.";
@@ -151,10 +145,7 @@ const expectations = [_]Expectation{
         .want = "Test passes if the invalid navigation document is not included in the spine.",
         .refuse = "Test fails if you can see this nav document in the spine",
     } } },
-    // Neither its spine item nor its fallback is one a reader is bound to read: "If a
-    // reading system does not support any resource in the fallback chain, it MUST alert
-    // the user that it could not display the content" (EPUB 3.3 Reading Systems, 5.4)
-    .{ .id = "pub-foreign_bad-fallback", .check = .refused },
+    .{ .id = "pub-foreign_bad-fallback", .check = unsupported_chain },
     .{ .id = "pub-foreign_image", .check = .picture },
     .{ .id = "pub-foreign_json-spine", .check = foreign_spine },
     .{ .id = "pub-foreign_xml-spine", .check = foreign_spine },
@@ -223,8 +214,8 @@ fn list_tests(ctx: *const common.Context, folder: []const u8, tests: *std.ArrayL
     var it = dir.iterate();
     while (try it.next(ctx.io)) |entry| {
         if (entry.kind != .directory) continue;
-        // The repository's templates for new tests, not tests
-        if (std.mem.startsWith(u8, entry.name, "xx-")) continue;
+        const is_template_for_new_tests = std.mem.startsWith(u8, entry.name, "xx-");
+        if (is_template_for_new_tests) continue;
         const id = try ctx.gpa.dupe(u8, entry.name);
         const t = test_of(ctx, folder, id) catch |err| {
             std.debug.print("{s}: no package document read ({t})\n", .{ id, err });
@@ -251,9 +242,9 @@ fn test_of(ctx: *const common.Context, folder: []const u8, id: []const u8) !Test
     const package = between(container, "full-path=\"", "\"") orelse return error.NoRootfile;
     const package_path = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}/{s}", .{ folder, id, package });
     const opf = try cwd.readFileAlloc(ctx.io, package_path, ctx.gpa, limit);
-    // The element's text, after whatever attributes it has
     const element = between(opf, "<dc:coverage", "</dc:coverage>") orelse ">(uncategorized)";
-    const coverage = element[(std.mem.indexOfScalar(u8, element, '>') orelse 0) + 1 ..];
+    const attributes_end = (std.mem.indexOfScalar(u8, element, '>') orelse 0) + 1;
+    const coverage = element[attributes_end..];
     const required = between(opf, "property=\"belongs-to-collection\">", "<") orelse "must";
     const t: Test = .{
         .id = id,
@@ -338,9 +329,8 @@ const Shown = struct {
     words: u32 = 0,
 };
 
-/// The book in `data` opened by what its bytes say it is, as the reader opens one: an
-/// error for a file of no format noface opens, or one laid out by its file, which an
-/// EPUB test never is.
+/// The book in `data` opened by what its bytes say it is, as the reader opens one. One laid
+/// out by its file is refused: an EPUB test never is.
 fn open_flowing(
     alloc: std.mem.Allocator,
     scratch: *core.memory.Region,
@@ -420,8 +410,6 @@ fn lay_out(
     };
     const screen = core.device.screen(core.device.target);
     const pixels = try ctx.gpa.alloc(u8, screen.width_px * screen.height_px);
-    // A picture's placeholder is a shape: filled with the book's own, as the app's display
-    // lends its pages theirs
     var shapes: core.page.Shapes = try .init(ctx.gpa);
     defer shapes.deinit(ctx.gpa);
     const page: Page = .{
@@ -442,7 +430,8 @@ fn lay_out(
         try note_words(ctx, book, hits, &shown);
         if (index < kept_pages) try keep_page(ctx, page, out, @intCast(index + 1));
         shown.pages += 1;
-        if (!position.is_before(next)) break; // Layout always moves on: never a page twice
+        const at_the_end = !position.is_before(next);
+        if (at_the_end) break;
         position = next;
     }
     assert(shown.pages <= pages_max);
@@ -486,7 +475,7 @@ const Verdict = struct { status: common.Status, why: []const u8 };
 
 fn judge(check: Check, facts: *const Facts) Verdict {
     assert(facts.shown.pages > 0);
-    assert(check != .refused); // Judged as it's opened
+    assert(check != .refused);
     const text = facts.shown.text.items;
     const pictures = facts.pictures;
     return switch (check) {
@@ -498,7 +487,7 @@ fn judge(check: Check, facts: *const Facts) Verdict {
             "shown each time",
             "shown too few times",
         ),
-        .refused => unreachable, // Asserted above
+        .refused => unreachable,
         .picture => verdict(
             pictures.drawn > 0 and pictures.failed == 0,
             "picture drawn",
@@ -588,7 +577,7 @@ fn in_order(text: []const u8, phrases: []const []const u8) bool {
     var at: u32 = 0;
     for (phrases) |phrase| {
         const found = find_from(text, phrase, at) orelse return false;
-        assert(found >= at); // Each found after the one before
+        assert(found >= at);
         at = found + 1;
     }
     return true;

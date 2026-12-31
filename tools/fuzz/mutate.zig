@@ -1,14 +1,12 @@
 //! Damage of the plain kind, any format's: bytes changed, a range cut out, repeated or
-//! overwritten, the end cut off, and a file's pieces put together again in another
-//! order. Each format adds damage of its own shape besides (pdf_make.zig, png.zig,
-//! zip.zig), and cuts its files into the pieces it's made of (jpeg.zig, jpx.zig,
-//! webp.zig, jbig2.zig).
+//! overwritten, the end cut off, and a file's pieces put together again in another order.
+//! What pieces a file has, and damage of its format's own shape, are its format's module's.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
-/// The most changes made to one input: a few, so a reader gets deep into a file before
-/// it breaks, rather than turning it down at its first bytes.
+/// The most changes made to one input: a few, so a reader gets deep into a file before it
+/// breaks, where many would have it refused at its first bytes.
 pub const changes_max = 4;
 /// The most bytes one change cuts out, repeats or overwrites.
 const cut_bytes_max = 64;
@@ -18,13 +16,15 @@ const overwrite_bytes_max = 8;
 /// A plain change.
 const Damage = enum { byte, overwrite, cut, repeat, end_cut };
 
+/// The bytes formats give meaning to.
+const a_markers_start = 0xff;
+const nothing = 0x00;
+
 /// The most pieces of a file dropped, repeated or swapped at once (`moved`).
 const moves_max = 3;
 
 /// A file's pieces, numbered in `order` (its first `length` used), with between one and
-/// `moves_max` of them dropped, repeated or swapped: the pieces' count after. A format
-/// cuts its files into the pieces it's made of (jpx.zig's marker segments, webp.zig's
-/// chunks) and joins them again in the order given.
+/// `moves_max` of them dropped, repeated or swapped: the pieces' count after.
 pub fn moved(random: *std.Random, order: []u8, length_first: u32) u32 {
     assert(length_first >= 1);
     assert(length_first <= order.len);
@@ -58,9 +58,8 @@ pub const Frame = struct { head: []const u8, tail: []const u8 };
 /// A file put together again: its bytes, and the count of pieces in them.
 pub const Reassembled = struct { bytes: []u8, count: u32 };
 
-/// A file's pieces put together again between `frame`'s head and tail, in `alloc`, with
-/// a few of them dropped, repeated or swapped (`moved`): the first `count` of `pieces`
-/// are the file's, the rest room for repeats.
+/// A file's pieces, the first `count` of `pieces`, put together again between `frame`'s head
+/// and tail with a few `moved`, in `alloc`. The rest of `pieces` is room for repeats.
 pub fn reassembled(
     alloc: Allocator,
     random: *std.Random,
@@ -125,9 +124,8 @@ pub fn damage(alloc: Allocator, random: *std.Random, bytes: *std.ArrayList(u8), 
     assert(at < length);
     switch (random.enumValue(Damage)) {
         .byte => bytes.items[at] = switch (random.uintLessThan(u8, 4)) {
-            // The bytes formats give meaning to: a marker's start, nothing
-            0 => 0xff,
-            1 => 0x00,
+            0 => a_markers_start,
+            1 => nothing,
             else => random.int(u8),
         },
         .overwrite => {

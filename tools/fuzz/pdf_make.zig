@@ -1,18 +1,7 @@
-//! The PDFs the PDF fuzzer runs (fuzz/pdf.zig), made from a seeded random source alone,
-//! so each is made again from its seed. Most are whole files of the parts noface reads:
-//! a page tree, pages of content of every operator, fonts simple and composite with
-//! their encodings, CMaps, `ToUnicode` maps and widths, forms drawing forms, pictures,
-//! colour spaces, graphics states, an encryption dictionary; their streams through
-//! every filter; their objects listed by a classic table, a cross-reference stream or
-//! none, some packed in object streams, whose filters may be in other object streams.
-//! Each number is as likely to be one at an edge (0, -1, 255, a 32-bit or 64-bit most,
-//! the most objects) as an ordinary one, and a name as likely to be the empty one.
-//! Then, or to one of the corpus's files, a few changes a file's own damage could make:
-//! a number or a name swapped, nesting deeper than any reader takes, a range cut,
-//! repeated or overwritten, a keyword put in, the end cut off.
-//!
-//! Also the PDF of one page a picture fuzzer's input is drawn as (`picture_page`):
-//! its picture at a size it's drawn at.
+//! The PDFs the PDF fuzzer runs (fuzz/pdf.zig), made from a seeded random source alone, so
+//! each is made again from its seed: whole files of the parts noface reads (pdf_objects.zig),
+//! or the corpus's, with a few changes a file's own damage could make. Also the PDF of one
+//! page a picture fuzzer's input is drawn as (`picture_page`).
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -70,8 +59,10 @@ fn change(alloc: Allocator, random: *std.Random, bytes: *std.ArrayList(u8)) !voi
             for (0..nesting_max) |_| try bytes.insertSlice(alloc, at, open);
         },
         .keyword => try bytes.insertSlice(alloc, at, objects.keyword(random)),
-        // Anywhere in the file: a PDF's own parts are all through it
-        .plain => try mutate.damage(alloc, random, bytes, @intCast(bytes.items.len)),
+        .plain => {
+            const anywhere: u32 = @intCast(bytes.items.len);
+            try mutate.damage(alloc, random, bytes, anywhere);
+        },
     }
 }
 

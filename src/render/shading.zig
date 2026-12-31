@@ -1,12 +1,7 @@
 //! Shadings (ISO 32000-1, 8.7.4.5): colours that vary smoothly over an area, drawn in
-//! grays. Each is read once a page into a form whose gray at any point of shading
-//! space is worked out directly: a function-based one by its function, an axial or a
-//! radial one by where the point lies between its ends, looked up along a ramp of
-//! grays its function gives once, and a mesh by the triangle holding the point
-//! (mesh.zig). So painting one (`Shaded`) is the same work at every pixel, whatever
-//! paints it: `sh` over the clip, or a shape, a glyph or a stencil filled with a
-//! shading pattern. Each gray is work the page's budget pays; a shading that can't be
-//! read paints nothing, never a crash.
+//! grays. Each is read once a page (`Shading`) into a form whose gray at any point is
+//! worked out directly, a mesh's by mesh.zig, and painted (`Shaded`) by `sh`, or by what's
+//! filled with a shading pattern, each gray work the page's budget pays.
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;
@@ -27,12 +22,12 @@ const Dict = pdf_object.Dict;
 /// The grays a function gives along `t`, worked out once: as many as a gray can tell
 /// apart several times over, so a ramp across a page steps by less than a gray.
 pub const ramp_size = 1 << 10;
-/// The work a gray of each kind takes: an axial's or a radial's place along its ramp, a
-/// function's own besides what its functions take, and a mesh's cell found, with each
-/// triangle listed in it tested.
+/// The work an axial's or a radial's gray takes, its place along its ramp found.
 const axial_gray_work = 220;
 const radial_gray_work = 245;
+/// The work a function-based one's gray takes besides what its functions do.
 const based_gray_work = 680;
+/// The work a mesh's gray takes, its cell found, and each triangle listed there tested.
 const mesh_gray_work = 285;
 const tested_triangle_work = 13;
 /// The work reading a mesh's triangle takes, put in the cells it reaches.
@@ -43,16 +38,32 @@ const given_gray_work = 100;
 pub const given_ramp_work = ramp_size * given_gray_work;
 /// The most bytes a mesh's stream unpacks to.
 const mesh_bytes_max = 1 << 22;
-/// The shading types (8.7.4.5.1, table 78).
-const type_function_based = 1;
-const type_axial = 2;
-const type_radial = 3;
-const type_free_form = 4;
-const type_lattice = 5;
-const type_coons = 6;
-const type_tensor = 7;
-/// The kinds of mesh, by type from the first, `type_free_form`.
-const kinds = [_]mesh.Kind{ .free_form, .lattice, .coons, .tensor };
+/// A shading's type (8.7.4.5.1, table 78).
+const Type = union(enum) {
+    function_based,
+    axial,
+    radial,
+    mesh: mesh.Kind,
+
+    /// The types in the order they're numbered, from 1.
+    const numbered = [_]Type{
+        .function_based,
+        .axial,
+        .radial,
+        .{ .mesh = .free_form },
+        .{ .mesh = .lattice },
+        .{ .mesh = .coons },
+        .{ .mesh = .tensor },
+    };
+
+    /// The type numbered `given`, as an integer or a real: null for none.
+    fn of(given: f64) ?Type {
+        for (numbered, 1..) |shading_type, number| {
+            if (given == @as(f64, @floatFromInt(number))) return shading_type;
+        }
+        return null;
+    }
+};
 
 /// A shading as read: its colour space, its background (the gray it paints where it
 /// doesn't, as a pattern), its bounding box in shading space, and how it's worked out.
@@ -88,10 +99,8 @@ pub const Shading = struct {
         return shading.work + @as(u64, tested) * tested_triangle_work;
     }
 
-    /// Where it may paint in shading space, as `painted` lays it: everywhere with a
-    /// background, which it paints where the shading doesn't; else its mesh's box, the
-    /// box it's clipped to, or where they meet. Null where it reaches without end, as an
-    /// extended axial one does.
+    /// The box it may paint in shading space, as `painted` lays it: null where it reaches
+    /// without end, as with a background or an extended axial one.
     fn reach(shading: *const Shading, painted: Painted) ?Box {
         assert(shading.work >= 1);
         if (painted.background != null) return null;
@@ -102,7 +111,7 @@ pub const Shading = struct {
         const box = painted.clip_box orelse return own;
         const other = own orelse return box;
         const both = box.intersection(other);
-        assert(both.x0 >= box.x0); // Inside the box it's clipped to
+        assert(both.x0 >= box.x0);
         return both;
     }
 };
@@ -114,26 +123,25 @@ const Kind = union(enum) {
     mesh: Meshed,
 };
 
-/// How a shading is laid on the page: the gray it paints where it paints nothing, and the
-/// box in shading space it's clipped to. A pattern's paints its background (8.7.4.3) and
-/// isn't clipped; `sh`'s paints nothing there and is clipped by its bounding box, as
-/// other readers take 8.7.4.5.1's `/BBox` (`of_pattern`, `of_sh`).
+/// How a shading is laid on the page: the gray painted where the shading paints nothing, and
+/// the box in shading space it's clipped to.
 pub const Painted = struct {
     background: ?u8,
     clip_box: ?Box,
 
+    /// A pattern's: over its background (8.7.4.3), clipped to no box.
     pub fn of_pattern(shading: *const Shading) Painted {
         return .{ .background = shading.background, .clip_box = null };
     }
 
+    /// The operator `sh`'s: over no background, clipped to its `/BBox` (8.7.4.5.1).
     pub fn of_sh(shading: *const Shading) Painted {
         return .{ .background = null, .clip_box = shading.bbox };
     }
 };
 
-/// A shading as it's painted on the device: through `to_shading`, from the device's
-/// pixels to the shading's space, as `painted` lays it, each gray work the page's `budget`
-/// pays.
+/// A shading as it's painted on the device, as `painted` lays it: `to_shading` goes from the
+/// device's pixels to the shading's space.
 pub const Shaded = struct {
     shading: *const Shading,
     to_shading: Matrix,
@@ -143,8 +151,8 @@ pub const Shaded = struct {
     /// through the transform, or every one for a shading that reaches without end.
     reach: raster.Box,
 
-    /// `shading` painted through `to_device`, which undoes, onto `page`, as `painted`
-    /// lays it, its grays charged to `budget`.
+    /// `shading` painted through `to_device`, which has an inverse, onto `page`, as
+    /// `painted` lays it, its grays charged to `budget`.
     pub fn of(
         shading: *const Shading,
         to_device: Matrix,
@@ -154,7 +162,7 @@ pub const Shaded = struct {
     ) Shaded {
         const shaded: Shaded = .{
             .shading = shading,
-            .to_shading = to_device.inverted().?, // As whoever places it checks
+            .to_shading = to_device.inverted().?,
             .painted = painted,
             .budget = budget,
             .reach = device_box(shading.reach(painted), to_device, page),
@@ -167,7 +175,7 @@ pub const Shaded = struct {
     /// The gray at pixel `x`, `y`, at its centre: null where nothing's painted, and
     /// once the page's time is spent.
     pub fn gray_at(shaded: *const Shaded, x: u32, y: u32) ?u8 {
-        assert(x < page_work.device_pixels_most); // A pixel of a page
+        assert(x < page_work.device_pixels_most);
         assert(y < page_work.device_pixels_most);
         const shading = shaded.shading;
         const centre_x = @as(f32, @floatFromInt(x)) + 0.5;
@@ -195,21 +203,19 @@ fn device_box(box_given: ?Box, to_device: Matrix, page: Page) raster.Box {
     return reach;
 }
 
-/// The shadings a page has read, each once however often it's painted, by the object
-/// that gives it: null for one that can't be read.
+/// The shadings a page has read, each once however often it's painted, by the object that
+/// gives it: null for one being read, or that can't be.
 pub const Shadings = std.AutoHashMapUnmanaged(Key, ?*const Shading);
 
-/// A shading as the file gives it: an object by number, or a dictionary in place by
-/// its address, as the document keeps what it reads.
+/// A shading as the file gives it: an object by number, or a dictionary in place by where
+/// the document holds its entries.
 pub const Key = union(enum) {
     ref: u32,
-    dict: usize, // usize: an address
+    dict: [*]const pdf_object.Entry,
 };
 
-/// The shading `given` is, read once a page into `work` and kept in `shadings`, the
-/// work of reading it charged to `budget`: null for one that can't be read, or once
-/// the page's time is spent. A mesh is cut finer the larger it's drawn, `scale` device
-/// pixels to a unit of its space the first time.
+/// The shading `given` is, read once a page into `work`, kept in `shadings`, and charged to
+/// `budget`, a mesh cut for `scale` device pixels to a unit: null for one that can't be.
 pub fn kept(
     doc: *Document,
     work: std.mem.Allocator,
@@ -222,12 +228,12 @@ pub fn kept(
     assert(scale >= 0 or std.math.isNan(scale));
     const key: Key = switch (given) {
         .ref => |ref| .{ .ref = ref.num },
-        .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
+        .dict => |dict| .{ .dict = dict.entries.ptr },
         .null, .boolean, .integer, .real, .name, .string, .array => return null,
     };
     if (shadings.get(key)) |found| return found;
-    // None until it's read, so memory running out leaves none half read
-    try shadings.put(work, key, null);
+    const unread: ?*const Shading = null;
+    try shadings.put(work, key, unread);
     const shading = try read(doc, work, spaces, given, scale) orelse return null;
     if (!budget.spend(shading.made_work)) return null;
     const made = try work.create(Shading);
@@ -247,11 +253,11 @@ fn read(
     scale: f32,
 ) pdf_document.Error!?Shading {
     const dict = try doc.dict_of(given) orelse return null;
-    const type_number = (try doc.deref(dict.get("ShadingType") orelse .null)).number();
-    const shading_type = type_number orelse return null;
-    if (@trunc(shading_type) != shading_type) return null; // No type but a whole one
+    const number = (try doc.deref(dict.get("ShadingType") orelse .null)).number();
+    const shading_type = Type.of(number orelse return null) orelse return null;
     const space = try color.space_of(doc, work, spaces, dict.get("ColorSpace") orelse return null);
-    if (space == .pattern) return null; // Any space but a pattern (8.7.4.5.1)
+    // ISO 32000-1, 8.7.4.5.1
+    if (space == .pattern) return null;
     const common: Common = .{
         .doc = doc,
         .work = work,
@@ -265,30 +271,36 @@ fn read(
         .work = undefined,
         .made_work = 0,
     };
-    if (shading_type == type_function_based) {
-        const based = try read_function_based(&common) orelse return null;
-        shading.kind = .{ .function_based = based };
-        shading.work = based_gray_work + based.functions.work;
-    } else if (shading_type == type_axial) {
-        const axial = try read_axial(&common) orelse return null;
-        shading.kind = .{ .axial = axial };
-        shading.work = axial_gray_work;
-        shading.made_work = axial.ramp.work();
-    } else if (shading_type == type_radial) {
-        const radial = try read_radial(&common) orelse return null;
-        shading.kind = .{ .radial = radial };
-        shading.work = radial_gray_work;
-        shading.made_work = radial.ramp.work();
-    } else if (shading_type >= type_free_form and shading_type <= type_tensor) {
-        if (given != .ref) return null; // A stream is given by reference alone
-        const meshed = try read_mesh(&common, given.ref, shading_type, scale) orelse return null;
-        shading.kind = .{ .mesh = meshed };
-        shading.work = mesh_gray_work; // Its triangles tested counted at each (`work_at`)
-        shading.made_work = meshed.mesh.triangles.len * triangle_work;
-        if (meshed.ramp) |ramp| shading.made_work += ramp.work();
-    } else return null;
+    switch (shading_type) {
+        .function_based => {
+            const based = try read_function_based(&common) orelse return null;
+            shading.kind = .{ .function_based = based };
+            shading.work = based_gray_work + based.functions.work;
+        },
+        .axial => {
+            const axial = try read_axial(&common) orelse return null;
+            shading.kind = .{ .axial = axial };
+            shading.work = axial_gray_work;
+            shading.made_work = axial.ramp.work();
+        },
+        .radial => {
+            const radial = try read_radial(&common) orelse return null;
+            shading.kind = .{ .radial = radial };
+            shading.work = radial_gray_work;
+            shading.made_work = radial.ramp.work();
+        },
+        .mesh => |kind| {
+            // ISO 32000-1, 7.3.8.1
+            if (given != .ref) return null;
+            const meshed = try read_mesh(&common, given.ref, kind, scale) orelse return null;
+            shading.kind = .{ .mesh = meshed };
+            shading.work = mesh_gray_work;
+            shading.made_work = meshed.mesh.triangles.len * triangle_work;
+            if (meshed.ramp) |ramp| shading.made_work += ramp.work();
+        },
+    }
     assert(shading.work >= 1);
-    assert(space != .pattern); // Any space but a pattern's, as read
+    assert(space != .pattern);
     return shading;
 }
 
@@ -303,7 +315,6 @@ const Common = struct {
 
 /// `/Background` (8.7.4.5.1): a colour in the shading's space, as a gray; null for none,
 /// or for one of the wrong count.
-// Assertions: it reads the file's own colour, which may hold anything.
 fn background_of(doc: *Document, dict: Dict, space: color.Space) error{OutOfMemory}!?u8 {
     const given = try doc.deref(dict.get("Background") orelse return null);
     if (given != .array) return null;
@@ -330,10 +341,8 @@ fn bbox_of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemor
     return box;
 }
 
-/// The grays a function of one input gives along its domain, each worked out the first
-/// time a point looks it up, then kept: a point along an axial, a radial or a mesh's `t`
-/// looked up in it. So a shading drawn small, or clipped to a sliver, works out only the
-/// grays its pixels fall on, each the gray it would be with all the rest worked out.
+/// The grays a function of one input gives along its domain, each worked out the first time
+/// a point looks it up (an axial's, a radial's or a mesh's `t`), then kept.
 pub const Ramp = struct {
     domain: [2]f64,
     grays: [ramp_size]u8,
@@ -384,8 +393,8 @@ pub const Ramp = struct {
         return ramp.grays[index];
     }
 
-    /// The gray at `index` worked out, once. Kept out of `at`, which every pixel passes
-    /// through and nearly none makes one in, so its outputs' room isn't made for each.
+    /// The gray at `index` worked out, once: out of line, so `at` makes no room for a
+    /// function's outputs at every pixel.
     noinline fn make(ramp: *Ramp, index: u32) void {
         assert(!ramp.made[index]);
         ramp.grays[index] = gray_at(&ramp.source.?, ramp.domain, index);
@@ -440,7 +449,6 @@ fn functions_of(common: *const Common, inputs: u32) error{OutOfMemory}!?function
 
 /// `/Domain` of `count` numbers, read as pairs as a function's is (pdf/function.zig
 /// `pairs`), `default` when none is given; null for one of another count.
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn domain_of(
     common: *const Common,
     comptime count: u32,
@@ -454,7 +462,6 @@ fn domain_of(
 }
 
 /// `/Extend` (8.7.4.5.3): whether the shading goes on past its start and its end.
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn extend_of(common: *const Common) error{OutOfMemory}![2]bool {
     const given = try common.doc.deref(common.dict.get("Extend") orelse return .{ false, false });
     if (given != .array or given.array.len != 2) return .{ false, false };
@@ -475,8 +482,8 @@ const FunctionBased = struct {
     /// Shading space to the domain's.
     from_shading: Matrix,
 
-    /// The gray at `x`, `y`. Kept out of `Shading.at`, so its outputs' room isn't made for
-    /// a gradient's pixels.
+    /// The gray at `x`, `y`: out of line, so `Shading.at` makes no room for a function's
+    /// outputs at a gradient's pixels.
     noinline fn at(based: *const FunctionBased, x: f32, y: f32) ?u8 {
         assert(based.functions.inputs == 2);
         assert(based.functions.outputs >= based.space.components());
@@ -492,7 +499,6 @@ const FunctionBased = struct {
     }
 };
 
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_function_based(common: *const Common) error{OutOfMemory}!?FunctionBased {
     const functions = try functions_of(common, 2) orelse return null;
     const domain = try domain_of(common, 4, .{ 0, 1, 0, 1 }) orelse return null;
@@ -526,7 +532,7 @@ const Axial = struct {
     fn of(coords: [4]f64, extend: [2]bool, domain: [2]f64, ramp: *Ramp) ?Axial {
         const along: [2]f64 = .{ coords[2] - coords[0], coords[3] - coords[1] };
         const length_squared = along[0] * along[0] + along[1] * along[1];
-        if (!(length_squared > 0)) return null; // Its ends one point: nothing painted
+        if (!(length_squared > 0)) return null;
         const axial: Axial = .{
             .start = .{ coords[0], coords[1] },
             .along = along,
@@ -536,7 +542,6 @@ const Axial = struct {
             .ramp = ramp,
         };
         assert(axial.length_squared > 0);
-        // Paired with `t_at`, which reads it as this
         assert(axial.length_squared == along[0] * along[0] + along[1] * along[1]);
         return axial;
     }
@@ -545,7 +550,7 @@ const Axial = struct {
     fn t_at(axial: *const Axial, x: f32, y: f32) ?f64 {
         assert(axial.length_squared > 0);
         const along = axial.along;
-        assert(axial.length_squared == along[0] * along[0] + along[1] * along[1]); // As read
+        assert(axial.length_squared == along[0] * along[0] + along[1] * along[1]);
         const dx = @as(f64, x) - axial.start[0];
         const dy = @as(f64, y) - axial.start[1];
         const s = (dx * axial.along[0] + dy * axial.along[1]) / axial.length_squared;
@@ -573,7 +578,6 @@ fn extended(s: f64, extend: [2]bool) ?f64 {
     return s;
 }
 
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_axial(common: *const Common) error{OutOfMemory}!?Axial {
     const functions = try functions_of(common, 1) orelse return null;
     const coords = try coords_of(common, 4) orelse return null;
@@ -583,20 +587,16 @@ fn read_axial(common: *const Common) error{OutOfMemory}!?Axial {
     return Axial.of(coords, extend, domain, ramp);
 }
 
-/// A shading of `ramp`'s grays along the line from `start` to `end`, the same across
-/// it, going on past both ends: an SVG linear gradient spread by padding (SVG 1.1,
-/// 13.2.2, 13.2.4), which an axial shading extended both ways is (8.7.4.5.3). Null
-/// where its ends are one point.
+/// An SVG linear gradient of `ramp`'s grays from `start` to `end`, spread by padding (SVG
+/// 1.1, 13.2.2, 13.2.4): an axial shading extended both ways, null for ends at one point.
 pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *Ramp) ?Shading {
     const coords = [4]f64{ start[0], start[1], end[0], end[1] };
     const axial = Axial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
     return of_ramp(.{ .axial = axial }, axial_gray_work);
 }
 
-/// A shading of `ramp`'s grays over the circles from a point, `focus`, to the circle
-/// at `centre` of `radius`, going on past it: an SVG radial gradient spread by padding
-/// (SVG 1.1, 13.2.3, 13.2.4), which a radial shading from a circle of none to that
-/// circle, extended both ways, is (8.7.4.5.4). Null for a radius of none or less.
+/// An SVG radial gradient of `ramp`'s grays from `focus` to the circle at `centre`, spread by
+/// padding (SVG 1.1, 13.2.3, 13.2.4): a radial shading, null for a radius of none or less.
 pub fn padded_radial(focus: [2]f64, centre: [2]f64, radius: f64, ramp: *Ramp) ?Shading {
     if (!(radius > 0)) return null;
     const coords = [6]f64{ focus[0], focus[1], 0, centre[0], centre[1], radius };
@@ -627,9 +627,8 @@ fn coords_of(common: *const Common, comptime count: u32) error{OutOfMemory}!?[co
     return numbers[0..count].*;
 }
 
-/// A radial shading (8.7.4.5.4): the colour of each circle between its start circle
-/// and its end one, the circles' centres and radii between theirs, a later circle
-/// painted over an earlier.
+/// A radial shading (8.7.4.5.4): the colour of each circle between its start circle and its
+/// end one, a later circle painted over an earlier.
 const Radial = struct {
     centre: [2]f64,
     radius: f64,
@@ -642,10 +641,9 @@ const Radial = struct {
 
     /// The radial shading between the circles `coords` gives (`/Coords`: the start's
     /// centre and radius, then the end's); null where a radius is less than none.
-    // Assertions: arithmetic on the file's own numbers, which may be anything.
     fn of(coords: [6]f64, extend: [2]bool, domain: [2]f64, ramp: *Ramp) ?Radial {
-        if (coords[2] < 0 or coords[5] < 0) return null; // A radius of less than none
-        return .{
+        if (coords[2] < 0 or coords[5] < 0) return null;
+        const radial: Radial = .{
             .centre = .{ coords[0], coords[1] },
             .radius = coords[2],
             .moves = .{ coords[3] - coords[0], coords[4] - coords[1] },
@@ -654,34 +652,36 @@ const Radial = struct {
             .domain = domain,
             .ramp = ramp,
         };
+        assert(!(radial.radius < 0));
+        assert(!(radial.radius + radial.grows < 0));
+        return radial;
     }
 
-    /// The `t` of the last circle through `x`, `y`: of the circles of a radius of none
-    /// or more, within the ends or past an extended one, the one furthest along.
+    /// The `t` of the last circle painted through `x`, `y`: the circle `s` of the way along
+    /// goes through it where a s^2 - 2 b s + c = 0.
     fn t_at(radial: *const Radial, x: f32, y: f32) ?f64 {
         assert(radial.radius >= 0);
-        assert(std.math.isFinite(radial.grows)); // Both radii read as numbers
+        assert(std.math.isFinite(radial.grows));
         const dx = @as(f64, x) - radial.centre[0];
         const dy = @as(f64, y) - radial.centre[1];
-        // The circle `s` along holds the point where a s^2 - 2 b s + c = 0
         const a = radial.moves[0] * radial.moves[0] + radial.moves[1] * radial.moves[1] -
             radial.grows * radial.grows;
         const b = dx * radial.moves[0] + dy * radial.moves[1] + radial.radius * radial.grows;
         const c = dx * dx + dy * dy - radial.radius * radial.radius;
-        var roots: [2]f64 = undefined;
+        var furthest_first: [2]f64 = undefined;
         if (a == 0) {
             if (b == 0) return null;
-            roots = .{ c / (2 * b), c / (2 * b) };
+            furthest_first = @splat(c / (2 * b));
         } else {
             const discriminant = b * b - a * c;
             if (discriminant < 0) return null;
             const root = @sqrt(discriminant);
-            // The one further along first: the larger, by the way `a` divides them
             const further = if (a > 0) root else -root;
-            roots = .{ (b + further) / a, (b - further) / a };
+            furthest_first = .{ (b + further) / a, (b - further) / a };
         }
-        for (roots) |s| {
-            if (radial.radius + s * radial.grows < 0) continue; // A circle of no radius
+        for (furthest_first) |s| {
+            const radius = radial.radius + s * radial.grows;
+            if (radius < 0) continue;
             const kept_s = extended(s, radial.extend) orelse continue;
             return t_along(radial.domain, kept_s);
         }
@@ -689,7 +689,6 @@ const Radial = struct {
     }
 };
 
-// Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_radial(common: *const Common) error{OutOfMemory}!?Radial {
     const functions = try functions_of(common, 1) orelse return null;
     const coords = try coords_of(common, 6) orelse return null;
@@ -714,11 +713,10 @@ const Meshed = struct {
 };
 
 /// A mesh shading's stream, object `ref`, read: null for one that can't be.
-// Assertions: it reads the file's own stream, which may hold anything.
 fn read_mesh(
     common: *const Common,
     ref: pdf_object.Ref,
-    shading_type: f64,
+    kind: mesh.Kind,
     scale: f32,
 ) pdf_document.Error!?Meshed {
     const doc = common.doc;
@@ -726,7 +724,7 @@ fn read_mesh(
     const functions = try functions_of(common, 1);
     if (dict.get("Function") != null and functions == null) return null;
     var format: mesh.Format = .{
-        .kind = kinds[@intFromFloat(shading_type - type_free_form)],
+        .kind = kind,
         .bits_coordinate = try bits_of(doc, dict, "BitsPerCoordinate") orelse return null,
         .bits_component = try bits_of(doc, dict, "BitsPerComponent") orelse return null,
         .bits_flag = 0,
@@ -741,7 +739,7 @@ fn read_mesh(
         if (!mesh.Format.allows(format.bits_flag, .flag)) return null;
     } else {
         const given = try doc.deref(dict.get("VerticesPerRow") orelse return null);
-        // At least two (8.7.4.5.7, table 85), at most what a lattice's row holds
+        // ISO 32000-1, 8.7.4.5.6
         const per_row = given.int_in(u32, .{ .min = 2, .max = mesh.lattice_row_max });
         format.vertices_per_row = per_row orelse return null;
     }
@@ -757,13 +755,30 @@ fn read_mesh(
     return .{ .mesh = made, .ramp = ramp };
 }
 
-/// A depth in bits the dictionary gives under `key`, from 1 to the 32 a value is read in
-/// at most (table 84's deepest): null for none, or one that isn't, which the format's
-/// own depths (`mesh.Format.allows`) then narrow.
+/// A depth in bits the dictionary gives under `key`, from 1 to the 32 a value is read in at
+/// most: null for none, or for one past those.
 fn bits_of(doc: *Document, dict: Dict, key: []const u8) error{OutOfMemory}!?u32 {
     const given = try doc.deref(dict.get(key) orelse return null);
     const number = given.int_in(u32, .{ .min = 1, .max = @bitSizeOf(u32) }) orelse return null;
     assert(number >= 1);
     assert(number <= @bitSizeOf(u32));
     return number;
+}
+
+test "a type is numbered from 1 to 7, by an integer or a real, and no other number is one" {
+    try std.testing.expectEqual(Type.function_based, Type.of(1).?);
+    try std.testing.expectEqual(Type{ .mesh = .tensor }, Type.of(7).?);
+    for ([_]f64{ 0, 1.5, 8, -1, std.math.nan(f64), std.math.inf(f64) }) |none| {
+        try std.testing.expect(Type.of(none) == null);
+    }
+}
+
+test "of a radial's circles through a point the furthest along paints it, none below no radius" {
+    const grays: [ramp_size]u8 = @splat(0);
+    var ramp: Ramp = .of_grays(&grays);
+    const both_ways: [2]bool = @splat(true);
+    const alike = Radial.of(.{ 0, 0, 5, 10, 0, 5 }, both_ways, .{ 0, 1 }, &ramp).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 1), alike.t_at(5, 0).?, 1e-9);
+    const to_a_point = Radial.of(.{ 0, 0, 5, 1, 0, 0 }, both_ways, .{ 0, 1 }, &ramp).?;
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), to_a_point.t_at(3, 0).?, 1e-9);
 }

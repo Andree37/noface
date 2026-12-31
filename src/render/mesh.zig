@@ -1,19 +1,15 @@
-//! A shading's mesh (ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8): free-form and lattice
-//! triangles, and Coons and tensor-product patches cut into triangles, read from the
-//! shading's stream into at most `triangles_max` of them. The value at any point (a
-//! gray, or the `t` its function takes) is found from the triangle holding it,
-//! interpolated between its corners (Gouraud shading); the triangles are found through
-//! a grid of cells over the mesh, each listing those that reach it, the later drawn
-//! over the earlier as the mesh paints them.
+//! A shading's mesh (ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8): free-form and lattice triangles,
+//! and Coons and tensor-product patches cut into triangles, read from the shading's stream.
+//! The value at a point is interpolated between the corners of the last triangle drawn that
+//! holds it (Gouraud shading), found through a grid of cells over the mesh.
 const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
 const color = @import("color.zig");
 const Bits = @import("../pdf/bits.zig").Bits;
 
-/// The most triangles a mesh is read into, ~2.4 MB of them: a patch mesh is cut finer
-/// while its patches are few, coarser when they're many; a triangle mesh past it is
-/// drawn as far as it reaches.
+/// The most triangles a mesh is read into: a patch mesh is cut coarser to keep to it, and a
+/// triangle mesh past it is drawn as far as it reaches.
 const triangles_max = 1 << 16;
 /// The most cells along a side of the grid the triangles are found through.
 const grid_side_max = 1 << 8;
@@ -52,7 +48,7 @@ pub const Format = struct {
 
     /// Whether `bits` is a depth the format allows for its part (table 84).
     pub fn allows(bits: u32, part: enum { coordinate, component, flag }) bool {
-        assert(bits >= 1); // As the dictionary's are read
+        assert(bits >= 1);
         assert(bits <= @bitSizeOf(u32));
         const allowed: []const u32 = switch (part) {
             .coordinate => &coordinate_bits,
@@ -75,9 +71,8 @@ pub const Mesh = struct {
     box: Box,
     grid: Grid,
 
-    /// The triangles finding the value at `x`, `y` may test: those its cell lists, none
-    /// outside the mesh. A point's own, as a mesh may crowd its triangles into a few
-    /// cells, where an average over them all would count it far short.
+    /// The triangles finding the value at `x`, `y` may test: those its own cell lists, however
+    /// many a mesh crowds into it, none outside the mesh.
     pub fn listed_at(mesh: *const Mesh, x: f32, y: f32) u32 {
         const cell = mesh.grid.cell_of(mesh.box, x, y) orelse return 0;
         const listed = mesh.grid.starts[cell + 1] - mesh.grid.starts[cell];
@@ -85,17 +80,17 @@ pub const Mesh = struct {
         return listed;
     }
 
-    /// The value at `x`, `y` in shading space: null outside every triangle.
+    /// The value at `x`, `y` in shading space, of the last drawn of the triangles there: null
+    /// outside every one.
     pub fn value_at(mesh: *const Mesh, x: f32, y: f32) ?f32 {
         assert(mesh.triangles.len > 0);
         assert(mesh.grid.starts.len == mesh.grid.side * mesh.grid.side + 1);
         const cell = mesh.grid.cell_of(mesh.box, x, y) orelse return null;
         const listed = mesh.grid.entries[mesh.grid.starts[cell]..mesh.grid.starts[cell + 1]];
-        var index = listed.len;
-        // The last a cell lists drawn over the rest: looked for first
-        while (index > 0) {
-            index -= 1;
-            const triangle = &mesh.triangles[listed[index]];
+        var untested = listed.len;
+        while (untested > 0) {
+            untested -= 1;
+            const triangle = &mesh.triangles[listed[untested]];
             if (inside(triangle, x, y)) |value| return value;
         }
         return null;
@@ -111,7 +106,7 @@ fn twice_area(a: [2]f32, b: [2]f32, c: [2]f32) f32 {
 fn inside(triangle: *const Triangle, x: f32, y: f32) ?f32 {
     const p = triangle.points;
     const area = twice_area(p[0], p[1], p[2]);
-    assert(area != 0); // None without, as `Collector.add` keeps them
+    assert(area != 0);
     assert(std.math.isFinite(area));
     const at: [2]f32 = .{ x, y };
     const first = twice_area(at, p[1], p[2]) / area;
@@ -124,9 +119,8 @@ fn inside(triangle: *const Triangle, x: f32, y: f32) ?f32 {
     return first * v[0] + second * v[1] + third * v[2];
 }
 
-/// The mesh `data` holds, laid out as `format` says, its vertices' components kept as
-/// `colouring` says, made in `work`; a patch cut finer the larger it's drawn, `scale`
-/// device pixels to a unit of shading space. Null for one of no triangles.
+/// The mesh `data` holds, laid out as `format` says, made in `work`, its patches cut for
+/// `scale` device pixels to a unit of shading space. Null for one of no triangles.
 pub fn read(
     work: std.mem.Allocator,
     data: []const u8,
@@ -137,10 +131,9 @@ pub fn read(
     assert(format.components >= 1);
     assert(format.components <= color.components_max);
     const reading: Reading = .{ .format = format, .colouring = colouring, .scale = scale };
-    // Counted first, each patch cut once, then made: no memory for triangles it doesn't
-    // have, its patches cut as finely as they ask and its room holds
     var counting: Collector = .{ .triangles = &.{} };
-    reading.decode(data, 1, &counting);
+    const uncut = 1;
+    reading.decode(data, uncut, &counting);
     if (counting.count == 0) return null;
     const across = counting.across();
     const wanted = counting.count * across * across;
@@ -162,13 +155,12 @@ pub fn read(
     return mesh;
 }
 
-/// The triangles a mesh's decoding gives, kept as far as there's room: counted alone
-/// when there's none; and its patches, and the most cells across any asks to be cut
-/// into at the size it's drawn.
+/// The triangles a mesh's decoding gives, kept as far as there's room, and all counted.
 const Collector = struct {
     triangles: []Triangle,
     count: u64 = 0,
     patches: u64 = 0,
+    /// The most cells across any patch asks to be cut into at the size it's drawn.
     across_asked: u32 = 1,
 
     /// A patch asking to be cut into `asked` cells each way.
@@ -179,9 +171,8 @@ const Collector = struct {
         collector.across_asked = @max(collector.across_asked, asked);
     }
 
-    /// The cells each way every patch is cut into: as many as any asks, so the edges
-    /// patches share are cut alike and leave no gap, as far as the triangles' room holds
-    /// them; one for a mesh of triangles.
+    /// The cells each way every patch is cut into, alike so the edges they share leave no
+    /// gap: as many as any asks and the triangles' room holds, one for no patches.
     fn across(collector: *const Collector) u32 {
         assert(collector.across_asked >= 1);
         if (collector.patches == 0) return 1;
@@ -238,20 +229,19 @@ const Reading = struct {
         return .{ .x = at[0], .y = at[1], .value = value };
     }
 
-    /// Type 4 (8.7.4.5.5): each vertex with a flag, a 0 starting a triangle afresh, a 1
-    /// or a 2 making one with the last triangle's last two or its first and last.
+    /// Type 4 (8.7.4.5.5): each vertex with a flag, a 0 starting a triangle, a 1 or a 2 making
+    /// one with two of the last's. A mesh is read as far as the first flag it may not have.
     fn free_form(reading: *const Reading, bits: *Bits, collector: *Collector) void {
         assert(reading.format.kind == .free_form);
         var corners: [3]Vertex = undefined;
         var held: u32 = 0;
-        // A vertex a turn, a byte at least, while there are any
         for (0..bits.data.len) |_| {
             const flag = bits.read_within(@intCast(reading.format.bits_flag)) orelse return;
             const next = reading.vertex(bits) orelse return;
-            bits.align_byte(); // Each free-form vertex and each patch begins a byte
+            bits.align_byte();
             if (held < 3) {
-                // A triangle's first three vertices, their flags but the first's unread
-                if (held == 0 and flag != 0) return; // A mesh must start a triangle
+                const starts_a_triangle = flag == 0;
+                if (held == 0 and !starts_a_triangle) return;
                 corners[held] = next;
                 held += 1;
                 if (held == 3) collector.add(corners[0], corners[1], corners[2]);
@@ -265,7 +255,7 @@ const Reading = struct {
                 },
                 1 => corners = .{ corners[1], corners[2], next },
                 2 => corners = .{ corners[0], corners[2], next },
-                else => return, // No flag a mesh may have: the rest is damaged
+                else => return,
             }
             collector.add(corners[0], corners[1], corners[2]);
         }
@@ -282,7 +272,6 @@ const Reading = struct {
         rows[0] = room[0..per_row];
         rows[1] = room[lattice_row_max..][0..per_row];
         var row_count: u32 = 0;
-        // A row a turn, a byte at least each, while there are any
         for (0..bits.data.len + 1) |_| {
             const row = rows[row_count % 2];
             for (row) |*slot| slot.* = reading.vertex(bits) orelse return;
@@ -297,26 +286,24 @@ const Reading = struct {
         }
     }
 
-    /// Types 6 and 7 (8.7.4.5.7, 8.7.4.5.8): patches, each with a flag, a 0 giving all
-    /// its points and colours, a 1, 2 or 3 sharing a side of the last patch; each cut
-    /// into a grid of cells, finer the larger it's drawn, each cell two triangles.
+    /// Types 6 and 7 (8.7.4.5.7, 8.7.4.5.8): patches, each with a flag, cut into `across` by
+    /// `across` cells of two triangles.
     fn patches(reading: *const Reading, bits: *Bits, across: u32, collector: *Collector) void {
         assert(across >= 1);
         assert(reading.format.kind == .coons or reading.format.kind == .tensor);
         var last: ?Patch = null;
-        // A patch a turn, a byte at least each, while there are any
         for (0..bits.data.len) |_| {
             const flag = bits.read_within(@intCast(reading.format.bits_flag)) orelse return;
             const made = reading.patch(bits, flag, last) orelse return;
-            bits.align_byte(); // Each free-form vertex and each patch begins a byte
+            bits.align_byte();
             collector.patch(made.cells_across(reading.scale));
             made.cut(across, collector);
             last = made;
         }
     }
 
-    /// A patch from `bits`, its flag `flag`, sharing a side of `last` but for a 0:
-    /// null past the end, or for a flag no patch may have or one sharing with none.
+    /// A patch from `bits`, its own whole for a flag of 0, sharing side `flag` of `last` for 1
+    /// to 3: null past the end, for another flag, or for one sharing with none.
     fn patch(reading: *const Reading, bits: *Bits, flag: u32, last: ?Patch) ?Patch {
         assert(reading.format.kind != .free_form);
         assert(reading.format.kind != .lattice);
@@ -326,7 +313,6 @@ const Reading = struct {
         if (flag != 0) {
             if (flag > 3) return null;
             const shared = last orelse return null;
-            // Side `flag` of the last patch, in its order, the new patch's first
             for (0..4) |k| {
                 const from = boundary[(3 * flag + k) % boundary.len];
                 made.points[boundary[k][0]][boundary[k][1]] = shared.points[from[0]][from[1]];
@@ -402,15 +388,18 @@ const boundary = [12][2]u2{
 /// A tensor patch's four inner points, in the order a stream gives them (8.7.4.5.8).
 const interior = [4][2]u2{ .{ 1, 1 }, .{ 1, 2 }, .{ 2, 2 }, .{ 2, 1 } };
 
-/// Where an inner point of a Coons patch comes from (8.7.4.5.8): the corner nearest it,
-/// the two boundary points beside that corner, the two corners beside it, the two
-/// boundary points across from those beside, and the corner opposite.
+/// Where an inner point of a Coons patch, `at`, comes from (8.7.4.5.8).
 const CoonsInner = struct {
     at: [2]u2,
+    /// The corner nearest it.
     corner: [2]u2,
+    /// The two boundary points beside that corner.
     beside: [2][2]u2,
+    /// The two corners along the sides from that one.
     far: [2][2]u2,
+    /// The two boundary points across the patch from those beside.
     across: [2][2]u2,
+    /// The corner opposite the nearest.
     opposite: [2]u2,
 };
 
@@ -456,10 +445,9 @@ const coons_weights = [5]f32{ -4, 6, -2, 3, -1 };
 const coons_whole = 9;
 
 comptime {
-    // A plane's points stay on it: the weights sum to the whole
     const weights = coons_weights;
-    assert(weights[0] + 2 * weights[1] + 2 * weights[2] + 2 * weights[3] + weights[4] ==
-        coons_whole);
+    const weights_sum = weights[0] + 2 * weights[1] + 2 * weights[2] + 2 * weights[3] + weights[4];
+    assert(weights_sum == coons_whole);
 }
 
 /// The sum of two points' coordinate `axis`.
@@ -492,8 +480,8 @@ const Patch = struct {
         }
     }
 
-    /// The cells each way a patch is cut into: about a cell every `patch_step_px`
-    /// pixels of its extent, `scale` pixels to a unit, one at least.
+    /// The cells each way a patch is cut into: about one every `patch_step_px` pixels of its
+    /// extent, `scale` pixels to a unit, and one for an extent that's no number.
     fn cells_across(patch: *const Patch, scale: f32) u32 {
         var low: [2]f32 = patch.points[0][0];
         var high: [2]f32 = patch.points[0][0];
@@ -505,7 +493,6 @@ const Patch = struct {
         }
         const extent = @max(high[0] - low[0], high[1] - low[1]) * scale;
         const wanted = std.math.clamp(@ceil(extent / patch_step_px), 1, patch_steps_max);
-        // A patch whose extent isn't a number is cut once
         const count: u32 = if (std.math.isNan(wanted)) 1 else @intFromFloat(wanted);
         assert(count >= 1);
         assert(count <= patch_steps_max);
@@ -552,8 +539,8 @@ const Patch = struct {
                 y += weight * patch.points[i][j][1];
             }
         }
-        const c = patch.values; // At 00, 03, 33, 30
-        const value = (1 - u) * ((1 - v) * c[0] + v * c[1]) + u * (v * c[2] + (1 - v) * c[3]);
+        const at_00, const at_03, const at_33, const at_30 = patch.values;
+        const value = (1 - u) * ((1 - v) * at_00 + v * at_03) + u * (v * at_33 + (1 - v) * at_30);
         return .{ .x = x, .y = y, .value = value };
     }
 };
@@ -600,12 +587,13 @@ const Grid = struct {
         assert(box.x1 > box.x0);
         const root: u32 = @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(triangles.len)))));
         var side: u32 = std.math.clamp(root, 1, grid_side_max);
-        // Coarser each turn until its entries fit: one cell holds each triangle once
+        comptime assert(triangles_max <= entries_max);
         const total = for (0..@bitSizeOf(u32)) |_| {
             const count = entries_count(triangles, box, side);
             if (count <= entries_max) break count;
-            side = @max(1, side / 2);
-        } else unreachable; // A grid of one cell lists each triangle once, which fits
+            assert(side > 1);
+            side /= 2;
+        } else unreachable;
         const cells = side * side;
         const starts = try work.alloc(u32, cells + 1);
         const entries = try work.alloc(u32, @intCast(total));
@@ -687,12 +675,10 @@ fn entries_count(triangles: []const Triangle, box: Box, side: u32) u64 {
     return count;
 }
 
-test "a free-form triangle's value is its corners' between, and a Coons patch's too" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const work = arena.allocator();
+/// The layout of a mesh of gray in whole bytes, its points from 0 to 255 each way.
+fn test_format(kind: Kind) Format {
     var format: Format = .{
-        .kind = .free_form,
+        .kind = kind,
         .bits_coordinate = 8,
         .bits_component = 8,
         .bits_flag = 8,
@@ -703,23 +689,66 @@ test "a free-form triangle's value is its corners' between, and a Coons patch's 
     format.decode[0] = .{ 0, 255 };
     format.decode[1] = .{ 0, 255 };
     format.decode[2] = .{ 0, 1 };
-    // A triangle black at two corners and white at the third, each vertex a flag, x, y
-    // and its gray
-    const triangle = [_]u8{ 0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 255, 0 };
-    const free = (try read(work, &triangle, &format, .{ .gray = .gray }, 1)).?;
-    try std.testing.expectApproxEqAbs(@as(f32, 100), free.value_at(100, 10).?, 0.5);
-    try std.testing.expect(free.value_at(200, 200) == null);
-    // A square patch, its points a third of the way apart, black along one side and
-    // white along the other: half way, a mid gray
-    format.kind = .coons;
+    return format;
+}
+
+/// A free-form mesh's vertex as `test_format` lays it out.
+fn test_vertex(flag: u8, x: u8, y: u8, gray: u8) [4]u8 {
+    return .{ flag, x, y, gray };
+}
+
+test "a free-form triangle's value is its corners' between, and none outside it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const triangle = test_vertex(0, 0, 0, 0) ++ test_vertex(0, 255, 0, 255) ++
+        test_vertex(0, 0, 255, 0);
+    const format = test_format(.free_form);
+    const mesh = (try read(arena.allocator(), &triangle, &format, .{ .gray = .gray }, 1)).?;
+    try std.testing.expectApproxEqAbs(@as(f32, 100), mesh.value_at(100, 10).?, 0.5);
+    try std.testing.expect(mesh.value_at(200, 200) == null);
+}
+
+test "where a mesh's triangles overlap the last drawn shows" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const black = test_vertex(0, 0, 0, 0) ++ test_vertex(0, 200, 0, 0) ++
+        test_vertex(0, 0, 200, 0);
+    const white_over_it = test_vertex(0, 0, 0, 255) ++ test_vertex(0, 100, 0, 255) ++
+        test_vertex(0, 0, 100, 255);
+    const both = black ++ white_over_it;
+    const format = test_format(.free_form);
+    const mesh = (try read(arena.allocator(), &both, &format, .{ .gray = .gray }, 1)).?;
+    try std.testing.expectApproxEqAbs(@as(f32, 255), mesh.value_at(20, 20).?, 0.5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), mesh.value_at(120, 20).?, 0.5);
+}
+
+test "a free-form mesh is read to the first flag it may not have, none if that's the first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    const triangle = test_vertex(0, 0, 0, 0) ++ test_vertex(0, 100, 0, 0) ++
+        test_vertex(0, 0, 100, 0);
+    const damaged = triangle ++ test_vertex(3, 255, 255, 0) ++ test_vertex(1, 255, 0, 0);
+    const format = test_format(.free_form);
+    const mesh = (try read(work, &damaged, &format, .{ .gray = .gray }, 1)).?;
+    try std.testing.expectEqual(@as(usize, 1), mesh.triangles.len);
+    const joined_to_none = test_vertex(1, 0, 0, 0) ++ triangle;
+    try std.testing.expect(try read(work, &joined_to_none, &format, .{ .gray = .gray }, 1) == null);
+}
+
+test "a square Coons patch black on one side and white on the other is mid gray half way" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const third = 255 / 3;
     var patch: [1 + 2 * boundary.len + 4]u8 = undefined;
     patch[0] = 0;
     for (boundary, 0..) |at, k| {
-        patch[1 + 2 * k] = @as(u8, at[0]) * 85;
-        patch[2 + 2 * k] = @as(u8, at[1]) * 85;
+        patch[1 + 2 * k] = @as(u8, at[0]) * third;
+        patch[2 + 2 * k] = @as(u8, at[1]) * third;
     }
     patch[1 + 2 * boundary.len ..][0..4].* = .{ 0, 255, 255, 0 };
-    const coons = (try read(work, &patch, &format, .{ .gray = .gray }, 1)).?;
+    const format = test_format(.coons);
+    const coons = (try read(arena.allocator(), &patch, &format, .{ .gray = .gray }, 1)).?;
     try std.testing.expectApproxEqAbs(@as(f32, 127.5), coons.value_at(127.5, 127.5).?, 1);
     try std.testing.expectApproxEqAbs(@as(f32, 0), coons.value_at(127.5, 1).?, 1);
 }

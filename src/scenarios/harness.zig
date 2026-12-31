@@ -649,7 +649,7 @@ pub fn matches_reference_write(
     var path_buf: [256]u8 = undefined;
     const path = try path_in(&path_buf, dir, file_name);
     var head_buf: pgm.Header = undefined;
-    const head = pgm.header(&head_buf, width, height);
+    const head = try pgm.header(&head_buf, width, height);
     const out = try alloc.alloc(u8, head.len + pixels.len);
     @memcpy(out[0..head.len], head);
     @memcpy(out[head.len..], pixels);

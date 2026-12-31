@@ -1,5 +1,4 @@
-//! Whole-number arithmetic the language leaves to be written out: one way each, so a
-//! rounding is never spelt two ways that differ at an edge.
+//! Whole-number arithmetic the language leaves to be written out, one way each.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -7,9 +6,9 @@ const assert = std.debug.assert;
 pub fn div_ceil(comptime T: type, a: T, b: T) T {
     comptime assert(@typeInfo(T).int.signedness == .unsigned);
     assert(b > 0);
-    assert(a <= std.math.maxInt(T) - (b - 1)); // `a + b - 1` fits
+    assert(a <= std.math.maxInt(T) - (b - 1));
     const quotient = (a + (b - 1)) / b;
-    assert(quotient * b >= a); // Holds it
+    assert(quotient * b >= a);
     return quotient;
 }
 
@@ -17,12 +16,12 @@ pub fn div_ceil(comptime T: type, a: T, b: T) T {
 /// more of them than a `T` holds.
 pub fn big_endian(comptime T: type, bytes: []const u8) T {
     comptime assert(@typeInfo(T).int.signedness == .unsigned);
-    comptime assert(@bitSizeOf(T) > 8); // A byte shifted in whole
+    comptime assert(@bitSizeOf(T) > 8);
     assert(bytes.len <= @sizeOf(T));
     var value: T = 0;
     for (bytes) |byte| value = value << 8 | byte;
     if (bytes.len < @sizeOf(T)) {
-        assert(value >> @intCast(bytes.len * 8) == 0); // No more than its bytes hold
+        assert(value >> @intCast(bytes.len * 8) == 0);
     }
     return value;
 }

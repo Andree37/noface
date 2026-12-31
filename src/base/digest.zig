@@ -1,16 +1,13 @@
-//! A value's contents added to a hash: its texts by what they say, not where they're
-//! kept, so two copies of a value hash the same, and a change to anything in one
-//! changes its hash (but for 1 in 2^64). A value is a struct of fields, or a field
-//! alone; a field is a scalar or a text, a struct or a tagged union of those, or an
-//! optional of any of them. Nested no deeper, so walking one takes no recursion, and a
-//! type nested deeper doesn't build.
+//! A value's contents added to a hash: its texts by what they say, wherever they're kept,
+//! so two copies of a value hash the same. A value is a struct of fields, or a field alone;
+//! a field is a scalar or a text, a struct or a tagged union of those, or an optional of
+//! any of them. A type nested deeper doesn't build.
 const std = @import("std");
 const assert = std.debug.assert;
 
 pub const Hasher = std.hash.Wyhash;
 
-/// `numbers` as one, in their order, under `seed`: two lists giving one number is
-/// about 2^-64.
+/// `numbers` as one, in their order, under `seed`.
 pub fn of_numbers(seed: u64, numbers: []const u64) u64 {
     assert(numbers.len > 0);
     return Hasher.hash(seed, std.mem.sliceAsBytes(numbers));
@@ -35,15 +32,15 @@ fn add_field(h: *Hasher, value: anytype) void {
 fn add_plain(h: *Hasher, value: anytype) void {
     const T = @TypeOf(value);
     const info = @typeInfo(T);
-    comptime assert(info != .optional); // Nested no deeper: see the file's comment
+    comptime assert(info != .optional);
     if (info == .@"struct") {
         inline for (info.@"struct".field_names) |name| add_scalar(h, @field(value, name));
     } else if (info == .@"union") {
-        comptime assert(info.@"union".tag_type != null); // Tagged: see the file's comment
-        const tag = std.meta.activeTag(value); // Which field is set is part of the value
-        std.hash.autoHash(h, tag);
+        comptime assert(info.@"union".tag_type != null);
+        const field_set = std.meta.activeTag(value);
+        std.hash.autoHash(h, field_set);
         inline for (info.@"union".field_names, info.@"union".field_types) |name, F| {
-            if (F != void and tag == @field(info.@"union".tag_type.?, name)) {
+            if (F != void and field_set == @field(info.@"union".tag_type.?, name)) {
                 add_scalar(h, @field(value, name));
             }
         }
@@ -60,18 +57,17 @@ fn add_scalar(h: *Hasher, value: anytype) void {
         const bits: @Int(.unsigned, @bitSizeOf(T)) = @bitCast(value);
         std.hash.autoHash(h, bits);
     } else if (info == .pointer) {
-        // A text
         comptime assert(info.pointer.size == .slice);
         comptime assert(info.pointer.child == u8);
         std.hash.autoHash(h, @as(u64, value.len));
         h.update(value);
     } else {
-        comptime assert(info == .bool or info == .int or info == .@"enum"); // Nested no deeper
+        comptime assert(info == .bool or info == .int or info == .@"enum");
         std.hash.autoHash(h, value);
     }
 }
 
-test "a value hashes by its contents, wherever its texts are kept" {
+test "a value hashes by its contents, each field's and a nested one's, wherever they're kept" {
     const Series = struct { name: []const u8, index: f32 };
     const Book = struct { title: []const u8, percent: u32, series: ?Series, read: bool };
     var first_title = "A Title".*;
@@ -80,7 +76,6 @@ test "a value hashes by its contents, wherever its texts are kept" {
     var copy = book;
     copy.title = &second_title;
     try std.testing.expectEqual(digest_of(book), digest_of(copy));
-    // Each field counts, a nested one too
     copy.percent = 4;
     try std.testing.expect(digest_of(book) != digest_of(copy));
     copy = book;
@@ -89,7 +84,9 @@ test "a value hashes by its contents, wherever its texts are kept" {
     var other = copy;
     other.series.?.index = 1.5;
     try std.testing.expect(digest_of(other) != digest_of(copy));
-    // A text's end is part of it: "ab" + "c" isn't "a" + "bc"
+}
+
+test "where one text ends and the next starts is part of a value's hash" {
     const Pair = struct { a: []const u8, b: []const u8 };
     const ab_c: Pair = .{ .a = "ab", .b = "c" };
     const a_bc: Pair = .{ .a = "a", .b = "bc" };

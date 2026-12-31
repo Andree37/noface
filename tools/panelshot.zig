@@ -115,7 +115,7 @@ fn write_image(pixels: []const u8, width: u32, height: u32) !void {
     assert(width > 0);
     assert(pixels.len == @as(u64, width) * height);
     var head: core.pgm.Header = undefined;
-    const header = core.pgm.header(&head, width, height);
+    const header = try core.pgm.header(&head, width, height);
     assert(std.mem.startsWith(u8, header, "P5")); // A binary gray picture's mark
     // A picture cut short is said, never left looking whole
     if (!file.write_all(stdout_fd, header)) return error.WriteFailed;

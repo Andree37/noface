@@ -218,7 +218,7 @@ pub const Screen = struct {
         assert(band_height <= screen.height);
         assert(band_top <= screen.height - band_height);
         var head: core.pgm.Header = undefined;
-        const header = core.pgm.header(&head, screen.width, band_height);
+        const header = core.pgm.header(&head, screen.width, band_height) catch return false;
         if (!core.file.write_all(fd, header)) return false;
         var row: [row_size_max]u8 = undefined;
         const first = screen.top();

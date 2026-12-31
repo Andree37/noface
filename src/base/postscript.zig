@@ -1,9 +1,6 @@
 //! The characters PostScript's syntax is written in, which a PDF's is made from
 //! (PostScript Language Reference, 3rd edition, 3.2.2; ISO 32000-1, 7.2): white space,
 //! the delimiters and the regular characters between them, comments, and hex digits.
-//! One definition for a PDF's objects and content (pdf/lexer.zig), its PostScript
-//! calculator functions (pdf/function_calculator.zig) and its Type 1 font programs
-//! (gfx/type1.zig), which can't reach pdf/.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -25,8 +22,7 @@ fn is_delimiter(byte: u8) bool {
 }
 
 /// Whether `byte` is a regular character, of a name, a number or a keyword: neither white
-/// space nor a delimiter (7.2.2). Looked up, as every byte of a file's objects and
-/// content is asked it.
+/// space nor a delimiter (7.2.2).
 pub fn is_regular(byte: u8) bool {
     return regular[byte];
 }
@@ -83,7 +79,6 @@ pub fn space_end(text: []const u8, from: u32) u32 {
 
 /// The value of hex digit `byte` (7.3.4.3): `0`-`9`, `a`-`f` or `A`-`F`; null for any
 /// other byte, a sign or an underscore a number parser takes among them.
-// Assertions: a switch on one byte, each arm its own range: nothing of ours to check.
 pub fn hex_digit(byte: u8) ?u4 {
     return switch (byte) {
         '0'...'9' => @intCast(byte - '0'),

@@ -1,16 +1,16 @@
-//! Days of the calendar counted from 1 January 1970, as noface's clock and its zones
-//! count them: one way to name a day's weekday, for the reading journal, the time zone
-//! rules and the launcher's log alike.
+//! Days of the calendar counted from 1 January 1970, as noface's clock and its zones count
+//! them, their weekdays and their dates.
 const std = @import("std");
 const assert = std.debug.assert;
 
 pub const days_per_week = 7;
+/// 1 January 1970's: a Thursday, counted from Sunday.
+const weekday_of_1970 = 4;
 
 /// The day of the week of day `days` since 1970, from Sunday, 0, to Saturday, 6, as a
 /// zone's rules and `date` count them.
 pub fn weekday_of(days: i64) u32 {
-    const thursday = 4; // 1 January 1970 was one
-    const weekday: u32 = @intCast(@mod(days + thursday, days_per_week));
+    const weekday: u32 = @intCast(@mod(days + weekday_of_1970, days_per_week));
     assert(weekday < days_per_week);
     return weekday;
 }
@@ -23,17 +23,23 @@ pub const Date = struct { year: i32, month: u4, day: u5 };
 /// worked out in whole eras of 400 years (146,097 days), each of which repeats.
 pub fn date_of(days: i64) Date {
     const days_per_era = 146_097;
+    const days_per_century = 36_524;
+    const days_per_four_years = 1461;
     const days_per_year = 365;
-    const march_first_shift = 719_468; // From 1 March of year 0 to 1 January 1970
-    const shifted = days + march_first_shift;
+    const days_from_march_of_year_0 = 719_468;
+    const shifted = days + days_from_march_of_year_0;
     const era = @divFloor(shifted, days_per_era);
-    const day_of_era = shifted - era * days_per_era; // 0 to 146,096
-    const year_of_era = @divTrunc(day_of_era - @divTrunc(day_of_era, 1460) +
-        @divTrunc(day_of_era, 36_524) - @divTrunc(day_of_era, days_per_era - 1), days_per_year);
-    const day_of_year = day_of_era - (days_per_year * year_of_era + @divTrunc(year_of_era, 4) -
-        @divTrunc(year_of_era, 100)); // From 1 March, 0 to 365
-    const month_from_march = @divTrunc(5 * day_of_year + 2, 153); // 0 for March
-    const day: u5 = @intCast(day_of_year - @divTrunc(153 * month_from_march + 2, 5) + 1);
+    const day_of_era = shifted - era * days_per_era;
+    assert(day_of_era < days_per_era);
+    const year_of_era = @divTrunc(day_of_era - @divTrunc(day_of_era, days_per_four_years - 1) +
+        @divTrunc(day_of_era, days_per_century) -
+        @divTrunc(day_of_era, days_per_era - 1), days_per_year);
+    const day_from_march = day_of_era - (days_per_year * year_of_era +
+        @divTrunc(year_of_era, 4) - @divTrunc(year_of_era, 100));
+    assert(day_from_march <= days_per_year);
+    const month_from_march = @divTrunc(5 * day_from_march + 2, 153);
+    assert(month_from_march < months_per_year);
+    const day: u5 = @intCast(day_from_march - @divTrunc(153 * month_from_march + 2, 5) + 1);
     const from_january = if (month_from_march < 10) month_from_march + 3 else month_from_march - 9;
     const month: u4 = @intCast(from_january);
     const year: i32 = @intCast(year_of_era + era * 400 + @intFromBool(month <= 2));
@@ -67,8 +73,15 @@ test "a day's date, before and after 1970, matches the standard library's from 1
 }
 
 test "the weekdays of days before and after 1970 count from Sunday" {
-    try std.testing.expectEqual(@as(u32, 4), weekday_of(0)); // 1970-01-01, a Thursday
-    try std.testing.expectEqual(@as(u32, 3), weekday_of(-1)); // 1969-12-31, a Wednesday
-    try std.testing.expectEqual(@as(u32, 2), weekday_of(20767)); // 2026-11-10, a Tuesday
-    try std.testing.expectEqual(@as(u32, 0), weekday_of(20772)); // 2026-11-15, a Sunday
+    const known = [_]struct { i64, Date, u32 }{
+        .{ 0, .{ .year = 1970, .month = 1, .day = 1 }, 4 },
+        .{ -1, .{ .year = 1969, .month = 12, .day = 31 }, 3 },
+        .{ 20_767, .{ .year = 2026, .month = 11, .day = 10 }, 2 },
+        .{ 20_772, .{ .year = 2026, .month = 11, .day = 15 }, 0 },
+    };
+    for (known) |one| {
+        const days, const date, const weekday = one;
+        try std.testing.expectEqual(date, date_of(days));
+        try std.testing.expectEqual(weekday, weekday_of(days));
+    }
 }

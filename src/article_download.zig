@@ -706,13 +706,12 @@ fn free_name(
 
 /// An ISO 8601 date and time in UTC, as EPUB's `dcterms:modified` takes it.
 const iso_bytes = "2026-12-18T00:00:00Z".len;
-/// Centuries off, in a year of four digits.
-const dated_until_s = 4 * std.math.maxInt(u32);
+/// The last second of the year 9999, since 1970: the last a year of four digits says.
+const iso_last_s = 253_402_300_799;
 
-/// `now_s`, since 1970, as such a date.
+/// `now_s`, since 1970, as such a date: a clock set past the last one gives the last.
 fn iso_date(buffer: *[iso_bytes]u8, now_s: u64) ![]const u8 {
-    assert(now_s <= dated_until_s);
-    const seconds: std.time.epoch.EpochSeconds = .{ .secs = now_s };
+    const seconds: std.time.epoch.EpochSeconds = .{ .secs = @min(now_s, iso_last_s) };
     const day = seconds.getEpochDay().calculateYearDay();
     const month = day.calculateMonthDay();
     const time = seconds.getDaySeconds();
@@ -729,7 +728,9 @@ test "a date is written as EPUB's modified date wants it" {
     var buffer: [iso_bytes]u8 = undefined;
     try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", try iso_date(&buffer, 0));
     try std.testing.expectEqualStrings("2026-12-18T10:30:05Z", try iso_date(&buffer, 1797589805));
-    try std.testing.expectEqual(iso_bytes, (try iso_date(&buffer, dated_until_s)).len);
+    const last = "9999-12-31T23:59:59Z";
+    try std.testing.expectEqualStrings(last, try iso_date(&buffer, iso_last_s));
+    try std.testing.expectEqualStrings(last, try iso_date(&buffer, std.math.maxInt(u64)));
 }
 
 /// Fetches run by a shell's command, for the tests.

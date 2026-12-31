@@ -1,10 +1,6 @@
-//! A JPEG's, PNG's, JPEG 2000's, WebP's or SVG's size from its header alone, read by its
-//! own reader, as decoding or drawing reads it: the one list of the formats a picture's
-//! size is read for. It reaches nothing of the system (no file, no memory budget): the
-//! EPUB reader and the library read pictures' sizes through this file alone
-//! (tools/check/boundaries.zig `lent`), and decoding (image.zig) through it too. An SVG's
-//! header is its root element (svg_header.zig), its size the one it's laid out and drawn
-//! at (render/svg.zig).
+//! A picture's size from its header alone, read by its own format's reader: the one list of
+//! the formats. It reaches no file and no memory budget, so the EPUB reader and the library
+//! are lent this file alone (tools/check/boundaries.zig `lent`).
 const std = @import("std");
 const assert = std.debug.assert;
 const jpeg = @import("jpeg.zig");
@@ -17,24 +13,20 @@ const webp = @import("webp.zig");
 /// A size in pixels.
 pub const Size = rows.Size;
 
-/// The least of a picture's start its size can be read from: a PNG's signature and
-/// IHDR chunk, its first. A JPEG's frame header comes after a few segments at least,
-/// and a WebP's first chunk a byte further on (webp.zig `frame_size`).
+/// The least of a picture's start its size can be read from: a PNG's signature and IHDR
+/// chunk. Every other format's size stands further on.
 pub const size_bytes_least = png.header_chunk_end;
-/// What every PNG starts with, for the EPUB reader's tests, which reach the PNG reader
-/// through this file alone.
+/// What every PNG starts with, lent on to the EPUB reader's tests.
 pub const png_signature = png.signature;
 
 comptime {
-    assert(size_bytes_least == 8 + 8 + 13); // The signature, IHDR's length and type, its data
+    assert(size_bytes_least > png.signature.len);
 }
 
-/// The picture's size: null for data that isn't a JPEG, PNG, JPEG 2000, WebP or SVG, or
-/// whose header its reader turns down. The data may be the picture's start alone: a size
-/// read from it is the whole picture's, and null may mean the header goes on past it.
+/// The picture's size: null when its header isn't one a reader takes, or goes on past the
+/// end of `data`, which may be the picture's start alone.
 pub fn size(data: []const u8) ?Size {
     const found = size_by_format(data) orelse return null;
-    // A picture without pixels can't be laid out nor decoded: every size given is whole
     assert(found.width > 0);
     assert(found.height > 0);
     return found;

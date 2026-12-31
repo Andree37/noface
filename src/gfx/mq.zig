@@ -1,27 +1,19 @@
-//! The MQ arithmetic decoder: ITU-T T.800 | ISO/IEC 15444-1 Annex C, which ITU-T T.88 |
-//! ISO/IEC 14492 Annex E defines alike (the same probability estimation table, the same
-//! DECODE, RENORMD, BYTEIN and INITDEC, in the same register conventions). JPEG 2000's
-//! code-blocks (jpx_blocks.zig) and JBIG2's regions and integers (pdf/jbig2*.zig) decode
-//! through it, each with contexts of their own. Lent to pdf/ (tools/check/boundaries.zig
-//! `lent`), so one decoder serves both.
-//!
-//! The bytes given are read no further than their end: 0xff past it, as both annexes
-//! have the decoder do (T.800 C.3.4, T.88 E.3.4), so damaged data decodes to some
-//! symbols, never past its buffer.
+//! The MQ arithmetic decoder of JPEG 2000 (ITU-T T.800, annex C) and JBIG2 (ITU-T T.88,
+//! annex E), which define one alike: lent to pdf/, so one decoder serves both. Past the end
+//! of its bytes it reads 0xff (T.800 C.3.4, T.88 E.3.4), so damaged data decodes to some
+//! symbols.
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// A context's state: its more probable symbol and its index into `states`, in a byte,
-/// which is its index into `steps`. A context starts at the state its decoding procedure
-/// gives it, its more probable symbol 0 (T.88 E.3.7, T.800 table D.7).
+/// which is its index into `steps` (T.88 E.3.7, T.800 table D.7).
 pub const Context = packed struct(u8) { more_probable: u1, state: u7 };
 
 /// A context at its first state, as each of JBIG2's starts (E.3.7, "reset to zero").
 pub const reset: Context = .{ .state = 0, .more_probable = 0 };
 
 /// A row of the probability estimation table (T.800 table C.2, T.88 table E.1): the less
-/// probable symbol's probability, the state after the more and the less probable symbol,
-/// and whether the less probable one switches which symbol is more probable.
+/// probable symbol's probability, the states after either, and whether they switch.
 const State = struct { qe: u16, next_more: u8, next_less: u8, switches: bool };
 
 fn row(qe: u16, next_more: u8, next_less: u8, switches: u1) State {
@@ -55,10 +47,8 @@ comptime {
     }
 }
 
-/// A context's step on from each of its values (a `Context`'s byte): the less probable
-/// symbol's probability, and the context after the more and the less probable symbol,
-/// its more probable symbol switched where its state says (C.3.2, E.3.2). One read a
-/// decision, where `states` and the switch took three.
+/// A context's step on from each of its values, `State` and its switch in one read: the less
+/// probable symbol's probability, and the context after either symbol (C.3.2, E.3.2).
 const Step = struct { qe: u16, after_more: Context, after_less: Context };
 
 const steps: [256]Step = made: {
@@ -74,7 +64,6 @@ const steps: [256]Step = made: {
             };
         }
     }
-    // Every step from a state leads to a state: a context never leaves the table
     for (made) |step| {
         assert(step.after_more.state < states.len);
         assert(step.after_less.state < states.len);
@@ -88,12 +77,8 @@ const marker_least = 0x8f;
 /// The interval's least register value, below which it's renormalised (C.3.2, E.3.2).
 const interval_half = 0x8000;
 
-/// The decoder's registers (T.800 figure C.15's, T.88 E.3.1's conventions): C, A, CT and
-/// the byte pointer, over one stretch of coded bytes, 0xff past their end, decoding in
-/// the contexts lent. A decoding that moves between sets of contexts (JBIG2's
-/// procedures, each with its own) sets `contexts` to the set its next decisions are in.
-/// It counts the work it does, for a caller that pays for it as it goes (a PDF page's
-/// JBIG2 picture): each decision, and each renormalisation, which costs a few.
+/// The decoder's registers (T.800 figure C.15, T.88 E.3.1), C, A, CT and the byte pointer,
+/// decoding in the contexts lent, and the work it has done, for a caller that pays for it.
 pub const Decoder = struct {
     bytes: []const u8,
     at: u32,
@@ -152,14 +137,12 @@ pub const Decoder = struct {
 
     /// DECODE (C.3.2, E.3.2): a symbol in context `index`, counted in `decisions`.
     pub inline fn decode(mq: *Decoder, index: u32) u1 {
-        mq.decisions +%= 1; // A count no decoding nears 2^64 of
+        mq.decisions +%= 1;
         return mq.decide(index);
     }
 
-    /// DECODE (C.3.2, E.3.2), a symbol in context `index`, uncounted: for a caller that
-    /// counts its decisions in bulk (`counted`), as a JBIG2 row of pixels does, or by its
-    /// own measure, as a JPEG 2000 code-block's passes do (gfx/jpx.zig). Counting each
-    /// costs the device a sixteenth of a scan's decoding.
+    /// DECODE (C.3.2, E.3.2), a symbol in context `index`, left for the caller to count in
+    /// bulk (`counted`): counting each takes a sixteenth of a scan's decoding.
     pub inline fn decide(mq: *Decoder, index: u32) u1 {
         assert(index < mq.contexts.len);
         assert(mq.a >= interval_half);
@@ -169,8 +152,8 @@ pub const Decoder = struct {
         mq.a -= step.qe;
         var symbol: u1 = undefined;
         if ((mq.c >> 16) < step.qe) {
-            // LPS_EXCHANGE: the lower interval's
-            if (mq.a < step.qe) {
+            const exchanged = mq.a < step.qe;
+            if (exchanged) {
                 symbol = more_probable;
                 context.* = step.after_more;
             } else {
@@ -181,8 +164,8 @@ pub const Decoder = struct {
         } else {
             mq.c -%= @as(u32, step.qe) << 16;
             if (mq.a >= interval_half) return more_probable;
-            // MPS_EXCHANGE: the upper interval's
-            if (mq.a < step.qe) {
+            const exchanged = mq.a < step.qe;
+            if (exchanged) {
                 symbol = 1 - more_probable;
                 context.* = step.after_less;
             } else {
@@ -194,21 +177,18 @@ pub const Decoder = struct {
         return symbol;
     }
 
-    /// Whether the next `count` decisions in context `index` all give `symbol`, its more
-    /// probable symbol, without the interval falling under half: then they're taken at
-    /// once, and true; else none is taken. Each such decision (C.3.2's MPS path, no
-    /// RENORMD) takes Qe from A and from C's high half and leaves the context as it was,
-    /// so `count` of them take `count` Qe from each, as many decisions one at a time
-    /// would. Left for the caller to count (`counted`), as `decide`'s are.
+    /// Takes the next `count` decisions in context `index` at once where they all give
+    /// `symbol`, with no RENORMD (C.3.2), and says whether it did: uncounted, as `decide`.
     pub inline fn more_probable_run(mq: *Decoder, index: u32, count: u32, symbol: u1) bool {
         assert(count > 0);
         assert(mq.a >= interval_half);
         const context = mq.contexts[index];
         if (context.more_probable != symbol) return false;
         const taken = @as(u32, steps[@as(u8, @bitCast(context))].qe) * count;
-        // Each of them in the upper interval, and A at half or more after the last
-        if (taken > mq.c >> 16) return false;
-        if (taken > mq.a - interval_half) return false;
+        const all_in_the_upper_interval = taken <= mq.c >> 16;
+        if (!all_in_the_upper_interval) return false;
+        const half_or_more_left = taken <= mq.a - interval_half;
+        if (!half_or_more_left) return false;
         mq.a -= taken;
         mq.c -= taken << 16;
         assert(mq.a >= interval_half);
@@ -217,21 +197,18 @@ pub const Decoder = struct {
 
     /// `decisions` decided (`decide`) since the decoder last counted, counted.
     pub fn counted(mq: *Decoder, decisions: u64) void {
-        assert(decisions <= std.math.maxInt(u64) - mq.decisions); // None nears 2^64
+        assert(decisions <= std.math.maxInt(u64) - mq.decisions);
         mq.decisions += decisions;
     }
 
-    /// RENORMD (C.3.3, E.3.3): the interval doubled until it's at least half again.
-    /// The doublings are made as many at once as the bits left in C allow, a byte read
-    /// in between.
+    /// RENORMD (C.3.3, E.3.3): the interval doubled until it's at least half again, as many
+    /// doublings at once as the bits left in C allow.
     inline fn renormalise(mq: *Decoder) void {
         mq.renormalisations += 1;
         assert(mq.a > 0);
         assert(mq.a < interval_half);
-        // A is never 0 (Qe never is, nor A - Qe when kept): at most 15 doublings, each
-        // turn but the last taking all of CT's bits
         var doublings: u32 = @clz(@as(u16, @intCast(mq.a)));
-        for (0..16) |_| {
+        for (0..@bitSizeOf(u16)) |_| {
             if (mq.ct == 0) mq.byte_in();
             const now = @min(doublings, mq.ct);
             mq.a <<= @intCast(now);
@@ -245,9 +222,7 @@ pub const Decoder = struct {
     }
 };
 
-test "the MQ decoder decodes T.88 H.2's and T.800's own test sequence" {
-    // The example of ITU-T T.88 H.2 and T.800 J.10's encoder test: 256 bits coded in
-    // context 0 from its first state, which every MQ decoder reproduces
+test "the MQ decoder decodes the example of T.88 H.2 and T.800 J.10" {
     const coded = [_]u8{
         0x84, 0xc7, 0x3b, 0xfc, 0xe1, 0xa1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0d,
         0xbb, 0x86, 0xf4, 0x31, 0x7f, 0xff, 0x88, 0xff, 0x37, 0x47, 0x1a, 0xdb, 0x6a, 0xdf,

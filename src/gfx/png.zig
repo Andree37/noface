@@ -1,11 +1,7 @@
 //! PNG pictures, decoded to one gray byte per pixel: every colour type and bit depth,
-//! interlaced or not. Colours become gray with stb_image's weights, 16-bit samples
-//! rounded as it did, and where a picture is transparent, by its alpha channel or its
-//! tRNS chunk (11.3.1.3), the page's white shows through as alpha asks (13.16), by the
-//! one compositing every picture's alpha takes (decoded.zig `over_white`). A file
-//! stb_image turned down is turned down here too; a damaged or cut-short one is an
-//! error, never a crash. Rows are inflated, unfiltered and handed on one at a time, so
-//! a picture of any size takes a few rows' memory.
+//! interlaced or not, over the page's white where they're transparent (11.3.1.3, 13.16).
+//! What stb_image turned down is turned down here too. Rows are inflated, unfiltered and
+//! handed on one at a time, so a picture of any size takes a few rows' memory.
 const std = @import("std");
 const assert = std.debug.assert;
 const inflate = @import("../base/inflate.zig");
@@ -22,12 +18,16 @@ pub const signature = "\x89PNG\r\n\x1a\n";
 const chunk_header_size = @sizeOf(ChunkHeader);
 const chunk_checksum_size = 4;
 const header_chunk_size = @sizeOf(HeaderChunk);
-/// Where the IHDR chunk's data ends when it's the first chunk, as a PNG has it: the
-/// least of a PNG its size is read from.
+/// Where the IHDR chunk's data ends when it's the first chunk: the least of a PNG its size
+/// is read from.
 pub const header_chunk_end = signature.len + chunk_header_size + header_chunk_size;
 /// Limits stb_image had, kept so that the same files open.
 const idat_size_max = 1 << 30;
 const pixel_bytes_max = 1 << 30;
+/// The samples stb_image counted a palette's pixel as, which it made four bytes of each.
+const palette_samples_counted = 4;
+/// The most bytes the picture data may inflate to.
+const raw_size_max = std.math.maxInt(u32);
 const palette_entries_max = 256;
 /// Adam7: where each of the seven passes starts, and how far apart its pixels are.
 const pass_count = 7;
@@ -51,8 +51,7 @@ pub const HeaderChunk = extern struct {
 };
 
 /// IHDR's colour type (11.2.2): whether a palette is used, colour, and an alpha
-/// channel. Types 0, 2, 3, 4 and 6 are the format's: a palette only with colour and
-/// without alpha, and nothing in the bits above.
+/// channel, and the bits above, which no type of the format's sets.
 const ColourType = packed struct(u8) { palette: bool, colour: bool, alpha: bool, above: u5 };
 pub const gray_type: ColourType = .{
     .palette = false,
@@ -66,9 +65,8 @@ pub const method_only = 0;
 pub const interlace_none = 0;
 const interlace_adam7 = 1;
 
-/// The zlib header's two bytes (RFC 1950, 2.2): the method in the first's low bits,
-/// deflate's, then a flag for a preset dictionary in the second, the two together a
-/// multiple of 31.
+/// The zlib header's two bytes (RFC 1950, 2.2): the method in the first's low bits, a flag
+/// for a preset dictionary in the second, the two together a multiple of 31.
 const zlib_method_bits = 0x0f;
 const zlib_flag_dictionary = 0x20;
 const zlib_check_divisor = 31;
@@ -114,10 +112,8 @@ pub const Chunk = struct {
     }
 };
 
-/// The chunks after the signature's 8 bytes, in the file's order, each whose header lies
-/// inside the file. Each is taken to end where its header says, so the walk stops at
-/// the file's end or past a chunk that runs beyond it: whether a chunk lies whole inside
-/// the file is its reader's to ask (`Chunk.end`).
+/// The chunks after the signature, in the file's order, each taken to end where its header
+/// says: whether one lies whole inside the file is its reader's to ask (`Chunk.end`).
 pub const Chunks = struct {
     data: []const u8,
     at: u64 = signature.len,
@@ -137,21 +133,18 @@ pub const Chunks = struct {
             .start = at + chunk_header_size,
             .length = header.length,
         };
-        // Every chunk takes at least its header and checksum, so the walk ends
         chunks.at = chunk.end();
         assert(chunks.at >= at + chunk_header_size + chunk_checksum_size);
         return chunk;
     }
 };
 
-/// The data of the first chunk of type `kind` lying whole in the PNG file `data`, its
-/// checksum holding: a note noface wrote (png_write.zig `Note`). Null for a file with
-/// none, or one cut short or damaged there.
+/// The data of the first chunk of type `kind` in the PNG file `data`: a note noface wrote
+/// (png_write.zig `Note`). Null for a file with none whole and undamaged.
 pub fn note(data: []const u8, kind: *const [4]u8) ?[]const u8 {
     if (!is_png(data)) return null;
     var chunks: Chunks = .init(data);
     const wanted = std.mem.readInt(u32, kind, .big);
-    // Each chunk moves the walk on by at least its header (`Chunks.next`)
     while (chunks.next()) |chunk| {
         if (chunk.end() > data.len) return null;
         if (chunk.kind != wanted) continue;
@@ -180,7 +173,7 @@ const Ihdr = struct {
 
 /// What the chunks before the picture data say.
 const Header = struct {
-    /// Null until the IHDR chunk is read, which must come before every chunk but CgBI.
+    /// Null until the IHDR chunk is read.
     ihdr: ?Ihdr = null,
     /// Entries in the PLTE chunk: none (0) is no palette, as stb_image counted it.
     palette_count: u32 = 0,
@@ -188,9 +181,8 @@ const Header = struct {
     palette_gray: [palette_entries_max]u8 = @splat(0),
     /// Each palette entry's alpha from tRNS (11.3.1.3): entries it leaves out are opaque.
     palette_alpha: [palette_entries_max]u8 = @splat(std.math.maxInt(u8)),
-    /// The one gray or colour tRNS makes transparent in a picture without an alpha
-    /// channel or palette, as its samples are written at the picture's bit depth (gray's
-    /// in the first, the others 0). Null without a tRNS chunk.
+    /// The one gray or colour tRNS makes transparent in a picture without an alpha channel
+    /// or palette, as its samples are written at the picture's bit depth.
     key: ?Key = null,
     /// Apple's own PNG variant (a CgBI chunk first): its data has no zlib header.
     apple: bool = false,
@@ -199,16 +191,18 @@ const Header = struct {
     idat_count: u32 = 0,
 };
 
+/// The most bytes of a PNG: its chunks are found by 32-bit offsets.
+const data_size_max = std.math.maxInt(u32);
+
 pub fn is_png(data: []const u8) bool {
     return data.len >= signature.len and std.mem.eql(u8, data[0..signature.len], signature);
 }
 
-/// A picture's size from its IHDR chunk alone, found where `read_chunks` reads it: the
-/// first chunk, or the first after Apple's CgBI. Null for data without one to read. It's
-/// `decode_rows`'s picture's size, for choosing what to decode it at before decoding it.
+/// A picture's size from its IHDR chunk alone, found where `read_chunks` reads it. Null for
+/// data without one to read.
 pub fn header_size(data: []const u8) ?scaler.Size {
     if (!is_png(data)) return null;
-    if (data.len > std.math.maxInt(u32)) return null;
+    if (data.len > data_size_max) return null;
     var chunks: Chunks = .init(data);
     while (chunks.next()) |chunk| {
         if (chunk.length > data.len - chunk.start) return null;
@@ -218,7 +212,6 @@ pub fn header_size(data: []const u8) ?scaler.Size {
             const ihdr = header.ihdr.?;
             return .{ .width = ihdr.width, .height = ihdr.height };
         }
-        // Only Apple's chunk may come before IHDR
         if (chunk.kind != chunk_type("CgBI")) return null;
         if (chunk.end() > data.len) return null;
     }
@@ -226,7 +219,7 @@ pub fn header_size(data: []const u8) ?scaler.Size {
 }
 
 /// What `read_chunks` read: IHDR's picture, and the file up to its IEND, every chunk in
-/// which lies inside the file. Bytes past IEND aren't the picture's, whatever they hold.
+/// which lies inside the file.
 const Read = struct { ihdr: Ihdr, chunks: []const u8 };
 
 /// Reads every chunk up to IEND, checking them as stb_image did.
@@ -243,22 +236,21 @@ fn read_chunks(data: []const u8, header: *Header) Error!Read {
             return read;
         }
         if (chunk.end() > data.len) return error.BadPng;
-        // A chunk the picture can't be read without (its type's first letter upper case)
-        // must be as written, as libpng holds it: a damaged one isn't read as if it were.
-        // Others are passed over, damaged or not, as they always were.
         if (critical(chunk.kind) and !checksum_holds(chunk.bytes(data))) {
             return error.BadPng;
         }
         try read_chunk(header, chunk.kind, chunk.body(data));
     }
-    // The file ended before its IEND
     return error.BadPng;
 }
 
-/// Whether a chunk of type `kind` is one the picture can't be read without: bit 5 of its
-/// type's first letter clear.
+/// Set in the type of a chunk the picture can be read without (PNG, 5.4): bit 5 of its first
+/// letter, which makes it lower case.
+const ancillary_bit = 1 << 29;
+
+/// Whether a chunk of type `kind` is one the picture can't be read without.
 fn critical(kind: u32) bool {
-    return kind & (1 << 29) == 0;
+    return kind & ancillary_bit == 0;
 }
 
 /// Whether a whole chunk's checksum, its last 4 bytes, is the one its type and data
@@ -270,8 +262,7 @@ pub fn checksum_holds(chunk_bytes: []const u8) bool {
     return checksum_of(chunk_bytes) == written;
 }
 
-/// The checksum a whole chunk's type and data make, whatever its last 4 bytes hold: the
-/// CRC-32 of the type and the data (PNG spec, 5.3), its length left out.
+/// The checksum a whole chunk's type and data make, whatever its last 4 bytes hold (5.3).
 pub fn checksum_of(chunk_bytes: []const u8) u32 {
     assert(chunk_bytes.len >= chunk_header_size + chunk_checksum_size);
     const typed_at = @offsetOf(ChunkHeader, "kind");
@@ -297,7 +288,6 @@ fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
         header.idat_count += 1;
         return;
     }
-    // A chunk the picture can't be read without, unknown to noface
     if (critical(kind)) return error.BadPng;
 }
 
@@ -329,10 +319,8 @@ fn read_header(header: *Header, body: []const u8) Error!void {
     if (chunk.compression != method_only or chunk.filter != method_only) return error.BadPng;
     if (chunk.interlace != interlace_none and !ihdr.interlaced) return error.BadPng;
     if (ihdr.width == 0 or ihdr.height == 0) return error.BadPng;
-    // A palette's pixels become four bytes each in the decoder ported from, which it
-    // counted against its limit
-    const counted: u32 = if (ihdr.paletted()) 4 else ihdr.channels;
-    if (pixel_bytes_max / ihdr.width / counted < ihdr.height) return error.BadPng;
+    const samples: u32 = if (ihdr.paletted()) palette_samples_counted else ihdr.channels;
+    if (pixel_bytes_max / ihdr.width / samples < ihdr.height) return error.BadPng;
     assert(ihdr.channels >= 1);
     assert(ihdr.channels <= 4);
     header.ihdr = ihdr;
@@ -352,8 +340,7 @@ fn read_palette(header: *Header, body: []const u8) Error!void {
 }
 
 /// A tRNS chunk (11.3.1.3): an alpha for each of the palette's first entries, or the
-/// one gray or colour that is transparent, each sample in two bytes. One stb_image
-/// found wrong made it turn the picture down, so it does here.
+/// one gray or colour that is transparent, each sample in two bytes.
 fn read_transparency(header: *Header, ihdr: *const Ihdr, body: []const u8) Error!void {
     assert(ihdr.channels >= 1);
     assert(ihdr.channels <= 4);
@@ -365,8 +352,7 @@ fn read_transparency(header: *Header, ihdr: *const Ihdr, body: []const u8) Error
         @memcpy(header.palette_alpha[0..body.len], body);
         return;
     }
-    // Only gray and colour without an alpha channel may have one
-    if (ihdr.channels & 1 == 0) return error.BadPng;
+    if (ihdr.colour.alpha) return error.BadPng;
     if (body.len != @as(u32, ihdr.channels) * 2) return error.BadPng;
     var key: Key = @splat(0);
     for (key[0..ihdr.channels], 0..) |*sample, index| {
@@ -380,14 +366,12 @@ fn read_transparency(header: *Header, ihdr: *const Ihdr, body: []const u8) Error
 const Key = [3]u32;
 
 /// What a row's samples are made gray by, beyond the samples themselves: the palette's
-/// entries each over white by its alpha, and the key tRNS makes transparent in the
-/// units the row's samples are compared in.
+/// entries, each over white by its alpha, and tRNS's key at the samples' scale.
 const Look = struct {
     palette_shown: [palette_entries_max]u8,
     key: ?Key,
 
-    /// The look of the picture `header` read: a key of gray at under 8 bits is scaled
-    /// as its samples are (`depth_scale`), so one out of the depth's range, which
+    /// The look of the picture `header` read. A key past what its depth holds, which
     /// 11.3.1.3 doesn't allow, matches no sample.
     fn of(header: *const Header, ihdr: *const Ihdr) Look {
         assert(header.palette_count <= palette_entries_max);
@@ -411,22 +395,18 @@ const Look = struct {
     }
 };
 
-/// Decodes a PNG row by row into `sink`, which `begin`s once the size is known. The
-/// picture data is inflated as the rows need it, straight from its chunks, so the
-/// memory taken from `work` is a few rows' and the inflater's window, whatever the
-/// picture's size. On an error, the sink is as it was given, as JPEG's decoder leaves it.
+/// Decodes a PNG row by row into `sink`, in a few rows' memory and the inflater's window
+/// from `work`. On an error the sink is as it was given.
 pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink) Error!void {
     assert(sink.mode == .waiting);
     errdefer sink.abandon();
     if (!is_png(data)) return error.BadPng;
-    // Chunks are found by 32-bit offsets, so a larger file isn't one this reads
-    if (data.len > std.math.maxInt(u32)) return error.BadPng;
+    if (data.len > data_size_max) return error.BadPng;
     var header: Header = .{};
     const read = try read_chunks(data, &header);
     const ihdr = read.ihdr;
     assert(header.idat_count > 0);
-    // Turned down as before, when the inflated data couldn't be held in 32 bits
-    _ = try raw_size_of(&ihdr);
+    if (raw_size_of(&ihdr) > raw_size_max) return error.BadPng;
     const order: scaler.Order = if (ihdr.interlaced) .passes else .rows;
     try sink.begin(work, .{ .width = ihdr.width, .height = ihdr.height }, order);
     var idat: Idat = .init(read.chunks);
@@ -435,7 +415,6 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
         const flags = idat.take_byte() orelse return error.BadPng;
         if (!zlib_header_holds(.{ method, flags })) return error.BadPng;
     }
-    // The rest of the chunk the header was in, then each IDAT chunk's data after it
     const window = try work.create(inflate.Window);
     var inflater: inflate.Stream = .init(window, idat.taken_rest(), idat.pieces());
     const widest = row_size(&ihdr, ihdr.width);
@@ -454,15 +433,12 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
         }
         if (!ihdr.interlaced) break;
     }
-    // Begun, and not yet finished
     assert(sink.mode != .waiting);
     assert(sink.mode != .done);
 }
 
-/// The compressed picture data as one stream, read out of its IDAT chunks in turn: no
-/// copy of them joined. Its first bytes taken a byte at a time (`take_byte`), for the
-/// zlib header, then the rest of that chunk (`taken_rest`) and each chunk after it whole
-/// as the inflater's pieces (`pieces`).
+/// The compressed picture data as one stream, read out of its IDAT chunks in turn: its first
+/// bytes one at a time, for the zlib header, then the inflater's pieces, none copied.
 const Idat = struct {
     /// The chunks yet to come, and what's left of the current IDAT chunk's data.
     chunks: Chunks,
@@ -475,9 +451,8 @@ const Idat = struct {
         return idat;
     }
 
-    /// The next IDAT chunk's data, or false past the last: the chunks are those
-    /// `read_chunks` checked lie inside the file, up to IEND, so asked again past the
-    /// last, it's still false.
+    /// Moves on to the next IDAT chunk's data, which `read_chunks` checked lies inside the
+    /// file: false past the last, however often it's asked.
     fn next_body(idat: *Idat) bool {
         assert(idat.body.len == 0);
         while (idat.chunks.next()) |chunk| {
@@ -512,16 +487,14 @@ const Idat = struct {
     /// The next chunk's data whole, as the inflater's next piece: empty past the last.
     fn next_piece(context: *anyopaque) []const u8 {
         const idat: *Idat = @ptrCast(@alignCast(context));
-        assert(idat.body.len == 0); // Each chunk given whole
+        assert(idat.body.len == 0);
         if (!idat.next_body()) return &.{};
         return idat.taken_rest();
     }
 };
 
 /// Whether `header` is a zlib header the picture data may have: deflate, no preset
-/// dictionary, and its own check. Like stb_image, nothing checks the checksum at the
-/// end, nor minds data past what the picture needs.
-// Assertions: it only reads outside data, the file's two bytes
+/// dictionary, and its own check.
 pub fn zlib_header_holds(header: [2]u8) bool {
     const method = header[0];
     const flags = header[1];
@@ -540,18 +513,17 @@ fn row_size(ihdr: *const Ihdr, width: u32) u32 {
 }
 
 /// The size of the picture data once inflated: each pass's rows, with their filter bytes.
-fn raw_size_of(ihdr: *const Ihdr) Error!u32 {
+fn raw_size_of(ihdr: *const Ihdr) u64 {
     assert(ihdr.width > 0);
     assert(ihdr.height > 0);
     var total: u64 = 0;
     for (0..pass_count) |pass| {
         const size = pass_size(ihdr, @intCast(pass));
-        // A pass with no pixels has no rows at all, not even filter bytes
         if (size.width > 0) total += @as(u64, row_size(ihdr, size.width) + 1) * size.height;
         if (!ihdr.interlaced) break;
     }
-    if (total > std.math.maxInt(u32)) return error.BadPng;
-    return @intCast(total);
+    assert(total > 0);
+    return total;
 }
 
 /// The size of one pass of an interlaced picture, or of the whole picture if it isn't.
@@ -590,16 +562,15 @@ fn unfilter_pass(
     const size_in_row = row_size(ihdr, size.width);
     assert(work.rows.len >= size_in_row * 2);
     assert(work.line.len >= size_in_row + 1);
-    // Low bit depths filter byte by byte, others pixel by pixel
     const bytes_per_sample: u32 = if (ihdr.depth == 16) 2 else 1;
-    const filter_bytes = if (ihdr.depth < 8) 1 else ihdr.channels * bytes_per_sample;
+    const packed_samples = ihdr.depth < 8;
+    const filter_bytes = if (packed_samples) 1 else ihdr.channels * bytes_per_sample;
     for (0..size.height) |row| {
         const half = (row & 1) * size_in_row;
         const current = work.rows[half..][0..size_in_row];
         const prior = work.rows[size_in_row - half ..][0..size_in_row];
         const line = work.line[0 .. size_in_row + 1];
-        if (inflated.read(line) != line.len) return error.BadPng; // Damaged, or cut short
-        // The file's byte (outside data) as a filter once: past the five, it isn't a PNG
+        if (inflated.read(line) != line.len) return error.BadPng;
         const filter = png_filter.Filter.of(line[0]) orelse return error.BadPng;
         if (row == 0) {
             png_filter.unfilter_first_row(filter, line[1..], current, filter_bytes);
@@ -635,8 +606,7 @@ fn row_to_gray(
     }
     var bytes = row;
     if (ihdr.depth < 8) {
-        // Gray is scaled up to the full range; palette indexes and colour aren't
-        const scale: u8 = if (ihdr.colour == gray_type) depth_scale[ihdr.depth] else 1;
+        const scale: u8 = if (ihdr.colour == gray_type) depth_scale[ihdr.depth] else unscaled;
         const used = samples[0 .. count * channels];
         unpack(row, ihdr.depth, scale, used);
         bytes = used;
@@ -652,6 +622,8 @@ fn row_to_gray(
 
 /// What a gray sample of 1, 2 or 4 bits is multiplied by to reach 0..255.
 const depth_scale = [9]u8{ 0, 0xff, 0x55, 0, 0x11, 0, 0, 0, 0x01 };
+/// A palette's index, or a colour sample under 8 bits, as stb_image left it.
+const unscaled = 1;
 
 /// Spreads samples of 1, 2 or 4 bits into a byte each.
 fn unpack(packed_row: []const u8, depth: u8, scale: u8, samples: []u8) void {
@@ -700,7 +672,7 @@ fn gray_from_colour(bytes: []const u8, channels: u8, look: *const Look, gray: []
 }
 
 /// 16-bit samples: gray in 16 bits, then its high byte, as stb_image rounded, and the
-/// alpha's high byte; tRNS's key is compared in all 16 bits (11.3.1.3).
+/// alpha's high byte. tRNS's key is compared in all 16 bits (11.3.1.3).
 fn gray_from_16(bytes: []const u8, channels: u8, look: *const Look, gray: []u8) void {
     assert(channels >= 1);
     assert(bytes.len >= gray.len * channels * 2);
@@ -748,23 +720,76 @@ const test_rgb: ColourType = .{ .palette = false, .colour = true, .alpha = false
 const test_rgba: ColourType = .{ .palette = false, .colour = true, .alpha = true, .above = 0 };
 const test_palette: ColourType = .{ .palette = true, .colour = true, .alpha = false, .above = 0 };
 
-test "bytes after IEND are never read as the picture's, a chunk's header among them" {
-    var bytes: [128]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&bytes);
-    try writer.writeAll(signature);
-    // A gray pixel (11.2.2)
-    try test_chunk(&writer, "IHDR", &.{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0 });
-    // A stored block promising five bytes, none given (RFC 1951, 3.2.4)
-    try test_chunk(&writer, "IDAT", &.{ 0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff });
-    try test_chunk(&writer, "IEND", &.{});
-    // An IDAT header whose data runs past the file's end
-    try writer.writeAll(&.{ 0x00, 0x00, 0xff, 0xff, 'I', 'D', 'A', 'T' });
-    // A decoding's memory is handed back whole, as a workspace's is
+/// The IHDR data of a gray picture of one pixel (11.2.2).
+const test_pixel_ihdr = [_]u8{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0 };
+/// Its row, unfiltered and black, in a stored block (RFC 1951, 3.2.4), with no checksum of
+/// zlib's after it.
+const test_pixel_idat = [_]u8{ 0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x00 };
+
+/// Decodes the picture of one pixel `data` holds, and returns its gray.
+fn test_decode_pixel(data: []const u8) !u8 {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const work = arena.allocator();
     var sink = scaler.Sink{ .size = .{ .width = 1, .height = 1 }, .out = work };
-    try std.testing.expectError(error.BadPng, decode_rows(work, writer.buffered(), &sink));
+    try decode_rows(work, data, &sink);
+    const pixels = sink.finish();
+    assert(pixels.len == 1);
+    return pixels[0];
+}
+
+test "bytes after IEND are never read as the picture's, a chunk's header among them" {
+    var bytes: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    try writer.writeAll(signature);
+    try test_chunk(&writer, "IHDR", &test_pixel_ihdr);
+    const stored_block_without_its_bytes = [_]u8{ 0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff };
+    try test_chunk(&writer, "IDAT", &stored_block_without_its_bytes);
+    try test_chunk(&writer, "IEND", &.{});
+    const idat_header_past_the_end = [_]u8{ 0x00, 0x00, 0xff, 0xff, 'I', 'D', 'A', 'T' };
+    try writer.writeAll(&idat_header_past_the_end);
+    try std.testing.expectError(error.BadPng, test_decode_pixel(writer.buffered()));
+}
+
+test "a damaged chunk is passed over if the picture can be read without it, else refused" {
+    for ([_]struct { kind: *const [4]u8, read: bool }{
+        .{ .kind = "tEXt", .read = true },
+        .{ .kind = "PLTE", .read = false },
+    }) |case| {
+        var bytes: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&bytes);
+        try writer.writeAll(signature);
+        try test_chunk(&writer, "IHDR", &test_pixel_ihdr);
+        try test_chunk(&writer, case.kind, &.{ 1, 2, 3 });
+        writer.buffered()[writer.buffered().len - 1] ^= 1;
+        try test_chunk(&writer, "IDAT", &test_pixel_idat);
+        try test_chunk(&writer, "IEND", &.{});
+        if (case.read) {
+            try std.testing.expectEqual(@as(u8, 0), try test_decode_pixel(writer.buffered()));
+        } else {
+            try std.testing.expectError(error.BadPng, test_decode_pixel(writer.buffered()));
+        }
+    }
+}
+
+test "a picture is read without zlib's checksum, and whatever data follows its rows" {
+    for ([_][]const u8{ "", "\x00\x00\x00\x00", "more than a checksum" }) |after| {
+        var bytes: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&bytes);
+        try writer.writeAll(signature);
+        try test_chunk(&writer, "IHDR", &test_pixel_ihdr);
+        try test_chunk(&writer, "IDAT", &test_pixel_idat);
+        if (after.len > 0) try test_chunk(&writer, "IDAT", after);
+        try test_chunk(&writer, "IEND", &.{});
+        try std.testing.expectEqual(@as(u8, 0), try test_decode_pixel(writer.buffered()));
+    }
+}
+
+test "a pass without pixels has no rows, nor their filter bytes" {
+    var ihdr = test_ihdr(gray_type, 8, 1);
+    ihdr.width = 1;
+    ihdr.interlaced = true;
+    try std.testing.expectEqual(@as(u64, 2), raw_size_of(&ihdr));
 }
 
 /// Chunk `kind` of `body` written to `writer`, its checksum the one it makes.
@@ -785,8 +810,9 @@ test "an alpha channel shows the page's white through, whatever colour a pixel h
     var samples: [8]u8 = undefined;
     var gray: [2]u8 = undefined;
     const look: Look = .{ .palette_shown = @splat(0), .key = null };
-    // A black pixel all transparent, then one half so
-    row_to_gray(&test_ihdr(test_gray_alpha, 8, 2), &look, &.{ 0, 0, 0, 128 }, &samples, &gray);
+    const black_clear_then_half = [_]u8{ 0, 0, 0, 128 };
+    const gray_alpha = test_ihdr(test_gray_alpha, 8, 2);
+    row_to_gray(&gray_alpha, &look, &black_clear_then_half, &samples, &gray);
     try std.testing.expectEqual(test_white, gray[0]);
     try std.testing.expectEqual(decoded.over_white(0, 128), gray[1]);
     const rgba_row = [_]u8{ 0, 0, 0, 0, 10, 20, 30, 255 };
@@ -799,20 +825,24 @@ test "an alpha channel shows the page's white through, whatever colour a pixel h
     try std.testing.expectEqual(@as(u8, 0), gray[1]);
 }
 
-test "tRNS's key is transparent, every other sample shown as it is" {
+test "tRNS's gray key is transparent, every other sample shown as it is" {
     var samples: [8]u8 = undefined;
     var gray: [2]u8 = undefined;
-    // A 2-bit gray of 1 (0x55 at full range) is the key; 2 isn't
     const gray2 = test_ihdr(gray_type, 2, 1);
     var header: Header = .{ .ihdr = gray2 };
     try read_transparency(&header, &gray2, &.{ 0, 1 });
     const look_gray: Look = .of(&header, &gray2);
-    row_to_gray(&gray2, &look_gray, &.{0b0110_0000}, &samples, &gray);
+    const key_then_another = [_]u8{0b0110_0000};
+    row_to_gray(&gray2, &look_gray, &key_then_another, &samples, &gray);
     try std.testing.expectEqual(test_white, gray[0]);
     try std.testing.expectEqual(@as(u8, 0xaa), gray[1]);
-    // An RGB key matches all three samples, not some
+}
+
+test "tRNS's colour key is transparent where all three samples are its own" {
+    var samples: [8]u8 = undefined;
+    var gray: [2]u8 = undefined;
     const rgb = test_ihdr(test_rgb, 8, 3);
-    header = .{ .ihdr = rgb };
+    var header: Header = .{ .ihdr = rgb };
     try read_transparency(&header, &rgb, &.{ 0, 1, 0, 2, 0, 3 });
     const look_rgb: Look = .of(&header, &rgb);
     row_to_gray(&rgb, &look_rgb, &.{ 1, 2, 3, 1, 2, 4 }, &samples, &gray);

@@ -7,9 +7,8 @@ const assert = std.debug.assert;
 
 pub const Error = error{BadWebp};
 
-/// The bits of a stream, least significant first (3.2), read ahead into a buffer. Past
-/// its data it reads zeros, counted, so a stream cut short is seen (`overran`) rather
-/// than read on.
+/// The bits of a stream, least significant first (3.2), read ahead into a buffer: zeros
+/// past its data, counted, so a stream cut short is seen (`overran`).
 pub const BitReader = struct {
     data: []const u8,
     at: u32 = 0,
@@ -94,9 +93,8 @@ const length_long = length_most + 1;
 /// A symbol and its code's length, as one look-up gives it.
 const Entry = struct { symbol: u16, length: u8 };
 
-/// A prefix code: a look-up by the next `fast_bits` bits, and, for its longer codes, by
-/// length how many codes there are, the first canonical code, and where its symbols
-/// start among `sorted`, which are by length, then by symbol.
+/// A prefix code: a look-up by the next `fast_bits` bits, and, for its longer codes, each
+/// length's count, first canonical code and place in `sorted` (by length, then symbol).
 pub const Code = struct {
     fast: [fast_size]Entry,
     counts: [length_most + 1]u16,
@@ -111,7 +109,12 @@ pub const Code = struct {
             reader.skip(@intCast(entry.length));
             return entry.symbol;
         }
-        // Longer than a look-up: its bits one by one, the code's most significant first
+        return code.decode_long(reader);
+    }
+
+    /// Decodes a symbol of a code longer than a look-up, its bits one by one, the most
+    /// significant first: one is found, as the code is complete (`build`).
+    fn decode_long(code: *const Code, reader: *BitReader) u16 {
         var canonical: u32 = 0;
         for (1..length_most + 1) |length| {
             canonical = canonical << 1 | reader.read(1);
@@ -122,13 +125,12 @@ pub const Code = struct {
                 return code.sorted[index];
             }
         }
-        unreachable; // A complete code (`build`) has a symbol for every 15 bits
+        unreachable;
     }
 };
 
-/// Builds `code` from each symbol's code length (0: none) as a canonical prefix code,
-/// its sorted symbols kept in `sorted`, which it borrows: refused unless the code is
-/// complete, or one symbol alone, which takes no bits (3.7.2.1).
+/// Builds `code` from each symbol's code length (0: none), its sorted symbols in `sorted`,
+/// borrowed: a complete code, or one symbol alone, else refused (3.7.2.1, 3.7.2.1.2).
 pub fn build(code: *Code, lengths: []const u8, sorted: []u16) Error!void {
     assert(sorted.len >= lengths.len);
     assert(lengths.len <= std.math.maxInt(u16) + 1);
@@ -144,19 +146,20 @@ pub fn build(code: *Code, lengths: []const u8, sorted: []u16) Error!void {
     for (code.counts) |count| symbols += count;
     if (symbols == 0) return error.BadWebp;
     if (symbols == 1) {
-        // One symbol alone: no bits (3.7.2.1)
-        code.fast = @splat(.{ .symbol = last, .length = 0 });
+        const takes_no_bits = 0;
+        code.fast = @splat(.{ .symbol = last, .length = takes_no_bits });
         sorted[0] = last;
         code.sorted = sorted[0..1];
         return;
     }
-    // The bit strings of each length no shorter code starts, as the lengths go
     var unclaimed: i32 = 1;
     for (code.counts[1..]) |count| {
         unclaimed = 2 * unclaimed - count;
-        if (unclaimed < 0) return error.BadWebp; // More codes than bits for them
+        const more_codes_than_bits = unclaimed < 0;
+        if (more_codes_than_bits) return error.BadWebp;
     }
-    if (unclaimed != 0) return error.BadWebp; // Bit strings no code starts
+    const complete = unclaimed == 0;
+    if (!complete) return error.BadWebp;
     sort_symbols(code, lengths, sorted);
     fill_fast(code);
     assert(code.sorted.len == symbols);
@@ -234,23 +237,29 @@ pub fn read(code: *Code, reader: *BitReader, alphabet: u32, sorted: []u16) Error
     var lengths: [alphabet_most]u8 = undefined;
     const these = lengths[0..alphabet];
     @memset(these, 0);
-    if (reader.flag()) {
-        // Simple: one or two symbols, of length 1 (3.7.2.1.1)
-        const two = reader.flag();
-        const first_bits: u6 = if (reader.flag()) 8 else 1;
-        const first = reader.read(first_bits);
-        if (first >= alphabet) return error.BadWebp;
-        these[first] = 1;
-        if (two) {
-            const second = reader.read(8);
-            if (second >= alphabet) return error.BadWebp;
-            these[second] = 1;
-        }
+    const simple = reader.flag();
+    if (simple) {
+        try read_simple(reader, these);
     } else {
         try read_lengths(reader, these);
     }
     try build(code, these, sorted);
     assert(code.sorted.len <= alphabet);
+}
+
+/// A simple code's lengths: one or two symbols, each of length 1 (3.7.2.1.1).
+fn read_simple(reader: *BitReader, lengths: []u8) Error!void {
+    assert(lengths.len >= 2);
+    const two = reader.flag();
+    const first_bits: u6 = if (reader.flag()) 8 else 1;
+    const first = reader.read(first_bits);
+    if (first >= lengths.len) return error.BadWebp;
+    lengths[first] = 1;
+    if (two) {
+        const second = reader.read(8);
+        if (second >= lengths.len) return error.BadWebp;
+        lengths[second] = 1;
+    }
 }
 
 /// A normal code's lengths (3.7.2.1.2), read through the code lengths' code.
@@ -270,7 +279,6 @@ fn read_lengths(reader: *BitReader, lengths: []u8) Error!void {
     }
     var symbol: u32 = 0;
     var previous: u8 = length_unread;
-    // Each turn reads a length or a repeat, at least one symbol's: at most one a symbol
     for (0..lengths.len) |_| {
         if (symbol >= lengths.len or most == 0) break;
         most -= 1;
@@ -281,11 +289,12 @@ fn read_lengths(reader: *BitReader, lengths: []u8) Error!void {
             symbol += 1;
             continue;
         }
+        assert(coded < length_codes);
         const repeat: Repeat = switch (coded) {
             repeat_last => .{ .value = previous, .extra = 2, .least = 3 },
             repeat_zeros_short => .{ .value = 0, .extra = 3, .least = 3 },
             repeat_zeros_long => .{ .value = 0, .extra = 7, .least = 11 },
-            else => unreachable, // The code-length code has 19 symbols
+            else => unreachable,
         };
         const times = repeat.least + reader.read(repeat.extra);
         if (symbol + times > lengths.len) return error.BadWebp;
@@ -300,17 +309,21 @@ fn read_lengths(reader: *BitReader, lengths: []u8) Error!void {
 const Repeat = struct { value: u8, extra: u6, least: u32 };
 
 test "a canonical code decodes each symbol from its bits, least significant first" {
-    // Lengths 2, 1, 3, 3: codes 10, 0, 110, 111 (RFC 1951, 3.2.2's way)
     var code: Code = undefined;
     var sorted: [4]u16 = undefined;
     try build(&code, &.{ 2, 1, 3, 3 }, &sorted);
-    // Symbols 1, 0, 2, 3: bits 0, 1 0, 1 1 0, 1 1 1, packed least significant first
-    const bits = [_]u8{ 0b1101_1010, 0b0000_0001 };
+    const canonical_codes = [_][]const u8{ "10", "0", "110", "111" };
+    const symbols = [_]u8{ 1, 0, 2, 3 };
+    var bits: [2]u8 = @splat(0);
+    var at: u32 = 0;
+    for (symbols) |symbol| for (canonical_codes[symbol]) |bit| {
+        if (bit == '1') bits[at / 8] |= @as(u8, 1) << @intCast(at % 8);
+        at += 1;
+    };
     var reader = BitReader.init(&bits);
-    try std.testing.expectEqual(@as(u16, 1), code.decode(&reader));
-    try std.testing.expectEqual(@as(u16, 0), code.decode(&reader));
-    try std.testing.expectEqual(@as(u16, 2), code.decode(&reader));
-    try std.testing.expectEqual(@as(u16, 3), code.decode(&reader));
+    for (symbols) |symbol| {
+        try std.testing.expectEqual(@as(u16, symbol), code.decode(&reader));
+    }
     try std.testing.expect(!reader.overran());
 }
 
@@ -323,23 +336,23 @@ test "a code is refused unless it's complete, or a symbol alone" {
     try build(&code, &.{ 0, 3, 0 }, &sorted);
     var reader = BitReader.init(&.{});
     try std.testing.expectEqual(@as(u16, 1), code.decode(&reader));
-    try std.testing.expect(!reader.overran()); // A symbol alone takes no bits
+    const took_no_bits = !reader.overran();
+    try std.testing.expect(took_no_bits);
 }
 
 test "codes longer than a look-up are decoded bit by bit" {
-    // Lengths 1, 2, ..., 14, 15, 15: a code down to 15 bits
-    var lengths: [16]u8 = undefined;
+    const longest_twice = 16;
+    var lengths: [longest_twice]u8 = undefined;
     for (&lengths, 0..) |*length, index| length.* = @intCast(@min(index + 1, length_most));
     var code: Code = undefined;
-    var sorted: [16]u16 = undefined;
+    var sorted: [longest_twice]u16 = undefined;
     try build(&code, &lengths, &sorted);
-    // Symbol 12's code is twelve ones and a zero (13 bits), least significant first
-    const bits = [_]u8{ 0xff, 0b0000_1111 };
-    var reader = BitReader.init(&bits);
+    const twelve_ones_and_a_zero = [_]u8{ 0xff, 0b0000_1111 };
+    var reader = BitReader.init(&twelve_ones_and_a_zero);
     try std.testing.expectEqual(@as(u16, 12), code.decode(&reader));
     try std.testing.expect(!reader.overran());
-    // The byte's last 3 bits are three symbol 0s; a fourth is past the data
-    for (0..3) |_| try std.testing.expectEqual(@as(u16, 0), code.decode(&reader));
+    const bits_left = twelve_ones_and_a_zero.len * 8 - 13;
+    for (0..bits_left) |_| try std.testing.expectEqual(@as(u16, 0), code.decode(&reader));
     try std.testing.expect(!reader.overran());
     _ = code.decode(&reader);
     try std.testing.expect(reader.overran());

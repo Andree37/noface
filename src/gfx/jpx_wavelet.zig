@@ -1,20 +1,12 @@
-//! A JPEG 2000 tile-component's samples from its subbands (ITU-T T.800 | ISO/IEC
-//! 15444-1, Annex F): the inverse discrete wavelet transform, 5-3 reversible on whole
-//! numbers or 9-7 irreversible on reals, one resolution level after another (F.3.1's
-//! IDWT), each the subbands of the level below put together into the next (F.3.2's
-//! 2D_SR): every row filtered (HOR_SR), then every column (VER_SR), each signal
-//! extended symmetrically past its ends (F.3.7) and lifted (F.3.8).
-//!
-//! The coefficients are kept in one plane, as wide as the resolution made last: each
-//! level's low-pass subband in its top left corner, its high-pass ones right of and
-//! below it (HL, LH, HH), as `Level` places them, so each level's samples are made in
-//! place, the corner the next one starts from.
+//! A JPEG 2000 tile-component's samples from its subbands (ITU-T T.800, annex F): the
+//! inverse wavelet transform (F.3.1), 5-3 on whole numbers or 9-7 on reals, a resolution
+//! level after another, in one plane: each level's low-pass subband in its top left corner,
+//! its high-pass ones right of and below it, as `Level` places them.
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// How far a signal is extended past each end (F.3.7): the most the 9-7 filter's lifting
-/// reaches, four steps of one sample each, an even count so a sample's place in the
-/// extended signal has its own parity.
+/// reaches, a sample a step, and an even count, so an index has its place's parity.
 const extension = 4;
 /// The columns filtered at once, as a strip, so a row of them is read at a time; and the
 /// rows filtered at once, a lane each, so a row's lifting is a vector's.
@@ -73,9 +65,8 @@ pub fn Lanes(comptime T: type) type {
     return @Vector(lanes, T);
 }
 
-/// The tile-component's samples made from its subbands in `plane`, `stride` wide, level
-/// by level as `levels` go up, each through the 5-3 filter or the 9-7 one as `T` is a
-/// whole number or a real; `line` the filter's buffer, `line_length` of the widest.
+/// The tile-component's samples made from its subbands in `plane`, `stride` wide, level by
+/// level as `levels` go up; `line` the filter's buffer, `line_length` of the widest.
 pub fn inverse(
     comptime T: type,
     plane: []T,
@@ -101,10 +92,8 @@ pub fn inverse(
     }
 }
 
-/// HOR_SR on `rows` rows from the plane's start, `stride` wide, a lane each: their
-/// low-pass samples, then their high-pass ones, interleaved by the parity of their place
-/// from the level's `x0`, filtered a column of the rows at a time, and written back in
-/// order. Each row's samples go through the same steps as a row filtered alone.
+/// HOR_SR on `rows` rows from the plane's start, `stride` wide, a lane each: their low-pass
+/// samples and high-pass ones interleaved by their places' parity, and filtered in order.
 fn filter_rows(
     comptime T: type,
     plane: []T,
@@ -137,9 +126,8 @@ fn filter_rows(
     }
 }
 
-/// VER_SR on `strip` columns from the plane's start, `stride` wide: their low-pass rows,
-/// then their high-pass ones, interleaved by the parity of their place from the level's
-/// `y0`, filtered a row of the strip at a time, and written back in order.
+/// VER_SR on `strip` columns from the plane's start, `stride` wide: their low-pass rows and
+/// high-pass ones interleaved by their places' parity, filtered a row of the strip at once.
 fn filter_strip(
     comptime T: type,
     plane: []T,
@@ -195,20 +183,18 @@ fn Shift(comptime E: type) type {
     };
 }
 
-/// 1D_SR (F.3.6) on a signal of `length` samples from `signal[extension]`, `parity`
-/// that of its first sample's place: extended (F.3.7), lifted (F.3.8), the samples in
-/// place; each element a sample, or a strip's row of them.
+/// 1D_SR (F.3.6), in place, on `length` samples (or a strip's rows of them) from
+/// `signal[extension]`, `parity` its first sample's place's.
 fn filter(comptime E: type, signal: []E, parity: u32, length: u32) void {
     assert(signal.len == length + 2 * extension);
     assert(parity < 2);
-    if (length == 1) {
-        // A single sample: a low-pass one as it is, a high-pass one halved (F.3.6)
-        if (parity == 1) signal[extension] = halved(E, signal[extension]);
+    const single_sample = length == 1;
+    if (single_sample) {
+        const high_pass = parity == 1;
+        if (high_pass) signal[extension] = halved(E, signal[extension]);
         return;
     }
     extend(E, signal, length);
-    // Index `j` of the extended signal is at a place of parity `(j + parity) % 2`, as
-    // `extension` is even: the first even place is at index `parity`
     switch (Sample(E)) {
         i32 => lift_reversible(E, signal, parity),
         f32 => lift_irreversible(E, signal, parity),
@@ -224,9 +210,8 @@ fn halved(comptime E: type, value: E) E {
     };
 }
 
-/// The signal extended past both ends by `extension`, periodically and symmetrically
-/// about its first and last samples (F.3.7, PSE), as many times over as a short one
-/// needs.
+/// The signal extended past both ends by `extension`, symmetrically about its first and last
+/// samples (F.3.7, PSE), as many times over as a short one needs.
 fn extend(comptime E: type, signal: []E, length: u32) void {
     assert(length >= 2);
     assert(signal.len == length + 2 * extension);
@@ -257,11 +242,8 @@ fn first_of(parity: u32, odd: u32) u32 {
     return if (first == 0) 2 else first;
 }
 
-/// The 5-3 reversible filter's lifting (F.3.8.1, F-5 and F-6): each even sample less a
-/// quarter of its neighbours' sum, rounded down, then each odd one plus half of its
-/// neighbours'. Wrapping: a damaged file's coefficients near 31 bits (Mb of 30, A.6.4)
-/// sum past an i32, and draw wrong grays instead of stopping the reader; a picture as
-/// coded never comes near.
+/// The 5-3 reversible filter's lifting (F.3.8.1, F-5 and F-6), wrapping: only a damaged
+/// file's coefficients near 31 bits sum past an i32, and those draw wrong grays.
 fn lift_reversible(comptime E: type, signal: []E, parity: u32) void {
     assert(parity < 2);
     assert(signal.len > 2 * extension);
@@ -282,11 +264,11 @@ fn lift_reversible(comptime E: type, signal: []E, parity: u32) void {
 fn lift_irreversible(comptime E: type, signal: []E, parity: u32) void {
     assert(parity < 2);
     assert(signal.len > 2 * extension);
-    // Even places first from index `parity`, as `first_of` counts them; odd ones from
-    // the other
-    var j: u32 = parity;
+    const first_even = parity;
+    const first_odd = 1 - parity;
+    var j: u32 = first_even;
     while (j < signal.len) : (j += 2) signal[j] *= constant(E, kappa);
-    j = 1 - parity;
+    j = first_odd;
     while (j < signal.len) : (j += 2) signal[j] *= constant(E, 1 / kappa);
     lift_step(E, signal, first_of(parity, 0), delta);
     lift_step(E, signal, first_of(parity, 1), gamma);
@@ -304,32 +286,29 @@ fn lift_step(comptime E: type, signal: []E, first: u32, comptime factor: f32) vo
     while (j < end) : (j += 2) signal[j] -= constant(E, factor) * (signal[j - 1] + signal[j + 1]);
 }
 
-test "a 5-3 level puts back the signal a forward transform split" {
-    // A row of 7 at an odd start: lows at the even places 2, 4, 6 and 8 (4 of them)
+test "a 5-3 level puts back the signal a forward transform split, from an odd start" {
     const samples = [_]i32{ 10, 200, 33, -5, 77, 0, 128 };
     const x0: u32 = 3;
     var forward: [7]i32 = undefined;
     test_forward_53(&samples, x0, &forward);
     var plane = forward;
     var line: [line_length(7)]Lanes(i32) = undefined;
-    const level: Level = .{ .x0 = x0, .x1 = x0 + 7, .y0 = 0, .y1 = 1 };
-    // One row only: VER_SR of a single sample at an even place keeps it
-    inverse(i32, &plane, 7, &.{level}, &line);
+    const one_row: Level = .{ .x0 = x0, .x1 = x0 + 7, .y0 = 0, .y1 = 1 };
+    inverse(i32, &plane, 7, &.{one_row}, &line);
     try std.testing.expectEqualSlices(i32, &samples, &plane);
 }
 
 test "a 5-3 level of coefficients near 31 bits, as a damaged file has, wraps" {
-    // A cleanup pass at plane 29 of Mb 30 writes 2^29 and half a step: lows one sign,
-    // highs the other, whose neighbours' sums pass an i32
-    const one_pass: i32 = (1 << 29) + (1 << 28);
+    const plane_29_and_half_a_step: i32 = (1 << 29) + (1 << 28);
+    const one_pass = plane_29_and_half_a_step;
     var plane: [8]i32 = .{ -one_pass, -one_pass, -one_pass, -one_pass } ++
         .{ one_pass, one_pass, one_pass, one_pass };
     var line: [line_length(8)]Lanes(i32) = undefined;
     inverse(i32, &plane, 8, &.{.{ .x0 = 0, .x1 = 8, .y0 = 0, .y1 = 1 }}, &line);
-    // Two high-pass samples at the top of 31 bits, around a low one
     const most: i32 = std.math.maxInt(i32) >> 1;
-    var row: [4]i32 = .{ 0, 0, most, most };
-    inverse(i32, &row, 4, &.{.{ .x0 = 0, .x1 = 4, .y0 = 0, .y1 = 1 }}, &line);
+    var highs_around_a_low: [4]i32 = .{ 0, 0, most, most };
+    const four: Level = .{ .x0 = 0, .x1 = 4, .y0 = 0, .y1 = 1 };
+    inverse(i32, &highs_around_a_low, 4, &.{four}, &line);
 }
 
 /// The forward 5-3 transform of one row (F.4.8.1, as an encoder makes it), its lows
@@ -344,14 +323,15 @@ fn test_forward_53(samples: []const i32, x0: u32, out: []i32) void {
         const inside = if (within) @as(u32, @intCast(place)) else reflected(place, period);
         extended[k] = samples[inside];
     }
-    // Odd places first, then even ones (F-8 and F-9)
+    const odd = 1;
+    const even = 0;
     var k: u32 = 1;
     while (k < extended.len - 1) : (k += 1) {
-        if ((x0 + k) % 2 == 1) extended[k] -= (extended[k - 1] + extended[k + 1]) >> 1;
+        if ((x0 + k) % 2 == odd) extended[k] -= (extended[k - 1] + extended[k + 1]) >> 1;
     }
     k = 1;
     while (k < extended.len - 1) : (k += 1) {
-        if ((x0 + k) % 2 == 0) extended[k] += (extended[k - 1] + extended[k + 1] + 2) >> 2;
+        if ((x0 + k) % 2 == even) extended[k] += (extended[k - 1] + extended[k + 1] + 2) >> 2;
     }
     var lows: u32 = 0;
     var highs: u32 = @intCast(ceil_half(x0 + @as(u32, @intCast(n))) - ceil_half(x0));

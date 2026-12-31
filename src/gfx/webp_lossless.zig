@@ -1,14 +1,7 @@
-//! WebP's lossless bitstream (RFC 9649, 3), decoded to ARGB pixels: its header (3.4),
-//! its transforms read (3.5) and its entropy-coded image (3.6, 3.7): prefix-coded
-//! literals, LZ77 backward references through the distance map, and the colour cache,
-//! each pixel's codes chosen by the entropy image's meta prefix codes; then the
-//! transforms undone, last first. The picture is held whole, four bytes a pixel, as
-//! its backward references and predictor reach anywhere above; its subresolution images
-//! and prefix codes are small beside it. The same stream, without its header, is an
-//! extended WebP's compressed alpha (2.7.1.2).
-//!
-//! A stream whose data runs out in its pixels gives the rows decoded before; one that
-//! runs out sooner, or holds a code, reference or transform that can't be, is refused.
+//! WebP's lossless bitstream (RFC 9649, 3), decoded to ARGB pixels: its header (3.4), its
+//! transforms (3.5) and its entropy-coded image (3.6, 3.7), held whole. Without its header
+//! it's an extended WebP's compressed alpha (2.7.1.2). A stream whose data runs out in its
+//! pixels gives the rows decoded before; one damaged any other way is refused.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -20,11 +13,12 @@ const BitReader = prefix.BitReader;
 
 pub const Error = error{ BadWebp, OutOfMemory };
 
-/// What a lossless bitstream starts with (3.4): its signature, then its width and
-/// height less one in 14 bits each, whether alpha is used, and its version, 0.
+/// What a lossless bitstream starts with (3.4): its signature, its width and height less one
+/// in 14 bits each, a hint whether alpha is used, and its version, 0.
 pub const header_bytes = 5;
-const signature = 0x2f;
+const signature: u8 = 0x2f;
 const dimension_bits = 14;
+const alpha_hint_bits = 1;
 const version_bits = 3;
 
 /// The prefix codes of a group (3.7.2): green with the length prefixes and the cache's
@@ -56,7 +50,8 @@ const block_bits_least = 2;
 comptime {
     assert(literal_count + length_prefixes + (1 << cache_bits_most) == prefix.alphabet_most);
     assert(neighbour_offsets.len == neighbour_codes);
-    assert(header_bytes * 8 == 8 + 2 * dimension_bits + 1 + version_bits);
+    const read_bits = 2 * dimension_bits + alpha_hint_bits + version_bits;
+    assert(header_bytes * 8 == @bitSizeOf(@TypeOf(signature)) + read_bits);
 }
 
 /// A lossless picture's size, from its header (3.4): null for data without one, or of a
@@ -66,16 +61,15 @@ pub fn frame_size(data: []const u8) ?rows.Size {
     var reader = BitReader.init(data[1..header_bytes]);
     const width = reader.read(dimension_bits) + 1;
     const height = reader.read(dimension_bits) + 1;
-    _ = reader.read(1); // Whether alpha is used: a hint only (3.4)
+    _ = reader.read(alpha_hint_bits);
     if (reader.read(version_bits) != 0) return null;
     assert(width <= 1 << dimension_bits);
     assert(height <= 1 << dimension_bits);
     return .{ .width = width, .height = height };
 }
 
-/// A decoded picture: its pixels, alpha, red, green and blue from the high byte down,
-/// row after row, in `work`; and how many of its rows are whole: all, or those before
-/// its data ran out.
+/// A decoded picture: its pixels, alpha, red, green and blue from the high byte down, row
+/// after row, in `work`; and how many of its rows are whole.
 pub const Image = struct {
     pixels: []u32,
     size: rows.Size,
@@ -113,13 +107,12 @@ fn decode_stream(work: Allocator, reader: *BitReader, size: rows.Size) Error!Ima
     const whole = try decode_spatial(work, reader, coded_size, coded);
     transforms.undo(pixels, whole);
     assert(whole <= size.height);
-    assert(width <= size.width); // A colour table's bundling only narrows
+    assert(width <= size.width);
     return .{ .pixels = pixels, .size = size, .rows = whole };
 }
 
-/// A transform (3.5): its type, the width of the image it's undone on (as its output
-/// has it), and its data: a predictor's or colour transform's subresolution image, its
-/// blocks `bits` a side, or a colour table and the bits its indices are bundled by.
+/// A transform (3.5): its type, the width it's undone at, and its data: a subresolution
+/// image, its blocks `bits` a side, or a colour table and the bits its indices bundle by.
 const Transform = struct {
     kind: TransformType,
     width: u32,
@@ -146,8 +139,8 @@ const Transforms = struct {
     ) Error!void {
         assert(width.* > 0);
         assert(transforms.count == 0);
-        // Each type once: a fifth is one again, refused
-        for (0..transform_types + 1) |_| {
+        const each_type_once_then_one_again = transform_types + 1;
+        for (0..each_type_once_then_one_again) |_| {
             if (!reader.flag()) return;
             const kind: TransformType = @fromBackingInt(@as(u2, @intCast(reader.read(2))));
             if (transforms.seen.contains(kind)) return error.BadWebp;
@@ -164,7 +157,7 @@ const Transforms = struct {
             }
             transforms.count += 1;
         }
-        unreachable; // A fifth transform repeats a type, and is refused above
+        unreachable;
     }
 
     /// Undoes the transforms on the first `whole` rows, last first (3.5).
@@ -291,9 +284,8 @@ fn decode_entropy_coded(reader: *BitReader, size: rows.Size, out: []u32) Error!v
     assert(whole == size.height);
 }
 
-/// Which group codes each block of a picture (3.7.2.2): the entropy image, a pixel a
-/// block, its red and green the block's meta prefix code, and each code's group among
-/// those kept (`dense`).
+/// Which group codes each block of a picture (3.7.2.2): the entropy image, a pixel a block,
+/// its red and green the block's meta prefix code, and each code's group in those kept.
 const Meta = struct {
     bits: u5,
     width: u32,
@@ -306,9 +298,8 @@ const Meta = struct {
     }
 };
 
-/// The picture's own pixels (3.8.3, `spatially-coded-image`): a colour cache, its meta
-/// prefix codes, the groups, and its pixels into `out`: how many rows are whole. The
-/// groups no block uses are read past, not kept.
+/// The picture's own pixels (3.8.3, `spatially-coded-image`) into `out`: how many rows are
+/// whole. The groups no block uses are read past, not kept.
 fn decode_spatial(work: Allocator, reader: *BitReader, size: rows.Size, out: []u32) Error!u32 {
     assert(out.len == @as(u64, size.width) * size.height);
     var cache = try Cache.of(reader);
@@ -379,10 +370,8 @@ fn read_meta(work: Allocator, reader: *BitReader, size: rows.Size, meta: *Meta) 
 /// Whether a picture's rows may stop where its data runs out, or must all be there.
 const Reach = enum { whole, rows_reached };
 
-/// Decodes pixels (3.7.2.3) into `out`, `width` a row, with `groups` (chosen by `meta`
-/// when there are several) and `cache`: how many rows are whole, all of them unless
-/// the data ran out and `reach` lets it, when they're those before the symbol that ran
-/// past it.
+/// Decodes pixels (3.7.2.3) into `out`, `width` a row, with `groups` (chosen by `meta` when
+/// there are several) and `cache`: how many rows are whole, all where `reach` says so.
 fn read_pixels(
     reader: *BitReader,
     groups: []const Group,
@@ -398,7 +387,6 @@ fn read_pixels(
     var at: u32 = 0;
     var x: u32 = 0;
     var y: u32 = 0;
-    // Each turn makes at least one pixel
     for (0..total) |_| {
         if (at == total) break;
         const group = if (meta) |m| &groups[m.group_at(x, y)] else &groups[0];
@@ -450,8 +438,8 @@ fn read_literal(reader: *BitReader, group: *const Group, green: u16) u32 {
     const red: u32 = group.codes[red_code].decode(reader);
     const blue: u32 = group.codes[blue_code].decode(reader);
     const alpha: u32 = group.codes[alpha_code].decode(reader);
-    // The codes of these have 256 symbols: each fits its byte
     assert(red < literal_count);
+    assert(blue < literal_count);
     assert(alpha < literal_count);
     return alpha << 24 | red << 16 | @as(u32, green) << 8 | blue;
 }
@@ -528,7 +516,6 @@ fn channel(pixel: u32, shift: u5) i32 {
 
 /// Of the pixels left and above, the one nearer to their gradient's estimate
 /// (3.5.1, `Select`).
-// Assertions: arithmetic on pixels' channels, every value of which is valid
 fn select(left: u32, top: u32, top_left: u32) u32 {
     var to_left: i32 = 0;
     var to_top: i32 = 0;
@@ -542,7 +529,6 @@ fn select(left: u32, top: u32, top_left: u32) u32 {
 
 /// Each channel of `a + b - c`, clamped (3.5.1, `ClampAddSubtractFull`), or of
 /// `a + (a - b) / 2` (`ClampAddSubtractHalf`, rounded toward zero, as C divides).
-// Assertions: arithmetic on pixels' channels, every value of which is valid
 fn clamped_full(a: u32, b: u32, c: u32) u32 {
     var pixel: u32 = 0;
     for ([_]u5{ 24, 16, 8, 0 }) |shift| {
@@ -552,7 +538,6 @@ fn clamped_full(a: u32, b: u32, c: u32) u32 {
     return pixel;
 }
 
-// Assertions: arithmetic on pixels' channels, every value of which is valid
 fn clamped_half(a: u32, b: u32) u32 {
     var pixel: u32 = 0;
     for ([_]u5{ 24, 16, 8, 0 }) |shift| {
@@ -566,9 +551,7 @@ fn clamped_half(a: u32, b: u32) u32 {
 const black: u32 = 0xff000000;
 
 /// A pixel's prediction in `mode` (3.5.1, table 2) from its neighbours left, above,
-/// above-left and above-right. Modes 14 and 15, which the format doesn't name, predict
-/// as 0 does.
-// Assertions: a table of pixels' predictions, every value of which is valid
+/// above-left and above-right. Modes 14 and 15, unnamed there, predict as 0 does.
 fn predict(mode: u32, left: u32, top: u32, top_left: u32, top_right: u32) u32 {
     assert(mode < 16);
     return switch (mode) {
@@ -589,10 +572,8 @@ fn predict(mode: u32, left: u32, top: u32, top_left: u32, top_right: u32) u32 {
     };
 }
 
-/// Undoes the predictor transform on the first `whole` rows (3.5.1), in scan-line
-/// order, each pixel's prediction from those already undone: the top row from the left,
-/// the left column from above. The rightmost pixel's above-right is its own row's
-/// first, as the pixels lie.
+/// Undoes the predictor transform on the first `whole` rows (3.5.1), in scan-line order. The
+/// rightmost pixel's above-right is its own row's first, as the pixels lie.
 fn undo_predictor(transform: *const Transform, pixels: []u32, whole: u32) void {
     const width = transform.width;
     assert(transform.kind == .predictor);
@@ -657,9 +638,8 @@ fn undo_subtract_green(pixels: []u32) void {
     }
 }
 
-/// Undoes the colour indexing transform on the first `whole` rows (3.5.4): each index,
-/// a bundle's bits of green, its table's colour, the rows widened in place from the
-/// last pixel back, as each pixel's index lies at or before it.
+/// Undoes the colour indexing transform on the first `whole` rows (3.5.4), widened in place
+/// from the last pixel back, as each pixel's index lies at or before it.
 fn undo_indexing(transform: *const Transform, pixels: []u32, whole: u32) void {
     const width = transform.width;
     assert(transform.kind == .colour_indexing);

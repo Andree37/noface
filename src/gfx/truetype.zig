@@ -1,11 +1,7 @@
-//! TrueType and OpenType fonts: their tables, which glyph a character is, how wide it
-//! is, how far apart two glyphs sit, and the glyph's outline (TrueType's quadratic
-//! curves, or CFF's cubic ones) drawn into a bitmap by the raster a PDF's pages are
-//! drawn with (raster.zig).
-//!
-//! A port of the parts of stb_truetype noface used, so that text sets exactly as it
-//! did. Every read of the font stays inside the file: a damaged font
-//! gives zeros, missing glyphs and blank bitmaps, never a crash.
+//! TrueType and OpenType fonts: their tables, which glyph a character is, its advance and
+//! kerning, and its outline (quadratic or CFF's cubic curves) drawn by the raster PDF pages
+//! use. A port of the parts of stb_truetype noface used: text sets as it did. Every read
+//! stays inside the file: a damaged font gives zeros, missing glyphs and blank bitmaps.
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("work_budget.zig").Budget;
@@ -27,19 +23,22 @@ const find_table = sfnt.find_table;
 
 pub const Error = error{OutOfMemory};
 
-/// A composite glyph may be made of composite glyphs this deep, and no deeper: real
-/// fonts nest one or two; a font that loops is damaged.
+/// How deep a composite glyph may be made of composite glyphs: real fonts nest one or two,
+/// and one that loops is damaged.
 const composite_depth_max = 8;
 /// The most points a simple glyph can have: its last point's number is 16 bits.
 const glyph_points_max = 1 << 16;
+/// The most contours: their count is a signed 16 bits, below 0 for a composite.
+const glyph_contours_max = std.math.maxInt(i16);
 /// A bitmap wider or taller than this is a damaged glyph, drawn as nothing.
 const bitmap_side_max = 1 << 14;
 
 comptime {
     assert(composite_depth_max >= 2);
     assert(glyph_points_max == 65536);
-    // Its count of points and contours, each of 16 bits, make no more
-    assert(glyph_vertices_most >= glyph_points_max + 2 * glyph_points_max);
+    assert(glyph_vertices_most >= glyph_points_max + 2 * glyph_contours_max);
+    const box_side_most = 2 * bitmap_side_max;
+    assert(box_side_most <= std.math.maxInt(i32));
 }
 
 /// A glyph's number in its font: below the font's count of glyphs, which its maxp table
@@ -85,29 +84,25 @@ const Outlines = union(enum) {
 const Glyf = struct {
     glyf: u32,
     loca: u32,
-    /// `loca_short` for loca's offsets as halved 16-bit ones, `loca_long` for 32-bit
-    /// ones (`loca_format`).
-    loc_format: u16,
+    loc_format: LocaFormat,
 };
 
-/// The head table's indexToLocFormat (OpenType, 'head'): where it is, and its formats.
+/// Where head's indexToLocFormat is (OpenType, 'head').
 const head_index_to_loc_format_at = 50;
-const loca_short = 0;
-const loca_long = 1;
-/// The bytes of an offset in each format.
+/// How loca keeps its offsets (OpenType, 'loca'): halved in 16 bits, or whole in 32.
+const LocaFormat = enum(u16) { short = 0, long = 1 };
 const loca_short_bytes = 2;
 const loca_long_bytes = 4;
 
 /// Reads a font (the first, in a collection). Null for one stb_truetype turned down.
-// Assertions: it reads a font, outside data: what it can't use gives null.
 pub fn init(data: []const u8) ?Info {
     if (data.len > std.math.maxInt(u32)) return null;
     const start = first_font_offset(data) orelse return null;
     const cmap = find_table(data, start, "cmap") orelse return null;
     const head = find_table(data, start, "head") orelse return null;
     const glyph_count = glyph_count_of(data, find_table(data, start, "maxp"));
-    // A face of no glyphs draws no character: every face read is chosen on having some
-    if (glyph_count == 0) return null;
+    const draws_no_character = glyph_count == 0;
+    if (draws_no_character) return null;
     const info: Info = .{
         .data = data,
         .start = start,
@@ -121,18 +116,14 @@ pub fn init(data: []const u8) ?Info {
         .outlines = find_outlines(data, start, head, glyph_count) orelse return null,
     };
     if (info.index_map == 0) return null;
-    // A font sized by its ascent less its descent needs that to be a height: one whose
-    // descent is at or above its ascent can't be scaled to any size
     const metrics = vertical_metrics(&info);
-    if (metrics.ascent - metrics.descent <= 0) return null;
+    const has_a_height_to_be_sized_by = metrics.ascent - metrics.descent > 0;
+    if (!has_a_height_to_be_sized_by) return null;
     return info;
 }
 
-/// A font as a PDF embeds it: often a subset with no Unicode map and no metrics, so only
-/// its outlines and `head` are needed. Its maps, if any, are found by `find_map`. Null
-/// for one without outlines. The book and screen fonts are read by `init`, unchanged.
-/// `info` as read from `data`, a copy of the bytes it was read from: its tables where
-/// they were, so nothing is read again.
+/// `info` as read from `data`, a copy of the bytes it was read from: its tables where they
+/// were, so nothing is read again.
 pub fn moved_to(info: Info, data: []const u8) Info {
     assert(data.len == info.data.len);
     var moved = info;
@@ -145,7 +136,8 @@ pub fn moved_to(info: Info, data: []const u8) Info {
     return moved;
 }
 
-// Assertions: it reads a font, outside data: what it can't use gives null.
+/// A font as a PDF embeds it, often a subset with no Unicode map and no metrics: only its
+/// outlines and `head` are needed, and null is for one without. `find_map` finds its maps.
 pub fn init_embedded(data: []const u8) ?Info {
     if (data.len > std.math.maxInt(u32)) return null;
     const start = first_font_offset(data) orelse return null;
@@ -181,33 +173,37 @@ pub fn find_map(info: *const Info, platform: u16, encoding: u16) ?u32 {
     return null;
 }
 
-/// The font's Unicode character map: Microsoft's (3 1), else the first of platform 0,
-/// Unicode's own, whatever its version (0 1 is Unicode 1.1, 0 3 the BMP); null for
-/// none.
+/// The font's Unicode character map: Microsoft's, else the first of the Unicode platform's,
+/// whatever its version; null for none.
 pub fn find_unicode_map(info: *const Info) ?u32 {
-    if (find_map(info, 3, 1)) |map| return map;
+    if (find_map(info, platform_microsoft, microsoft_basic_plane)) |map| return map;
     const cmap = find_table(info.data, info.start, "cmap") orelse return null;
     const tables = ushort(info.data, @as(i64, cmap) + 2);
     for (0..tables) |i| {
         const record = @as(i64, cmap) + 4 + 8 * @as(i64, @intCast(i));
-        if (ushort(info.data, record) != 0) continue;
+        if (ushort(info.data, record) != platform_unicode) continue;
         const map = cmap +% ulong(info.data, record + 4);
         if (map != 0) return map;
     }
     return null;
 }
 
-/// The post table's formats (Apple TrueType Reference Manual, 'post'), as its version
-/// in 16.16: 1 names the glyphs Mac's standard names in order, 2 names each by number,
-/// a standard name or one of its own; 3 names none.
+/// The platforms a character map may be for, and Microsoft's Unicode encodings (OpenType,
+/// 'cmap'). Every encoding of the Unicode platform is Unicode.
+const platform_unicode = 0;
+const platform_microsoft = 3;
+const microsoft_basic_plane = 1;
+const microsoft_every_plane = 10;
+
+/// The post table's versions in 16.16 (Apple TrueType Reference Manual, 'post'): Mac's
+/// standard names in order, or each by number, a standard one or its own. 3 names none.
 const post_names_standard = 0x00010000;
 const post_names_numbered = 0x00020000;
 /// Where a format 2 table's glyph count is, past its header.
 const post_header_size = 32;
 
-/// Each glyph's name as the post table gives it, by glyph number, read into `alloc`:
-/// "" for a glyph it names none, all of them for a table without names (format 3), or
-/// no table. The names are the font's bytes, or Mac's standard ones.
+/// Each glyph's name as the post table gives it, the font's bytes or Mac's standard names,
+/// in a list from `alloc`, by glyph number: "" for a glyph, or a whole table, without.
 pub fn glyph_names(alloc: std.mem.Allocator, info: *const Info) Error![]const []const u8 {
     assert(info.glyph_count <= glyphs_max);
     const names = try alloc.alloc([]const u8, info.glyph_count);
@@ -222,20 +218,20 @@ pub fn glyph_names(alloc: std.mem.Allocator, info: *const Info) Error![]const []
             const own = try own_names(alloc, info.data, @as(i64, post) + post_header_size);
             numbered_names(info.data, @as(i64, post) + post_header_size, own, names);
         },
-        else => {}, // Format 3, or one of no names that's kept
+        else => {},
     }
     assert(names.len == info.glyph_count);
     return names;
 }
 
-/// A format 2 post table's own names (at `at`, its glyph count): the Pascal strings
-/// after its glyphs' numbers, read into `alloc`, as many as there are, at most a name
-/// a glyph number.
+/// A format 2 post table's own names (at `at`, its glyph count), read into `alloc`: the
+/// Pascal strings after its glyphs' numbers, at most a name a glyph.
 fn own_names(alloc: std.mem.Allocator, data: []const u8, at: i64) Error![]const []const u8 {
     assert(data.len <= std.math.maxInt(u32));
-    const own = try alloc.alloc([]const u8, ushort(data, at)); // A name a glyph, at most
+    const glyph_numbers = ushort(data, at);
+    const own = try alloc.alloc([]const u8, glyph_numbers);
     var count: u32 = 0;
-    var string = at + 2 + 2 * @as(i64, ushort(data, at));
+    var string = at + 2 + 2 * @as(i64, glyph_numbers);
     for (own) |*name| {
         if (string >= data.len) break;
         const start: u32 = @intCast(string);
@@ -248,8 +244,8 @@ fn own_names(alloc: std.mem.Allocator, data: []const u8, at: i64) Error![]const 
     return own[0..count];
 }
 
-/// A format 2 post table's names (at `at`, its glyph count) into `names`: each glyph's
-/// number below 258 a standard name, and past that one of its `own`.
+/// A format 2 post table's names (at `at`, its glyph count) into `names`: each glyph's number
+/// below 258 a standard name, and past that one of its `own`, or none past those.
 fn numbered_names(data: []const u8, at: i64, own: []const []const u8, names: [][]const u8) void {
     assert(names.len <= glyphs_max);
     assert(own.len <= glyphs_max);
@@ -261,7 +257,7 @@ fn numbered_names(data: []const u8, at: i64, own: []const []const u8, names: [][
             name.* = mac_glyph_names.names[number];
         } else if (number - standard < own.len) {
             name.* = own[number - standard];
-        } // Else past its strings: a damaged table's, named none
+        }
     }
 }
 
@@ -272,14 +268,13 @@ pub fn units_per_em(info: *const Info) u16 {
     return if (units == 0) 1000 else units;
 }
 
-/// The font's outlines: TrueType's when it has a glyf table, else CFF's. Null for a
-/// font with neither, or with glyf but no loca to find its glyphs by, or a loca of no
-/// format (`loca_format`): a damaged font, none of whose glyphs can be found.
-// Assertions: it reads a font, outside data: what it can't use gives null.
+/// The font's outlines: TrueType's when it has a glyf table, else CFF's. Null for a font
+/// with neither, or whose glyphs can't be found in glyf: no loca, or one of no format.
 fn find_outlines(data: []const u8, start: u32, head: u32, glyph_count: u32) ?Outlines {
     if (find_table(data, start, "glyf")) |glyf| {
         const loca = sfnt.table_at(data, start, "loca") orelse return null;
-        if (loca.offset == 0) return null; // No table, as `find_table` takes it
+        const is_missing = loca.offset == 0;
+        if (is_missing) return null;
         return .{ .truetype = .{
             .glyf = glyf,
             .loca = loca.offset,
@@ -290,18 +285,16 @@ fn find_outlines(data: []const u8, start: u32, head: u32, glyph_count: u32) ?Out
     return .{ .cff = cff.init(data, table) orelse return null };
 }
 
-/// The format of a font's loca, whose `length` bytes hold an offset for each of its
-/// `glyph_count` glyphs and one past the last (OpenType, 'loca'): the one head's
-/// indexToLocFormat names. A damaged head naming neither, the one those offsets fit
-/// loca's own length in, 32-bit before 16-bit. Null for a loca too short for either.
-fn loca_format(data: []const u8, head: u32, length: u32, glyph_count: u32) ?u16 {
+/// The format of a loca of `length` bytes: the one head names, or, for a damaged head that
+/// names none, the widest whose offsets, one a glyph and one past the last, fit it.
+fn loca_format(data: []const u8, head: u32, length: u32, glyph_count: u32) ?LocaFormat {
     assert(glyph_count <= glyphs_max);
     assert(head != 0);
     const named = ushort(data, @as(i64, head) + head_index_to_loc_format_at);
-    if (named == loca_short or named == loca_long) return named;
+    if (std.enums.fromInt(LocaFormat, named)) |format| return format;
     const offsets = @as(u64, glyph_count) + 1;
-    if (offsets * loca_long_bytes <= length) return loca_long;
-    if (offsets * loca_short_bytes <= length) return loca_short;
+    if (offsets * loca_long_bytes <= length) return .long;
+    if (offsets * loca_short_bytes <= length) return .short;
     return null;
 }
 
@@ -314,9 +307,13 @@ fn find_index_map(data: []const u8, cmap: u32) u32 {
         const record = @as(i64, cmap) + 4 + 8 * @as(i64, @intCast(i));
         const platform = ushort(data, record);
         const encoding = ushort(data, record + 2);
-        const microsoft_unicode = platform == 3 and (encoding == 1 or encoding == 10);
-        // Platform 0 is Unicode, whatever the encoding
-        if (microsoft_unicode or platform == 0) index_map = cmap +% ulong(data, record + 4);
+        const for_unicode = switch (platform) {
+            platform_unicode => true,
+            platform_microsoft => encoding == microsoft_basic_plane or
+                encoding == microsoft_every_plane,
+            else => false,
+        };
+        if (for_unicode) index_map = cmap +% ulong(data, record + 4);
     }
     return index_map;
 }
@@ -328,9 +325,8 @@ pub fn glyph_index(info: *const Info, code_point: u32) Glyph {
     return glyph_index_in(info, info.index_map, code_point);
 }
 
-/// The glyph for `code_point` in the map at `map_at` (`find_map`, or the font's own),
-/// 0 for none: a code, for a map that isn't Unicode's. A map naming a glyph past the
-/// font's last, as only a damaged font's does, names none.
+/// The glyph for `code_point`, or for a code in a map that isn't Unicode's, in the map at
+/// `map_at`; 0 for none, or for one past the font's last, as a damaged font's map names.
 pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) Glyph {
     assert(map_at != 0);
     assert(info.glyph_count <= glyphs_max);
@@ -339,7 +335,8 @@ pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) Glyph {
     return @intCast(glyph);
 }
 
-/// What the map at `map_at` says `code_point`'s glyph is, as the font gives it.
+/// What the map at `map_at` says `code_point`'s glyph is, as the font gives it: 0 in a map
+/// of a format stb_truetype didn't read, as 2 is.
 fn mapped_glyph(info: *const Info, map_at: u32, code_point: u32) u32 {
     assert(map_at != 0);
     if (code_point > unicode.code_point_max) return 0;
@@ -362,7 +359,6 @@ fn mapped_glyph(info: *const Info, map_at: u32, code_point: u32) u32 {
         },
         4 => return glyph_index_segments(data, map, code_point),
         12, 13 => return glyph_index_groups(data, map, code_point, format),
-        // High-byte mappings (format 2) and the rest: no glyph, as stb_truetype had it
         else => return 0,
     }
 }
@@ -370,23 +366,34 @@ fn mapped_glyph(info: *const Info, map_at: u32, code_point: u32) u32 {
 /// The most halvings a search of a format 4 map's segments takes: its count of 16 bits
 /// needs 16, and one more ends it.
 const segments_search_steps = 17;
+comptime {
+    assert(std.math.maxInt(u16) >> (segments_search_steps - 1) == 0);
+}
 
-/// Format 4: a binary search of segments, the usual map for the Basic Multilingual Plane.
+/// The middle of the range from `left` to `right`: inside it, so a search that goes on to
+/// either side of it has less to look through each turn.
+inline fn middle_of(left: i64, right: i64) i64 {
+    const middle = (left + right) >> 1;
+    assert(middle >= left);
+    assert(middle <= right);
+    return middle;
+}
+
+/// Format 4, the usual map for the Basic Multilingual Plane: the first of its segments, in
+/// order, that ends at or past the character, by halves; the table's own hints aren't read.
 fn glyph_index_segments(data: []const u8, map: i64, code_point: u32) u32 {
     assert(map >= 0);
     if (code_point > 0xffff) return 0;
     const segment_count: i64 = ushort(data, map + 6) >> 1;
     const end_count = map + 14;
-    // The first segment ending at or past it, by halves of the sorted ends: the search
-    // hints the table also gives aren't read, as a damaged font's mislead
     var low: i64 = 0;
     var high: i64 = segment_count;
     for (0..segments_search_steps) |_| {
         if (low >= high) break;
-        const middle = low + ((high - low) >> 1);
+        const middle = middle_of(low, high);
         if (ushort(data, end_count + 2 * middle) < code_point) low = middle + 1 else high = middle;
     }
-    assert(low == high); // A count of 16 bits halved 17 times is always found
+    assert(low == high);
     if (low >= segment_count) return 0;
     const item = low;
     const start = ushort(data, map + 14 + segment_count * 2 + 2 + 2 * item);
@@ -408,10 +415,8 @@ fn glyph_index_groups(data: []const u8, map: i64, code_point: u32, format: u16) 
     const groups: i32 = @bitCast(ulong(data, map + 12));
     var low: i64 = 0;
     var high: i64 = groups;
-    // Halves the range each turn
     while (low < high) {
-        const middle = low + ((high - low) >> 1);
-        assert(middle >= low); // Inside the range, so it shrinks each turn
+        const middle = middle_of(low, high);
         assert(middle < high);
         const group = map + 16 + middle * 12;
         const start_char = ulong(data, group);
@@ -447,7 +452,6 @@ pub fn scale_for_pixel_height(info: *const Info, height: f32) f32 {
     assert(height > 0);
     const metrics = vertical_metrics(info);
     const font_height = metrics.ascent - metrics.descent;
-    // `init` turned down every font without a height, so the scale is above zero
     assert(font_height > 0);
     assert(font_height <= std.math.maxInt(u16));
     return height / @as(f32, @floatFromInt(font_height));
@@ -467,8 +471,8 @@ pub fn horizontal_metrics(info: *const Info, glyph: Glyph) HorizontalMetrics {
             .left_side_bearing = short(info.data, hmtx + 4 * g + 2),
         };
     }
-    // Past the long metrics, glyphs share the last advance
-    assert(g >= long_metrics);
+    const shares_the_last_advance = g >= long_metrics;
+    assert(shares_the_last_advance);
     return .{
         .advance = ushort(info.data, hmtx + 4 * (long_metrics - 1)),
         .left_side_bearing = short(info.data, hmtx + 4 * long_metrics + 2 * (g - long_metrics)),
@@ -494,11 +498,8 @@ fn kern_table_advance(data: []const u8, offset: u32, first: u32, second: u32) i3
     var left: i64 = 0;
     var right: i64 = @as(i64, ushort(data, kern + 10)) - 1;
     const needle = (first << 16) | (second & 0xffff);
-    // Halves the range each turn
     while (left <= right) {
-        const middle = (left + right) >> 1;
-        assert(middle >= left); // Inside the range, so it shrinks each turn
-        assert(middle <= right);
+        const middle = middle_of(left, right);
         const straw = ulong(data, kern + 18 + middle * 6);
         if (needle < straw) {
             right = middle - 1;
@@ -511,12 +512,8 @@ fn kern_table_advance(data: []const u8, offset: u32, first: u32, second: u32) i3
     return 0;
 }
 
-/// A face's glyphs as a language writes them (OpenType, GSUB, feature 'locl'): the
-/// single substitutions (lookup type 1, or one an extension, type 7, holds) its 'locl'
-/// feature makes for a language of the Han script ('hani'), each lookup's subtables in
-/// the lookup list's order, found once by `localized_of` and applied to each glyph by
-/// `localized_glyph`. A face of Chinese, Japanese and Korean ideographs draws each in
-/// one region's form; text of another region takes its own region's through these.
+/// The single substitutions by which a face writes the Han script's glyphs as one language
+/// does (OpenType, GSUB, 'locl'), each region's forms its own: subtables in lookup order.
 pub const Localized = struct {
     /// Each subtable's offset in the face's data, and the lookup it's of.
     subtables: [localized_subtables_max]u32 = undefined,
@@ -536,23 +533,23 @@ const lookup_extension = 7;
 const script_han = "hani";
 const feature_localized = "locl";
 
-/// The 'locl' substitutions of face `info` for language system `language` (an
-/// OpenType language tag, as `JAN `) of the Han script: none for a face or language
-/// without them.
-// Assertions: it reads a font's tables, outside data: what it can't find is none.
+/// The 'locl' substitutions of face `info` for language system `language` (an OpenType
+/// language tag, as `JAN `) of the Han script: none for a face or language without them.
 pub fn localized_of(info: *const Info, language: *const [4]u8) Localized {
     const data = info.data;
     const gsub: i64 = find_table(data, info.start, "GSUB") orelse return .none;
-    if (ushort(data, gsub) != 1) return .none; // Version 1.x
+    const major_version = ushort(data, gsub);
+    if (major_version != 1) return .none;
     const scripts = gsub + ushort(data, gsub + 4);
     const features = gsub + ushort(data, gsub + 6);
     const lookups = gsub + ushort(data, gsub + 8);
     const script = record_named(data, scripts, scripts, script_han) orelse return .none;
-    // The language's own system: past the script's default offset, its records
-    const system = record_named(data, script + 2, script, language) orelse return .none;
+    const languages = script + 2;
+    const system = record_named(data, languages, script, language) orelse return .none;
     var indices: [localized_subtables_max]u16 = undefined;
     const count = localized_lookups(data, system, features, &indices);
-    std.mem.sort(u16, indices[0..count], {}, std.sort.asc(u16)); // The list's order
+    const in_the_lists_order = std.sort.asc(u16);
+    std.mem.sort(u16, indices[0..count], {}, in_the_lists_order);
     var localized: Localized = .{};
     for (indices[0..count]) |index| {
         const lookup = lookups + ushort(data, lookups + 2 + 2 * @as(i64, index));
@@ -618,30 +615,31 @@ fn localized_subtables(data: []const u8, lookup: i64, index: u32, localized: *Lo
     }
 }
 
-/// Glyph `glyph` of face `info` through `localized`: each lookup in turn, the first of
-/// its subtables that covers the glyph giving its substitute (format 1, by a delta;
-/// format 2, from a list).
+/// Glyph `glyph` of face `info` through `localized`: each lookup in turn, the first of its
+/// subtables that covers the glyph giving its substitute, by a delta or from a list.
 pub fn localized_glyph(info: *const Info, localized: *const Localized, glyph: Glyph) Glyph {
     assert(localized.count <= localized_subtables_max);
     const data = info.data;
     var substituted = glyph;
-    var done_lookup: ?u32 = null; // The lookup that substituted last: its rest passed over
+    var substituted_by: ?u32 = null;
     const count = localized.count;
     for (localized.subtables[0..count], localized.lookups[0..count]) |at, lookup| {
-        if (done_lookup == lookup) continue;
+        if (substituted_by == lookup) continue;
         const subtable: i64 = at;
         const coverage = subtable + ushort(data, subtable + 2);
         const covered = coverage_index(data, coverage, substituted) orelse continue;
         switch (ushort(data, subtable)) {
-            // Its delta added, modulo 65536
-            1 => substituted +%= @bitCast(short(data, subtable + 4)),
+            1 => {
+                const delta = short(data, subtable + 4);
+                substituted +%= @bitCast(delta);
+            },
             2 => {
                 if (covered >= ushort(data, subtable + 4)) continue;
                 substituted = ushort(data, subtable + 6 + 2 * @as(i64, covered));
             },
             else => continue,
         }
-        done_lookup = lookup;
+        substituted_by = lookup;
     }
     return if (substituted < info.glyph_count) substituted else glyph;
 }
@@ -653,11 +651,8 @@ fn coverage_index(data: []const u8, table: i64, glyph: u32) ?u32 {
     const count: i64 = ushort(data, table + 2);
     var left: i64 = 0;
     var right: i64 = count - 1;
-    // Halves the range each turn
     while (left <= right) {
-        const middle = (left + right) >> 1;
-        assert(middle >= left); // Inside the range, so it shrinks each turn
-        assert(middle <= right);
+        const middle = middle_of(left, right);
         switch (format) {
             1 => {
                 const straw = ushort(data, table + 4 + 2 * middle);
@@ -703,11 +698,8 @@ fn glyph_class(data: []const u8, table: i64, glyph: u32) ?u32 {
     if (format != 2) return null;
     var left: i64 = 0;
     var right: i64 = @as(i64, ushort(data, table + 2)) - 1;
-    // Halves the range each turn
     while (left <= right) {
-        const middle = (left + right) >> 1;
-        assert(middle >= left); // Inside the range, so it shrinks each turn
-        assert(middle <= right);
+        const middle = middle_of(left, right);
         const record = table + 4 + 6 * middle;
         if (glyph < ushort(data, record)) {
             right = middle - 1;
@@ -720,6 +712,10 @@ fn glyph_class(data: []const u8, table: i64, glyph: u32) ?u32 {
     return 0;
 }
 
+/// GPOS's lookup type for pair adjustment, and the value format of an x advance alone.
+const lookup_pair = 2;
+const value_x_advance = 4;
+
 /// Pair adjustments from the GPOS table: its type 2 lookups, in formats 1 (pairs) and
 /// 2 (classes), when they adjust only the first glyph's advance.
 fn gpos_advance(data: []const u8, offset: u32, first: u32, second: u32) i32 {
@@ -730,7 +726,7 @@ fn gpos_advance(data: []const u8, offset: u32, first: u32, second: u32) i32 {
     const lookup_count = ushort(data, lookup_list);
     for (0..lookup_count) |i| {
         const lookup = lookup_list + ushort(data, lookup_list + 2 + 2 * @as(i64, @intCast(i)));
-        if (ushort(data, lookup) != 2) continue; // Not pair adjustment
+        if (ushort(data, lookup) != lookup_pair) continue;
         const subtable_count = ushort(data, lookup + 4);
         for (0..subtable_count) |s| {
             const table = lookup + ushort(data, lookup + 6 + 2 * @as(i64, @intCast(s)));
@@ -753,9 +749,9 @@ fn pair_adjustment(data: []const u8, table: i64, first: u32, second: u32) PairRe
     const coverage = coverage_index(data, table + ushort(data, table + 2), first) orelse {
         return .next;
     };
-    // Only an x advance on the first glyph, and nothing on the second, is read: for
-    // any other, stb_truetype gave no kerning and looked no further
-    if (ushort(data, table + 4) != 4 or ushort(data, table + 6) != 0) return .{ .found = 0 };
+    const adjusts_the_first_advance_alone =
+        ushort(data, table + 4) == value_x_advance and ushort(data, table + 6) == 0;
+    if (!adjusts_the_first_advance_alone) return .{ .found = 0 };
     switch (format) {
         1 => return pair_by_glyph(data, table, coverage, second),
         2 => return pair_by_class(data, table, first, second),
@@ -770,11 +766,8 @@ fn pair_by_glyph(data: []const u8, table: i64, coverage: u32, second: u32) PairR
     if (coverage >= pair_set_count) return .{ .found = 0 };
     var left: i64 = 0;
     var right: i64 = @as(i64, ushort(data, pair_set)) - 1;
-    // Halves the range each turn
     while (left <= right) {
-        const middle = (left + right) >> 1;
-        assert(middle >= left); // Inside the range, so it shrinks each turn
-        assert(middle <= right);
+        const middle = middle_of(left, right);
         const pair = pair_set + 2 + 4 * middle;
         const straw = ushort(data, pair);
         if (second < straw) {
@@ -788,7 +781,7 @@ fn pair_by_glyph(data: []const u8, table: i64, coverage: u32, second: u32) PairR
     return .next;
 }
 
-// Assertions: it reads a font, outside data: a class out of range gives no kerning.
+/// The kerning of a pair by its glyphs' classes: none for a class out of the table's range.
 fn pair_by_class(data: []const u8, table: i64, first: u32, second: u32) PairResult {
     assert(table >= 0);
     const first_class = glyph_class(data, table + ushort(data, table + 8), first);
@@ -802,20 +795,17 @@ fn pair_by_class(data: []const u8, table: i64, first: u32, second: u32) PairResu
     return .{ .found = short(data, records + 2 * @as(i64, class2)) };
 }
 
-// Outlines.
-
 /// Where a TrueType glyph's outline is, or null for an empty or missing one.
 fn glyf_offset(info: *const Info, tables: *const Glyf, glyph: u32) ?i64 {
     assert(tables.glyf != 0);
     assert(tables.loca != 0);
     if (glyph >= info.glyph_count) return null;
-    assert(tables.loc_format <= loca_long); // Another is refused as the font is read
     const loca: i64 = tables.loca;
     const glyf: i64 = tables.glyf;
     const g: i64 = glyph;
     var g1: i64 = undefined;
     var g2: i64 = undefined;
-    if (tables.loc_format == loca_short) {
+    if (tables.loc_format == .short) {
         const at = loca + g * loca_short_bytes;
         g1 = glyf + @as(i64, ushort(info.data, at)) * 2;
         g2 = glyf + @as(i64, ushort(info.data, at + loca_short_bytes)) * 2;
@@ -828,7 +818,14 @@ fn glyf_offset(info: *const Info, tables: *const Glyf, glyph: u32) ?i64 {
     return if (g1 == g2) null else g1;
 }
 
-const GlyphBox = struct { x0: i32 = 0, y0: i32 = 0, x1: i32 = 0, y1: i32 = 0 };
+const GlyphBox = struct {
+    x0: i32 = 0,
+    y0: i32 = 0,
+    x1: i32 = 0,
+    y1: i32 = 0,
+
+    const of_a_space: GlyphBox = .{};
+};
 
 /// A glyph's bounds in font units: TrueType's from its header, CFF's by drawing it.
 fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
@@ -836,7 +833,7 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
         .cff => |*font| {
             var c: cff.Context = .{ .out = .{ .bounds = null } };
             if (!cff.run(font, glyph, &c)) return .{};
-            const box = c.out.bounds orelse return .{}; // A glyph with no outline: a space
+            const box = c.out.bounds orelse return .of_a_space;
             return .{ .x0 = box.min_x, .y0 = box.min_y, .x1 = box.max_x, .y1 = box.max_y };
         },
         .truetype => |*tables| {
@@ -852,15 +849,12 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
     }
 }
 
-/// The most vertices a glyph is read with when its reader has no limit of its own: a
-/// simple glyph's most, a vertex for each of its points and two for each contour, as
-/// many as it has points.
+/// The most vertices a glyph is read with when its reader has no limit of its own: a simple
+/// glyph's most, one for each point and two for each contour.
 const glyph_vertices_most: u32 = 3 * glyph_points_max;
 
-/// A glyph's outline, allocated from `alloc` (the caller frees it). Empty for a glyph
-/// with none, a damaged one, or one of more than `vertices_max` vertices, which is
-/// refused as it's read, before its points are: a damaged font's huge outline costs
-/// nothing.
+/// A glyph's outline, allocated from `alloc` for the caller. Empty for a glyph with none, a
+/// damaged one, or one of more than `vertices_max` vertices, refused before its points.
 pub fn glyph_shape(
     info: *const Info,
     alloc: std.mem.Allocator,
@@ -880,7 +874,6 @@ pub fn glyph_shape(
                 alloc.free(vertices);
                 return &.{};
             }
-            // Both runs read the same charstring
             assert(drawing.vertex_count == counting.vertex_count);
             return vertices;
         },
@@ -904,11 +897,8 @@ const Frame = struct {
     n: f32 = 1,
 };
 
-/// A TrueType glyph's outline, simple or composite, of `vertices_max` vertices at most:
-/// one of more is none, refused from each simple glyph's count of points before they're
-/// read, a composite's as soon as its components so far pass it. Components are read in
-/// order, depth first, and each simple one is moved by every transform it sits under,
-/// the innermost first, as stb_truetype's recursion did.
+/// A TrueType glyph's outline, simple or composite, or none past `vertices_max` vertices.
+/// Components come depth first, moved by each transform over them, the innermost first.
 fn glyph_shape_truetype(
     info: *const Info,
     tables: *const Glyf,
@@ -931,9 +921,10 @@ fn glyph_shape_truetype(
     var frames: [composite_depth_max]Frame = undefined;
     frames[0] = .{ .at = g + 10, .more = true };
     var depth: u32 = 1;
-    // Each turn reads a component, or finishes a composite: bounded by the font's
-    // bytes, as each component takes at least four
-    for (0..info.data.len / 4 + composite_depth_max) |_| {
+    const component_bytes_least = 4;
+    const components_most = info.data.len / component_bytes_least;
+    const composites_finished_most = composite_depth_max;
+    for (0..components_most + composites_finished_most) |_| {
         if (depth == 0) break;
         const frame = &frames[depth - 1];
         if (!frame.more) {
@@ -951,17 +942,15 @@ fn glyph_shape_truetype(
             switch (try simple_glyph(info.data, alloc, child, vertices_max, list)) {
                 .read => {},
                 .too_many => {
-                    list.clearAndFree(alloc); // Its components past the limit: none
+                    list.clearAndFree(alloc);
                     return;
                 },
             }
             for (0..depth) |level| transform(list.items[first..], &frames[depth - 1 - level]);
         }
     }
-    // Still inside a composite after more steps than the font has components: it uses
-    // its components over and over (nested many times, or naming itself), as no real
-    // font does. A damaged glyph, drawn as nothing.
-    if (depth > 0) {
+    const uses_its_components_over_and_over = depth > 0;
+    if (uses_its_components_over_and_over) {
         list.clearAndFree(alloc);
         return;
     }
@@ -969,35 +958,39 @@ fn glyph_shape_truetype(
     assert(frames[0].at > g);
 }
 
+/// A component's flags (OpenType, 'glyf').
+const component_words = 1 << 0;
+const component_offsets = 1 << 1;
+const component_scale = 1 << 3;
+const component_more = 1 << 5;
+const component_scale_x_y = 1 << 6;
+const component_two_by_two = 1 << 7;
+
 /// Reads a component record at `frame.at`: its transform into `frame`. Returns the
-/// component's glyph.
+/// component's glyph. One placed by matching points sits where it is, as in stb_truetype.
 fn read_component(data: []const u8, frame: *Frame) u32 {
     assert(frame.more);
     const flags: u16 = ushort(data, frame.at);
     const glyph: u32 = ushort(data, frame.at + 2);
     var at = frame.at + 4;
     frame.matrix = .{ 1, 0, 0, 1, 0, 0 };
-    if (flags & 2 != 0) {
-        // Offsets, as words or as bytes
-        if (flags & 1 != 0) {
+    const words = flags & component_words != 0;
+    const arguments_bytes: u8 = if (words) 4 else 2;
+    if (flags & component_offsets != 0) {
+        if (words) {
             frame.matrix[4] = @floatFromInt(short(data, at));
             frame.matrix[5] = @floatFromInt(short(data, at + 2));
-            at += 4;
         } else {
             frame.matrix[4] = @floatFromInt(@as(i8, @bitCast(byte_at(data, at))));
             frame.matrix[5] = @floatFromInt(@as(i8, @bitCast(byte_at(data, at + 1))));
-            at += 2;
         }
-    } else {
-        // Points to match up, which stb_truetype couldn't read: no offset, and its
-        // arguments skipped
-        at += if (flags & 1 != 0) 4 else 2;
     }
+    at += arguments_bytes;
     at = read_component_scale(data, flags, at, &frame.matrix);
     const mtx = frame.matrix;
     frame.m = @floatCast(@sqrt(@as(f64, mtx[0] * mtx[0] + mtx[1] * mtx[1])));
     frame.n = @floatCast(@sqrt(@as(f64, mtx[2] * mtx[2] + mtx[3] * mtx[3])));
-    frame.more = flags & (1 << 5) != 0;
+    frame.more = flags & component_more != 0;
     frame.at = at;
     assert(frame.at > 0);
     return glyph;
@@ -1006,15 +999,15 @@ fn read_component(data: []const u8, frame: *Frame) u32 {
 fn read_component_scale(data: []const u8, flags: u16, start: i64, matrix: *[6]f32) i64 {
     assert(start >= 0);
     var at = start;
-    if (flags & (1 << 3) != 0) {
+    if (flags & component_scale != 0) {
         matrix[0] = f2dot14(data, at);
         matrix[3] = matrix[0];
         at += 2;
-    } else if (flags & (1 << 6) != 0) {
+    } else if (flags & component_scale_x_y != 0) {
         matrix[0] = f2dot14(data, at);
         matrix[3] = f2dot14(data, at + 2);
         at += 4;
-    } else if (flags & (1 << 7) != 0) {
+    } else if (flags & component_two_by_two != 0) {
         for (0..4) |i| matrix[i] = f2dot14(data, at + 2 * @as(i64, @intCast(i)));
         at += 8;
     }
@@ -1058,9 +1051,8 @@ const Points = struct { flags: []const u8, xs: []const i16, ys: []const i16 };
 /// Whether a simple glyph's outline was read, or refused for more vertices than asked.
 const Simple = enum { read, too_many };
 
-/// A simple glyph's outline: its points, on and off the curve, into moves, lines and
-/// quadratic curves, appended to `list`; refused, nothing read or added, when the most
-/// it could make would take `list` past `vertices_max`.
+/// A simple glyph's points, on and off the curve, made moves, lines and quadratic curves at
+/// the end of `list`; none are read when the most they could make would pass `vertices_max`.
 fn simple_glyph(
     data: []const u8,
     alloc: std.mem.Allocator,
@@ -1075,23 +1067,23 @@ fn simple_glyph(
     const after_ends = end_points + @as(i64, contours) * 2;
     const point_count = @as(u32, ushort(data, after_ends - 2)) + 1;
     assert(point_count <= glyph_points_max);
-    // As many vertices as stb_truetype made room for: no glyph makes more
-    const room = point_count + 2 * contours;
-    if (@as(u64, list.items.len) + room > vertices_max) return .too_many;
+    const vertices_most = point_count + 2 * contours;
+    if (@as(u64, list.items.len) + vertices_most > vertices_max) return .too_many;
     const flags = try alloc.alloc(u8, point_count);
     defer alloc.free(flags);
     const coordinates = try alloc.alloc(i16, point_count * 2);
     defer alloc.free(coordinates);
     const xs = coordinates[0..point_count];
     const ys = coordinates[point_count..];
-    var at = after_ends + 2 + ushort(data, after_ends); // Past the instructions
+    const instruction_bytes = ushort(data, after_ends);
+    var at = after_ends + 2 + instruction_bytes;
     at = read_flags(data, at, flags);
     at = read_coordinates(data, at, flags, xs, .{ .short = 2, .same_or_positive = 16 });
     _ = read_coordinates(data, at, flags, ys, .{ .short = 4, .same_or_positive = 32 });
-    try list.ensureUnusedCapacity(alloc, room);
+    try list.ensureUnusedCapacity(alloc, vertices_most);
     const points: Points = .{ .flags = flags, .xs = xs, .ys = ys };
     const made = points_to_vertices(data, end_points, &points, list.unusedCapacitySlice());
-    assert(made <= room);
+    assert(made <= vertices_most);
     list.items.len += made;
     assert(list.items.len <= vertices_max);
     return .read;
@@ -1135,18 +1127,17 @@ fn read_coordinates(
     assert(flags.len == values.len);
     assert(bits.short != bits.same_or_positive);
     var at = start;
-    // The running sum is 32 bits; only what's kept is cut to 16
-    var value: i32 = 0;
+    var running: i32 = 0;
     for (flags, values) |flag, *out| {
         if (flag & bits.short != 0) {
             const delta: i32 = byte_at(data, at);
             at += 1;
-            value +%= if (flag & bits.same_or_positive != 0) delta else -delta;
+            running +%= if (flag & bits.same_or_positive != 0) delta else -delta;
         } else if (flag & bits.same_or_positive == 0) {
-            value +%= short(data, at);
+            running +%= short(data, at);
             at += 2;
         }
-        out.* = @truncate(value);
+        out.* = @truncate(running);
     }
     assert(at >= start);
     return at;
@@ -1164,9 +1155,9 @@ const Walk = struct {
     scx: i32 = 0,
     scy: i32 = 0,
 
+    /// Adds a vertex; one past the room a whole glyph's need, as a damaged one's, is lost.
     fn add(walk: *Walk, out: []Vertex, kind: Vertex.Kind, xy: [4]i32) void {
         assert(walk.made <= out.len);
-        // Room was made for every vertex a glyph can make; a damaged one loses the rest
         if (walk.made >= out.len) return;
         out[walk.made] = .{
             .kind = kind,
@@ -1199,9 +1190,8 @@ const Walk = struct {
     }
 };
 
-/// Turns points on and off the curve into moves, lines and curves: two points off
-/// the curve in a row have one on it, halfway, between them. Returns how many
-/// vertices it made.
+/// Turns points on and off the curve into moves, lines and curves, two off it in a row with
+/// one on it halfway between them. Returns how many vertices it made.
 fn points_to_vertices(data: []const u8, end_points: i64, points: *const Points, out: []Vertex) u32 {
     const n: u32 = @intCast(points.flags.len);
     assert(n > 0);
@@ -1209,7 +1199,6 @@ fn points_to_vertices(data: []const u8, end_points: i64, points: *const Points, 
     var next_move: u32 = 0;
     var contour: i64 = 0;
     var i: u32 = 0;
-    // Each turn takes a point, or two
     while (i < n) : (i += 1) {
         const on = points.flags[i] & 1 != 0;
         const x: i32 = points.xs[i];
@@ -1241,8 +1230,8 @@ fn points_to_vertices(data: []const u8, end_points: i64, points: *const Points, 
     return walk.made;
 }
 
-/// Starts a contour at point `i`. One off the curve starts it from the point on the
-/// curve next to it, or halfway to the next, also off. Returns the last point used.
+/// Starts a contour at point `i`, or for one off the curve at the next point, or halfway to
+/// one also off; past the last point, zeros stand for it. Returns the last point used.
 fn start_contour(walk: *Walk, points: *const Points, i: u32, out: []Vertex) u32 {
     const n: u32 = @intCast(points.flags.len);
     assert(i < n);
@@ -1253,10 +1242,10 @@ fn start_contour(walk: *Walk, points: *const Points, i: u32, out: []Vertex) u32 
     if (walk.start_off) {
         walk.scx = x;
         walk.scy = y;
-        // Past the last point, stb_truetype read beyond its array: here, zeros
-        const next_on = i + 1 < n and points.flags[i + 1] & 1 != 0;
-        const nx: i32 = if (i + 1 < n) points.xs[i + 1] else 0;
-        const ny: i32 = if (i + 1 < n) points.ys[i + 1] else 0;
+        const has_next = i + 1 < n;
+        const next_on = has_next and points.flags[i + 1] & 1 != 0;
+        const nx: i32 = if (has_next) points.xs[i + 1] else 0;
+        const ny: i32 = if (has_next) points.ys[i + 1] else 0;
         if (!next_on) {
             walk.sx = (x + nx) >> 1;
             walk.sy = (y + ny) >> 1;
@@ -1294,10 +1283,8 @@ const no_bitmap: Bitmap = .{
     .y_offset = 0,
 };
 
-/// Draws glyph `glyph` at `scale`, its pixels allocated from `alloc` for the caller:
-/// its outline cut into lines (outline.zig `flatten`) and filled by the raster
-/// (raster.zig) in a bitmap holding every line, whatever box the font gives the glyph,
-/// so no part of it is cut off.
+/// Draws glyph `glyph` at `scale`, its pixels allocated from `alloc` for the caller, in a
+/// bitmap holding every line of its outline, whatever box the font gives it.
 pub fn glyph_bitmap(
     info: *const Info,
     alloc: std.mem.Allocator,
@@ -1311,16 +1298,14 @@ pub fn glyph_bitmap(
     const flat = try outline.flatten(alloc, vertices, scale);
     defer flat.free(alloc);
     var bitmap = outline_box(flat.points);
-    // A box with no pixels draws nothing
-    if (bitmap.width <= 0 or bitmap.height <= 0) return bitmap;
+    const has_no_pixels = bitmap.width <= 0 or bitmap.height <= 0;
+    if (has_no_pixels) return bitmap;
     bitmap.pixels = try draw_outline(alloc, &flat, &bitmap);
     return bitmap;
 }
 
-/// The bitmap holding every point of a glyph's lines, in pixels from the pen: the whole
-/// pixels they reach, its top left from the pen. None, at the pen, for no lines, or for
-/// lines reaching further than `bitmap_side_max` pixels from the pen or a box wider or
-/// taller than that (a damaged glyph's), so placing it can't overflow a page's numbers.
+/// The bitmap holding every point of a glyph's lines, placed from the pen in whole pixels:
+/// none for no lines, or for a damaged glyph's reaching past `bitmap_side_max`.
 fn outline_box(points: []const raster.Point) Bitmap {
     if (points.len == 0) return no_bitmap;
     const inf = std.math.inf(f32);
@@ -1334,7 +1319,6 @@ fn outline_box(points: []const raster.Point) Bitmap {
     const y0 = pixel_side(@floor(least.y)) orelse return no_bitmap;
     const x1 = pixel_side(@ceil(most.x)) orelse return no_bitmap;
     const y1 = pixel_side(@ceil(most.y)) orelse return no_bitmap;
-    // Each side within reach of the pen, so neither difference can overflow
     const width = x1 - x0;
     const height = y1 - y0;
     if (width > bitmap_side_max or height > bitmap_side_max) return no_bitmap;
@@ -1357,9 +1341,8 @@ fn in_box(at: raster.Point, box: *const Bitmap) raster.Point {
     return placed;
 }
 
-/// A glyph's lines, `flat`, filled by the nonzero rule into the pixels of `box`,
-/// allocated from `alloc`: its shape made of every line, none clipped, and drawn whole,
-/// as no budget is charged for it.
+/// A glyph's lines, `flat`, filled by the nonzero rule into the pixels of `box`, allocated
+/// from `alloc`: none clipped, and drawn whole, on no page's time.
 fn draw_outline(
     alloc: std.mem.Allocator,
     flat: *const outline.Flat,
@@ -1372,10 +1355,9 @@ fn draw_outline(
     const pixels = try alloc.alloc(u8, width * height);
     errdefer alloc.free(pixels);
     @memset(pixels, 0);
-    // A line each point at most: each contour's points, its last back to its first
-    const room = try alloc.alloc(raster.Edge, flat.points.len);
+    const lines_most = flat.points.len;
+    const room = try alloc.alloc(raster.Edge, lines_most);
     defer alloc.free(room);
-    // A font's glyph is drawn on no page's time
     var budget: Budget = .unlimited;
     var shape: raster.Shape = .init(room, width, height, &budget);
     var start: u32 = 0;
@@ -1389,37 +1371,41 @@ fn draw_outline(
             previous = point;
         }
     }
-    // A band a quarter of its rows: its cells, a float each, take about the bytes its
-    // bitmap does, so a glyph drawn fits the memory its bitmap and outline were given
-    const band_rows = div_ceil(u32, height, @sizeOf(f32));
+    const cell_bytes = @sizeOf(f32);
+    const band_rows = div_ceil(u32, height, cell_bytes);
+    const row_bytes_most_past_the_bitmap = cell_bytes - 1;
+    assert(band_rows * cell_bytes <= height + row_bytes_most_past_the_bitmap);
     var cells: raster.Raster = try .init(alloc, width, band_rows);
     defer cells.deinit(alloc);
     cells.resize(width, height);
     var capture: raster.Capture = .{ .bytes = pixels, .width = width };
     cells.draw(&shape, .nonzero, .stored, &capture);
-    assert(shape.over == null); // Its room held every line, and no budget ran out
+    const every_line_was_held = shape.over == null;
+    assert(every_line_was_held);
     assert(cells.between_shapes());
     return pixels;
 }
 
-/// The pixels the font's own box for a glyph touches at `scale`, read from its header
-/// without its outline, as stb_truetype rounded them: what a capital's height is
-/// measured by (font.zig), and a glyph's place when it can't be drawn. A glyph drawn is
-/// placed by its outline's box (`glyph_bitmap`), the same for a font whose boxes hold
-/// their outlines. A box reaching further than `bitmap_side_max` pixels from the pen,
-/// or wider or taller than that, is a damaged glyph's (a CFF outline can wander far
-/// past the 16-bit points it's drawn with): it has no pixels and sits at the pen, so
-/// placing it can't overflow a page's numbers.
+/// The pixels the font's own box for a glyph touches at `scale`, as stb_truetype rounded
+/// them: a capital's height is measured by it, and a glyph that can't be drawn placed.
 pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: Glyph) Bitmap {
     assert(scale > 0);
     assert(std.math.isFinite(scale));
-    const box = glyph_box(info, glyph);
-    // Negated as floats: a CFF box's side may be the smallest i32, which has no negative
-    const x0 = pixel_side(@floor(@as(f32, @floatFromInt(box.x0)) * scale)) orelse return no_bitmap;
-    const y0 = pixel_side(@floor(-@as(f32, @floatFromInt(box.y1)) * scale)) orelse return no_bitmap;
-    const x1 = pixel_side(@ceil(@as(f32, @floatFromInt(box.x1)) * scale)) orelse return no_bitmap;
-    const y1 = pixel_side(@ceil(-@as(f32, @floatFromInt(box.y0)) * scale)) orelse return no_bitmap;
-    // Each side within reach of the pen, so neither difference can overflow
+    return box_in_pixels(glyph_box(info, glyph), scale);
+}
+
+/// A glyph's box, in font units up from the baseline, as pixels down from the pen at `scale`:
+/// none for a damaged glyph's, reaching past `bitmap_side_max`.
+fn box_in_pixels(box: GlyphBox, scale: f32) Bitmap {
+    assert(scale > 0);
+    const left: f32 = @floatFromInt(box.x0);
+    const right: f32 = @floatFromInt(box.x1);
+    const top = -@as(f32, @floatFromInt(box.y1));
+    const bottom = -@as(f32, @floatFromInt(box.y0));
+    const x0 = pixel_side(@floor(left * scale)) orelse return no_bitmap;
+    const y0 = pixel_side(@floor(top * scale)) orelse return no_bitmap;
+    const x1 = pixel_side(@ceil(right * scale)) orelse return no_bitmap;
+    const y1 = pixel_side(@ceil(bottom * scale)) orelse return no_bitmap;
     const width = x1 - x0;
     const height = y1 - y0;
     if (width > bitmap_side_max or height > bitmap_side_max) return no_bitmap;
@@ -1442,12 +1428,14 @@ pub fn test_font(alloc: std.mem.Allocator, glyphs: []const []const u8) ![]u8 {
     var tables: [tags.len]std.ArrayList(u8) = @splat(.empty);
     defer for (&tables) |*t| t.deinit(alloc);
     const count: u16 = @intCast(glyphs.len);
-    // The character map: one Unicode subtable of format 0, a glyph for each byte
-    var cmap_bytes: [12 + 262]u8 = @splat(0);
+    const map_at = 12;
+    const byte_map_length = 262;
+    const byte_map_glyphs_at = map_at + 6;
+    var cmap_bytes: [map_at + byte_map_length]u8 = @splat(0);
     std.mem.writeInt(u16, cmap_bytes[2..4], 1, .big);
-    std.mem.writeInt(u32, cmap_bytes[8..12], 12, .big);
-    std.mem.writeInt(u16, cmap_bytes[14..16], 262, .big);
-    cmap_bytes[18 + 'A'] = 1;
+    std.mem.writeInt(u32, cmap_bytes[8..12], map_at, .big);
+    std.mem.writeInt(u16, cmap_bytes[14..16], byte_map_length, .big);
+    cmap_bytes[byte_map_glyphs_at + 'A'] = 1;
     try tables[0].appendSlice(alloc, &cmap_bytes);
     var locations: std.ArrayList(u8) = .empty;
     defer locations.deinit(alloc);
@@ -1461,8 +1449,10 @@ pub fn test_font(alloc: std.mem.Allocator, glyphs: []const []const u8) ![]u8 {
     std.mem.writeInt(u32, &last, @intCast(tables[1].items.len), .big);
     try tables[5].appendSlice(alloc, &last);
     var head: [54]u8 = @splat(0);
-    std.mem.writeInt(u16, head[18..20], 1000, .big); // Units per em
-    std.mem.writeInt(u16, head[50..52], 1, .big); // Long offsets in loca
+    const units_an_em = 1000;
+    std.mem.writeInt(u16, head[18..20], units_an_em, .big);
+    const long: u16 = @backingInt(LocaFormat.long);
+    std.mem.writeInt(u16, head[head_index_to_loc_format_at..][0..2], long, .big);
     try tables[2].appendSlice(alloc, &head);
     var hhea: [36]u8 = @splat(0);
     std.mem.writeInt(i16, hhea[4..6], 800, .big);
@@ -1498,39 +1488,74 @@ pub fn test_composite(alloc: std.mem.Allocator, component: u16, count: u32) ![]u
     errdefer out.deinit(alloc);
     try out.appendSlice(alloc, &.{ 0xff, 0xff, 0, 0, 0, 0, 0, 100, 0, 100 });
     for (0..count) |i| {
-        // Offsets as bytes (2), and more after this one (0x20) but for the last
-        const more: u8 = if (i + 1 < count) 0x20 else 0;
+        const more: u8 = if (i + 1 < count) component_more else 0;
+        const flags = component_offsets | more;
         const glyph: [2]u8 = @bitCast(std.mem.nativeToBig(u16, component));
-        try out.appendSlice(alloc, &.{ 0, 0x02 | more, glyph[0], glyph[1], 1, 1 });
+        const right_and_up = [_]u8{ 1, 1 };
+        try out.appendSlice(alloc, &.{ 0, flags, glyph[0], glyph[1] });
+        try out.appendSlice(alloc, &right_and_up);
     }
     assert(out.items.len == 10 + 6 * count);
     return out.toOwnedSlice(alloc);
+}
+
+test "a composite is read up to the vertices asked for, and past them is none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const triangle = try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0);
+    const two = try test_composite(alloc, 1, 2);
+    const info = init(try test_font(alloc, &.{ "", triangle, two })).?;
+    const triangle_vertices = 4;
+    const triangle_vertices_most = 3 + 2 * 1;
+    const asked = triangle_vertices + triangle_vertices_most;
+    const both = try glyph_shape(&info, alloc, 2, asked);
+    try std.testing.expectEqual(2 * triangle_vertices, both.len);
+    const none = try glyph_shape(&info, alloc, 2, asked - 1);
+    try std.testing.expectEqual(0, none.len);
+}
+
+test "a contour of one point off the curve starts halfway to zero" {
+    var out: [2]Vertex = undefined;
+    var walk: Walk = .{};
+    const lone: Points = .{ .flags = &.{0}, .xs = &.{10}, .ys = &.{20} };
+    try std.testing.expectEqual(@as(u32, 0), start_contour(&walk, &lone, 0, &out));
+    try std.testing.expectEqual(@as(i16, 5), out[0].x);
+    try std.testing.expectEqual(@as(i16, 10), out[0].y);
+}
+
+test "a box as low as a CFF outline can wander has no pixels" {
+    const lowest: GlyphBox = .{ .y0 = std.math.minInt(i32), .y1 = std.math.minInt(i32) };
+    try std.testing.expectEqual(no_bitmap, box_in_pixels(lowest, 1));
+}
+
+test "a font whose descent is at its ascent is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const data = try test_font(arena.allocator(), &.{ "", "" });
+    const hhea = data[find_table(data, 0, "hhea").?..];
+    @memcpy(hhea[6..8], hhea[4..6]);
+    try std.testing.expect(init(data) == null);
 }
 
 test "composites that nest or repeat past the font's size draw nothing, never crash" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A triangle: one contour of three points on the curve, as words
-    const triangle = [_]u8{
-        0, 1, 0, 0, 0, 0, 0, 100, 0, 100, // One contour, its box
-        0, 2, 0, 0, 1, 1, 1, // Its last point, no instructions, three flags
-        0, 0, 0, 100, 0xff, 0xce, // x: 0, then 100 on, then 50 back
-        0, 0, 0, 0, 0, 100, // y: 0, 0, then 100 up
-    };
-    // 40 triangles, 22 of those, 28 of those: far more steps than bytes
+    const triangle = try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0);
+    const triangles_drawn = 40 * 22 * 28;
     const nested = try test_font(alloc, &.{
         "",
-        &triangle,
+        triangle,
         try test_composite(alloc, 1, 40),
         try test_composite(alloc, 2, 22),
         try test_composite(alloc, 3, 28),
     });
-    // Itself, twice, as deep as a composite may nest
-    const looping = try test_font(alloc, &.{ "", &triangle, try test_composite(alloc, 2, 2) });
+    try std.testing.expect(triangles_drawn > nested.len);
+    const itself_twice = try test_composite(alloc, 2, 2);
+    const looping = try test_font(alloc, &.{ "", triangle, itself_twice });
     for ([_][]const u8{ nested, looping }, [_]Glyph{ 4, 2 }) |data, glyph| {
         const info = init(data) orelse return error.TestUnexpectedResult;
-        // The triangle itself draws
         const simple = try glyph_shape(&info, alloc, 1, glyph_vertices_most);
         try std.testing.expect(simple.len > 0);
         const shape = try glyph_shape(&info, alloc, glyph, glyph_vertices_most);
@@ -1540,23 +1565,27 @@ test "composites that nest or repeat past the font's size draw nothing, never cr
     }
 }
 
-/// A test glyph: one contour, the font's box `box` for it, and a triangle's points, its
-/// first `x` units from the pen, 100 wide and 100 tall.
+/// A test glyph: one contour, the font's box `box` for it, and a triangle's points: `x`
+/// units from the pen, 100 on, then 50 back and 100 up.
 fn test_triangle(alloc: std.mem.Allocator, box: [4]i16, x: i16) ![]const u8 {
     assert(box[0] <= box[2]);
     assert(box[1] <= box[3]);
     var bytes: std.ArrayList(u8) = .empty;
-    try bytes.appendSlice(alloc, &.{ 0, 1 });
+    const one_contour = [_]u8{ 0, 1 };
+    try bytes.appendSlice(alloc, &one_contour);
     for (box) |side| {
         const big: [2]u8 = @bitCast(std.mem.nativeToBig(i16, side));
         try bytes.appendSlice(alloc, &big);
     }
-    // Its last point, no instructions, three flags; then x: `x`, 100 on, 50 back
-    try bytes.appendSlice(alloc, &.{ 0, 2, 0, 0, 1, 1, 1 });
+    const last_point = [_]u8{ 0, 2 };
+    const no_instructions = [_]u8{ 0, 0 };
+    const all_on_the_curve = [_]u8{ 1, 1, 1 };
+    try bytes.appendSlice(alloc, &(last_point ++ no_instructions ++ all_on_the_curve));
     const first: [2]u8 = @bitCast(std.mem.nativeToBig(i16, x));
     try bytes.appendSlice(alloc, &first);
-    // Then y: 0, 0, then 100 up
-    try bytes.appendSlice(alloc, &.{ 0, 100, 0xff, 0xce, 0, 0, 0, 0, 0, 100 });
+    const on_and_back = [_]u8{ 0, 100, 0xff, 0xce };
+    const up_at_the_last = [_]u8{ 0, 0, 0, 0, 0, 100 };
+    try bytes.appendSlice(alloc, &(on_and_back ++ up_at_the_last));
     return bytes.items;
 }
 
@@ -1564,17 +1593,21 @@ test "a glyph's bitmap holds its whole outline, whatever box the font gives it" 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
+    const its_own: [4]i16 = .{ 0, 0, 100, 100 };
+    const too_small: [4]i16 = .{ 20, 20, 30, 30 };
+    const past_the_pens_reach: [4]i16 = .{ 20000, 0, 20001, 1 };
+    const wider_than_any_glyph: [4]i16 = .{ -10000, 0, 10000, 100 };
     const glyphs = [_][]const u8{
         "",
-        try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0), // The triangle's own box
-        try test_triangle(alloc, .{ 20, 20, 30, 30 }, 0), // A box too small for it
-        try test_triangle(alloc, .{ 20000, 0, 20001, 1 }, 0), // A box past the pen
-        try test_triangle(alloc, .{ -10000, 0, 10000, 100 }, 0), // Wider than any glyph
-        try test_triangle(alloc, .{ 20000, 0, 20100, 100 }, 20000), // Itself past the pen
+        try test_triangle(alloc, its_own, 0),
+        try test_triangle(alloc, too_small, 0),
+        try test_triangle(alloc, past_the_pens_reach, 0),
+        try test_triangle(alloc, wider_than_any_glyph, 0),
+        try test_triangle(alloc, .{ 20000, 0, 20100, 100 }, 20000),
     };
     const info = init(try test_font(alloc, &glyphs)) orelse return error.TestUnexpectedResult;
-    // The test font's ascent less descent is 1000 units: one unit a pixel
-    const scale = scale_for_pixel_height(&info, 1000);
+    const ascent_less_descent = 1000;
+    const scale = scale_for_pixel_height(&info, ascent_less_descent);
     try std.testing.expectEqual(@as(f32, 1), scale);
     const own = try glyph_bitmap(&info, alloc, scale, 1);
     for ([_]Glyph{ 1, 2, 3, 4 }) |glyph| {
@@ -1582,25 +1615,25 @@ test "a glyph's bitmap holds its whole outline, whatever box the font gives it" 
         try std.testing.expectEqual(@as(i32, 100), drawn.width);
         try std.testing.expectEqual(@as(i32, 100), drawn.height);
         try std.testing.expectEqual(@as(i32, -100), drawn.y_offset);
-        // Half of its 100 by 100 box covered, nothing of it cut off
         var covered: u64 = 0;
         for (drawn.pixels.?) |pixel| covered += pixel;
         const area: f64 = @floatFromInt(covered);
-        try std.testing.expectApproxEqRel(@as(f64, 5000 * 255), area, 0.01);
+        const half_the_box: f64 = 100 * 100 * 255 / 2;
+        try std.testing.expectApproxEqRel(half_the_box, area, 0.01);
         try std.testing.expectEqualSlices(u8, own.pixels.?, drawn.pixels.?);
     }
-    // A box the font gives far from the pen, or wider than any glyph, is none, at the
-    // pen; an outline far from it draws nothing
     for ([_]Glyph{ 3, 4 }) |glyph| {
         try std.testing.expectEqual(no_bitmap, glyph_bitmap_box(&info, scale, glyph));
     }
-    try std.testing.expectEqual(no_bitmap, try glyph_bitmap(&info, alloc, scale, 5));
+    const drawn_past_the_pens_reach = try glyph_bitmap(&info, alloc, scale, 5);
+    try std.testing.expectEqual(no_bitmap, drawn_past_the_pens_reach);
 }
 
 test "a map naming a glyph past the font's last names none" {
-    // A format 6 map from 'A': 'A' to glyph 5, 'B' to glyph 500, of a font of 10
     const map_at = 4;
-    const map = [_]u16{ 6, 14, 0, 'A', 2, 5, 500 };
+    const format_6 = [_]u16{ 6, 14, 0 };
+    const from_a_two = [_]u16{ 'A', 2 };
+    const map = format_6 ++ from_a_two ++ [_]u16{ 5, 500 };
     var data: [map_at + map.len * 2]u8 = @splat(0);
     for (map, 0..) |value, index| {
         std.mem.writeInt(u16, data[map_at + 2 * index ..][0..2], value, .big);
@@ -1616,7 +1649,6 @@ test "a map naming a glyph past the font's last names none" {
 }
 
 test "a font whose maxp table counts no glyphs is refused" {
-    // Once read, and the symbols face beside the app so read crashed it at every launch
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const data = try test_font(arena.allocator(), &.{ "", "" });
@@ -1643,13 +1675,17 @@ test "a font without a maxp table may have every glyph a Glyph names, the last t
 }
 
 test "a format 4 map finds its segments by their ends, whatever search hints it gives" {
-    // Segments 'A'-'C' to glyphs 1-3 and the closing 0xFFFF, the hints wrong on purpose
     const map_at = 4;
-    const map = [_]u16{
-        4, 40, 0, 4, 20, 3, 65534, // Format, length, language, 2 x segments, hints
-        'C', 0xFFFF, 0, 'A', 0xFFFF, // Ends, the pad, starts
-        @bitCast(@as(i16, 1 - 'A')), 1, 0, 0, // Deltas, offsets
-    };
+    const format_4 = [_]u16{ 4, 40, 0 };
+    const two_segments_doubled = [_]u16{4};
+    const wrong_hints = [_]u16{ 20, 3, 65534 };
+    const ends = [_]u16{ 'C', 0xFFFF };
+    const pad = [_]u16{0};
+    const starts = [_]u16{ 'A', 0xFFFF };
+    const deltas = [_]u16{ @bitCast(@as(i16, 1 - 'A')), 1 };
+    const offsets = [_]u16{ 0, 0 };
+    const map = format_4 ++ two_segments_doubled ++ wrong_hints ++ ends ++ pad ++ starts ++
+        deltas ++ offsets;
     var data: [map_at + map.len * 2]u8 = @splat(0);
     for (map, 0..) |value, index| {
         std.mem.writeInt(u16, data[map_at + 2 * index ..][0..2], value, .big);
@@ -1669,18 +1705,18 @@ test "a font whose head names no loca format has it read by loca's length" {
     defer alloc.free(data);
     const head = find_table(data, 0, "head").?;
     std.mem.writeInt(u16, data[head + head_index_to_loc_format_at ..][0..2], 256, .big);
-    // Three 32-bit offsets: the two glyphs' and one past the last
     const loca = sfnt.find_record(data, 0, "loca").?;
     const length: u32 = @intCast(loca + sfnt.record_length_at);
-    try std.testing.expectEqual(@as(u32, 3 * loca_long_bytes), ulong(data, length));
+    const offsets = 2 + 1;
+    try std.testing.expectEqual(@as(u32, offsets * loca_long_bytes), ulong(data, length));
     const read = init_embedded(data).?;
-    try std.testing.expectEqual(@as(u16, loca_long), read.outlines.truetype.loc_format);
-    // Too short for three 32-bit offsets, three 16-bit ones fit
-    std.mem.writeInt(u32, data[length..][0..4], 3 * loca_short_bytes, .big);
+    try std.testing.expectEqual(LocaFormat.long, read.outlines.truetype.loc_format);
+    const fits_short_ones = offsets * loca_short_bytes;
+    std.mem.writeInt(u32, data[length..][0..4], fits_short_ones, .big);
     const halved = init_embedded(data).?;
-    try std.testing.expectEqual(@as(u16, loca_short), halved.outlines.truetype.loc_format);
-    // Too short for either: no glyph can be found, and the font is refused
-    std.mem.writeInt(u32, data[length..][0..4], 3 * loca_short_bytes - 1, .big);
+    try std.testing.expectEqual(LocaFormat.short, halved.outlines.truetype.loc_format);
+    const fits_neither = fits_short_ones - 1;
+    std.mem.writeInt(u32, data[length..][0..4], fits_neither, .big);
     try std.testing.expect(init_embedded(data) == null);
 }
 
@@ -1698,31 +1734,28 @@ test "a font's glyphs are named by its post table, and its Unicode map is found"
 }
 
 test "a language's 'locl' substitutions give its forms of the Han script's glyphs" {
-    // A GSUB table alone: Simplified Chinese's 'locl' lookup turns glyph 5 into 9
-    const gsub = 28; // Past the directory and its one record
-    var data: [gsub + 76]u8 = @splat(0);
-    const words = [_][2]u32{
-        .{ 4, 1 }, .{ 12, 1 }, // The directory: one table
-        .{ gsub + 0, 1 }, .{ gsub + 4, 10 }, // Version 1, scripts at 10
-        .{ gsub + 6, 36 }, .{ gsub + 8, 50 }, // Features at 36, lookups at 50
-        .{ gsub + 10, 1 }, .{ gsub + 16, 8 }, // One script, 'hani', at 18
-        .{ gsub + 20, 1 }, .{ gsub + 26, 10 }, // One language, 'ZHS ', at 28
-        .{ gsub + 30, 0xffff }, .{ gsub + 32, 1 }, // Its one feature, 0
-        .{ gsub + 36, 1 }, .{ gsub + 42, 8 }, // One feature, 'locl', at 44
-        .{ gsub + 46, 1 }, .{ gsub + 50, 1 }, // Its one lookup, 0; one lookup
-        .{ gsub + 52, 4 }, .{ gsub + 54, lookup_single }, // At 54, a single one
-        .{ gsub + 58, 1 }, .{ gsub + 60, 8 }, // Its one subtable, at 62
-        .{ gsub + 62, 2 }, .{ gsub + 64, 8 }, // Format 2, coverage at 70
-        .{ gsub + 66, 1 }, .{ gsub + 68, 9 }, // One substitute: 9
-        .{ gsub + 70, 1 }, .{ gsub + 72, 1 }, // Coverage of format 1: one glyph
-        .{ gsub + 74, 5 }, // Glyph 5
-    };
-    for (words) |word| std.mem.writeInt(u16, data[word[0]..][0..2], @intCast(word[1]), .big);
+    const version_1 = [_]u16{ 1, 0 };
+    const lists_at = [_]u16{ 10, 36, 50 };
+    const scripts = [_]u16{1} ++ tag_words("hani") ++ [_]u16{8};
+    const languages = [_]u16{ 0, 1 } ++ tag_words("ZHS ") ++ [_]u16{10};
+    const first_feature_alone = [_]u16{ 0, 0xffff, 1, 0 };
+    const features = [_]u16{1} ++ tag_words("locl") ++ [_]u16{8};
+    const first_lookup_alone = [_]u16{ 0, 1, 0 };
+    const lookups = [_]u16{ 1, 4 };
+    const lookup_of_one_subtable = [_]u16{ lookup_single, 0, 1, 8 };
+    const from_a_list_of_glyph_9 = [_]u16{ 2, 8, 1, 9 };
+    const covers_glyph_5 = [_]u16{ 1, 1, 5 };
+    const table = version_1 ++ lists_at ++ scripts ++ languages ++ first_feature_alone ++
+        features ++ first_lookup_alone ++ lookups ++ lookup_of_one_subtable ++
+        from_a_list_of_glyph_9 ++ covers_glyph_5;
+    const directory_bytes = 12 + 16;
+    var data: [directory_bytes + 2 * table.len]u8 = @splat(0);
+    for (table, 0..) |word, i| {
+        std.mem.writeInt(u16, data[directory_bytes + 2 * i ..][0..2], word, .big);
+    }
+    std.mem.writeInt(u16, data[4..6], 1, .big);
     @memcpy(data[12..16], "GSUB");
-    std.mem.writeInt(u32, data[20..24], gsub, .big);
-    @memcpy(data[gsub + 12 ..][0..4], "hani");
-    @memcpy(data[gsub + 22 ..][0..4], "ZHS ");
-    @memcpy(data[gsub + 38 ..][0..4], "locl");
+    std.mem.writeInt(u32, data[20..24], directory_bytes, .big);
     const info: Info = .{
         .data = &data,
         .start = 0,
@@ -1733,13 +1766,20 @@ test "a language's 'locl' substitutions give its forms of the Han script's glyph
         .kern = null,
         .gpos = null,
         .index_map = 0,
-        .outlines = .{ .truetype = .{ .glyf = 0, .loca = 0, .loc_format = loca_short } },
+        .outlines = .{ .truetype = .{ .glyf = 0, .loca = 0, .loc_format = .short } },
     };
     const chinese = localized_of(&info, "ZHS ");
     try std.testing.expectEqual(@as(u32, 1), chinese.count);
     try std.testing.expectEqual(@as(Glyph, 9), localized_glyph(&info, &chinese, 5));
-    try std.testing.expectEqual(@as(Glyph, 6), localized_glyph(&info, &chinese, 6)); // Not covered
-    const korean = localized_of(&info, "KOR "); // A language the face has no forms for
+    const not_covered = 6;
+    const kept = localized_glyph(&info, &chinese, not_covered);
+    try std.testing.expectEqual(@as(Glyph, not_covered), kept);
+    const without_forms_here = "KOR ";
+    const korean = localized_of(&info, without_forms_here);
     try std.testing.expectEqual(@as(u32, 0), korean.count);
     try std.testing.expectEqual(@as(Glyph, 5), localized_glyph(&info, &korean, 5));
+}
+
+fn tag_words(comptime tag: *const [4]u8) [2]u16 {
+    return .{ std.mem.readInt(u16, tag[0..2], .big), std.mem.readInt(u16, tag[2..4], .big) };
 }

@@ -1,7 +1,5 @@
-//! A picture shown in the picture viewer (screens/reader/picture.zig): drawn zoomed in or
-//! out and moved about, the nearest pixel each screen pixel while a finger moves it, and
-//! once it settles blended between the four nearest when blown up, or each screen pixel
-//! the box mean of all it covers when shrunk (box_mean.zig).
+//! A picture shown in the picture viewer (screens/reader/picture.zig), zoomed in or out and
+//! moved about: quick while a finger moves it (`nearest`), smooth once it settles.
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("page.zig").Page;
@@ -15,21 +13,19 @@ const Gray = decoded.Gray;
 const weight_bits = 8;
 const weight_whole: u32 = 1 << weight_bits;
 const weight_squared: u32 = weight_whole * weight_whole;
-/// The widest view `nearest` and `smooth` draw: its column tables are this long, wider
-/// than any model's screen (screens/reader/picture.zig checks it against each).
+/// The widest view `nearest` and `smooth` draw, as long as their column tables, which the
+/// picture viewer checks against each model's screen.
 pub const view_width_max = 2048;
 
-/// A view into a picture for zooming: `zoom` screen pixels per picture pixel, with
-/// picture point (`centre_x`, `centre_y`) at the middle of a box `size` at the page's
-/// top left, white past the picture's edge.
+/// A view into a picture: `zoom` screen pixels per picture pixel, picture point
+/// (`centre_x`, `centre_y`) at the middle of a box `size`, white past the picture's edge.
 pub const View = struct {
     centre_x: f32,
     centre_y: f32,
     zoom: f32,
     size: Size,
 
-    /// Whether `page` and the tables hold the view: its rows lie in the page, and its
-    /// columns fit the tables. Checked once a drawing, not per pixel.
+    /// Whether `page` and the tables hold the view.
     fn fits(view: *const View, page: Page) bool {
         assert(view.zoom > 0);
         assert(page.holds_rows());
@@ -38,9 +34,8 @@ pub const View = struct {
     }
 };
 
-/// The view settled, smooth: blown up, each screen pixel blends the four picture pixels
-/// nearest it, so it isn't blocks; shrunk, it averages all it covers, so thin lines
-/// aren't skipped; at one to one, each is its own picture pixel.
+/// The view settled: blown up, each screen pixel blends the four picture pixels nearest it;
+/// shrunk, it averages all it covers, so thin lines aren't skipped.
 pub fn smooth(picture: Gray, page: Page, view: View) void {
     assert(view.fits(page));
     picture.invariants();
@@ -58,14 +53,14 @@ pub fn nearest(picture: Gray, page: Page, view: View) void {
     const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
     const picture_width: f32 = @floatFromInt(picture.width);
     const picture_height: f32 = @floatFromInt(picture.height);
-    // The picture column for each screen column, worked out once: -1 past the edge
+    const past_the_edge = -1;
     var columns: [view_width_max]i32 = undefined;
     const columns_count = view.size.width;
     for (0..columns_count) |x| {
         const across = (@as(f32, @floatFromInt(x)) + 0.5 - half_width) / view.zoom;
         const picture_x = view.centre_x + across;
         const outside = picture_x < 0 or picture_x >= picture_width;
-        columns[x] = if (outside) -1 else @intFromFloat(picture_x);
+        columns[x] = if (outside) past_the_edge else @intFromFloat(picture_x);
     }
     for (0..view.size.height) |y| {
         const row = page.buf[y * page.stride ..][0..columns_count];
@@ -78,15 +73,14 @@ pub fn nearest(picture: Gray, page: Page, view: View) void {
         const at = @as(u32, @intFromFloat(picture_y)) * picture.width;
         const picture_row = picture.pixels[at..][0..picture.width];
         for (row, columns[0..columns_count]) |*pixel, column| {
-            pixel.* = if (column < 0) decoded.paper_gray else picture_row[@intCast(column)];
+            const outside = column == past_the_edge;
+            pixel.* = if (outside) decoded.paper_gray else picture_row[@intCast(column)];
         }
     }
 }
 
-/// The footprint of the screen pixel `screen` pixels from the view's start, along one
-/// side, for a view centred on `centre`, `half` its length, at `zoom`, of a picture
-/// `length` pixels long: from where it starts to where it ends. Null past the picture's
-/// edge.
+/// The footprint of the pixel `screen` pixels from the start of a view centred on `centre`,
+/// `half` its length, over a picture `length` pixels long. Null past the picture's edge.
 fn covered(screen: u32, centre: f32, half: f32, zoom: f32, length: u32) ?Side {
     assert(zoom > 0);
     assert(length > 0);
@@ -132,7 +126,6 @@ const Blend = struct { left: u32, right: u32, weight_right: u32, inside: bool };
 /// whole numbers (weights out of `weight_whole`), with each column's sums worked out once.
 fn blended(picture: Gray, page: Page, view: View) void {
     assert(view.zoom > 1);
-    // The last row and column are the edge every mix is clamped to
     assert(picture.width > 0);
     assert(picture.height > 0);
     var columns: [view_width_max]Blend = undefined;
@@ -191,9 +184,8 @@ fn blend_row(
             @as(u32, above_row[column.right]) * column.weight_right;
         const below = @as(u32, below_row[column.left]) * weight_left +
             @as(u32, below_row[column.right]) * column.weight_right;
-        // Two weights multiplied: rounded to the nearest, then back to a gray
-        const mixed = above * (weight_whole - weight_below) + below * weight_below +
-            weight_squared / 2;
+        const half = weight_squared / 2;
+        const mixed = above * (weight_whole - weight_below) + below * weight_below + half;
         pixel.* = @intCast(mixed >> 2 * weight_bits);
     }
 }
@@ -208,52 +200,61 @@ pub fn clamp_centre(c: f32, picture: f32, view: f32, zoom: f32) f32 {
     return std.math.clamp(c, half, picture - half);
 }
 
-test "a view keeps inside the picture" {
-    // 1000 px picture, 500 px view at 1x: the middle stays 250..750
-    try std.testing.expectEqual(@as(f32, 250), clamp_centre(0, 1000, 500, 1));
-    try std.testing.expectEqual(@as(f32, 750), clamp_centre(990, 1000, 500, 1));
-    try std.testing.expectEqual(@as(f32, 600), clamp_centre(600, 1000, 500, 1));
-    // Smaller than the view: centred
+test "a view's middle is kept where the picture covers the view" {
+    const wide = 1000;
+    const view = 500;
+    try std.testing.expectEqual(@as(f32, 250), clamp_centre(0, wide, view, 1));
+    try std.testing.expectEqual(@as(f32, 750), clamp_centre(990, wide, view, 1));
+    try std.testing.expectEqual(@as(f32, 600), clamp_centre(600, wide, view, 1));
+}
+
+test "a picture smaller than the view is centred in it" {
     try std.testing.expectEqual(@as(f32, 50), clamp_centre(10, 100, 500, 1));
 }
 
-test "zoomed views sample the nearest pixel, white outside" {
-    var src_px = [_]u8{ 10, 20, 30, 40 }; // 2 x 2
-    const src = Gray{ .pixels = &src_px, .width = 2, .height = 2 };
-    var buf: [16]u8 = undefined;
-    const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
-    const four = Size{ .width = 4, .height = 4 };
-    const doubled_view = View{
-        .centre_x = 1,
-        .centre_y = 1,
-        .zoom = 2,
-        .size = four,
-    };
-    nearest(src, page, doubled_view); // Each picture pixel becomes 2 x 2
-    const doubled = [_]u8{ 10, 10, 20, 20, 10, 10, 20, 20, 30, 30, 40, 40, 30, 30, 40, 40 };
-    try std.testing.expectEqualSlices(u8, &doubled, &buf);
-    var view = doubled_view;
-    view.zoom = 1;
-    nearest(src, page, view); // Half the view is past the edge
-    try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
-    try std.testing.expectEqual(@as(u8, 10), buf[5]);
-    view = doubled_view;
-    smooth(src, page, view); // Blended: in between, corners kept
-    try std.testing.expectEqual(@as(u8, 10), buf[0]);
-    try std.testing.expectEqual(@as(u8, 40), buf[15]);
-    try std.testing.expect(buf[1] > 10 and buf[1] < 20);
+/// A picture of 2 x 2 pixels.
+const test_four = [_]u8{ 10, 20, 30, 40 };
+
+/// `test_four` drawn by `draw`, its middle at that of a page of 4 x 4 pixels.
+fn test_drawn(draw: *const fn (Gray, Page, View) void, zoom: f32) [16]u8 {
+    assert(zoom > 0);
+    var pixels = test_four;
+    var drawn: [16]u8 = undefined;
+    const picture: Gray = .{ .pixels = &pixels, .width = 2, .height = 2 };
+    const page: Page = .{ .buf = &drawn, .width = 4, .height = 4, .stride = 4 };
+    const size: Size = .{ .width = page.width, .height = page.height };
+    draw(picture, page, .{ .centre_x = 1, .centre_y = 1, .zoom = zoom, .size = size });
+    return drawn;
 }
 
-test "shrunk views keep thin lines" {
-    // An 8 x 8 picture, white with one black column, shown at half size
+test "a picture drawn quickly at twice its size has each pixel four times" {
+    const doubled = [_]u8{ 10, 10, 20, 20, 10, 10, 20, 20, 30, 30, 40, 40, 30, 30, 40, 40 };
+    try std.testing.expectEqualSlices(u8, &doubled, &test_drawn(nearest, 2));
+}
+
+test "a view past the picture's edge is white there" {
+    const drawn = test_drawn(nearest, 1);
+    try std.testing.expectEqual(@as(u8, 0xff), drawn[0]);
+    try std.testing.expectEqual(@as(u8, 10), drawn[5]);
+}
+
+test "a picture drawn smooth at twice its size is blended between its corners" {
+    const drawn = test_drawn(smooth, 2);
+    try std.testing.expectEqual(@as(u8, 10), drawn[0]);
+    try std.testing.expectEqual(@as(u8, 40), drawn[15]);
+    try std.testing.expect(drawn[1] > 10);
+    try std.testing.expect(drawn[1] < 20);
+}
+
+test "a line a pixel wide is averaged into a view at half the size, not skipped" {
+    const line_at = 3;
     var src_px: [64]u8 = @splat(0xff);
-    for (0..8) |y| src_px[y * 8 + 3] = 0;
+    for (0..8) |y| src_px[y * 8 + line_at] = 0;
     const src = Gray{ .pixels = &src_px, .width = 8, .height = 8 };
     var buf: [16]u8 = undefined;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
     const four = Size{ .width = 4, .height = 4 };
     smooth(src, page, .{ .centre_x = 4, .centre_y = 4, .zoom = 0.5, .size = four });
-    // The line is averaged into its column, not skipped
-    for (0..4) |y| try std.testing.expect(buf[y * 4 + 1] < 0xc0);
+    for (0..4) |y| try std.testing.expect(buf[y * 4 + line_at / 2] < 0xc0);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
 }

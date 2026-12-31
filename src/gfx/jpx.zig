@@ -1,29 +1,7 @@
-//! JPEG 2000 pictures (ITU-T T.800 | ISO/IEC 15444-1), decoded to one gray byte per
-//! pixel, as a PDF's JPXDecode filter gives them (ISO 32000-1, 7.4.9): a codestream
-//! alone, or one in a JP2 file's boxes (Annex I, jpx_file.zig), whose colour
-//! specification, palette and component mapping say what its components are.
-//!
-//! A tile at a time, a row of tiles before the next (B.3): its marker segments over
-//! the main header's (jpx_codestream.zig), its packets read (jpx_packets.zig), the
-//! code-blocks of the components the gray is made of decoded (jpx_blocks.zig) and
-//! dequantized (E.1), the inverse wavelet transform (jpx_wavelet.zig), the inverse
-//! component transform (G.2, G.3) and the DC level shift (G.1.2), and each pixel's gray
-//! made of its components, the tile's rows handed to a `rows.Sink` once its row of
-//! tiles is done. A picture drawn at half its size or less is decoded at a half, a
-//! quarter or less (`decoded.Scale`) by leaving out the resolution levels above
-//! (B.5's reduced resolutions): their packets are read past, their code-blocks never
-//! decoded. The gray of a picture whose colour the irreversible transform turned into
-//! luminance and chrominance is its luminance alone, as a JPEG's is its Y.
-//!
-//! A tile with no data is the placeholder's gray; one whose data is cut short or
-//! damaged shows what its packets brought. A picture whose headers can't be read is
-//! refused. A PDF may say what the components are (7.4.9: its colour space over the
-//! file's own), or ask for the picture's opacity channel alone (11.6.5.3,
-//! `/SMaskInData`): `Reading`. Every code-block's passes and every level of the wavelet
-//! is work taken from the reading's budget before it's done, so a picture that would
-//! take longer than its page may is given up, not decoded on. What Part 1 has that this
-//! leaves out: components deeper than 16 bits, and the colour of anything but gray, RGB,
-//! YCC, CMYK and a palette of them.
+//! JPEG 2000 pictures (ITU-T T.800), decoded to one gray byte per pixel, as a PDF's
+//! JPXDecode filter gives them (ISO 32000-1, 7.4.9): a tile at a time, each row of them
+//! handed to a `rows.Sink`, reduced by the resolution levels left out. How its parts work
+//! together, and what's left out, is in docs/ARCHITECTURE.md, "JPEG 2000".
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("work_budget.zig").Budget;
@@ -64,10 +42,8 @@ pub fn frame_size(data: []const u8) ?scaler.Size {
     return .{ .width = size.width, .height = size.height };
 }
 
-/// What a picture's components are taken as: as the file's own colour says (I.5.3),
-/// as a PDF's colour space says over it (ISO 32000-1, 7.4.9: gray, RGB and CMYK by
-/// their count of components, an indexed space by each index's gray), or the picture's
-/// opacity channel alone, its soft mask (11.6.5.3, `/SMaskInData`).
+/// What a picture's components are taken as: as the file's own colour says (I.5.3), as a
+/// PDF's says over it (ISO 32000-1, 7.4.9), or its opacity alone (11.6.5.3, `/SMaskInData`).
 pub const Components = union(enum) {
     own,
     gray,
@@ -85,21 +61,16 @@ pub const Reading = struct {
     budget: *Budget,
 };
 
-/// The work of a page's budget (gfx/work_budget.zig `Budget`) a code-block's decoding
-/// takes: each sample of each of its coding passes, a pass stepping down its block's
-/// columns and passing over whole those it codes nothing in; and each byte of its coded
-/// data, whose symbols its passes decide, its share of the packets read and the data
-/// gathered with it. A pass's samples alone would take no account of how much it codes: a
-/// picture of mostly blank blocks would be taken for three times its time.
+/// The work of a page's budget (gfx/work_budget.zig `Budget`) a code-block's decoding takes:
+/// each sample of each of its coding passes, and each byte of its coded data.
 const pass_sample_work = 5;
 const coded_byte_work = 630;
 /// The work each sample of a level takes through the inverse wavelet, its rows and its
 /// columns, and each decoded sample made a level and its gray.
 const level_sample_work = 42;
 
-/// What a tile's gray is made of: one component's samples (a gray, the luminance of an
-/// irreversible colour transform's, or an opacity), RGB, CMYK inks, or an index into a
-/// table of grays.
+/// What a tile's gray is made of: one component's samples (a gray, a luminance or an
+/// opacity), RGB, CMYK inks, or an index into a table of grays.
 const GrayFrom = enum { y, rgb, cmyk, table };
 
 /// What a tile's gray is made of, and of which components, the first of them first.
@@ -125,10 +96,8 @@ const Plan = struct {
     }
 };
 
-/// What a tile's gray is made of, as `components` asks, from the file's colour, its
-/// components, and the tile's colour transform: the luminance alone of an irreversible
-/// one (G.3). Refused for an opacity that isn't there, or a component past those whose
-/// quantization is kept.
+/// What a tile's gray is made of, as `components` asks, the luminance alone of an
+/// irreversible colour transform (G.3). Refused for an opacity or component not there.
 fn plan_of(
     file: *const jpx_file.File,
     count: u32,
@@ -137,13 +106,12 @@ fn plan_of(
 ) Error!Plan {
     assert(count > 0);
     assert(params.codings.len == count);
-    // Without a colour specification, its components' count says what they are
-    const counted: jpx_file.Space = switch (count) {
+    const by_count: jpx_file.Space = switch (count) {
         1, 2 => .gray,
         3 => .rgb,
         else => .cmyk,
     };
-    const own = if (file.colour.space != .unknown) file.colour.space else counted;
+    const own = if (file.colour.space != .unknown) file.colour.space else by_count;
     const space: jpx_file.Space = switch (components) {
         .own => own,
         .gray => .gray,
@@ -188,10 +156,8 @@ fn plan_opacity(file: *const jpx_file.File, count: u32) Error!Plan {
     return plan;
 }
 
-/// What each kept component's sample is turned round by (exclusive or) before the gray
-/// is made of it: CMYK's inks made lights, as a PDF stores them, unless the reading has
-/// them turned round already, and any other turned round when the reading says so.
-// Assertions: a table of two enums, every pair of which is valid
+/// What each kept component's sample is turned round by (exclusive or) before the gray is
+/// made of it, as the reading says: CMYK's are inks, made lights as a PDF stores them.
 fn flip_of(gray_from: GrayFrom, reading: ColourReading) u8 {
     const flip: u8 = std.math.maxInt(u8);
     return switch (gray_from) {
@@ -206,9 +172,8 @@ fn flip_of(gray_from: GrayFrom, reading: ColourReading) u8 {
     };
 }
 
-/// Decodes a picture's gray rows into `sink` at `scale`, its working memory in
-/// `workspace`, each tile's given back as it's done; the sink given back as it was on an
-/// error.
+/// Decodes a picture's gray rows into `sink` at `scale`, its working memory in `workspace`;
+/// the sink given back as it was on an error.
 pub fn decode_rows(
     workspace: *Workspace,
     data: []const u8,
@@ -222,13 +187,12 @@ pub fn decode_rows(
     const file = try jpx_file.read(data);
     const work = workspace.allocator();
     const main = try codestream.read_main(work, file.codestream);
-    // An opacity asked of a picture without one is refused whole, not tile by tile
     const count: u32 = @intCast(main.size.components.len);
-    if (reading.components == .opacity) _ = try plan_opacity(&file, count);
+    const refused_whole = reading.components == .opacity;
+    if (refused_whole) _ = try plan_opacity(&file, count);
     var decoder: Decoder = try .init(workspace, &file, &main, scale, reading);
-    // The picture's work measured before any's done: past the budget, a smaller scale
-    // may be tried instead, the budget only paying for the packets read
-    if (try decoder.work_whole() > reading.budget.left) return error.WorkSpent;
+    const measured_before_any = try decoder.work_whole();
+    if (measured_before_any > reading.budget.left) return error.WorkSpent;
     try sink.begin(work, decoder.size, .rows);
     for (0..main.size.tiles_down()) |row| try decoder.tile_row(sink, @intCast(row));
     assert(sink.rows_in == sink.source.height);
@@ -264,13 +228,13 @@ const Decoder = struct {
             .width = codestream.shrunk(grid.x1, reduce) - x0,
             .height = codestream.shrunk(grid.y1, reduce) - y0,
         };
-        // No sample left across or down at this scale (B.5: a picture narrower than the
-        // steps it's reduced by, off the grid's origin): none to decode
-        if (size.width == 0 or size.height == 0) return error.BadJpx;
+        // T.800, B.5
+        const nothing_left_at_this_scale = size.width == 0 or size.height == 0;
+        if (nothing_left_at_this_scale) return error.BadJpx;
         if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.BadJpx;
-        // A tile's rows, and one more where its top falls between two of the picture's,
-        // counted past 32 bits: a tile may be as tall as the grid (A.5.1, YTsiz)
-        const tile_rows = @as(u64, codestream.shrunk(grid.tile_height, reduce)) + 1;
+        const top_between_two_rows = 1;
+        const tile_rows = @as(u64, codestream.shrunk(grid.tile_height, reduce)) +
+            top_between_two_rows;
         const band_rows: u32 = @intCast(@min(size.height, tile_rows));
         const decoder: Decoder = .{
             .workspace = workspace,
@@ -296,7 +260,8 @@ const Decoder = struct {
         const first = grid.tile(row * across);
         const top = codestream.shrunk(first.y0, decoder.reduce) - decoder.y0;
         const bottom = codestream.shrunk(first.y1, decoder.reduce) - decoder.y0;
-        if (top == bottom) return; // Thinner than a pixel at this scale: no row its own
+        const thinner_than_a_pixel = top == bottom;
+        if (thinner_than_a_pixel) return;
         assert(@as(u64, bottom - top) * decoder.size.width <= decoder.band.len);
         for (0..across) |column| {
             const index: u16 = @intCast(row * across + column);
@@ -320,8 +285,8 @@ const Decoder = struct {
             .row_first = top,
         };
         assert(out.x1 <= decoder.size.width);
-        if (out.x0 == out.x1) return; // Narrower than a pixel at this scale
-        // Its memory given back as it's done, for the next tile's
+        const narrower_than_a_pixel = out.x0 == out.x1;
+        if (narrower_than_a_pixel) return;
         const kept = decoder.workspace.mark();
         defer decoder.workspace.rewind(kept);
         const memory = decoder.workspace.allocator();
@@ -331,9 +296,8 @@ const Decoder = struct {
         };
     }
 
-    /// The work decoding the picture takes at its scale: each tile's, its packets read
-    /// to learn it (`Tile.work_whole`), each tile's memory given back after; none for a
-    /// tile whose packets can't be read, which stands in the placeholder's gray.
+    /// The work decoding the picture takes at its scale, its tiles' packets read to learn it
+    /// (`Tile.work_whole`): none for a tile whose packets can't be read, which stands gray.
     fn work_whole(decoder: *const Decoder) Error!u64 {
         const tiles = decoder.main.size.tiles_across() * decoder.main.size.tiles_down();
         assert(tiles > 0);
@@ -351,7 +315,6 @@ const Decoder = struct {
             };
             total += prepared.tile(decoder).work_whole();
         }
-        assert(total >= 0);
         return total;
     }
 
@@ -367,7 +330,8 @@ const Decoder = struct {
 /// The work decoding a code-block at `rect` takes, `bytes` of coded data in its passes:
 /// each pass's samples, and each coded byte.
 fn block_work(rect: codestream.Rect, state: *const packets.BlockState, bytes: u64) u64 {
-    assert(state.passes > 0); // Never included: never decoded
+    const ever_included = state.passes > 0;
+    assert(ever_included);
     assert(rect.x0 <= rect.x1);
     const samples = @as(u64, rect.x1 - rect.x0) * (rect.y1 - rect.y0);
     return samples * state.passes * pass_sample_work + bytes * coded_byte_work;
@@ -395,9 +359,8 @@ const Prepared = struct {
     geometry: packets.Geometry,
     pieces: []const packets.Piece,
 
-    /// Tile `index`'s packets read into `room`: refused for a tile without data or
-    /// whose headers can't be read. Its geometry, pieces and order of precincts in one
-    /// block of the room, as measured first.
+    /// Tile `index`'s packets read into `room`, its geometry and pieces in one block of it, as
+    /// measured first: refused for a tile without data or whose headers can't be read.
     fn read_packets(
         prepared: *Prepared,
         decoder: *const Decoder,
@@ -461,9 +424,8 @@ const Prepared = struct {
 /// most 16, for each of the 16 or fewer.
 const room_slack = 16 * 16;
 
-/// The most pieces a tile's kept blocks' data comes in: one a block a layer, or one a
-/// pass of each when a block's passes are each in their own segment; never more than
-/// its data has bytes, as each piece has one at least.
+/// The most pieces a tile's kept blocks' data comes in: one a segment a block a layer, and
+/// never more than its data has bytes, as each piece has one at least.
 fn pieces_bound(
     params: *const codestream.Params,
     counts: *const packets.Counts,
@@ -497,12 +459,8 @@ const Tile = struct {
     wanted: []const u16,
     budget: *Budget,
 
-    /// The tile's wanted components decoded into their planes, made levels or a
-    /// table's indices, and the band's pixels made gray of them; each one's memory in
-    /// the decoder's workspace. Planes the colour transform takes together are decoded
-    /// side by side and made bytes in place; any other is decoded into one plane's room
-    /// after the last, and made bytes into its own: one component's whole numbers held
-    /// at a time.
+    /// The tile's wanted components decoded into their planes, made bytes, and the band's
+    /// pixels made gray of them. Planes no colour transform takes together share one's room.
     fn decode(tile: *const Tile, decoder: *Decoder, plan: *const Plan, out: *const Out) Error!void {
         assert(tile.wanted.len >= 1);
         assert(tile.wanted.len <= codestream.kept_max);
@@ -518,8 +476,6 @@ const Tile = struct {
         const together = tile.transformed();
         const all = sizes[0..tile.wanted.len];
         const whole_numbers = if (together) sum_of(all) else std.mem.max(u64, all);
-        // Counted in 64 bits: a tile at a scale past its levels keeps its smallest
-        // resolution, which may hold more samples than a 32-bit length says (B.5)
         const storage = try work.alloc_items(i32, whole_numbers);
         const bytes = try work.alloc_items(u8, if (together) 0 else sum_of(all));
         const line = try room.alloc(wavelet.Lanes(f32), wavelet.line_length(side));
@@ -545,9 +501,7 @@ const Tile = struct {
         make_gray(decoder, planes[0..tile.wanted.len], plan, out, columns);
     }
 
-    /// The work decoding the tile takes, as each part of it takes it from the budget:
-    /// every coded pass of its wanted blocks, and every level of their wavelets and
-    /// every sample made a level.
+    /// The work decoding the tile takes, as each part of it takes it from the budget.
     fn work_whole(tile: *const Tile) u64 {
         assert(tile.wanted.len >= 1);
         var total: u64 = 0;
@@ -557,10 +511,10 @@ const Tile = struct {
                 for (resolution.bands[0..resolution.band_count]) |*band| {
                     total += tile.band_work(band);
                 }
-                // Each level above the lowest, and the top's samples made levels
                 const area = resolution.rect;
                 const samples = @as(u64, area.x1 - area.x0) * (area.y1 - area.y0);
-                if (r > 0) total += samples * level_sample_work;
+                const made_by_wavelet = r > 0;
+                if (made_by_wavelet) total += samples * level_sample_work;
             }
             const top = tile.top_of(component);
             const plane = @as(u64, @max(1, top.x1 - top.x0)) * @max(1, top.y1 - top.y0);
@@ -596,9 +550,8 @@ const Tile = struct {
         return tc.resolutions[tc.kept - 1].rect;
     }
 
-    /// Whether the colour transform takes the first three planes together (G.2, G.3):
-    /// the tile's coding has one, and the gray is made of the first three components,
-    /// of the same size and filter, which Part 1 makes no other way.
+    /// Whether the colour transform takes the first three planes together (G.2, G.3): the
+    /// gray is made of the first three components, of the same size and filter.
     fn transformed(tile: *const Tile) bool {
         assert(tile.wanted.len >= 1);
         if (!tile.params.transform or tile.wanted.len < 3) return false;
@@ -653,8 +606,8 @@ const Tile = struct {
     fn block_bytes(tile: *const Tile, state: *const packets.BlockState) u64 {
         var bytes: u64 = 0;
         var at = state.first_piece;
-        // A piece is in one block's list, once
-        for (0..tile.pieces.len) |_| {
+        const pieces_in_one_list_once = tile.pieces.len;
+        for (0..pieces_in_one_list_once) |_| {
             if (at == packets.none) break;
             bytes += tile.pieces[at].length;
             at = tile.pieces[at].next;
@@ -664,9 +617,8 @@ const Tile = struct {
         return bytes;
     }
 
-    /// Kept component `c`'s plane: its kept resolutions' code-blocks decoded and
-    /// dequantized into `storage`, and put back together by the inverse wavelet
-    /// transform (F.3.1).
+    /// Kept component `c`'s plane: its kept resolutions' code-blocks decoded and dequantized
+    /// into `storage`, and put back together by the inverse wavelet transform (F.3.1).
     fn decode_component(
         tile: *const Tile,
         c: u32,
@@ -678,10 +630,9 @@ const Tile = struct {
         assert(tc.kept >= 1);
         assert(tc.kept <= @as(u32, tc.coding.levels) + 1);
         const top = tc.resolutions[tc.kept - 1].rect;
-        // A tile narrower or shorter than a component's sampling has none of its
-        // samples: one, at its middle level, stands for them
-        const width = @max(1, top.x1 - top.x0);
-        const height = @max(1, top.y1 - top.y0);
+        const at_least = 1;
+        const width = @max(at_least, top.x1 - top.x0);
+        const height = @max(at_least, top.y1 - top.y0);
         const plane: Plane = .{
             .samples = storage[0..@intCast(@as(u64, width) * height)],
             .reversible = tc.coding.reversible,
@@ -748,7 +699,8 @@ const Tile = struct {
                 const at: [2]u32 = .{ @intCast(x), @intCast(y) };
                 const index = band.blocks_first + at[1] * band.blocks_across + at[0];
                 const state = &tile.geometry.states[index];
-                if (state.passes == 0) continue; // Never included: all its coefficients 0
+                const never_included = state.passes == 0;
+                if (never_included) continue;
                 const coding: Coding = .{
                     .tc = tc,
                     .band = band,
@@ -771,7 +723,8 @@ const Tile = struct {
         plane: *const Plane,
         scratch: *Scratch,
     ) Error!void {
-        assert(state.passes > 0); // Never included: never decoded
+        const ever_included = state.passes > 0;
+        assert(ever_included);
         const band = coding.band;
         const rect = band.block_rect(at[0], at[1]);
         const work = block_work(rect, state, tile.block_bytes(state));
@@ -820,17 +773,15 @@ const Tile = struct {
         return scratch.gather[0..filled];
     }
 
-    /// The inverse component transform (G.2, G.3) on the first three planes, which it
-    /// takes together (`transformed`): reversible on whole numbers, irreversible on reals.
-    /// The reversible one wraps, as the 5-3 lifting does (jpx_wavelet.zig
-    /// `lift_reversible`): a damaged file's samples near 31 bits draw wrong grays.
+    /// The inverse component transform (G.2, G.3) on the first three planes (`transformed`),
+    /// wrapping as the 5-3 lifting does, for a damaged file's samples near 31 bits.
     fn transform_colour(tile: *const Tile, planes: *[codestream.kept_max]Plane) void {
         assert(tile.transformed());
         const three = planes[0..3];
         assert(three[0].samples.len == three[1].samples.len);
         if (three[0].reversible) {
             for (three[0].samples, three[1].samples, three[2].samples) |*y0, *y1, *y2| {
-                // G-6: green first, from the luminance less the chrominances' quarter
+                // T.800, G.2
                 const green = y0.* -% ((y1.* +% y2.*) >> 2);
                 y0.* = y2.* +% green;
                 y2.* = y1.* +% green;
@@ -838,7 +789,7 @@ const Tile = struct {
             }
         } else {
             for (three[0].reals(), three[1].reals(), three[2].reals()) |*y, *cb, *cr| {
-                // G-10
+                // T.800, G.3
                 const red = y.* + ict_red_cr * cr.*;
                 const green = y.* - ict_green_cb * cb.* - ict_green_cr * cr.*;
                 const blue = y.* + ict_blue_cb * cb.*;
@@ -900,22 +851,20 @@ fn place(plane: *const Plane, at: *const Placing, coefficients: []const i32) voi
     }
 }
 
-/// A coefficient where a region of interest is coded by the maximum shift method (H.1):
-/// one of a magnitude at least 2 to the shift is the region's, scaled back down by it;
-/// any other is the background's, as it is.
+/// A coefficient where a region of interest is coded by the maximum shift method (H.1): the
+/// region's, of a magnitude at least 2 to the shift, scaled back down; any other as it is.
 fn unshifted(value: i32, shift: u32) i32 {
     const magnitude = @abs(value);
     const threshold = @as(u64, 1) << @intCast(@min(shift, 63));
     if (magnitude < threshold) return value;
-    assert(shift < 32); // A magnitude of 32 bits at most reached it
+    assert(shift < @bitSizeOf(@TypeOf(magnitude)));
     const scaled: i32 = @intCast(magnitude >> @intCast(shift));
     assert(@abs(scaled) <= magnitude);
     return if (value < 0) -scaled else scaled;
 }
 
-/// Each of the tile's pixels in the band: its components' bytes at the samples the
-/// pixel's place on the reference grid falls on, made its gray; `columns` room for each
-/// plane's sample of each column, found once a tile.
+/// Each of the tile's pixels in the band made its gray, from its components' samples at its
+/// place on the reference grid; `columns` room for each plane's sample of each column.
 fn make_gray(
     decoder: *const Decoder,
     planes: []const Plane,
@@ -951,9 +900,8 @@ fn make_gray(
     }
 }
 
-/// A line's grays, each pixel's from its components' bytes in the planes' rows `rows`
-/// at its `columns`, each turned round by `flip`, made as `from` says: what a gray's
-/// made of chosen once a line, not at each pixel, and only the components it reads.
+/// A line's grays, each pixel's from its components' bytes in the planes' rows `rows` at its
+/// `columns`, each turned round by `flip`, made as `from` says, chosen once a line.
 fn line_gray(
     comptime from: GrayFrom,
     plan: *const Plan,
@@ -997,8 +945,10 @@ fn gray_of(
         .y => values[0],
         .rgb => decoded.luma(values[0], values[1], values[2]),
         .cmyk => decoded.cmyk_gray(values.*),
-        // The index as it is, its entry's gray turned round alike
-        .table => plan.table.?[values[0] ^ flip] ^ flip,
+        .table => {
+            const index = values[0] ^ flip;
+            return plan.table.?[index] ^ flip;
+        },
     };
 }
 
@@ -1040,8 +990,7 @@ const Scratch = struct {
 };
 
 /// A kept component's samples at the resolution decoded: whole numbers through the 5-3
-/// filter, reals (the same room) through the 9-7, then a byte each, a level or a
-/// palette's index; and where they lie, for each pixel of the picture to find its own.
+/// filter, reals in the same room through the 9-7, then a byte each; and where they lie.
 const Plane = struct {
     samples: []i32,
     reversible: bool,
@@ -1070,9 +1019,8 @@ const Plane = struct {
         return all[0..plane.samples.len];
     }
 
-    /// Each sample made its 8-bit level: the DC level shift (G.1.2) undone, so a
-    /// signed component's middle is gray too, held to its depth, and scaled to a byte.
-    /// Each sample is read before the byte at its index is written, and never after.
+    /// Each sample made its 8-bit level: the DC level shift (G.1.2) undone, held to its
+    /// depth, and scaled to a byte, each read before the byte at its index is written.
     fn levels(plane: *const Plane, component: codestream.Component) void {
         assert(component.depth >= 1);
         assert(component.depth <= codestream.depth_max);
@@ -1099,9 +1047,9 @@ const Plane = struct {
         assert(component.depth >= 1);
         const out = plane.out;
         assert(out.len == plane.samples.len);
-        // An unsigned component's DC level shift undone (G.1.2), a signed one's as it is
         const middle = @as(i64, 1) << @intCast(component.depth - 1);
-        const shift: i64 = if (component.signed) 0 else middle;
+        const shifted = !component.signed;
+        const shift: i64 = if (shifted) middle else 0;
         if (plane.reversible) {
             for (out, plane.samples) |*byte, sample| {
                 const value = sample + shift;
@@ -1137,25 +1085,21 @@ comptime {
 }
 
 /// A real sample held to `level_real_most` either way and rounded to the nearest whole
-/// number, a half away from 0, from its bits alone: so the device, whose processor has
-/// no rounding instruction (an f32's `@round` is a call) and waits on each comparison
-/// of reals, makes the same whole numbers with none. A NaN, which no wavelet of finite
-/// coefficients makes, is 0.
+/// number, a half away from 0, by its bits, as ARMv7 has no instruction for `@round`.
 fn nearest(real: f32) i64 {
     const bits: u32 = @bitCast(real);
     const exponent = bits >> real_fraction_bits & real_exponent_all;
     const fraction = bits & ((1 << real_fraction_bits) - 1);
-    if (exponent == real_exponent_all and fraction != 0) return 0; // NaN
-    var magnitude: u32 = level_real_most; // Held there, infinity too
+    const is_nan = exponent == real_exponent_all and fraction != 0;
+    if (is_nan) return 0;
+    var magnitude: u32 = level_real_most;
     if (exponent < real_exponent_half) {
-        magnitude = 0; // Less than a half
+        magnitude = 0;
     } else if (exponent < real_exponent_held) {
-        // The fraction with its leading 1, a whole number times 2 to the exponent's
-        // distance below the whole reals', from 24 (a half to 1) down to 0
-        const whole = fraction | 1 << real_fraction_bits;
-        const shift: u5 = @intCast(real_exponent_whole - exponent);
-        const half = (@as(u32, 1) << shift) >> 1;
-        magnitude = (whole + half) >> shift;
+        const with_leading_one = fraction | 1 << real_fraction_bits;
+        const fraction_bits_left: u5 = @intCast(real_exponent_whole - exponent);
+        const half = (@as(u32, 1) << fraction_bits_left) >> 1;
+        magnitude = (with_leading_one + half) >> fraction_bits_left;
     }
     assert(magnitude <= level_real_most);
     const signed: i64 = magnitude;
@@ -1193,11 +1137,11 @@ fn dequantization_of(
 ) ?Dequantization {
     assert(banding.r <= banding.levels);
     assert(banding.depth >= 1);
-    // The levels from the tile-component to the subband (E.1.1.1's nb)
+    // T.800, E.1.1.1
     const nb = if (banding.r == 0) banding.levels else banding.levels - banding.r + 1;
     var step: codestream.Step = undefined;
     if (quantization.style == .derived) {
-        // E-5: the first step's exponent, less the levels it's above the subband
+        // T.800, E.1.1.1
         const exponent = @as(i64, quantization.steps[0].exponent) - banding.levels + nb;
         if (exponent < 0) return null;
         step = .{ .exponent = @intCast(exponent), .mantissa = quantization.steps[0].mantissa };
@@ -1205,11 +1149,11 @@ fn dequantization_of(
         if (band.step_index >= quantization.count) return null;
         step = quantization.steps[band.step_index];
     }
-    // E-2: the guard bits and the exponent, less one
-    const planes = @as(u32, quantization.guard) + step.exponent + banding.shift;
-    if (planes < 1) return null;
-    if (planes - 1 > blocks.planes_max) return null;
-    // The subband's gain (E.1.1.1, table E.1): LL's 1, HL's and LH's 2, HH's 4
+    const planes_and_one = @as(u32, quantization.guard) + step.exponent + banding.shift;
+    if (planes_and_one < 1) return null;
+    const planes = planes_and_one - 1;
+    if (planes > blocks.planes_max) return null;
+    // T.800, E.1.1.1
     const gain: i32 = switch (band.orientation) {
         .ll => 0,
         .hl, .lh => 1,
@@ -1218,7 +1162,7 @@ fn dequantization_of(
     const range = @as(i32, @intCast(banding.depth)) + gain - @as(i32, step.exponent);
     const mantissa = 1 + @as(f32, @floatFromInt(step.mantissa)) / (1 << 11);
     const dequantization: Dequantization = .{
-        .planes = planes - 1,
+        .planes = planes,
         .step = std.math.ldexp(mantissa, range),
     };
     assert(dequantization.planes <= blocks.planes_max);
@@ -1238,13 +1182,23 @@ test "a region of interest's coefficients are scaled back down, the background's
     try std.testing.expectEqual(@as(i32, 7), unshifted(7, 40));
 }
 
+test "a sample of a table's index is turned round before and its entry after" {
+    var grays: [jpx_file.palette_entries_max]u8 = @splat(0);
+    grays[3] = 200;
+    const plan: Plan = .{ .gray_from = .table, .wanted = @splat(0), .count = 1, .table = &grays };
+    const flip: u8 = std.math.maxInt(u8);
+    const values: [codestream.kept_max]u8 = @splat(3 ^ flip);
+    try std.testing.expectEqual(@as(u8, 200 ^ flip), gray_of(.table, &plan, &values, flip));
+}
+
 /// `picture` decoded at `scale` to its size there, as the sink's source: the caller owns
 /// the pixels.
 fn test_decode(picture: []const u8, scale: Scale) !struct { []u8, scaler.Size } {
     var budget: Budget = .unlimited;
     const reading: Reading = .{ .colour = .raw, .components = .own, .budget = &budget };
     const decoded_test = try test_decode_as(picture, scale, reading);
-    assert(budget.left < std.math.maxInt(u64)); // Its work taken
+    const work_taken = budget.left < std.math.maxInt(u64);
+    assert(work_taken);
     return decoded_test;
 }
 
@@ -1273,7 +1227,6 @@ test "a picture whose tiles are as tall as the grid allows decodes as one tile" 
     var picture: [original.len]u8 = original.*;
     const whole, _ = try test_decode(&picture, .whole);
     defer std.testing.allocator.free(whole);
-    // YTsiz (A.5.1, table A.9) the most 32 bits hold: still the one tile
     const tile_height_at = 4 + 2 + 2 + 4 * 5;
     std.mem.writeInt(u32, picture[tile_height_at..][0..4], std.math.maxInt(u32), .big);
     const tallest, _ = try test_decode(&picture, .whole);
@@ -1281,12 +1234,13 @@ test "a picture whose tiles are as tall as the grid allows decodes as one tile" 
     try std.testing.expectEqualSlices(u8, whole, tallest);
 }
 
-test "a header of many progression order changes takes no memory for each" {
+test "a header of many progression order changes takes no memory for each, the last standing" {
     const original = @embedFile("../testdata/pictures/fuzz/s17x9_gray.j2k");
-    // SOC and the marker of SIZ, then SIZ as long as its length says, which counts itself
-    const siz_end = 4 + std.mem.readInt(u16, original[4..6], .big);
-    // POC (A.6.6, table A.32): resolutions 0 to 1, component 0 to 1, a layer, RPCL
-    const poc = [_]u8{ 0xff, 0x5f, 0, 9, 0, 0, 0, 1, 1, 1, 2 };
+    const siz_length_at = 4;
+    const siz_end = siz_length_at + std.mem.readInt(u16, original[siz_length_at..][0..2], .big);
+    // T.800, A.6.6
+    const resolutions_0_to_1_rpcl = [_]u8{ 0xff, 0x5f, 0, 9, 0, 0, 0, 1, 1, 1, 2 };
+    const poc = resolutions_0_to_1_rpcl;
     const pocs = workspace_blocks_max + 1;
     var picture: [original.len + pocs * poc.len]u8 = undefined;
     @memcpy(picture[0..siz_end], original[0..siz_end]);
@@ -1295,7 +1249,6 @@ test "a header of many progression order changes takes no memory for each" {
     var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
     defer work.reset();
     const main = try codestream.read_main(work.allocator(), &picture);
-    // The last segment's changes stand
     try std.testing.expectEqual(@as(u32, 1), main.params.changes.count());
     const change = main.params.changes.at(0);
     try std.testing.expectEqual(@as(u8, 1), change.resolution_end);
@@ -1303,38 +1256,38 @@ test "a header of many progression order changes takes no memory for each" {
 }
 
 test "a tile of more samples than 32 bits count, kept whole, is past the workspace's limit" {
-    // One tile of 65536 by 65537, no levels: at every scale its one resolution is kept
-    const picture = [_]u8{ 0xff, 0x4f } ++ // SOC
-        // SIZ (A.5.1): the grid, its tile and one 8-bit component
-        [_]u8{ 0xff, 0x51, 0x00, 0x29, 0x00, 0x00 } ++
-        [_]u8{ 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01 } ++
-        [_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } ++
-        [_]u8{ 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01 } ++
-        [_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } ++
-        [_]u8{ 0x00, 0x01, 0x07, 0x01, 0x01 } ++
-        // COD (A.6.1): a layer, no levels, 64 by 64 blocks, the 5-3 filter
-        [_]u8{ 0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01 } ++
-        [_]u8{ 0x00, 0x00, 0x04, 0x04, 0x00, 0x01 } ++
-        // QCD (A.6.4): no quantization, one band
-        [_]u8{ 0xff, 0x5c, 0x00, 0x04, 0x40, 0x48 } ++
-        // SOT (A.4.2), SOD, eight bytes of empty packets, and EOC
-        [_]u8{ 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x01 } ++
-        [_]u8{ 0xff, 0x93 } ++
-        @as([8]u8, @splat(0)) ++ [_]u8{ 0xff, 0xd9 };
+    const soc = [_]u8{ 0xff, 0x4f };
+    const side_65536 = [_]u8{ 0x00, 0x01, 0x00, 0x00 };
+    const side_65537 = [_]u8{ 0x00, 0x01, 0x00, 0x01 };
+    const origin: [8]u8 = @splat(0);
+    const one_8_bit_component = [_]u8{ 0x00, 0x01, 0x07, 0x01, 0x01 };
+    // T.800, A.5.1
+    const siz = [_]u8{ 0xff, 0x51, 0x00, 0x29, 0x00, 0x00 } ++ side_65536 ++ side_65537 ++
+        origin ++ side_65536 ++ side_65537 ++ origin ++ one_8_bit_component;
+    // T.800, A.6.1
+    const cod_of_no_levels = [_]u8{ 0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01 } ++
+        [_]u8{ 0x00, 0x00, 0x04, 0x04, 0x00, 0x01 };
+    // T.800, A.6.4
+    const qcd_unquantized = [_]u8{ 0xff, 0x5c, 0x00, 0x04, 0x40, 0x48 };
+    // T.800, A.4.2
+    const sot = [_]u8{ 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x01 };
+    const sod = [_]u8{ 0xff, 0x93 };
+    const empty_packets: [8]u8 = @splat(0);
+    const eoc = [_]u8{ 0xff, 0xd9 };
+    const picture = soc ++ siz ++ cod_of_no_levels ++ qcd_unquantized ++ sot ++ sod ++
+        empty_packets ++ eoc;
     var budget: Budget = .unlimited;
     const reading: Reading = .{ .colour = .raw, .components = .own, .budget = &budget };
     var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
     defer work.reset();
-    // Its smallest scale, 512 by 513, still decodes the one resolution whole
-    const size: scaler.Size = .{ .width = 512, .height = 513 };
-    var sink: scaler.Sink = .{ .size = size, .out = std.testing.allocator };
+    const at_its_smallest_scale: scaler.Size = .{ .width = 512, .height = 513 };
+    var sink: scaler.Sink = .{ .size = at_its_smallest_scale, .out = std.testing.allocator };
     const decoding = decode_rows(&work, &picture, &sink, .one_twenty_eighth, reading);
     try std.testing.expectError(error.OutOfMemory, decoding);
     try std.testing.expect(work.limit_reached);
 }
 
 test "a reversible picture decodes to its samples exactly, whole and at half its size" {
-    // Its samples, and a reference decoder's of its half resolution (B.5)
     const picture = @embedFile("../testdata/pictures/fuzz/s17x9_gray.j2k");
     const samples = [_]u8{
         0,   6,   11,  17,  22,  28,  33,  39,  44, 50, 55, 61, 66,  72,  77,  83,  88,
@@ -1347,6 +1300,7 @@ test "a reversible picture decodes to its samples exactly, whole and at half its
         123, 129, 134, 140, 145, 151, 97,  97,  97, 97, 97, 97, 97,  97,  201, 206, 212,
         141, 146, 152, 157, 163, 168, 174, 179, 97, 97, 97, 97, 207, 213, 218, 224, 229,
     };
+    // T.800, B.5
     const half = [_]u8{
         1,   11,  24,  25,  56,  67,  69,  79,  89,
         35,  46,  56,  91,  103, 103, 97,  110, 124,
@@ -1364,7 +1318,6 @@ test "a reversible picture decodes to its samples exactly, whole and at half its
 }
 
 test "a reversible RGB picture's gray is each pixel's luma, exactly" {
-    // The sums of its source's grays, as `decoded.luma` makes them, plain and weighted
     const picture = @embedFile("../testdata/pictures/fuzz/s33x65_rgb.j2k");
     const grays, _ = try test_decode(picture, .whole);
     defer std.testing.allocator.free(grays);
@@ -1374,8 +1327,10 @@ test "a reversible RGB picture's gray is each pixel's luma, exactly" {
         sum += gray;
         weighted +%= @as(u32, @intCast(index)) *% gray;
     }
-    try std.testing.expectEqual(@as(u64, 257216), sum);
-    try std.testing.expectEqual(@as(u32, 333865746), weighted);
+    const sum_of_source_lumas = 257216;
+    const weighted_by_place = 333865746;
+    try std.testing.expectEqual(@as(u64, sum_of_source_lumas), sum);
+    try std.testing.expectEqual(@as(u32, weighted_by_place), weighted);
 }
 
 test "a picture's decoding past its budget is given up, and fits it at a smaller scale" {
@@ -1388,16 +1343,17 @@ test "a picture's decoding past its budget is given up, and fits it at a smaller
     });
     std.testing.allocator.free(all[0]);
     const spent = std.math.maxInt(u64) - whole.left;
-    // Short of it by one piece: refused before its passes are decoded
-    var short: Budget = .{ .left = spent - 1 };
+    const short_by_one = spent - 1;
+    var short: Budget = .{ .left = short_by_one };
     const reading: Reading = .{ .colour = .raw, .components = .own, .budget = &short };
     try std.testing.expectError(error.WorkSpent, test_decode_as(picture, .whole, reading));
-    try std.testing.expect(short.left > spent / 2);
+    const refused_before_its_passes = short.left > spent / 2;
+    try std.testing.expect(refused_before_its_passes);
     const half = try test_decode_as(picture, .half, reading);
     std.testing.allocator.free(half[0]);
 }
 
-test "a picture's opacity is decoded alone, as a PDF's colour space says otherwise" {
+test "a picture's opacity is decoded alone, and its component indexes a PDF's table" {
     var budget: Budget = .unlimited;
     const alpha = @embedFile("../testdata/pictures/fuzz/s41x23_alpha.jp2");
     const opacity = try test_decode_as(alpha, .whole, .{
@@ -1409,7 +1365,6 @@ test "a picture's opacity is decoded alone, as a PDF's colour space says otherwi
     const colour = try test_decode(alpha, .whole);
     defer std.testing.allocator.free(colour[0]);
     try std.testing.expect(!std.mem.eql(u8, opacity[0], colour[0]));
-    // A gray picture has none to decode; its one component a PDF may index
     const gray = @embedFile("../testdata/pictures/fuzz/s17x9_gray.j2k");
     const none: Reading = .{ .colour = .raw, .components = .opacity, .budget = &budget };
     try std.testing.expectError(error.BadJpx, test_decode_as(gray, .whole, none));

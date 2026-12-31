@@ -19,7 +19,10 @@ const box_colour = "colr";
 const box_palette = "pclr";
 const box_mapping = "cmap";
 const box_definition = "cdef";
-/// A box's header: its length and type, then a longer length when the first is 1 (I.4).
+/// A box's header: its length and type, then a longer length when the first is 1; a length
+/// of 0 is one to the end (I.4).
+const length_to_the_end = 0;
+const length_follows = 1;
 const box_header_bytes = 8;
 const box_long_bytes = 16;
 /// The colour specification's method of an enumerated space (I.5.3.3, table I.9), and
@@ -36,8 +39,9 @@ const enumerated_cmyk = 12;
 const mapping_bytes = 4;
 const mapping_type_at = 2;
 const mapping_palette = 1;
-/// A channel definition (I.5.3.6): its channel, its type and what it's associated
-/// with; the types of an opacity channel, plain and premultiplied.
+/// A channel definition (I.5.3.6), after their count: its channel, its type and what it's
+/// associated with; the types of an opacity channel, plain and premultiplied.
+const definitions_count_bytes = 2;
 const definition_bytes = 6;
 const type_opacity = 1;
 const type_premultiplied = 2;
@@ -72,15 +76,16 @@ pub fn read(data: []const u8) Error!File {
     }
     var colour: Colour = .{};
     var boxes: Boxes = .{ .bytes = data };
-    // Each box takes at least its header's bytes
-    for (0..data.len / box_header_bytes + 1) |_| {
+    const boxes_most = data.len / box_header_bytes;
+    for (0..boxes_most + 1) |_| {
         const box = try boxes.next() orelse break;
         if (std.mem.eql(u8, &box.kind, box_codestream)) {
             return .{ .codestream = box.content, .colour = colour };
         }
         if (std.mem.eql(u8, &box.kind, box_header)) colour = try read_colour(box.content);
     }
-    return error.BadJpx; // No codestream
+    const no_codestream = error.BadJpx;
+    return no_codestream;
 }
 
 /// A box (I.4): its type and content.
@@ -98,11 +103,11 @@ const Boxes = struct {
         const short = try reader.int(u32);
         const kind = try reader.int(u32);
         const length: u64 = switch (short) {
-            0 => boxes.bytes.len - boxes.at, // To the end (I.4)
-            1 => try reader.int(u64),
+            length_to_the_end => boxes.bytes.len - boxes.at,
+            length_follows => try reader.int(u64),
             else => short,
         };
-        const header: u32 = if (short == 1) box_long_bytes else box_header_bytes;
+        const header: u32 = if (short == length_follows) box_long_bytes else box_header_bytes;
         if (length < header or length > boxes.bytes.len - boxes.at) return error.BadJpx;
         const box: Box = .{
             .kind = @bitCast(std.mem.nativeToBig(u32, kind)),
@@ -116,7 +121,6 @@ const Boxes = struct {
 
 /// The colour a JP2 header box gives (I.5.3): its colour specification's enumerated
 /// space, and its palette with the component mapping's index into it.
-// Assertions: it only reads the file's own boxes, which may hold anything.
 fn read_colour(content: []const u8) Error!Colour {
     var colour: Colour = .{};
     var boxes: Boxes = .{ .bytes = content };
@@ -139,10 +143,10 @@ fn read_colour(content: []const u8) Error!Colour {
 }
 
 /// A colour specification's space (I.5.3.3): an enumerated one read, any other unknown.
-// Assertions: it only reads the file's own box, which may hold anything.
 fn space_of(content: []const u8) Space {
     if (content.len < enumerated_at + 4) return .unknown;
-    if (content[0] != method_enumerated) return .unknown; // A profile
+    const is_profile = content[0] != method_enumerated;
+    if (is_profile) return .unknown;
     return switch (std.mem.readInt(u32, content[enumerated_at..][0..4], .big)) {
         enumerated_gray => .gray,
         enumerated_srgb => .rgb,
@@ -154,7 +158,6 @@ fn space_of(content: []const u8) Space {
 
 /// The component a component mapping box (I.5.3.5) sends through the palette: the
 /// first channel's that's mapped through it, else 0.
-// Assertions: it only reads the file's own box, which may hold anything.
 fn indexing_of(content: []const u8) u16 {
     var at: u32 = 0;
     while (at + mapping_bytes <= content.len) : (at += mapping_bytes) {
@@ -167,9 +170,8 @@ fn indexing_of(content: []const u8) u16 {
 
 /// The component a channel definition box (I.5.3.6) says is the opacity, plain or
 /// premultiplied: null for none.
-// Assertions: it only reads the file's own box, which may hold anything.
 fn opacity_of(content: []const u8) ?u16 {
-    var at: u32 = 2; // Past the count, which the box's length says again
+    var at: u32 = definitions_count_bytes;
     while (at + definition_bytes <= content.len) : (at += definition_bytes) {
         const kind = std.mem.readInt(u16, content[at + 2 ..][0..2], .big);
         if (kind == type_opacity or kind == type_premultiplied) {
@@ -197,12 +199,12 @@ fn read_palette(content: []const u8, component: u16, space: Space) Error!Palette
     for (palette.grays[0..@min(entries, palette_entries_max)]) |*gray| {
         var channels: [palette_columns_max]u8 = @splat(0);
         for (0..columns) |index| {
-            // A column past those kept is read past at a byte's depth
-            const depth: u32 = if (index < depths.len) depths[index] else 8;
+            const kept = index < depths.len;
+            const depth: u32 = if (kept) depths[index] else @bitSizeOf(u8);
             const bytes = div_ceil(u32, depth, 8);
             var value: u32 = 0;
             for (0..bytes) |_| value = value << 8 | try reader.byte();
-            if (index < depths.len) channels[index] = Levels.of(depth).level(value);
+            if (kept) channels[index] = Levels.of(depth).level(value);
         }
         gray.* = gray_of_channels(space, channels[0..read_columns]);
     }
@@ -221,10 +223,9 @@ pub const Levels = struct {
     const fraction_bits = 24;
 
     comptime {
-        // The most factor, for a depth of 1, times the most sample of `codestream.depth_max`
-        // bits, fits 64 bits
         const factor_most: u64 = std.math.maxInt(u8) << fraction_bits;
-        assert(factor_most * std.math.maxInt(u16) <= std.math.maxInt(u64));
+        const sample_most = std.math.maxInt(u16);
+        assert(factor_most * sample_most <= std.math.maxInt(u64));
         assert(codestream.depth_max == @bitSizeOf(u16));
     }
 
@@ -234,9 +235,8 @@ pub const Levels = struct {
         const most: u64 = (@as(u64, 1) << @intCast(depth)) - 1;
         const byte_most: u64 = @as(u64, std.math.maxInt(u8)) << fraction_bits;
         const levels: Levels = .{ .most = @intCast(most), .factor = (byte_most + most / 2) / most };
-        // The most sample's level is a byte's most, so every level is a byte: checked
-        // once a depth, not as each sample is made one
-        assert(levels.scaled(levels.most) == std.math.maxInt(u8));
+        const every_level_is_a_byte = levels.scaled(levels.most) == std.math.maxInt(u8);
+        assert(every_level_is_a_byte);
         return levels;
     }
 
@@ -252,10 +252,8 @@ pub const Levels = struct {
     }
 };
 
-/// The gray of a palette entry's channels in `space` (I.5.3.3): a gray, or YCC's luma,
-/// its first; RGB's luma; CMYK's inks. A space the file names none of, or one of more
-/// channels than the entry has, is taken by the channels' count: one alone (and an
-/// opacity), three RGB, four CMYK.
+/// The gray of a palette entry's channels in `space` (I.5.3.3), or, for a space unnamed or of
+/// more channels than there are, in the one their count makes.
 fn gray_of_channels(space: Space, channels: []const u8) u8 {
     assert(channels.len >= 1);
     assert(channels.len <= palette_columns_max);

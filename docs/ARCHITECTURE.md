@@ -600,6 +600,89 @@ time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's 
 comes due only in a wait, so a screen that leaves the strip showing must not tick all the
 time.
 
+## Drawing and pictures
+
+How the parts of `src/gfx/` that aren't told by one file alone work together.
+
+**What work costs.** Drawing is charged in pieces, one a nanosecond on the Paperwhite (12th
+generation), so a page can be refused before it takes too long. Each kind of work has its
+price beside the code that does it, fitted on the device, in the app's own build with its
+safety checks, to pages made of that one kind and to the slowest of pdf.js's. Prices fit
+when most pages are charged what they took to half as much again, and none far less. A
+change to the code of one kind means measuring its price again.
+
+**Decoders' memory.** The screen's picture decoders share one budget
+(`decoder_memory.zig`). It's the event loop's, which lends it whole to a job beside it and
+takes it back, so it needs no lock. A decode on any other thread is given a budget of its
+own.
+
+**CMYK.** The gray of four inks is what their lights multiplied leave
+(`decoded.cmyk_gray`), as pdf.js and CoreGraphics show them, not the sum of ISO 32000-1,
+10.3.5: measured against pdf.js, it was 12 grays off on average, and the sum 33.
+
+### Curves
+
+A curve is halved (`flatten.zig`) until each piece is flat: its control points stray no
+further than a tolerance from the line between its ends, or from the nearer end for one past
+it. A piece strays from its line by at most 3/4 of its control points' distance. That
+distance is bounded by the curve's second difference, which each halving quarters at least,
+so every curve within `raster.coordinate_most` is flat by `depth_max` halvings. The tolerance is what moves an edge's gray by half a step of the
+panel's. The flatness a PDF page asks for is never used, as it's meant for other devices.
+
+### Shapes
+
+A shape's edges are worked out once (`raster.Shape`) and drawn band by band, each edge
+carrying on where the band above left it; marks let the parts of a row nothing touches be
+skipped. The work is charged by the edge, the row and the pixel. A shape of more edges than
+its room holds has them counted by row (`RowCounts`), and is made and drawn a window of rows
+at a time (`render/page_work.zig`), a single row too full in batches. Points past
+`coordinate_most` are brought to it along their edge. A letter's shapes are charged like any
+other but never cut short, so a page's words are whole.
+
+### Glyphs kept
+
+`glyph_cache.zig` has two parts. Its table is set-associative, each set with a CLOCK hand,
+as TigerBeetle's cache is. The bitmaps are a log in 64 KB segments, each after the last.
+When the log is full its oldest segment is emptied: the glyphs drawn since it was last
+looked at move to the spare segment, the rest are given up, and the spare becomes the one
+filled. A glyph too large for a segment is drawn each time it's shown.
+
+### JPEG
+
+A file is read twice through one walk of its segments (`jpeg.zig` `Walk`), so both readings
+meet the same tables in the same state. The survey finds the frame, the colour markers and
+which components each scan holds, wherever they are; that settles what the gray is made of
+and when its rows can go (`Plan`). The decoding then keeps only the components the gray is
+made of: a YCbCr picture's is its Y alone, and a scan of colour alone is passed over. A
+baseline picture whose gray comes in one scan gives its rows as they're read; any other
+once every scan is.
+
+At a half, a quarter or an eighth, each block is transformed straight to that size from its
+coarsest coefficients, and scans of only finer ones are passed over (`wanted_of`). A
+progressive picture's refinements go through a mask of the coefficients that aren't zero. A
+file cut off stops at the first MCU its data runs out in, so a small file that claims a huge
+frame costs little.
+
+### JPEG 2000
+
+`jpx.zig` decodes a row of tiles at a time (T.800, B.3). A tile's marker segments are taken
+over the main header's (`jpx_codestream.zig`), its packets read (`jpx_packets.zig`), its
+code-blocks decoded (`jpx_blocks.zig`) and dequantized (E.1), the wavelet undone
+(`jpx_wavelet.zig`), then the component transform (G.2, G.3) and the level shift, and its rows go
+to the `rows.Sink` every format's do. A smaller scale leaves out resolution levels, whose
+packets are read past. After an irreversible transform the gray is its luminance alone. A
+tile with no data is the placeholder's gray, and one cut short shows what came of it. Its
+work is priced by its coded bytes as well as its samples: by samples alone, a mostly blank
+picture would be charged three times its time.
+
+Not read: components deeper than 16 bits, and colour other than gray, RGB, YCC, CMYK and
+palettes of them.
+
+### WebP
+
+An animation shows its first frame alone. A lossy picture is decoded a row of
+macroblocks at a time, its luma alone, its chroma read past.
+
 ## The library's index
 
 `src/library/index.zig` keeps three files in the data folder's `library` folder, each with

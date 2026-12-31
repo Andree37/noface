@@ -1,11 +1,7 @@
-//! CFF outlines, the kind OpenType fonts (.otf) keep their glyphs in: the font's
-//! indexes and dictionaries, and the Type 2 charstrings each glyph is drawn by; and
-//! what a bare CFF font, as a PDF embeds one, says of its glyphs beyond their outlines:
-//! each one's name or CID (its charset), and which glyph each code is (its encoding).
-//!
-//! A port of stb_truetype's reader, so glyphs come out exactly as it drew them,
-//! except that every read stays inside the font: a damaged font draws blank glyphs,
-//! never past its end. Hinting is ignored, as stb_truetype ignored it.
+//! CFF outlines (Adobe Technical Notes #5176 and #5177), the kind OpenType fonts (.otf)
+//! keep their glyphs in: a port of stb_truetype's reader, drawing as it drew, hints ignored,
+//! every read inside the font; and what a bare one, as a PDF embeds it, says of its glyphs:
+//! each one's name or CID (its charset), and each code's glyph (its encoding).
 const std = @import("std");
 const assert = std.debug.assert;
 const Vertex = @import("outline.zig").Vertex;
@@ -90,11 +86,10 @@ fn get_index(buffer: *Buffer) Buffer {
     return buffer.range(start, buffer.cursor - start);
 }
 
-/// An integer operand of a dictionary or charstring, as the C code read it: a
-/// 32-bit pattern, which may stand for a negative number. A Type 1 charstring's are the
-/// same from 32 to 254 (Adobe Type 1 Font Format, 6.2), which type1.zig reads by it.
-// Assertions: it reads a font, outside data: every byte reads as some number.
+/// An integer operand of a dictionary or charstring: a 32-bit pattern, which may stand for a
+/// negative number. A Type 1 charstring's from 32 to 254 are the same (Type 1, 6.2).
 pub fn read_int(buffer: *Buffer) u32 {
+    assert(buffer.cursor <= buffer.data.len);
     const code: i32 = buffer.get8();
     if (code >= 32 and code <= 246) return @bitCast(code - 139);
     if (code >= 247 and code <= 250) {
@@ -105,34 +100,40 @@ pub fn read_int(buffer: *Buffer) u32 {
     }
     if (code == 28) return buffer.get(2);
     if (code == 29) return buffer.get(4);
-    // A reserved byte: no number
-    return 0;
+    const none_for_a_reserved_byte = 0;
+    return none_for_a_reserved_byte;
 }
 
 /// The longest real number read, in characters: past any a real font's matrix needs.
 const real_chars_max = 32;
+/// The byte a real number starts with (5176, table 3), the nibble that ends it, and those
+/// that aren't its digits', its point's or its exponent's (table 5).
+const real_first = 30;
+const real_end = 0xf;
+const real_minus = 0xe;
+const real_reserved = 0xd;
+const real_exponent_minus = 0xc;
 
 /// A number operand, whole or real (5176, table 5); 0 for one that says none.
 fn read_number(buffer: *Buffer) f32 {
     assert(buffer.cursor <= buffer.data.len);
-    if (buffer.peek8() != 30) return @floatFromInt(@as(i32, @bitCast(read_int(buffer))));
+    if (buffer.peek8() != real_first) return @floatFromInt(@as(i32, @bitCast(read_int(buffer))));
     buffer.skip(1);
-    // Its nibbles as characters: digits, '.', 'E', "E-", '-'; 0xf ends it
     var text: [real_chars_max]u8 = undefined;
     var len: u32 = 0;
     const spelled = "0123456789.E";
     for (0..real_chars_max / 2) |_| {
         const byte = buffer.get8();
         for ([2]u8{ byte >> 4, byte & 0xf }) |nibble| {
-            if (nibble == 0xf) return std.fmt.parseFloat(f32, text[0..len]) catch 0;
+            if (nibble == real_end) return std.fmt.parseFloat(f32, text[0..len]) catch 0;
             if (len + 2 > text.len) return 0;
             switch (nibble) {
-                0xc => {
+                real_exponent_minus => {
                     text[len..][0..2].* = "E-".*;
                     len += 2;
                 },
-                0xd => return 0, // Reserved
-                0xe => {
+                real_reserved => return 0,
+                real_minus => {
                     text[len] = '-';
                     len += 1;
                 },
@@ -144,38 +145,41 @@ fn read_number(buffer: *Buffer) f32 {
         }
     }
     assert(len <= text.len);
-    return 0; // Too long to be a font's
+    const too_long_to_be_a_fonts = 0;
+    return too_long_to_be_a_fonts;
 }
 
 fn skip_operand(buffer: *Buffer) void {
     const code = buffer.peek8();
-    assert(code >= 28);
-    if (code != 30) {
+    assert(code >= operands_from);
+    if (code != real_first) {
         _ = read_int(buffer);
         return;
     }
-    // A real number: nibbles up to one that ends it
     buffer.skip(1);
     while (buffer.cursor < buffer.data.len) {
         const byte = buffer.get8();
-        if (byte & 0xf == 0xf or byte >> 4 == 0xf) break;
+        if (byte & 0xf == real_end or byte >> 4 == real_end) break;
     }
     assert(buffer.cursor <= buffer.data.len);
 }
 
+/// The first byte of an operand in a dictionary (5176, table 3): one below is an operator's,
+/// `escape` starting one of two bytes, held as its second byte over `escaped_from`.
+const operands_from = 28;
+const escape = 12;
+const escaped_from = 0x100;
+
 /// The operands of the dictionary entry `key`, or none.
 fn dict_get(buffer: *Buffer, key: u32) Buffer {
-    // Operators are a byte, or 12 and a byte
-    assert(key <= 0x1ff);
+    assert(key <= escaped_from + std.math.maxInt(u8));
     buffer.seek(0);
-    // Each entry takes at least its operator's byte
     while (buffer.cursor < buffer.data.len) {
         const start = buffer.cursor;
-        // Each operand takes at least a byte; past the end, `peek8` gives 0
-        while (buffer.peek8() >= 28) skip_operand(buffer);
+        while (buffer.peek8() >= operands_from) skip_operand(buffer);
         const end = buffer.cursor;
         var operator: u32 = buffer.get8();
-        if (operator == 12) operator = @as(u32, buffer.get8()) | 0x100;
+        if (operator == escape) operator = @as(u32, buffer.get8()) | escaped_from;
         if (operator == key) return buffer.range(start, end - start);
     }
     assert(buffer.cursor == buffer.data.len);
@@ -223,12 +227,12 @@ fn get_subrs(cff: Buffer, font_dict: Buffer) Buffer {
     assert(cff.data.len <= std.math.maxInt(u32));
     var dict = font_dict;
     var private: [2]u32 = .{ 0, 0 };
-    dict_get_ints(&dict, 18, &private);
+    dict_get_ints(&dict, operator_private, &private);
     if (private[0] == 0 or private[1] == 0) return .{};
     var whole = cff;
     var private_dict = whole.range(private[1], private[0]);
     var subrs_offset = [1]u32{0};
-    dict_get_ints(&private_dict, 19, &subrs_offset);
+    dict_get_ints(&private_dict, operator_subrs, &subrs_offset);
     if (subrs_offset[0] == 0) return .{};
     whole.seek(@as(i64, private[1]) + subrs_offset[0]);
     const subrs = get_index(&whole);
@@ -257,7 +261,8 @@ pub fn moved_to(font: Font, from: []const u8, to: []const u8) Font {
     var moved: Font = undefined;
     const info = @typeInfo(Font).@"struct";
     inline for (info.field_names, info.field_types) |name, field_type| {
-        comptime assert(field_type == Buffer); // Each part a stretch of the font's bytes
+        const is_a_stretch_of_the_font = field_type == Buffer;
+        comptime assert(is_a_stretch_of_the_font);
         @field(moved, name) = buffer_moved(@field(font, name), from, to);
     }
     assert(moved.cff.data.len == font.cff.data.len);
@@ -267,9 +272,8 @@ pub fn moved_to(font: Font, from: []const u8, to: []const u8) Font {
 /// Part `buffer` of `from` as the same part of `to`.
 fn buffer_moved(buffer: Buffer, from: []const u8, to: []const u8) Buffer {
     if (buffer.data.len == 0) return .{};
-    // usize: an address, which the part's place in the font is the distance from
-    const at: usize = @intFromPtr(buffer.data.ptr) - @intFromPtr(from.ptr);
-    assert(at + buffer.data.len <= from.len); // A part of the font
+    const at: u32 = @intCast(buffer.data.ptr - from.ptr);
+    assert(at + buffer.data.len <= from.len);
     const moved: Buffer = .{ .data = to[at..][0..buffer.data.len], .cursor = buffer.cursor };
     assert(moved.cursor <= moved.data.len);
     return moved;
@@ -282,27 +286,28 @@ pub fn init(data: []const u8, table: u32) ?Font {
     var font: Font = .{ .cff = .{ .data = data[table..] } };
     var buffer = font.cff;
     buffer.skip(2);
-    buffer.seek(buffer.get8()); // The header's size
-    _ = get_index(&buffer); // Names
+    const header_bytes = buffer.get8();
+    buffer.seek(header_bytes);
+    const names = get_index(&buffer);
+    assert(names.data.len <= font.cff.data.len);
     const top_dict_index = get_index(&buffer);
     var top_dict = index_get(top_dict_index, 0);
     font.strings = get_index(&buffer);
     font.global_subrs = get_index(&buffer);
     var charstrings = [1]u32{0};
-    var charstring_type = [1]u32{2};
+    var charstring_type = [1]u32{charstrings_of_type_2};
     var fd_array = [1]u32{0};
     var fd_select = [1]u32{0};
-    dict_get_ints(&top_dict, 17, &charstrings);
-    dict_get_ints(&top_dict, 0x100 | 6, &charstring_type);
-    dict_get_ints(&top_dict, 0x100 | 36, &fd_array);
-    dict_get_ints(&top_dict, 0x100 | 37, &fd_select);
+    dict_get_ints(&top_dict, operator_charstrings, &charstrings);
+    dict_get_ints(&top_dict, operator_charstring_type, &charstring_type);
+    dict_get_ints(&top_dict, operator_fd_array, &fd_array);
+    dict_get_ints(&top_dict, operator_fd_select, &fd_select);
     font.subrs = get_subrs(buffer, top_dict);
     font.top_dict = top_dict;
-    // Type 2 charstrings only
-    if (charstring_type[0] != 2) return null;
+    if (charstring_type[0] != charstrings_of_type_2) return null;
     if (charstrings[0] == 0) return null;
-    if (fd_array[0] != 0) {
-        // A CID font: each glyph picks its font dictionary
+    const picks_a_dictionary_a_glyph = fd_array[0] != 0;
+    if (picks_a_dictionary_a_glyph) {
         if (fd_select[0] == 0) return null;
         buffer.seek(fd_array[0]);
         font.font_dicts = get_index(&buffer);
@@ -316,12 +321,19 @@ pub fn init(data: []const u8, table: u32) ?Font {
 
 /// The most glyphs a CFF font has: its glyph count is 16 bits.
 pub const glyphs_max = 1 << 16;
-/// Top dictionary operators (5176, table 9): the charset's and the encoding's offsets,
-/// and the one a CID-keyed font starts with.
+/// Dictionary operators (5176, tables 9, 10 and 23): where the parts the glyphs are drawn
+/// from are, the charset and encoding, and the one a CID-keyed font starts with.
+const operator_charstrings = 17;
+const operator_charstring_type = escaped_from | 6;
+const operator_private = 18;
+const operator_subrs = 19;
+const operator_fd_array = escaped_from | 36;
+const operator_fd_select = escaped_from | 37;
 const operator_charset = 15;
 const operator_encoding = 16;
-const operator_ros = 0x100 | 30;
-const operator_font_matrix = 0x100 | 7;
+const operator_ros = escaped_from | 30;
+const operator_font_matrix = escaped_from | 7;
+const charstrings_of_type_2 = 2;
 /// Offsets below these name the predefined charsets and encodings (5176, 13 and 12).
 const charsets_predefined = 3;
 const encodings_predefined = 2;
@@ -335,9 +347,12 @@ const codes = 256;
 /// What a font says of its glyphs beyond their outlines (5176, 13 and 12).
 pub const Glyphs = struct {
     count: u32,
-    charset_at: u32, // Below `charsets_predefined`: a predefined charset
-    encoding_at: u32, // Below `encodings_predefined`: a predefined encoding
-    cid: bool, // CID-keyed: its charset gives CIDs, not names
+    /// Below `charsets_predefined`: a predefined charset.
+    charset_at: u32,
+    /// Below `encodings_predefined`: a predefined encoding.
+    encoding_at: u32,
+    /// CID-keyed: its charset gives CIDs, not names.
+    cid: bool,
 };
 
 /// What `font`'s top dictionary says of its glyphs.
@@ -363,11 +378,10 @@ pub fn glyphs_of(font: *const Font) Glyphs {
 pub const FontMatrix = [6]f32;
 
 /// The FontMatrix the top dictionary gives: null for none, whose default is
-/// [0.001 0 0 0.001 0 0], or one of fewer than six numbers. A font made from a TrueType
-/// one is drawn in 2048ths.
+/// [0.001 0 0 0.001 0 0], or one of fewer than six numbers.
 pub fn top_matrix(font: *const Font) ?FontMatrix {
     assert(font.cff.data.len > 0);
-    assert(font.top_dict.data.len <= font.cff.data.len); // A part of it
+    assert(font.top_dict.data.len <= font.cff.data.len);
     var top = font.top_dict;
     return matrix_in(&top);
 }
@@ -389,14 +403,13 @@ pub fn font_dicts_count(font: *const Font) u32 {
     return count;
 }
 
-/// The FontMatrix of CID-keyed `font`'s font dictionary `index` (5176, 18), which its
-/// reader concatenates with the top dictionary's; null for a dictionary that gives
-/// none, or one the font hasn't.
+/// The FontMatrix of CID-keyed `font`'s font dictionary `index` (5176, 18), which its reader
+/// concatenates with the top one's; null for a dictionary without one, or none such.
 pub fn font_dict_matrix(font: *const Font, index: u32) ?FontMatrix {
     assert(cid_keyed(font));
     assert(index < font_dicts_max);
     var font_dict = index_get(font.font_dicts, index);
-    assert(font_dict.data.len <= font.cff.data.len); // A part of it
+    assert(font_dict.data.len <= font.cff.data.len);
     return matrix_in(&font_dict);
 }
 
@@ -426,7 +439,6 @@ pub fn charset(
     const sids = try alloc.alloc(u16, glyphs.count);
     @memset(sids, 0);
     var walk: CharsetWalk = .init(font, glyphs);
-    // Each turn names one glyph
     for (0..glyphs.count) |_| {
         const named = walk.next() orelse break;
         sids[named.glyph] = named.sid;
@@ -439,7 +451,6 @@ pub fn charset(
 fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
     assert(glyphs.count <= glyphs_max);
     var walk: CharsetWalk = .init(font, glyphs);
-    // Each turn names one glyph
     for (0..glyphs.count) |_| {
         const named = walk.next() orelse return 0;
         assert(named.glyph < glyphs.count);
@@ -448,9 +459,8 @@ fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
     return 0;
 }
 
-/// A charset read a glyph at a time (5176, 13): each glyph past `.notdef` with its SID
-/// (CID-keyed, its CID), from runs of consecutive SIDs. A predefined charset is read
-/// as ISOAdobe, glyph i SID i (the Expert ones are rare in PDFs).
+/// A charset read a glyph at a time (5176, 13): each glyph past `.notdef` with its SID or
+/// CID, from runs of them. A predefined charset is read as ISOAdobe, glyph i SID i.
 const CharsetWalk = struct {
     buffer: Buffer,
     glyphs: Glyphs,
@@ -503,16 +513,27 @@ const CharsetWalk = struct {
 /// CFF's Standard encoding (5176, appendix B): each code's SID, 0 for a code it leaves
 /// out. It runs through the standard strings in order, a run of codes at a time.
 pub const standard_encoding: [codes]u16 = standard: {
-    // Each run: its first code, its first SID and how many codes
-    const runs = [_][3]u16{
-        .{ 32, 1, 95 },   .{ 161, 96, 15 }, .{ 177, 111, 4 }, .{ 182, 115, 4 },
-        .{ 186, 119, 4 }, .{ 191, 123, 1 }, .{ 193, 124, 8 }, .{ 202, 132, 2 },
-        .{ 205, 134, 4 }, .{ 225, 138, 1 }, .{ 227, 139, 1 }, .{ 232, 140, 4 },
-        .{ 241, 144, 1 }, .{ 245, 145, 1 }, .{ 248, 146, 4 },
+    const Run = struct { code: u16, sid: u16, count: u16 };
+    const runs = [_]Run{
+        .{ .code = 32, .sid = 1, .count = 95 },
+        .{ .code = 161, .sid = 96, .count = 15 },
+        .{ .code = 177, .sid = 111, .count = 4 },
+        .{ .code = 182, .sid = 115, .count = 4 },
+        .{ .code = 186, .sid = 119, .count = 4 },
+        .{ .code = 191, .sid = 123, .count = 1 },
+        .{ .code = 193, .sid = 124, .count = 8 },
+        .{ .code = 202, .sid = 132, .count = 2 },
+        .{ .code = 205, .sid = 134, .count = 4 },
+        .{ .code = 225, .sid = 138, .count = 1 },
+        .{ .code = 227, .sid = 139, .count = 1 },
+        .{ .code = 232, .sid = 140, .count = 4 },
+        .{ .code = 241, .sid = 144, .count = 1 },
+        .{ .code = 245, .sid = 145, .count = 1 },
+        .{ .code = 248, .sid = 146, .count = 4 },
     };
     var table: [codes]u16 = @splat(0);
     for (runs) |run_of| {
-        for (0..run_of[2]) |k| table[run_of[0] + k] = run_of[1] + k;
+        for (0..run_of.count) |k| table[run_of.code + k] = run_of.sid + k;
     }
     assert(table[255] == 0);
     break :standard table;
@@ -541,12 +562,14 @@ const expert_encoding: [codes]u16 = .{
 
 /// A predefined encoding's SIDs by code (5176, 12): offset 0 Standard, 1 Expert. Null
 /// for a font with an encoding of its own (`encoding`).
+const encoding_standard = 0;
+const encoding_expert = 1;
 pub fn predefined_encoding(glyphs: Glyphs) ?*const [codes]u16 {
-    comptime assert(encodings_predefined == 2); // Standard and Expert
-    assert(glyphs.count <= glyphs_max); // As `glyphs_of` reads them
+    comptime assert(encodings_predefined == encoding_expert + 1);
+    assert(glyphs.count <= glyphs_max);
     return switch (glyphs.encoding_at) {
-        0 => &standard_encoding,
-        1 => &expert_encoding,
+        encoding_standard => &standard_encoding,
+        encoding_expert => &expert_encoding,
         else => null,
     };
 }
@@ -589,31 +612,30 @@ pub fn encoding(font: *const Font, glyphs: Glyphs) ?[codes]u16 {
             glyph += 1;
         }
     }
-    // Each code read names one glyph past `.notdef`: no more than a byte's codes a turn
-    assert(glyph <= 1 + @as(u32, count) * codes);
+    const glyphs_named_most = @as(u32, count) * codes;
+    assert(glyph <= 1 + glyphs_named_most);
     if (format_byte & encoding_has_supplements != 0) {
         encoding_supplements(font, glyphs, &buffer, &out);
     }
     return out;
 }
 
-/// An encoding's supplements, read from `buffer`'s cursor into `out` (5176, 12): their
-/// count, then each a code and the SID of the glyph it's given, found in the charset;
-/// a code given a SID the charset hasn't, `.notdef`.
+/// An encoding's supplements, read from `buffer`'s cursor into `out` (5176, 12): their count,
+/// then each a code and its glyph's SID, `.notdef` for one the charset hasn't.
 fn encoding_supplements(font: *const Font, glyphs: Glyphs, buffer: *Buffer, out: *[codes]u16) void {
     assert(glyphs.count <= glyphs_max);
     assert(buffer.cursor <= buffer.data.len);
     const count = buffer.get8();
     for (0..count) |_| {
-        if (buffer.cursor + 3 > buffer.data.len) break; // A code and its SID
+        const code_and_sid_bytes = 3;
+        if (buffer.cursor + code_and_sid_bytes > buffer.data.len) break;
         const code = buffer.get8();
         const sid: u16 = @intCast(buffer.get(2));
         out[code] = @intCast(glyph_of_sid(font, glyphs, sid));
     }
 }
 
-/// A subroutine by its biased number.
-// Assertions: the number comes from the font, outside data: one out of range is none.
+/// A subroutine by its biased number (5177, 4.7); one out of range is none.
 fn get_subr(index: Buffer, number: i32) Buffer {
     var buffer = index;
     const count = index_count(&buffer);
@@ -628,7 +650,7 @@ fn get_subr(index: Buffer, number: i32) Buffer {
 fn cid_glyph_subrs(font: *const Font, glyph: u32) Buffer {
     assert(font.fd_select.data.len > 0);
     const font_dict = font_dict_of(font, glyph) orelse return .{};
-    assert(font_dict.data.len <= font.cff.data.len); // A part of it
+    assert(font_dict.data.len <= font.cff.data.len);
     return get_subrs(font.cff, font_dict);
 }
 
@@ -644,9 +666,8 @@ fn font_dict_of(font: *const Font, glyph: u32) ?Buffer {
 /// FDSelect picks a font dictionary by a byte (5176, 19), so a font has no more it can
 /// pick.
 pub const font_dicts_max = 1 << 8;
-/// FDSelect format 3 (5176, 19): after its format byte, the count of its ranges, then
-/// each range's first glyph (two bytes) and font dictionary (one), then the glyph past
-/// the last range.
+/// FDSelect format 3 (5176, 19): its format byte and its ranges' count, then each range's
+/// first glyph and font dictionary, then the glyph past the last range.
 const fd_ranges_at = 3;
 const fd_range_first_bytes = 2;
 const fd_range_bytes = fd_range_first_bytes + 1;
@@ -654,9 +675,8 @@ const fd_range_bytes = fd_range_first_bytes + 1;
 /// has glyphs: one more than it takes to halve them to one.
 const fd_halvings_max = std.math.log2_int(u32, glyphs_max) + 1;
 
-/// The font dictionary CID-keyed `font`'s FDSelect picks for glyph `glyph` (5176, 19):
-/// format 0's byte for it; format 3's range holding it, found by halving, its ranges
-/// given in the order of their glyphs. Null for a glyph it picks none for.
+/// The font dictionary CID-keyed `font`'s FDSelect picks for glyph `glyph` (5176, 19), by its
+/// byte (format 0) or its range (format 3). Null for a glyph it picks none for.
 pub fn font_dict_index(font: *const Font, glyph: u32) ?u32 {
     assert(cid_keyed(font));
     var fd_select = font.fd_select;
@@ -668,19 +688,20 @@ pub fn font_dict_index(font: *const Font, glyph: u32) ?u32 {
     }
     if (format != 3) return null;
     const ranges = fd_select.get(2);
-    // The ranges starting at or before the glyph, of a font whose ranges go up
     var low: u32 = 0;
     var high: u32 = ranges;
     for (0..fd_halvings_max) |_| {
         if (low == high) break;
         const middle = low + (high - low) / 2;
         if (fd_range_first(font, middle) <= glyph) low = middle + 1 else high = middle;
-    } else unreachable; // Each halving at least halves the ranges left, 2^16 at most
+    } else unreachable;
     assert(low == high);
     assert(low <= ranges);
-    if (low == 0) return null; // Before the first range
-    const last = low - 1;
-    if (glyph >= fd_range_first(font, last + 1)) return null; // Past the last range's end
+    const ranges_starting_at_or_before = low;
+    if (ranges_starting_at_or_before == 0) return null;
+    const last = ranges_starting_at_or_before - 1;
+    const past_the_last_range = glyph >= fd_range_first(font, last + 1);
+    if (past_the_last_range) return null;
     var fd = font.fd_select;
     fd.seek(fd_ranges_at + @as(i64, last) * fd_range_bytes + fd_range_first_bytes);
     return fd.get8();
@@ -755,7 +776,8 @@ pub const Context = struct {
             const start: [2]i32 = .{ to_int(context.first_x), to_int(context.first_y) };
             context.vertex(.line, .{ start, .{ 0, 0 }, .{ 0, 0 } });
         }
-        assert(context.vertex_count - before <= 1); // A line back to the start, at most
+        const closing_lines_most = 1;
+        assert(context.vertex_count - before <= closing_lines_most);
     }
 
     /// The point put at (x, y), a charstring's start, with no shape open to close.
@@ -765,12 +787,11 @@ pub const Context = struct {
         context.y = y;
         context.first_x = x;
         context.first_y = y;
-        assert(context.vertex_count == before); // Nothing drawn by moving the start
+        assert(context.vertex_count == before);
     }
 
-    /// The current point put at (x, y), drawing nothing and leaving the shape open, as
-    /// a Type 1 charstring's `setcurrentpoint` puts it after a flex (Adobe Type 1 Font
-    /// Format, 6.4).
+    /// The current point put at (x, y), drawing nothing and leaving the shape open, as a Type
+    /// 1 charstring's `setcurrentpoint` puts it after a flex (Type 1, 6.4).
     pub fn put_point(context: *Context, x: f32, y: f32) void {
         context.x = x;
         context.y = y;
@@ -784,9 +805,10 @@ pub const Context = struct {
         context.first_x = context.x;
         context.first_y = context.y;
         context.vertex(.move, .{ .{ to_int(context.x), to_int(context.y) }, .{ 0, 0 }, .{ 0, 0 } });
-        // The move, after the last shape's closing line if it needed one
-        assert(context.vertex_count - before >= 1);
-        assert(context.vertex_count - before <= 2);
+        const moves = 1;
+        const closing_lines_most = 1;
+        assert(context.vertex_count - before >= moves);
+        assert(context.vertex_count - before <= moves + closing_lines_most);
     }
 
     pub fn line_to(context: *Context, dx: f32, dy: f32) void {
@@ -798,7 +820,7 @@ pub const Context = struct {
 
     pub fn curve_to(context: *Context, deltas: [6]f32) void {
         const before = context.vertex_count;
-        assert(before < std.math.maxInt(u32)); // Room to count one more
+        assert(before < std.math.maxInt(u32));
         const cx1 = context.x + deltas[0];
         const cy1 = context.y + deltas[1];
         const cx2 = cx1 + deltas[2];
@@ -810,7 +832,7 @@ pub const Context = struct {
             .{ to_int(cx1), to_int(cy1) },
             .{ to_int(cx2), to_int(cy2) },
         });
-        assert(context.vertex_count == before + 1); // One curve, its two control points in it
+        assert(context.vertex_count == before + 1);
     }
 };
 
@@ -830,6 +852,43 @@ pub fn to_int(x: f32) i32 {
 const operators_max = 1 << 20;
 const stack_max = 48;
 const subr_depth_max = 10;
+/// Type 2 charstring operators (5177, appendix A), `escape` starting the flexes'.
+const operators = struct {
+    const hstem = 1;
+    const vstem = 3;
+    const vmoveto = 4;
+    const rlineto = 5;
+    const hlineto = 6;
+    const vlineto = 7;
+    const rrcurveto = 8;
+    const callsubr = 10;
+    const @"return" = 11;
+    const endchar = 14;
+    const hstemhm = 18;
+    const hintmask = 19;
+    const cntrmask = 20;
+    const rmoveto = 21;
+    const hmoveto = 22;
+    const vstemhm = 23;
+    const rcurveline = 24;
+    const rlinecurve = 25;
+    const vvcurveto = 26;
+    const hhcurveto = 27;
+    const callgsubr = 29;
+    const vhcurveto = 30;
+    const hvcurveto = 31;
+};
+const flexes = struct {
+    const hflex = 34;
+    const flex = 35;
+    const hflex1 = 36;
+    const flex1 = 37;
+};
+/// The first bytes of a charstring's numbers (5177, 3.2): 16 bits, one of its own from 32 up,
+/// and 16.16 fixed point.
+const number_16_bits = 28;
+const numbers_from = 32;
+const number_fixed = 255;
 
 /// The interpreter's state: the operand stack and where it's reading.
 const Machine = struct {
@@ -839,16 +898,16 @@ const Machine = struct {
     mask_bits: u32 = 0,
     has_subrs: bool = false,
     subrs: Buffer,
-    charstring: Buffer, // Where it's reading: the glyph's, or a subroutine's
+    /// Where it's reading: the glyph's, or a subroutine's.
+    charstring: Buffer,
     returns: [subr_depth_max]Buffer = undefined,
     depth: u32 = 0,
     /// What an `endchar` with four more operands asks for: an accented glyph.
     accent: ?Accent = null,
 };
 
-/// An accented glyph as `endchar` gives it (5177, appendix C, the Type 1 `seac`): a
-/// base glyph and an accent glyph, each by its Standard encoding code, the accent
-/// moved by (dx, dy) from the base's origin.
+/// An accented glyph as `endchar` gives it (5177, appendix C): a base and an accent glyph by
+/// their Standard encoding codes, the accent moved by (dx, dy) from the base's origin.
 const Accent = struct { dx: f32, dy: f32, base: u8, accent: u8 };
 
 /// What one operator did: carry on (clearing the stack or not), end the glyph, or
@@ -867,14 +926,13 @@ pub fn run(font: *const Font, glyph: u32, context: *Context) bool {
         .failed => return false,
         .accented => |accent| accent,
     };
-    // Its parts are found by name: each code's Standard string, in the charset
     const glyphs = glyphs_of(font);
     const base = glyph_of_sid(font, glyphs, standard_encoding[accented.base]);
     const accent = glyph_of_sid(font, glyphs, standard_encoding[accented.accent]);
-    if (base == 0 or accent == 0) return false; // Parts the font hasn't: a damaged glyph
+    const has_both_parts = base != 0 and accent != 0;
+    if (!has_both_parts) return false;
     assert(base < glyphs.count);
     assert(accent < glyphs.count);
-    // A part that's accented itself is drawn as its own outline only: parts are plain
     context.start_at(0, 0);
     if (run_charstring(font, base, context) == .failed) return false;
     context.start_at(accented.dx, accented.dy);
@@ -889,7 +947,9 @@ fn run_charstring(font: *const Font, glyph: u32, context: *Context) Ending {
     };
     assert(machine.sp == 0);
     for (0..operators_max) |_| {
-        if (machine.charstring.cursor >= machine.charstring.data.len) return .failed; // No endchar
+        const ended_without_endchar =
+            machine.charstring.cursor >= machine.charstring.data.len;
+        if (ended_without_endchar) return .failed;
         const step = run_operator(font, glyph, context, &machine);
         switch (step) {
             .clear => machine.sp = 0,
@@ -908,40 +968,56 @@ fn run_operator(font: *const Font, glyph: u32, context: *Context, machine: *Mach
 
     const code = machine.charstring.get8();
     switch (code) {
-        0x13, 0x14 => {
-            // Hintmask and cntrmask: an implicit vstem first, then the mask's bytes
-            if (machine.in_header) machine.mask_bits += machine.sp / 2;
+        operators.hintmask, operators.cntrmask => {
+            const implicit_vstems = if (machine.in_header) machine.sp / 2 else 0;
+            machine.mask_bits += implicit_vstems;
             machine.in_header = false;
-            machine.charstring.skip(@intCast(div_ceil(u64, machine.mask_bits, 8)));
+            const mask_bytes = div_ceil(u64, machine.mask_bits, 8);
+            machine.charstring.skip(@intCast(mask_bytes));
             return .clear;
         },
-        0x01, 0x03, 0x12, 0x17 => {
-            machine.mask_bits += machine.sp / 2; // Stems: each pair is one more mask bit
+        operators.hstem, operators.vstem, operators.hstemhm, operators.vstemhm => {
+            const stems = machine.sp / 2;
+            machine.mask_bits += stems;
             return .clear;
         },
-        0x15, 0x04, 0x16 => return move_operator(context, machine, code),
-        0x05, 0x06, 0x07, 0x18, 0x19 => return line_operator(context, machine, code),
-        0x08, 0x1a, 0x1b, 0x1e, 0x1f => return curve_operator(context, machine, code),
-        0x0a, 0x1d => return call_operator(font, glyph, machine, code),
-        0x0b => {
+        operators.rmoveto,
+        operators.vmoveto,
+        operators.hmoveto,
+        => return move_operator(context, machine, code),
+        operators.rlineto,
+        operators.hlineto,
+        operators.vlineto,
+        operators.rcurveline,
+        operators.rlinecurve,
+        => return line_operator(context, machine, code),
+        operators.rrcurveto,
+        operators.vvcurveto,
+        operators.hhcurveto,
+        operators.vhcurveto,
+        operators.hvcurveto,
+        => return curve_operator(context, machine, code),
+        operators.callsubr,
+        operators.callgsubr,
+        => return call_operator(font, glyph, machine, code),
+        operators.@"return" => {
             if (machine.depth == 0) return .failed;
             machine.depth -= 1;
             machine.charstring = machine.returns[machine.depth];
             return .keep;
         },
-        0x0e => {
+        operators.endchar => {
             context.close_shape();
             machine.accent = accent_of(machine.stack[0..machine.sp]);
             return .done;
         },
-        0x0c => return flex_operator(context, machine),
+        escape => return flex_operator(context, machine),
         else => return push_number(machine, code),
     }
 }
 
-/// The accented glyph `endchar`'s operands ask for: its last four (a width may come
-/// before them), the two codes Standard encoding's; null for an `endchar` of fewer, or
-/// of codes outside a byte.
+/// The accented glyph `endchar`'s operands ask for: its last four, the two codes Standard
+/// encoding's; null for an `endchar` of fewer, or of codes outside a byte.
 fn accent_of(operands: []const f32) ?Accent {
     assert(operands.len <= stack_max);
     if (operands.len < 4) return null;
@@ -955,12 +1031,13 @@ fn accent_of(operands: []const f32) ?Accent {
 
 fn push_number(machine: *Machine, code: u8) Step {
     assert(machine.charstring.cursor >= 1);
-    if (code != 255 and code != 28 and code < 32) return .failed; // Reserved
+    const is_number = code >= numbers_from or code == number_16_bits;
+    if (!is_number) return .failed;
     var value: f32 = undefined;
-    if (code == 255) {
-        // 16.16 fixed point
+    if (code == number_fixed) {
         const fixed: i32 = @bitCast(machine.charstring.get(4));
-        value = @as(f32, @floatFromInt(fixed)) / 0x10000;
+        const one = 1 << 16;
+        value = @as(f32, @floatFromInt(fixed)) / one;
     } else {
         machine.charstring.skip(-1);
         const number: i16 = @bitCast(@as(u16, @truncate(read_int(&machine.charstring))));
@@ -974,15 +1051,16 @@ fn push_number(machine: *Machine, code: u8) Step {
 }
 
 fn move_operator(context: *Context, machine: *Machine, code: u8) Step {
-    assert(code == 0x15 or code == 0x04 or code == 0x16);
+    const by_both = code == operators.rmoveto;
+    assert(by_both or code == operators.vmoveto or code == operators.hmoveto);
     machine.in_header = false;
     const operands = machine.stack[0..machine.sp];
     switch (code) {
-        0x15 => {
+        operators.rmoveto => {
             if (operands.len < 2) return .failed;
             context.move_to(operands[operands.len - 2], operands[operands.len - 1]);
         },
-        0x04 => {
+        operators.vmoveto => {
             if (operands.len < 1) return .failed;
             context.move_to(0, operands[operands.len - 1]);
         },
@@ -995,37 +1073,34 @@ fn move_operator(context: *Context, machine: *Machine, code: u8) Step {
     return .clear;
 }
 
-/// A line operator (5177, 4.1): the whole lines its operands give, as each drawing
-/// operator draws its whole segments; operands past the last, or too few for one, draw
-/// nothing more. A font that ends a run of curves with an operator of none (pdf.js
-/// corpus: issue6132) draws its glyph whole.
+/// A line operator (5177, 4.1): the whole lines its operands give, any past the last drawing
+/// nothing more, as fonts end a run of curves with an operator of none.
 fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
     const operands = machine.stack[0..machine.sp];
     assert(operands.len <= stack_max);
     var i: u32 = 0;
     switch (code) {
-        0x05 => {
+        operators.rlineto => {
             while (i + 1 < operands.len) : (i += 2) context.line_to(operands[i], operands[i + 1]);
         },
-        0x06, 0x07 => {
-            // Lines that turn by a right angle each time, starting across or down
-            var across = code == 0x06;
+        operators.hlineto, operators.vlineto => {
+            var across = code == operators.hlineto;
             while (i < operands.len) : (i += 1) {
                 if (across) context.line_to(operands[i], 0) else context.line_to(0, operands[i]);
                 across = !across;
             }
         },
-        0x18 => {
-            // Curves, then a line
-            if (operands.len < 8) return .clear; // Too few for the curve and the line
+        operators.rcurveline => {
+            const a_curve_and_a_line = 6 + 2;
+            if (operands.len < a_curve_and_a_line) return .clear;
             while (i + 5 < operands.len - 2) : (i += 6) context.curve_to(operands[i..][0..6].*);
             if (i + 1 >= operands.len) return .failed;
             context.line_to(operands[i], operands[i + 1]);
         },
         else => {
-            // Lines, then a curve
-            assert(code == 0x19);
-            if (operands.len < 8) return .clear; // Too few for the line and the curve
+            assert(code == operators.rlinecurve);
+            const a_line_and_a_curve = 2 + 6;
+            if (operands.len < a_line_and_a_curve) return .clear;
             while (i + 1 < operands.len - 6) : (i += 2) {
                 context.line_to(operands[i], operands[i + 1]);
             }
@@ -1033,6 +1108,7 @@ fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
             context.curve_to(operands[i..][0..6].*);
         },
     }
+    assert(i <= operands.len);
     return .clear;
 }
 
@@ -1043,12 +1119,11 @@ fn curve_operator(context: *Context, machine: *Machine, code: u8) Step {
     assert(operands.len <= stack_max);
     var i: u32 = 0;
     switch (code) {
-        0x08 => {
+        operators.rrcurveto => {
             while (i + 5 < operands.len) : (i += 6) context.curve_to(operands[i..][0..6].*);
         },
-        0x1e, 0x1f => {
-            // Curves whose ends turn by a right angle each time
-            var vertical = code == 0x1e;
+        operators.vhcurveto, operators.hvcurveto => {
+            var vertical = code == operators.vhcurveto;
             while (i + 3 < operands.len) : (i += 4) {
                 const last: f32 = if (operands.len - i == 5) operands[i + 4] else 0;
                 if (vertical) {
@@ -1062,15 +1137,15 @@ fn curve_operator(context: *Context, machine: *Machine, code: u8) Step {
             }
         },
         else => {
-            // Curves that start and end level (hhcurveto) or upright (vvcurveto)
-            assert(code == 0x1a or code == 0x1b);
+            const starts_and_ends_level = code == operators.hhcurveto;
+            assert(starts_and_ends_level or code == operators.vvcurveto);
             var first: f32 = 0;
             if (operands.len & 1 != 0) {
                 first = operands[0];
                 i = 1;
             }
             while (i + 3 < operands.len) : (i += 4) {
-                if (code == 0x1b) {
+                if (starts_and_ends_level) {
                     const at = operands[i..][0..4];
                     context.curve_to(.{ at[0], first, at[1], at[2], at[3], 0 });
                 } else {
@@ -1081,13 +1156,15 @@ fn curve_operator(context: *Context, machine: *Machine, code: u8) Step {
             }
         },
     }
+    assert(i <= operands.len);
     return .clear;
 }
 
 fn call_operator(font: *const Font, glyph: u32, machine: *Machine, code: u8) Step {
-    assert(code == 0x0a or code == 0x1d);
+    const local = code == operators.callsubr;
+    assert(local or code == operators.callgsubr);
     assert(machine.depth <= subr_depth_max);
-    if (code == 0x0a and !machine.has_subrs) {
+    if (local and !machine.has_subrs) {
         if (font.fd_select.data.len > 0) machine.subrs = cid_glyph_subrs(font, glyph);
         machine.has_subrs = true;
     }
@@ -1097,9 +1174,10 @@ fn call_operator(font: *const Font, glyph: u32, machine: *Machine, code: u8) Ste
     if (machine.depth >= subr_depth_max) return .failed;
     machine.returns[machine.depth] = machine.charstring;
     machine.depth += 1;
-    machine.charstring = get_subr(if (code == 0x0a) machine.subrs else font.global_subrs, number);
+    machine.charstring = get_subr(if (local) machine.subrs else font.global_subrs, number);
     if (machine.charstring.data.len == 0) return .failed;
     machine.charstring.cursor = 0;
+    assert(machine.depth >= 1);
     return .keep;
 }
 
@@ -1109,23 +1187,23 @@ fn flex_operator(context: *Context, machine: *Machine) Step {
     const operands = machine.stack[0..machine.sp];
     assert(operands.len <= stack_max);
     switch (flex_kind) {
-        0x22 => {
+        flexes.hflex => {
             if (operands.len < 7) return .failed;
             context.curve_to(.{ operands[0], 0, operands[1], operands[2], operands[3], 0 });
             context.curve_to(.{ operands[4], 0, operands[5], -operands[2], operands[6], 0 });
         },
-        0x23 => {
+        flexes.flex => {
             if (operands.len < 13) return .failed;
             context.curve_to(operands[0..6].*);
             context.curve_to(operands[6..12].*);
         },
-        0x24 => {
+        flexes.hflex1 => {
             if (operands.len < 9) return .failed;
             const at = operands[0..9];
             context.curve_to(.{ at[0], at[1], at[2], at[3], at[4], 0 });
             context.curve_to(.{ at[5], 0, at[6], at[7], at[8], -(at[1] + at[3] + at[7]) });
         },
-        0x25 => {
+        flexes.flex1 => {
             if (operands.len < 11) return .failed;
             const dx = operands[0] + operands[2] + operands[4] + operands[6] + operands[8];
             const dy = operands[1] + operands[3] + operands[5] + operands[7] + operands[9];
@@ -1137,7 +1215,7 @@ fn flex_operator(context: *Context, machine: *Machine) Step {
         },
         else => return .failed,
     }
-    assert(context.vertex_count > 0);
+    assert(context.vertex_count >= 2);
     return .clear;
 }
 
@@ -1173,12 +1251,22 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     try std.testing.expectEqualStrings(".notdef", glyph_name(&font, sids[0]));
     try std.testing.expectEqualStrings("comma", glyph_name(&font, sids[1]));
     try std.testing.expectEqualStrings("A", glyph_name(&font, sids[3]));
-    try std.testing.expect(encoding(&font, glyphs) == null); // The standard one
+    const own_encoding = encoding(&font, glyphs);
+    try std.testing.expect(own_encoding == null);
     try std.testing.expectEqual(&standard_encoding, predefined_encoding(glyphs).?);
-    // Each glyph found by its SID, as an accented glyph's parts are
+}
+
+test "a glyph is found by its SID, and .notdef for one no glyph has" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
+    const glyphs = glyphs_of(&font);
+    const sids = try charset(std.testing.allocator, &font, glyphs);
+    defer std.testing.allocator.free(sids);
     try std.testing.expectEqual(@as(u32, 3), glyph_of_sid(&font, glyphs, sids[3]));
     try std.testing.expectEqual(@as(u32, 0), glyph_of_sid(&font, glyphs, 390));
-    // Its FontMatrix in 2048ths, as the TrueType Go font it was made from has them
+}
+
+test "a font made from a TrueType one gives its FontMatrix in 2048ths" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
     const matrix = top_matrix(&font).?;
     try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[0], 1e-6);
     try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[3], 1e-6);
@@ -1187,15 +1275,14 @@ test "a font's charset names its glyphs, by standard strings and its own" {
 
 test "an encoding's supplements give codes glyphs by SID, past its own codes" {
     const table = cff_table(@embedFile("../testdata/fonts/GoCubic.otf"));
-    // The font's table, then an encoding of format 0 with supplements: code 'B' its
-    // first glyph, then 'A' and 'C' given the glyphs of their SIDs
     const sids_font = init(table, 0).?;
     const sids = try charset(std.testing.allocator, &sids_font, glyphs_of(&sids_font));
     defer std.testing.allocator.free(sids);
-    const own = [_]u8{ encoding_has_supplements, 1, 'B', 2 };
-    // 'C' given SID 0x180, a standard string none of its glyphs is named
-    const supplements = [_]u8{ 'A', 0, @intCast(sids[3]), 'C', 0x01, 0x80 };
-    const data = try std.mem.concat(std.testing.allocator, u8, &.{ table, &own, &supplements });
+    const own_of_b_alone = [_]u8{ encoding_has_supplements, 1, 'B', 2 };
+    const sid_no_glyph_has = [_]u8{ 0x01, 0x80 };
+    const supplements = [_]u8{ 'A', 0, @intCast(sids[3]), 'C' } ++ sid_no_glyph_has;
+    const parts = [_][]const u8{ table, &own_of_b_alone, &supplements };
+    const data = try std.mem.concat(std.testing.allocator, u8, &parts);
     defer std.testing.allocator.free(data);
     const font = init(data, 0).?;
     var glyphs = glyphs_of(&font);
@@ -1217,39 +1304,56 @@ test "the predefined encodings name their codes' glyphs by standard string" {
 }
 
 test "a real number operand is read by its nibbles, and a damaged one as none" {
-    // 0.001, -2.5E-3 and 1E3, each ended by a nibble 0xf
     const reals = [_]struct { bytes: []const u8, value: f32 }{
         .{ .bytes = &.{ 30, 0x0a, 0x00, 0x1f }, .value = 0.001 },
         .{ .bytes = &.{ 30, 0xe2, 0xa5, 0xc3, 0xff }, .value = -2.5e-3 },
         .{ .bytes = &.{ 30, 0x1b, 0x3f }, .value = 1e3 },
-        .{ .bytes = &.{ 30, 0x1d, 0xff }, .value = 0 }, // A reserved nibble
-        .{ .bytes = &.{ 30, 0x11, 0x11 }, .value = 0 }, // Never ended
-        .{ .bytes = &.{139 + 7}, .value = 7 }, // A whole number
+        .{ .bytes = &.{139 + 7}, .value = 7 },
+    };
+    const damaged = [_][]const u8{
+        &.{ 30, 0x1d, 0xff },
+        &.{ 30, 0x11, 0x11 },
     };
     for (reals) |real| {
         var buffer: Buffer = .{ .data = real.bytes };
         try std.testing.expectApproxEqRel(real.value, read_number(&buffer), 1e-6);
     }
+    for (damaged) |bytes| {
+        var buffer: Buffer = .{ .data = bytes };
+        try std.testing.expectEqual(@as(f32, 0), read_number(&buffer));
+    }
 }
 
 test "a drawing operator draws the whole segments its operands give, none for too few" {
-    const operators = [_]u8{ 0x05, 0x06, 0x07, 0x08, 0x18, 0x19, 0x1a, 0x1b, 0x1e, 0x1f };
-    // As many operands as each takes for one segment, past it by one, and none
-    const one_segment = [_]u32{ 2, 1, 1, 6, 8, 8, 4, 4, 4, 4 };
-    for (operators, one_segment) |code, count| {
-        for ([_]u32{ 0, count - 1, count, count + 1 }) |given| {
-            var machine: Machine = .{ .subrs = .{}, .charstring = .{} };
-            @memset(machine.stack[0..given], 10);
-            machine.sp = given;
-            var context: Context = .{ .out = .{ .bounds = null } };
-            const step = if (code == 0x08 or code >= 0x1a)
-                curve_operator(&context, &machine, code)
-            else
-                line_operator(&context, &machine, code);
-            try std.testing.expectEqual(Step.clear, step);
-            const drawn = context.vertex_count > 0;
-            try std.testing.expectEqual(given >= count, drawn);
-        }
+    const line_operators = [_]u8{
+        operators.rlineto,    operators.hlineto,    operators.vlineto,
+        operators.rcurveline, operators.rlinecurve,
+    };
+    for (line_operators, [_]u32{ 2, 1, 1, 8, 8 }) |code, for_one_segment| {
+        try test_whole_segments(line_operator, code, for_one_segment);
+    }
+    const curve_operators = [_]u8{
+        operators.rrcurveto, operators.vvcurveto, operators.hhcurveto,
+        operators.vhcurveto, operators.hvcurveto,
+    };
+    for (curve_operators, [_]u32{ 6, 4, 4, 4, 4 }) |code, for_one_segment| {
+        try test_whole_segments(curve_operator, code, for_one_segment);
+    }
+}
+
+fn test_whole_segments(
+    draw: fn (*Context, *Machine, u8) Step,
+    code: u8,
+    for_one_segment: u32,
+) !void {
+    const one = for_one_segment;
+    for ([_]u32{ 0, one - 1, one, one + 1 }) |given| {
+        var machine: Machine = .{ .subrs = .{}, .charstring = .{} };
+        @memset(machine.stack[0..given], 10);
+        machine.sp = given;
+        var context: Context = .{ .out = .{ .bounds = null } };
+        try std.testing.expectEqual(Step.clear, draw(&context, &machine, code));
+        try std.testing.expectEqual(given >= one, context.vertex_count > 0);
     }
 }
 
@@ -1259,18 +1363,25 @@ test "endchar's last four operands ask for an accented glyph by Standard codes" 
     try std.testing.expectEqual(@as(u8, 'u'), accent.base);
     const accent_name = standard_strings[standard_encoding[accent.accent]];
     try std.testing.expectEqualStrings("dieresis", accent_name);
-    // A width before them changes nothing; fewer, or codes past a byte, ask for none
-    try std.testing.expectEqual(accent, accent_of(&.{ 500, 120, 25, 'u', 0xC8 }).?);
+    const with_a_width_before = accent_of(&.{ 500, 120, 25, 'u', 0xC8 });
+    try std.testing.expectEqual(accent, with_a_width_before.?);
     try std.testing.expect(accent_of(&.{ 25, 'u', 0xC8 }) == null);
-    try std.testing.expect(accent_of(&.{ 120, 25, 'u', 300 }) == null);
+    const past_a_byte = 300;
+    try std.testing.expect(accent_of(&.{ 120, 25, 'u', past_a_byte }) == null);
 }
 
 test "a CID-keyed font's FDSelect picks each glyph's font dictionary, by range or by byte" {
-    // Format 3: glyphs 0 to 9 dictionary 0, an empty range, 10 to 29 dictionary 1, then
-    // the sentinel, 30
-    const ranges = [_]u8{ 3, 0, 3, 0, 0, 0, 0, 10, 2, 0, 10, 1, 0, 30 };
-    // Dictionary 0 gives the FontMatrix [2 0 0 2 0 0], dictionary 1 none
-    const dicts = [_]u8{ 0, 2, 1, 1, 9, 11, 141, 139, 139, 141, 139, 139, 12, 7, 139, 17 };
+    const format_3 = 3;
+    const three_ranges = [_]u8{ 0, 3 };
+    const from_0_dictionary_0 = [_]u8{ 0, 0, 0 };
+    const from_10_none = [_]u8{ 0, 10, 2 };
+    const from_10_dictionary_1 = [_]u8{ 0, 10, 1 };
+    const to_30 = [_]u8{ 0, 30 };
+    const ranges = [_]u8{format_3} ++ three_ranges ++ from_0_dictionary_0 ++ from_10_none ++
+        from_10_dictionary_1 ++ to_30;
+    const matrix_twice_the_size = [_]u8{ 141, 139, 139, 141, 139, 139, 12, 7 };
+    const no_matrix = [_]u8{ 139, 17 };
+    const dicts = [_]u8{ 0, 2, 1, 1, 9, 11 } ++ matrix_twice_the_size ++ no_matrix;
     const whole: [64]u8 = @splat(0);
     var font: Font = .{
         .cff = .{ .data = &whole },
@@ -1288,10 +1399,11 @@ test "a CID-keyed font's FDSelect picks each glyph's font dictionary, by range o
     try std.testing.expectEqual(@as(f32, 2), matrix[0]);
     try std.testing.expectEqual(@as(f32, 2), matrix[3]);
     try std.testing.expect(font_dict_matrix(&font, 1) == null);
-    try std.testing.expect(font_dict_matrix(&font, 2) == null); // One it hasn't
-    // Format 0: a byte for each glyph, past them all dictionary 0
-    const bytes = [_]u8{ 0, 1, 0, 1 };
-    font.fd_select = .{ .data = &bytes };
+    const past_its_dictionaries = 2;
+    try std.testing.expect(font_dict_matrix(&font, past_its_dictionaries) == null);
+    const format_0 = 0;
+    const a_byte_a_glyph = [_]u8{ format_0, 1, 0, 1 };
+    font.fd_select = .{ .data = &a_byte_a_glyph };
     try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 0));
     try std.testing.expectEqual(@as(?u32, 0), font_dict_index(&font, 1));
     try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 2));
@@ -1299,7 +1411,6 @@ test "a CID-keyed font's FDSelect picks each glyph's font dictionary, by range o
 }
 
 test "an FDSelect of the most ranges finds each glyph's in a bounded number of halvings" {
-    // 65535 ranges of one glyph each, dictionary the glyph's low byte
     const ranges_count = std.math.maxInt(u16);
     var ranges: [fd_ranges_at + ranges_count * fd_range_bytes + fd_range_first_bytes]u8 =
         undefined;

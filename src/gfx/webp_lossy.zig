@@ -1,18 +1,7 @@
 //! VP8 key frames (RFC 6386), the bitstream of a lossy WebP (RFC 9649, 2.5), decoded to
-//! their luma: each macroblock's modes read from the first partition (19.3, 11), its
-//! coefficients from its row's token partition (13), dequantized (14.1) and inverted
-//! (14.3, 14.4) over its intra prediction (12), and the loop filter run over each row of
-//! macroblocks once the row is whole (15), its rows of luma handed on once the row
-//! below has been filtered, which reaches 3 samples into it. A picture's gray is made
-//! of its luma alone, as a JPEG's is of its Y (webp.zig): the chroma's coefficients are
-//! read past, never predicted, inverted or filtered. The memory taken is two rows of
-//! macroblocks, the row above's last line of luma and each column's contexts, whatever
-//! the picture's height.
-//!
-//! A frame whose data runs out shows the rows of macroblocks it reached, the last of
-//! them unfiltered at its lower edge; one whose data runs out in its first row, or whose
-//! header can't be read, is refused, as are interframes, which never stand alone, and
-//! frames not for display.
+//! their luma alone, their chroma read past: a row of macroblocks at a time, each handed on
+//! once the row below it is filtered, in the memory of two rows. A frame whose data runs out
+//! shows the rows of macroblocks it reached; one that reaches none is refused.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -91,15 +80,14 @@ pub fn frame_size(data: []const u8) ?rows.Size {
 /// before its data ran out.
 pub const Reached = enum { whole, cut };
 
-/// Decodes the key frame in `data`, handing its luma to `out` row by row, top to bottom,
-/// each `frame_size`'s width (`out.put_row(luma)`): every row, or those its data reached.
-/// The memory is `work`'s.
+/// Decodes the key frame in `data`, handing its luma to `out` row by row, top to bottom
+/// (`out.put_row(luma)`): every row, or those its data reached. The memory is `work`'s.
 pub fn decode(work: Allocator, data: []const u8, out: anytype) Error!Reached {
     const size = frame_size(data) orelse return error.BadWebp;
     const tag = @as(u32, data[0]) | @as(u32, data[1]) << 8 | @as(u32, data[2]) << 16;
     const after_header = data[header_bytes..];
-    // A first partition past the data is read as far as it goes: a frame cut short
-    const first_size = @min(tag >> first_size_shift, after_header.len);
+    const first_size_told = tag >> first_size_shift;
+    const first_size = @min(first_size_told, after_header.len);
     var first = BoolReader.init(after_header[0..first_size]);
     const header = try read_header(&first);
     var frame = try Frame.init(work, size, &header);
@@ -110,7 +98,8 @@ pub fn decode(work: Allocator, data: []const u8, out: anytype) Error!Reached {
         const tokens = &frame.partitions[row % frame.partition_count];
         frame.reconstruct_row(&first, tokens, row);
         if (first.ran_out() or tokens.ran_out()) {
-            if (row == 0) return error.BadWebp; // Not one row: nothing to show
+            const nothing_to_show = row == 0;
+            if (nothing_to_show) return error.BadWebp;
             frame.emit_waiting(out, row - 1, &emitted);
             return .cut;
         }
@@ -121,16 +110,13 @@ pub fn decode(work: Allocator, data: []const u8, out: anytype) Error!Reached {
     }
     frame.emit_waiting(out, frame.rows - 1, &emitted);
     assert(emitted == size.height);
-    // The last row of macroblocks reaches the picture's last line, cropped there (9.1)
+    // RFC 6386, 9.1
     assert(emitted > (frame.rows - 1) * macroblock_side);
     return .whole;
 }
 
-/// The boolean entropy decoder (7.3), its input read ahead several bytes at a time:
-/// `value` holds the bits read not yet decided past, the next decision made on its 8
-/// bits above the last `bits`, and `range` is the interval's width, 128 to 255 between
-/// decisions. Past its data it reads zeros, counted, so a cut partition is seen
-/// (`ran_out`) rather than read on.
+/// The boolean entropy decoder (7.3): `value` holds the bits read ahead, a decision made on
+/// the 8 above the last `bits`, and `range` is the interval's width. Past its data, zeros.
 const BoolReader = struct {
     data: []const u8,
     at: u32 = 0,
@@ -144,8 +130,7 @@ const BoolReader = struct {
     /// Bits read ahead at the most: `value` keeps the decision's 8 above them, in 64.
     const ahead_most = 48;
     /// The bytes past a partition's end its last decisions may read: the two the RFC's
-    /// decoder reads before its first (7.3), as zeros. A partition cut shorter reads
-    /// further.
+    /// decoder reads before its first (7.3). A partition cut shorter reads further.
     const end_slack = 2;
     const even_odds = 128;
 
@@ -189,10 +174,9 @@ const BoolReader = struct {
         } else {
             reader.range = split;
         }
-        // Back to at least 128: the interval doubled as often as its width is short
-        const shift = @clz(@as(u8, @intCast(reader.range)));
-        reader.range <<= @intCast(shift);
-        reader.bits -= shift;
+        const doublings_to_even_odds = @clz(@as(u8, @intCast(reader.range)));
+        reader.range <<= @intCast(doublings_to_even_odds);
+        reader.bits -= doublings_to_even_odds;
         return bit;
     }
 
@@ -239,13 +223,13 @@ fn read_tree(reader: *BoolReader, tree: []const i8, probabilities: []const u8) u
     assert(tree.len == 2 * probabilities.len);
     assert(tree.len > 0);
     var index: u32 = 0;
-    // Each step goes a level down: no deeper than the tree has pairs
-    for (0..probabilities.len) |_| {
+    const levels_most = probabilities.len;
+    for (0..levels_most) |_| {
         const next = tree[index + @intFromBool(reader.read(probabilities[index / 2]))];
         if (next <= 0) return @intCast(-next);
         index = @intCast(next);
     }
-    unreachable; // A leaf is within as many steps as there are pairs
+    unreachable;
 }
 
 /// The luma modes of a macroblock (8.2): the four that predict it whole, and the one
@@ -286,7 +270,6 @@ comptime {
 
 /// The subblock mode a macroblock predicted whole stands for, for its neighbours'
 /// contexts (11.3, item 4).
-// Assertions: a table of an enum's values, each of which is valid
 fn standing_mode(luma: LumaMode) SubblockMode {
     assert(luma != .subblocks);
     return switch (luma) {
@@ -344,14 +327,16 @@ const Quantizers = struct {
 /// key frame has.
 fn read_header(reader: *BoolReader) Error!Header {
     var header: Header = .{};
-    // The colour space must be YUV (9.2); clamping is done either way
-    if (reader.flag()) return error.BadWebp;
-    _ = reader.flag();
+    const is_yuv = !reader.flag();
+    if (!is_yuv) return error.BadWebp;
+    const clamping_needless = reader.flag();
+    _ = clamping_needless;
     if (reader.flag()) read_segmentation(reader, &header.segmentation);
     read_filter(reader, &header.filter);
     header.partition_count = @as(u32, 1) << @intCast(reader.literal(2));
     read_quantizers(reader, &header.quantizers);
-    _ = reader.flag(); // Whether the probabilities last past this frame: there's no other
+    const lasts_past_this_frame = reader.flag();
+    _ = lasts_past_this_frame;
     read_probabilities(reader, &header.probabilities);
     if (reader.flag()) header.skip_probability = @intCast(reader.literal(8));
     assert(header.partition_count <= partitions_max);
@@ -365,8 +350,8 @@ fn read_segmentation(reader: *BoolReader, segmentation: *Segmentation) void {
     segmentation.update_map = reader.flag();
     const update_data = reader.flag();
     if (update_data) {
-        // 1 for values that stand alone, 0 for deltas from the frame's (19.2)
-        segmentation.absolute = reader.flag();
+        const stands_alone = reader.flag();
+        segmentation.absolute = stands_alone;
         for (&segmentation.quantizer) |*value| value.* = reader.signed_if_flagged(7);
         for (&segmentation.filter_level) |*value| value.* = reader.signed_if_flagged(6);
     }
@@ -429,9 +414,8 @@ fn read_probabilities(reader: *BoolReader, probabilities: *tables.Probabilities)
 /// the luma DCs' (Y2) and chroma's.
 const Dequant = struct { y: [2]i32, y2: [2]i32, uv: [2]i32 };
 
-/// How the tables' factors are scaled and kept for the luma DCs' block and for chroma
-/// (14.1, `dequant_init`): its DC's doubled, its AC's 155 hundredths and at least 8,
-/// and chroma's DC at most 132.
+/// How the tables' factors are scaled and kept for the luma DCs' block (Y2) and for chroma
+/// (14.1, `dequant_init`).
 const y2_dc_times = 2;
 const y2_ac_hundredths = 155;
 const y2_ac_least = 8;
@@ -473,17 +457,15 @@ const Strength = struct {
     subblock_edge: i32 = 0,
 };
 
-/// The filter's sharpness (15.4): the interior limit halved up to sharpness 4 and
-/// quartered past it, and kept to 9 less the sharpness. A key frame's high edge
-/// variance threshold: 1 from level 15, 2 from level 40.
+/// The filter's sharpness (15.4): the most the interior limit is only halved at, and what
+/// it's kept to less the sharpness; then a key frame's levels of a higher hev threshold.
 const sharpness_halved_most = 4;
 const interior_sharp_most = 9;
 const hev_level_low = 15;
 const hev_level_high = 40;
 
-/// The filter of a macroblock of `segment`, predicted by subblocks or not (15.4, 9.3,
-/// 9.4): the frame's level or its segment's, adjusted for the intra frame and for the
-/// subblock mode, and kept within 6 bits.
+/// The filter of a macroblock of `segment`, predicted by subblocks or not (15.4, 9.3, 9.4):
+/// the frame's level or its segment's, adjusted, and kept within 6 bits.
 fn strength_of(header: *const Header, segment: u32, subblocks: bool) Strength {
     assert(segment < segment_count);
     const filter = &header.filter;
@@ -610,9 +592,8 @@ const Frame = struct {
         return frame.columns * macroblock_side;
     }
 
-    /// The token partitions in `data`, after the first (9.5): each's size in 3 bytes but
-    /// the last's, which is the rest. One that runs past the data is read as far as it
-    /// goes, and those after it are empty: a frame cut short.
+    /// The token partitions in `data`, after the first (9.5): each's size in 3 bytes but the
+    /// last's, which is the rest. One past the data's end is read as far as it goes.
     fn split_partitions(frame: *Frame, data: []const u8) Error!void {
         const count = frame.partition_count;
         assert(count >= 1);
@@ -660,10 +641,8 @@ const Frame = struct {
         assert(left.modes.len == subblocks_across);
     }
 
-    /// The samples a macroblock is predicted from, into `local`'s first row and column:
-    /// the row above's last line (unfiltered), its above-right 4 and the sample
-    /// above-left, and the column to the left, as the frame's edges have them (12.2,
-    /// 12.3).
+    /// The samples a macroblock is predicted from, into `local`'s first row and column, as the
+    /// frame's edges have them (12.2, 12.3): the row above's last line unfiltered.
     fn edges_into(frame: *const Frame, local: *Local, column: u32, row: u32) void {
         assert(column < frame.columns);
         assert(row < frame.rows);
@@ -710,10 +689,8 @@ const Frame = struct {
         assert(frame.top.len == stride_now);
     }
 
-    /// The loop filter over row `row`, in the window's second half, macroblock by
-    /// macroblock (15.1): its left edge, its subblocks' vertical edges, its top edge,
-    /// which reaches into the row above, then its subblocks' horizontal edges. None
-    /// when the frame's level is 0.
+    /// The loop filter over row `row`, in the window's second half, macroblock by macroblock
+    /// (15.1), each one's top edge reaching into the row above. None at level 0.
     fn filter_row(frame: *Frame, row: u32) void {
         assert(row < frame.rows);
         if (frame.header.filter.level == 0) return;
@@ -737,9 +714,8 @@ const Frame = struct {
         assert(frame.window.len == window_rows * stride_now);
     }
 
-    /// Hands on the lines of macroblock row `row`, waiting in the window's first half:
-    /// those inside the picture, cropped to its width (9.1). `emitted` counts the lines
-    /// handed on.
+    /// Hands on the lines of macroblock row `row`, waiting in the window's first half, cropped
+    /// to the picture (9.1), counted in `emitted`.
     fn emit_waiting(frame: *const Frame, out: anytype, row: u32, emitted: *u32) void {
         assert(row < frame.rows);
         assert(emitted.* == row * macroblock_side);
@@ -761,8 +737,7 @@ const Frame = struct {
     }
 };
 
-/// A macroblock's prediction record (19.3): its segment, whether it has coefficients,
-/// its luma mode and subblocks' modes, its chroma mode read past. The modes along its
+/// A macroblock's prediction record (19.3), its chroma mode read past. The modes along its
 /// right and lower sides are left in `left` and `above` for the macroblocks after it.
 fn read_macroblock(
     reader: *BoolReader,
@@ -803,9 +778,10 @@ fn read_macroblock(
     }
     _ = read_tree(reader, &chroma_tree, &chroma_probabilities);
     assert(macroblock.segment < segment_count);
-    // What the macroblocks after it read: its last column's and last row's modes
-    assert(left.modes[subblocks_across - 1] == macroblock.modes[subblock_count - 1]);
-    assert(above.modes[subblocks_across - 1] == macroblock.modes[subblock_count - 1]);
+    const last_column = left.modes[subblocks_across - 1];
+    const last_row = above.modes[subblocks_across - 1];
+    assert(last_column == macroblock.modes[subblock_count - 1]);
+    assert(last_row == macroblock.modes[subblock_count - 1]);
     return macroblock;
 }
 
@@ -829,7 +805,22 @@ const BlockType = enum(u8) { y_after_y2, y2, chroma, y_whole };
 /// One block type's coefficient probabilities: by band, context and the tree's node.
 const TypeProbabilities = [tables.bands][tables.contexts][tables.token_nodes]u8;
 
+/// The most a token's magnitude comes to, its last category's extra bits all set, and the
+/// most it's dequantized by.
+const magnitude_most = most: {
+    const last = category_bases.len - 1;
+    break :most category_bases[last] + (1 << category_probabilities[last].len) - 1;
+};
+const factor_most = most: {
+    const last = tables.quantizer_indices - 1;
+    const dc_most = tables.dc_quantizers[last] * y2_dc_times;
+    const ac_most = @divTrunc(tables.ac_quantizers[last] * y2_ac_hundredths, 100);
+    break :most @max(dc_most, ac_most);
+};
+
 comptime {
+    assert(magnitude_most == 2114);
+    assert(magnitude_most * factor_most <= std.math.maxInt(i32));
     assert(category_probabilities.len == category_bases.len);
     assert(bands.len == coefficient_count);
     var seen: [coefficient_count]bool = @splat(false);
@@ -837,10 +828,8 @@ comptime {
     for (seen) |each| assert(each);
 }
 
-/// The tokens of a block (13.2, 13.3) from position `first`, read with its type's
-/// `probabilities` and `context_first` (how many of its neighbours had coefficients),
-/// dequantized by `factors` (DC's, then AC's) into `out` in raster order: the position
-/// after the last token read, its end of block's, or 16.
+/// The tokens of a block (13.2, 13.3) from position `first`, `context_first` how many of its
+/// neighbours had any, dequantized by `factors` (DC's, AC's) into `out`: the position after.
 fn read_block(
     reader: *BoolReader,
     probabilities: *const TypeProbabilities,
@@ -855,8 +844,8 @@ fn read_block(
     var after_zero = false;
     for (first..coefficient_count) |position| {
         const node = &probabilities[bands[position]][context];
-        // No end of block follows a zero (13.2)
-        if (!after_zero and !reader.read(node[0])) return @intCast(position);
+        const may_end = !after_zero;
+        if (may_end and !reader.read(node[0])) return @intCast(position);
         if (!reader.read(node[1])) {
             context = 0;
             after_zero = true;
@@ -866,7 +855,6 @@ fn read_block(
         context = if (magnitude == 1) 1 else 2;
         after_zero = false;
         const value = if (reader.flag()) -magnitude else magnitude;
-        // Its magnitude is at most 2114 and a factor 314: the product fits 32 bits
         out[zigzag[position]] = @truncate(value * factors[@intFromBool(position > 0)]);
     }
     return coefficient_count;
@@ -895,19 +883,18 @@ fn read_magnitude(reader: *BoolReader, node: *const [tables.token_nodes]u8) i32 
     }
     const magnitude = category_bases[category] + extra;
     assert(magnitude >= category_bases[0]);
+    assert(magnitude <= magnitude_most);
     return magnitude;
 }
 
-/// A macroblock's luma residue: each subblock's dequantized coefficients in raster
-/// order, the DCs its luma DC block brought among them, and whether any block had any
-/// (15.1), which has the loop filter filter its inner edges.
+/// A macroblock's luma residue: each subblock's dequantized coefficients in raster order, and
+/// whether any block had any, for the loop filter to filter its inner edges (15.1).
 const Residue = struct {
     y: [subblock_count]Block,
     nonzero: bool,
 
-    /// A macroblock without coefficients (11.1): none, nor any for its neighbours'
-    /// contexts, but the luma DCs' of a macroblock predicted by subblocks, which has no
-    /// luma DC block to leave.
+    /// A macroblock without coefficients (11.1): none for its neighbours' contexts either, but
+    /// the luma DCs' of one predicted by subblocks, which has no such block to leave.
     fn clear(
         residue: *Residue,
         macroblock: *const Macroblock,
@@ -927,9 +914,8 @@ const Residue = struct {
         assert(!residue.nonzero);
     }
 
-    /// A macroblock's coefficients (19.3, `residual_data()`): its luma DCs' block when
-    /// it's predicted whole, then its 16 luma blocks, its 4 of U and 4 of V, read past.
-    /// The contexts along its sides are left in `above` and `left`.
+    /// A macroblock's coefficients (19.3, `residual_data()`), chroma's read past. The contexts
+    /// along its sides are left in `above` and `left`.
     fn read(
         residue: *Residue,
         reader: *BoolReader,
@@ -1036,7 +1022,7 @@ fn inverse_walsh(input: *const Block) Block {
         const b1 = line[1] + line[2];
         const c1 = line[1] - line[2];
         const d1 = line[0] - line[3];
-        // Kept in 16 bits, as the transform's output is (14.3)
+        // RFC 6386, 14.3
         output[4 * i] = @truncate((a1 + b1 + 3) >> 3);
         output[4 * i + 1] = @truncate((c1 + d1 + 3) >> 3);
         output[4 * i + 2] = @truncate((a1 - b1 + 3) >> 3);
@@ -1068,10 +1054,19 @@ fn inverse_dct(input: *const Block, out: *[coefficient_count]i32) bool {
     for (input[1..]) |value| any_ac = any_ac or value != 0;
     if (!any_ac) {
         if (input[0] == 0) return false;
-        // The DC alone spreads evenly: what the transform gives, worked out once
-        @memset(out, (@as(i32, input[0]) + 4) >> 3);
+        @memset(out, dc_alone_spread(input[0]));
         return true;
     }
+    inverse_dct_whole(input, out);
+    return true;
+}
+
+/// What the transform gives everywhere for a DC alone.
+fn dc_alone_spread(dc: i16) i32 {
+    return (@as(i32, dc) + 4) >> 3;
+}
+
+fn inverse_dct_whole(input: *const Block, out: *[coefficient_count]i32) void {
     var middle: [coefficient_count]i32 = undefined;
     for (0..subblock_side) |i| {
         const a1 = @as(i32, input[i]) + input[8 + i];
@@ -1094,9 +1089,8 @@ fn inverse_dct(input: *const Block, out: *[coefficient_count]i32) bool {
         out[4 * i + 1] = (b1 + c1 + 4) >> 3;
         out[4 * i + 2] = (b1 - c1 + 4) >> 3;
     }
-    assert(any_ac);
     assert(middle.len == coefficient_count);
-    return true;
+    assert(out.len == coefficient_count);
 }
 
 fn clamp_byte(value: i32) u8 {
@@ -1111,9 +1105,8 @@ fn average3(x: i32, y: i32, z: i32) i32 {
     return (x + y + y + z + 2) >> 2;
 }
 
-/// A macroblock reconstructed with the samples it's predicted from (12.3): its first
-/// line the line above it, the sample above-left first and the 4 above-right last, and
-/// each line after it a line of its luma after the sample to its left.
+/// A macroblock reconstructed with the samples it's predicted from (12.3): the line above it,
+/// from above-left to the 4 above-right, then its own, each after the sample to its left.
 const Local = struct {
     samples: [lines * stride]u8,
 
@@ -1135,7 +1128,6 @@ const Local = struct {
         column: u32,
         row: u32,
     ) void {
-        // Paired with `Residue.clear`: a macroblock without coefficients has none
         if (macroblock.skip) assert(!residue.nonzero);
         if (macroblock.luma != .subblocks) {
             local.predict_whole(macroblock.luma, column > 0, row > 0);
@@ -1144,15 +1136,14 @@ const Local = struct {
             }
             return;
         }
-        // The subblocks along the right take the above-right samples of the first
-        // (12.3): the lines above them end in those, past the macroblock
-        const right_at = Local.index(0, 1 + macroblock_side);
+        // RFC 6386, 12.3
+        const above_right_at = Local.index(0, 1 + macroblock_side);
         for (1..subblocks_across) |down| {
             const line: u32 = @intCast(down * subblock_side);
             const target = Local.index(line, 1 + macroblock_side);
             @memcpy(
                 local.samples[target..][0..subblock_side],
-                local.samples[right_at..][0..subblock_side],
+                local.samples[above_right_at..][0..subblock_side],
             );
         }
         for (macroblock.modes, &residue.y, 0..) |mode, *block, index_block| {
@@ -1186,9 +1177,8 @@ const Local = struct {
         assert(above.len == macroblock_side);
     }
 
-    /// A whole macroblock's DC prediction (12.2): the mean of its 16 samples above and
-    /// 16 to the left, or of one side's 16 at the frame's top or left edge, or 128 in
-    /// its top-left corner.
+    /// A whole macroblock's DC prediction (12.2): the mean of its samples above and to the
+    /// left, of one side's at the frame's top or left edge, or `dc_alone` in its corner.
     fn dc_whole(local: *const Local, has_left: bool, has_above: bool) u8 {
         var sum: u32 = 0;
         var count: u32 = 0;
@@ -1204,10 +1194,11 @@ const Local = struct {
             count += macroblock_side;
         }
         if (count == 0) return dc_alone;
-        assert(sum <= count * std.math.maxInt(u8)); // Their mean is a byte
         const shift = std.math.log2_int(u32, count);
         assert(@as(u32, 1) << shift == count);
-        return @intCast((sum + count / 2) >> shift);
+        const mean = (sum + count / 2) >> shift;
+        assert(mean <= std.math.maxInt(u8));
+        return @intCast(mean);
     }
 
     /// Subblock `index_block`'s prediction in `mode` (12.3): from the 8 samples above it
@@ -1216,16 +1207,15 @@ const Local = struct {
         assert(index_block < subblock_count);
         const line: u32 = 1 + (index_block / subblocks_across) * subblock_side;
         const column: u32 = 1 + (index_block % subblocks_across) * subblock_side;
-        // The RFC's E: the left column bottom up, then the corner and the 8 above
         var edge: SubblockEdge = undefined;
-        for (0..subblock_side) |i| {
+        const left_bottom_up = edge[0..subblock_side];
+        for (left_bottom_up, 0..) |*sample, i| {
             const down: u32 = @intCast(subblock_side - 1 - i);
-            edge[i] = local.samples[Local.index(line + down, column - 1)];
+            sample.* = local.samples[Local.index(line + down, column - 1)];
         }
+        const corner_and_above = edge[subblock_side..];
         const above_at = Local.index(line - 1, column - 1);
-        for (0..1 + 2 * subblock_side) |i| {
-            edge[subblock_side + i] = local.samples[above_at + i];
-        }
+        for (corner_and_above, 0..) |*sample, i| sample.* = local.samples[above_at + i];
         var block: Subblock = undefined;
         subblock_prediction(&block, &edge, mode);
         for (block, 0..) |values, down| {
@@ -1247,7 +1237,8 @@ const Local = struct {
         const line: u32 = 1 + (index_block / subblocks_across) * subblock_side;
         const column: u32 = 1 + (index_block % subblocks_across) * subblock_side;
         var residue: [coefficient_count]i32 = undefined;
-        if (!inverse_dct(coefficients, &residue)) return; // All zero: the prediction stands
+        const any = inverse_dct(coefficients, &residue);
+        if (!any) return;
         for (0..subblock_side) |down| {
             const at = Local.index(line + @as(u32, @intCast(down)), column);
             const values = residue[down * subblock_side ..][0..subblock_side];
@@ -1261,16 +1252,13 @@ const Local = struct {
 
 /// A subblock's samples, line by line.
 const Subblock = [subblock_side][subblock_side]i32;
-/// A subblock's edge, the RFC's E (12.3) carried on past the 4 above to the 4
-/// above-right: the left column bottom up (`[0..4]`), the corner (`[4]`), the 4 above
-/// (`[5..9]`) and the 4 above-right (`[9..13]`). The RFC's A[i] is `[5 + i]` and its
-/// L[i] is `[3 - i]`.
+/// A subblock's edge, the RFC's E (12.3): the left column bottom up, the corner, the 4 above
+/// and the 4 above-right. The RFC's A[i] is `[5 + i]` and its L[i] is `[3 - i]`.
 const SubblockEdge = [3 * subblock_side + 1]i32;
 const corner_at = subblock_side;
 const above_from = subblock_side + 1;
 
 /// A subblock's prediction in `mode` (12.3, `subblock_intra_predict`).
-// Assertions: means of the edge's samples, each a byte: every value they make is one
 fn subblock_prediction(block: *Subblock, e: *const SubblockEdge, mode: SubblockMode) void {
     const a = e[above_from..];
     switch (mode) {
@@ -1283,17 +1271,17 @@ fn subblock_prediction(block: *Subblock, e: *const SubblockEdge, mode: SubblockM
             for (line, 0..) |*value, c| value.* = clamp_byte(e[3 - r] + a[c] - e[corner_at]);
         },
         .vertical => for (0..subblock_side) |c| {
-            // Each above sample smoothed with its neighbours, the corner the first's left
-            const value = average3(e[corner_at + c], a[c], a[c + 1]);
-            for (block) |*line| line[c] = value;
+            const smoothed = average3(e[corner_at + c], a[c], a[c + 1]);
+            for (block) |*line| line[c] = smoothed;
         },
         .horizontal => {
-            // L[-1] is the corner; the last line takes L[3] twice, there being no L[4]
+            const corner = e[corner_at];
+            const l = [_]i32{ e[3], e[2], e[1], e[0] };
             const lefts = [_]i32{
-                average3(e[4], e[3], e[2]),
-                average3(e[3], e[2], e[1]),
-                average3(e[2], e[1], e[0]),
-                average3(e[1], e[0], e[0]),
+                average3(corner, l[0], l[1]),
+                average3(l[0], l[1], l[2]),
+                average3(l[1], l[2], l[3]),
+                average3(l[2], l[3], l[3]),
             };
             for (block, lefts) |*line, value| @memset(line, value);
         },
@@ -1304,7 +1292,6 @@ fn subblock_prediction(block: *Subblock, e: *const SubblockEdge, mode: SubblockM
 
 /// The diagonal modes down-left, down-right and vertical-right (12.3), each line along
 /// its diagonal one value.
-// Assertions: means of the edge's samples, each a byte: every value they make is one
 fn diagonal_prediction(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode) void {
     const a = e[above_from..];
     switch (mode) {
@@ -1324,7 +1311,7 @@ fn diagonal_prediction(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode)
             b[3][1] = b[1][3];
             b[2][3] = average3(a[5], a[6], a[7]);
             b[3][2] = b[2][3];
-            b[3][3] = average3(a[6], a[7], a[7]); // There's no A[8]
+            b[3][3] = average3(a[6], a[7], a[7]);
         },
         .down_right => {
             b[3][0] = average3(e[0], e[1], e[2]);
@@ -1362,12 +1349,11 @@ fn diagonal_prediction(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode)
             b[1][3] = average3(e[6], e[7], e[8]);
             b[0][3] = average2(e[7], e[8]);
         },
-        else => unreachable, // The others are `subblock_prediction`'s and `diagonal_rest`'s
+        else => unreachable,
     }
 }
 
 /// The diagonal modes vertical-left, horizontal-down and horizontal-up (12.3).
-// Assertions: means of the edge's samples, each a byte: every value they make is one
 fn diagonal_rest(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode) void {
     const a = e[above_from..];
     switch (mode) {
@@ -1386,7 +1372,6 @@ fn diagonal_rest(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode) void 
             b[0][3] = b[2][2];
             b[3][2] = average3(a[3], a[4], a[5]);
             b[1][3] = b[3][2];
-            // The last two leave the pattern (12.3)
             b[2][3] = average3(a[4], a[5], a[6]);
             b[3][3] = average3(a[5], a[6], a[7]);
         },
@@ -1420,18 +1405,17 @@ fn diagonal_rest(b: *Subblock, e: *const SubblockEdge, mode: SubblockMode) void 
             b[2][0] = b[1][2];
             b[1][3] = average3(l[2], l[3], l[3]);
             b[2][1] = b[1][3];
-            // No sample lies on the rest's diagonals: the lowest left one stands
-            b[2][2] = l[3];
-            b[2][3] = l[3];
-            for (&b[3]) |*value| value.* = l[3];
+            const lowest_left = l[3];
+            b[2][2] = lowest_left;
+            b[2][3] = lowest_left;
+            for (&b[3]) |*value| value.* = lowest_left;
         },
-        else => unreachable, // The others are `subblock_prediction`'s and `diagonal_prediction`'s
+        else => unreachable,
     }
 }
 
-/// An edge the loop filter crosses: the sample just after it at its start, `step`
-/// apart across it (1 for a vertical edge, the stride for a horizontal one), and
-/// `along` apart along it.
+/// An edge the loop filter crosses: the sample just after it at its start, `step` apart
+/// across it and `along` apart along it.
 const Edge = struct { at: u32, step: u32, along: u32 };
 
 /// Whether an edge is between macroblocks or between subblocks (15.1).
@@ -1591,4 +1575,14 @@ fn macroblock_segment(samples: []u8, at: u32, step: u32, strength: Strength) voi
     const a2 = clamp_signed((9 * difference + 63) >> 7);
     samples[at + 2 * step] = sample_of(q2 - a2);
     samples[at - 3 * step] = sample_of(p2 + a2);
+}
+
+test "a DC alone spreads as the whole transform spreads it" {
+    for ([_]i16{ std.math.minInt(i16), -2114, -5, -4, 1, 3, 4, 157, std.math.maxInt(i16) }) |dc| {
+        var input: Block = @splat(0);
+        input[0] = dc;
+        var whole: [coefficient_count]i32 = undefined;
+        inverse_dct_whole(&input, &whole);
+        for (whole) |value| try std.testing.expectEqual(dc_alone_spread(dc), value);
+    }
 }

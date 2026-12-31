@@ -1,16 +1,7 @@
-//! A JPEG 2000 code-block's coefficients from its coded data (ITU-T T.800 | ISO/IEC
-//! 15444-1, Annexes C and D): through the MQ arithmetic decoder (C.3, mq.zig) or the raw
-//! bits of the arithmetic coding bypass (D.6), the three coding passes over each bit-plane
-//! (D.3): significance propagation, magnitude refinement and cleanup, with every
-//! code-block style (D.6, D.7, table A.19): the bypass, contexts reset at each pass,
-//! each pass terminated, vertically causal contexts and segmentation symbols.
-//!
-//! What's given is the code-block's bytes and its codeword segments' lengths, as its
-//! packets brought them (jpx_packets.zig); a segment short of its passes' data reads
-//! 0xff past its end, as C.3.4 has the decoder do, so damaged data decodes to some
-//! coefficients, never past its buffers. The coefficients come out signed, each its
-//! magnitude's bits and, where the passes stopped above its last bit-plane, half of
-//! the step below them (E.1.1.2's reconstruction at one half).
+//! A JPEG 2000 code-block's coefficients from its coded data (ITU-T T.800, annexes C and D):
+//! the three coding passes over each bit-plane (D.3), through the MQ decoder (C.3, mq.zig) or
+//! the bypass's raw bits (D.6), in every code-block style (table A.19). A segment short of
+//! its passes' data reads 0xff past its end (C.3.4), so damaged data makes some coefficients.
 const std = @import("std");
 const assert = std.debug.assert;
 const mq_decoder = @import("mq.zig");
@@ -31,14 +22,11 @@ pub const planes_max = 30;
 pub const passes_max = 3 * planes_max - 2;
 /// The rows of a stripe, scanned a column at a time (D.1).
 const stripe_rows = 4;
-/// The passes of the arithmetic coding bypass's first codeword segment: the four most
-/// significant bit-planes' (D.6, table D.9), after which each bit-plane's significance
-/// and refinement passes are raw.
+/// The passes of the arithmetic coding bypass's first codeword segment, the four most
+/// significant bit-planes', after which significance and refinement are raw (D.6, table D.9).
 const bypass_first_raw = 10;
-/// The columns of a code-block's stripes (`Column`) with a border of one all round, a
-/// stripe above and below and a column either side, so every neighbour is read without
-/// a test: the most any code-block of at most `samples_max` samples and `side_max` a
-/// side has.
+/// The columns of the most stripes a code-block has (`Column`), with a border of one all
+/// round, so every neighbour is read without a test.
 const bordered_max: u32 = most: {
     @setEvalBranchQuota(16 * side_max);
     var most: u32 = 0;
@@ -53,9 +41,10 @@ const bordered_max: u32 = most: {
 comptime {
     assert(passes_max == 88);
     assert(bypass_first_raw == 1 + 3 * 3);
-    // The widest code-block, a stripe tall, and the tallest, a column wide, fit
-    assert(bordered_max >= (1 + 2) * (side_max + 2));
-    assert(bordered_max >= (side_max / stripe_rows + 2) * (1 + 2));
+    const widest_a_stripe_tall = (1 + 2) * (side_max + 2);
+    const tallest_a_column_wide = (side_max / stripe_rows + 2) * (1 + 2);
+    assert(bordered_max >= widest_a_stripe_tall);
+    assert(bordered_max >= tallest_a_column_wide);
 }
 
 /// How a code-block's passes are coded (A.6.1, table A.19): Scod's code-block style.
@@ -79,8 +68,8 @@ pub const Style = packed struct(u8) {
 /// (D.3.1, table D.1).
 pub const Orientation = enum { ll, hl, lh, hh };
 
-/// The pass after the last of the codeword segment that pass `pass` is in (D.4.1): one
-/// segment for every pass, unless each pass is terminated, or the bypass splits them.
+/// The pass after the last of the codeword segment that pass `pass` is in (D.4.1): one for
+/// every pass, each pass's own where each is terminated, or as the bypass splits them.
 pub fn segment_end(style: Style, pass: u32) u32 {
     assert(pass < passes_max);
     var end: u32 = passes_max;
@@ -89,8 +78,9 @@ pub fn segment_end(style: Style, pass: u32) u32 {
     } else if (style.bypass and pass < bypass_first_raw) {
         end = bypass_first_raw;
     } else if (style.bypass) {
+        const with_its_refinement = pass + 2;
         end = switch (kind_of(pass)) {
-            .significance => pass + 2, // With its bit-plane's refinement, raw
+            .significance => with_its_refinement,
             .refinement, .cleanup => pass + 1,
         };
     }
@@ -147,9 +137,8 @@ const first_contexts: [contexts_count]Context = first: {
     break :first contexts;
 };
 
-/// The raw bits of the arithmetic coding bypass (D.6): a byte's bits from the most
-/// significant, seven of the byte after 0xff, whose first is a stuffed 0; 0xff past the
-/// segment's end.
+/// The raw bits of the arithmetic coding bypass (D.6), most significant first, seven of the
+/// byte after 0xff, whose first is a stuffed 0; 0xff past the segment's end.
 const Raw = struct {
     bytes: []const u8,
     at: u32 = 0,
@@ -188,13 +177,8 @@ fn sign_of(coder: anytype, coded: SignContext) u1 {
     };
 }
 
-// The code-block's flags, and the contexts its neighbours give.
-
-/// A coefficient's flags: its own state (significant, negative, coded in this
-/// bit-plane's significance pass, refined at least once), then which of its eight
-/// neighbours are significant, and which of the four beside, above and below it are
-/// negative, kept as each neighbour becomes significant (`Pass.become_significant`) so
-/// a context is one look-up.
+/// A coefficient's flags: its own state, then which of its eight neighbours are significant
+/// and which of the four beside it negative (`Pass.become_significant`), for one look-up.
 const Flags = u16;
 const significant: Flags = 1 << 0;
 const negative: Flags = 1 << 1;
@@ -242,8 +226,6 @@ const zero_contexts: [3][256]u8 = made: {
         table[1][byte] = zero_context_lh(v, h, d);
         table[2][byte] = zero_context_hh(h + v, d);
     }
-    // Every one of the nine before the signs': checked here once, not as each
-    // coefficient reads its context
     for (table) |contexts| {
         for (contexts) |context| assert(context < sign_first);
     }
@@ -272,9 +254,8 @@ fn zero_context_hh(comptime hv: u8, comptime d: u8) u8 {
 /// A sign's context and what's flipped (table D.3).
 const SignContext = struct { context: u8, flip: u1 };
 
-/// The sign contexts by the significance and sign of the neighbours beside, above and
-/// below (west, east, north, south, then their signs): the signs' sums across and up
-/// and down, each held to one either way (table D.2), give the context (table D.3).
+/// The sign contexts by the significance and sign of the neighbours west, east, north and
+/// south: the signs' sums across and up and down (table D.2) give the context (table D.3).
 const sign_contexts: [256]SignContext = made: {
     @setEvalBranchQuota(20_000);
     var table: [256]SignContext = undefined;
@@ -296,12 +277,12 @@ fn contribution(comptime bits: Flags, comptime which: u4) i8 {
 
 fn sign_context(comptime h: i8, comptime v: i8) SignContext {
     if (h == 0 and v == 0) return .{ .context = 9, .flip = 0 };
-    const flip: u1 = if (h < 0 or (h == 0 and v < 0)) 1 else 0;
-    // Flipped, the sums are the other way round: the context of their negation
-    const across = if (flip == 1) -h else h;
-    const up = if (flip == 1) -v else v;
-    if (across == 0) return .{ .context = 10, .flip = flip };
-    return .{ .context = @intCast(12 + up), .flip = flip };
+    const flipped = h < 0 or (h == 0 and v < 0);
+    const flip: u1 = if (flipped) 1 else 0;
+    const across_unflipped = if (flipped) -h else h;
+    const up_unflipped = if (flipped) -v else v;
+    if (across_unflipped == 0) return .{ .context = 10, .flip = flip };
+    return .{ .context = @intCast(12 + up_unflipped), .flip = flip };
 }
 
 /// The index into `sign_contexts` of a coefficient's flags.
@@ -346,9 +327,8 @@ fn lanes_of(rows: u32) Column {
     return (@as(Column, 1) << @intCast(rows * lane_bits)) - 1;
 }
 
-/// What a code-block's passes are decoded in: its stripes' columns with a border, and
-/// its magnitudes, made once for a picture's code-blocks. A magnitude is written as its
-/// coefficient becomes significant, and read only once it is, so they're never cleared.
+/// What a picture's code-blocks are decoded in: a block's stripes' columns with a border,
+/// and its magnitudes, never cleared: each is written as its coefficient becomes significant.
 pub const Scratch = struct {
     columns: [bordered_max]Column,
     magnitudes: [samples_max]u32,
@@ -373,9 +353,8 @@ pub const Block = struct {
     lengths: []const u32,
 };
 
-/// The code-block's coefficients, decoded from its passes, into `out` a row of `stride`
-/// at a time: each a magnitude and its sign, and half the step below the last bit-plane
-/// decoded where that's above the least.
+/// The code-block's coefficients, decoded from its passes, into `out` a row of `stride` at a
+/// time.
 pub fn decode(scratch: *Scratch, block: *const Block, out: []i32, stride: u32) void {
     assert(block.width > 0);
     assert(block.height > 0);
@@ -452,10 +431,8 @@ const Segment = struct {
     }
 };
 
-/// Writes the magnitudes out with their signs, each significant one with half the step
-/// below its last bit-plane decoded when that's above the least (E.1.1.2, a
-/// reconstruction at one half): the last pass's, or, when that was a significance
-/// propagation, the one above it for those it didn't code.
+/// Writes the magnitudes out with their signs, each significant one with half the step below
+/// the last bit-plane it was coded in, a reconstruction at one half (E.1.1.2).
 fn write_out(
     scratch: *const Scratch,
     block: *const Block,
@@ -483,17 +460,15 @@ fn write_out(
         for (line, magnitudes, columns) |*value, magnitude, column| {
             const flag = flags_in(column, row);
             const half = if (flag & visited != 0) half_coded else half_above;
-            // A magnitude is only written once its coefficient is significant
-            const whole: i32 = @intCast(if (flag & significant == 0) 0 else magnitude + half);
+            const is_written = flag & significant != 0;
+            const whole: i32 = @intCast(if (is_written) magnitude + half else 0);
             value.* = if (flag & negative != 0) -whole else whole;
         }
     }
 }
 
-/// One coding pass over a code-block at bit-plane `plane`. Each pass goes a stripe at a
-/// time, down each of its columns in turn (D.1), one `Column` holding the column's
-/// flags: a column with nothing the pass codes is passed over whole, as its
-/// coefficients would each be.
+/// One coding pass over a code-block at bit-plane `plane`, a stripe at a time, down each of
+/// its columns in turn (D.1): one with nothing the pass codes is passed over whole.
 const Pass = struct {
     scratch: *Scratch,
     block: *const Block,
@@ -511,9 +486,8 @@ const Pass = struct {
         return (top / stripe_rows + 1) * pass.stride() + 1;
     }
 
-    /// What each row of a stripe sees of its coefficients' flags: all of them, but on a
-    /// stripe's last row the neighbours below left out when its contexts are vertically
-    /// causal (D.7).
+    /// What each row of a stripe sees of its coefficients' flags: all of them, or all but the
+    /// neighbours below the last row where contexts are vertically causal (D.7).
     fn row_masks(pass: *const Pass) [stripe_rows]Flags {
         var masks: [stripe_rows]Flags = @splat(~@as(Flags, 0));
         if (pass.block.style.causal) masks[stripe_rows - 1] = ~below_all;
@@ -533,9 +507,7 @@ const Pass = struct {
     }
 
     /// The coefficient on row `row` of the stripe's column `column`, `count` in the
-    /// magnitudes, seen as `flags`, made significant at this bit-plane with its sign
-    /// decoded (D.3.2), and its eight neighbours' flags told: the rows above and below
-    /// in its stripe, or the last of the stripe above and the first of the one below.
+    /// magnitudes, made significant with its sign decoded (D.3.2), and its neighbours told.
     fn become_significant(
         pass: *Pass,
         coder: anytype,
@@ -567,20 +539,17 @@ const Pass = struct {
         all[down] |= lane(to_south, down_row);
         all[down - 1] |= lane(north_east, down_row);
         all[down + 1] |= lane(north_west, down_row);
-        // Its first bit: whatever its magnitude held before isn't read till now
-        pass.scratch.magnitudes[count] = @as(u32, 1) << @intCast(pass.plane);
+        const first_bit = @as(u32, 1) << @intCast(pass.plane);
+        pass.scratch.magnitudes[count] = first_bit;
     }
 
     /// Significance propagation (D.3.1): each coefficient not yet significant with a
-    /// significant neighbour is coded, and marked as coded in this bit-plane. A column
-    /// none of whose coefficients has a significant neighbour codes none: one made
-    /// significant in it gives its neighbours theirs only once it's coded.
+    /// significant neighbour is coded, and marked so. A column with none such is passed over.
     fn significance(pass: *Pass, coder_lent: anytype) void {
         const block = pass.block;
         assert(block.height > 0);
-        // The coder's registers kept here for the pass, where nothing else reaches them
-        var coder = coder_lent.*;
-        defer coder_lent.* = coder;
+        var registers = coder_lent.*;
+        defer coder_lent.* = registers;
         const all = &pass.scratch.columns;
         const masks = pass.row_masks();
         const zeros = pass.zero_table();
@@ -599,9 +568,9 @@ const Pass = struct {
                     if (flags & neighbours_any == 0) continue;
                     all[at] |= lane(visited, row);
                     const context = zeros[(flags & neighbours_any) >> neighbour_shift];
-                    if (coder.decide(context) == 1) {
+                    if (registers.decide(context) == 1) {
                         const here: u32 = @intCast(count + row * block.width);
-                        pass.become_significant(&coder, @intCast(at), row, here, flags);
+                        pass.become_significant(&registers, @intCast(at), row, here, flags);
                     }
                 }
             }
@@ -614,9 +583,8 @@ const Pass = struct {
     fn refinement(pass: *Pass, coder_lent: anytype) void {
         const block = pass.block;
         assert(block.width > 0);
-        // The coder's registers kept here for the pass, where nothing else reaches them
-        var coder = coder_lent.*;
-        defer coder_lent.* = coder;
+        var registers = coder_lent.*;
+        defer coder_lent.* = registers;
         const all = &pass.scratch.columns;
         const magnitudes = &pass.scratch.magnitudes;
         const masks = pass.row_masks();
@@ -633,7 +601,7 @@ const Pass = struct {
                     const row: u2 = @intCast(row_index);
                     const flags = flags_in(column.*, row);
                     if (flags & (significant | visited) != significant) continue;
-                    const bit = coder.decide(refine_context(flags & masks[row]));
+                    const bit = registers.decide(refine_context(flags & masks[row]));
                     column.* |= lane(refined, row);
                     magnitudes[count + row * block.width] |= @as(u32, bit) << bit_place;
                 }
@@ -642,25 +610,19 @@ const Pass = struct {
         assert(stripe >= block.height);
     }
 
-    /// Cleanup (D.3.4): every coefficient the significance pass didn't code, a column of
-    /// a stripe with none significant around in one run-length symbol, then the column's
-    /// marks of this bit-plane cleared, as nothing reads them again before the next
-    /// bit-plane's significance pass, and the segmentation symbol read when the style
-    /// has it.
+    /// Cleanup (D.3.4): every coefficient the significance pass didn't code, a quiet column in
+    /// one run-length symbol, this bit-plane's marks cleared, and any segmentation symbol read.
     fn cleanup(pass: *Pass, mq_lent: *Mq) void {
         const block = pass.block;
         assert(block.height > 0);
-        // The coder's registers kept here for the pass, where nothing else reaches them
-        var mq = mq_lent.*;
-        defer mq_lent.* = mq;
+        var registers = mq_lent.*;
+        defer mq_lent.* = registers;
         const all = &pass.scratch.columns;
         const masks = pass.row_masks();
         const zeros = pass.zero_table();
-        // A whole column as its rows see it, and what makes it busy: not coded by run
-        // length (D.3.4)
         var seen: Column = 0;
         for (masks, 0..) |mask, row| seen |= lane(mask, @intCast(row));
-        const busy = every_lane(significant | visited | neighbours_any);
+        const not_by_run_length = every_lane(significant | visited | neighbours_any);
         var stripe: u32 = 0;
         while (stripe < block.height) : (stripe += stripe_rows) {
             const rows = @min(stripe_rows, block.height - stripe);
@@ -670,41 +632,40 @@ const Pass = struct {
                 const at: u32 = @intCast(at_index);
                 const count: u32 = @intCast(count_index);
                 var from: u32 = 0;
-                if (rows == stripe_rows and all[at] & seen & busy == 0) {
-                    from = pass.run_length(&mq, at, count) orelse stripe_rows;
+                const whole_column = rows == stripe_rows;
+                if (whole_column and all[at] & seen & not_by_run_length == 0) {
+                    from = pass.run_length(&registers, at, count) orelse stripe_rows;
                 }
                 for (from..rows) |row_index| {
                     const row: u2 = @intCast(row_index);
                     const flags = flags_in(all[at], row) & masks[row];
                     if (flags & (significant | visited) != 0) continue;
                     const context = zeros[(flags & neighbours_any) >> neighbour_shift];
-                    if (mq.decide(context) == 1) {
+                    if (registers.decide(context) == 1) {
                         const here = count + row * block.width;
-                        pass.become_significant(&mq, at, row, here, flags);
+                        pass.become_significant(&registers, at, row, here, flags);
                     }
                 }
                 all[at] &= ~every_lane(visited);
             }
         }
         if (block.style.segmentation) {
-            // Four uniform symbols, 1010, which only a checker reads (D.5)
-            for (0..4) |_| _ = mq.decide(uniform_context);
+            const segmentation_symbols = 4;
+            for (0..segmentation_symbols) |_| _ = registers.decide(uniform_context);
         }
         assert(stripe >= block.height);
     }
 
-    /// The run-length symbol of a quiet column `column`, `count` in the magnitudes: null
-    /// when all four stay insignificant, else the row after the first significant one,
-    /// which is made so, seen as none around it, as a quiet column's are: the column is
-    /// coded on from there as usual.
+    /// The run-length symbol of a quiet column `column`, `count` in the magnitudes: null when
+    /// all four stay insignificant, else the row after the first significant one, made so.
     fn run_length(pass: *Pass, mq: *Mq, column: u32, count: u32) ?u32 {
         if (mq.decide(run_context) == 0) return null;
         const high: u32 = mq.decide(uniform_context);
         const low: u32 = mq.decide(uniform_context);
         const row: u2 = @intCast(high << 1 | low);
-        // A quiet column's coefficients have no neighbour significant, nor a sign seen
-        const flags: Flags = 0;
-        pass.become_significant(mq, column, row, count + row * pass.block.width, flags);
+        const nothing_around: Flags = 0;
+        const here = count + row * pass.block.width;
+        pass.become_significant(mq, column, row, here, nothing_around);
         return @as(u32, row) + 1;
     }
 };
@@ -739,23 +700,26 @@ test "the significance and sign contexts are tables D.1 and D.3's" {
             return @intCast(bits >> neighbour_shift);
         }
     }.byte;
-    // LL: two across is 8, one across and one up is 7, one diagonal alone is 1
-    try std.testing.expectEqual(@as(u8, 8), zero_contexts[0][at(west | east)]);
-    try std.testing.expectEqual(@as(u8, 7), zero_contexts[0][at(west | north)]);
-    try std.testing.expectEqual(@as(u8, 1), zero_contexts[0][at(south_east)]);
-    // HL swaps across and up and down
-    try std.testing.expectEqual(@as(u8, 8), zero_contexts[1][at(north | south)]);
-    try std.testing.expectEqual(@as(u8, 4), zero_contexts[1][at(west | east)]);
-    // HH: three diagonals is 8, one diagonal and one across is 4
-    const three = north_west | north_east | south_west;
-    try std.testing.expectEqual(@as(u8, 8), zero_contexts[2][at(three)]);
-    try std.testing.expectEqual(@as(u8, 4), zero_contexts[2][at(west | north_west)]);
-    try std.testing.expectEqual(@as(u8, 0), zero_contexts[2][0]);
-    // A negative neighbour west alone: context 12, flipped; nothing around: 9
+    const ll = zero_contexts[0];
+    const two_across = west | east;
+    const one_diagonal = south_east;
+    try std.testing.expectEqual(@as(u8, 8), ll[at(two_across)]);
+    try std.testing.expectEqual(@as(u8, 7), ll[at(west | north)]);
+    try std.testing.expectEqual(@as(u8, 1), ll[at(one_diagonal)]);
+    const hl_swaps_across_and_down = zero_contexts[1];
+    try std.testing.expectEqual(@as(u8, 8), hl_swaps_across_and_down[at(north | south)]);
+    try std.testing.expectEqual(@as(u8, 4), hl_swaps_across_and_down[at(west | east)]);
+    const hh = zero_contexts[2];
+    const three_diagonals = north_west | north_east | south_west;
+    try std.testing.expectEqual(@as(u8, 8), hh[at(three_diagonals)]);
+    try std.testing.expectEqual(@as(u8, 4), hh[at(west | north_west)]);
+    try std.testing.expectEqual(@as(u8, 0), hh[0]);
     const minus_west = sign_contexts[sign_index(west | west_negative)];
     try std.testing.expectEqual(@as(u8, 12), minus_west.context);
     try std.testing.expectEqual(@as(u1, 1), minus_west.flip);
-    try std.testing.expectEqual(@as(u8, 9), sign_contexts[sign_index(0)].context);
-    // Positive east and positive north: 13, not flipped
-    try std.testing.expectEqual(@as(u8, 13), sign_contexts[sign_index(east | north)].context);
+    const nothing_around = sign_contexts[sign_index(0)];
+    try std.testing.expectEqual(@as(u8, 9), nothing_around.context);
+    const plus_east_and_north = sign_contexts[sign_index(east | north)];
+    try std.testing.expectEqual(@as(u8, 13), plus_east_and_north.context);
+    try std.testing.expectEqual(@as(u1, 0), plus_east_and_north.flip);
 }

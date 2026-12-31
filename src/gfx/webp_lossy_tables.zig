@@ -361,7 +361,8 @@ comptime {
     assert(subblock_mode_probabilities[9][9][8] == 24);
     assert(dc_quantizers[quantizer_indices - 1] == 157);
     assert(ac_quantizers[quantizer_indices - 1] == 284);
-    // Every chance of an update is a probability a bool is read at: none is zero
     @setEvalBranchQuota(4 * @sizeOf(Probabilities));
-    for (std.mem.asBytes(&coefficient_updates)) |chance| assert(chance > 0);
+    for (std.mem.asBytes(&coefficient_updates)) |chance_a_bool_is_read_at| {
+        assert(chance_a_bool_is_read_at > 0);
+    }
 }

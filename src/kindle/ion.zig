@@ -1,10 +1,6 @@
-//! Minimal Amazon Ion binary decoder: just enough to read KFX.
-//!
-//! Every byte read here comes from a book file, so none of it is asserted: a broken
-//! file is an error or a missing value, never a crash. The assertions state the
-//! decoder's own invariants: positions stay inside the bytes they index, every value
-//! handed out lies inside the bytes it was read from, and padding never leaves the
-//! decoder.
+//! Minimal Amazon Ion binary decoder: just enough to read KFX. Every byte read comes from a
+//! book file, so a broken one is an error or a missing value; the assertions state the
+//! decoder's own invariants alone.
 const std = @import("std");
 const big_endian = @import("../base/arithmetic.zig").big_endian;
 const assert = std.debug.assert;
@@ -39,20 +35,24 @@ const annotation_wrappers_max = 8;
 /// The binary version marker a stream may start with.
 const version_marker = "\xe0\x01\x00\xea";
 
-/// A value's descriptor byte: its type code in the high four bits, its length (or one
-/// of the special lengths below) in the low four.
+/// A value's descriptor byte: its type code in the high four bits, its length (or one of the
+/// special lengths below) in the low four.
 const type_code_bool = 1;
 const type_code_struct = 13;
 const type_code_annotation = 14;
-const length_sorted_struct = 1; // A struct whose length follows, sorted by field
-const length_variable = 14; // The length follows as a variable-length number
-const length_null = 15; // A null of the type, with no body
+/// A struct whose length follows, sorted by field.
+const length_sorted_struct = 1;
+/// The length follows as a variable-length number.
+const length_variable = 14;
+/// A null of the type, with no body.
+const length_null = 15;
 
 comptime {
     assert(version_marker.len == 4);
     assert(length_variable + 1 == length_null);
-    assert(length_null == 0x0f); // The largest length the low four bits hold
-    assert(type_code_annotation <= 0x0f);
+    const low_bits_max = 0x0f;
+    assert(length_null == low_bits_max);
+    assert(type_code_annotation <= low_bits_max);
     assert(type_code_bool < type_code_struct);
     assert(type_code_struct < type_code_annotation);
     assert(@typeInfo(Kind).@"enum".field_names.len == 15);
@@ -61,7 +61,8 @@ comptime {
 pub const Value = struct {
     kind: Kind,
     body: []const u8 = &.{},
-    int: u64 = 0, // For uint, nint and symbol values
+    /// Of a uint, nint or symbol.
+    int: u64 = 0,
 
     pub fn items(v: Value) Items {
         assert(v.kind != .pad);
@@ -121,11 +122,11 @@ pub const Value = struct {
         return if (v.kind == .string) v.body else null;
     }
 
+    /// A symbol's number; null for one past 32 bits, which only a broken file has.
     pub fn symbol(v: Value) ?u32 {
         assert(v.kind != .pad);
         assert(v.body.len <= size_max);
         if (v.kind != .symbol) return null;
-        // A symbol number past 32 bits can only come from a broken file.
         return std.math.cast(u32, v.int);
     }
 
@@ -144,10 +145,10 @@ pub const Items = struct {
     pub fn next(it: *Items) ?Value {
         assert(it.data.len <= size_max);
         assert(it.position <= it.data.len);
-        // Bounded: every value read moves the position on by at least a byte.
         while (it.position < it.data.len) {
             const value = decode(it.data, &it.position) catch {
-                it.position = @intCast(it.data.len); // Ended: never read on from inside it
+                const ended: u32 = @intCast(it.data.len);
+                it.position = ended;
                 return null;
             };
             if (value.kind != .pad) return value;
@@ -167,10 +168,10 @@ pub const Fields = struct {
     pub fn next(it: *Fields) ?Field {
         assert(it.data.len <= size_max);
         assert(it.position <= it.data.len);
-        // Bounded: every field read moves the position on by at least a byte.
         while (it.position < it.data.len) {
             const field = read_field(it.data, &it.position) catch {
-                it.position = @intCast(it.data.len); // Ended: never read on from inside it
+                const ended: u32 = @intCast(it.data.len);
+                it.position = ended;
                 return null;
             };
             if (field.value.kind != .pad) return field;
@@ -218,8 +219,8 @@ fn read_one(data: []const u8, position: *u32) Error!Read {
     const type_code = descriptor >> 4;
     var length: u64 = descriptor & 0x0f;
 
-    // A typed null (null.bool among them) is none, not false: looked at first
-    if (length == length_null) return .{ .value = .{ .kind = .null_ } };
+    const null_of_any_type = length == length_null;
+    if (null_of_any_type) return .{ .value = .{ .kind = .null_ } };
     if (type_code == type_code_bool) {
         return .{ .value = .{ .kind = .bool_, .int = @intFromBool(length == 1) } };
     }
@@ -232,8 +233,8 @@ fn read_one(data: []const u8, position: *u32) Error!Read {
     assert(body.len < position.* - start);
 
     if (type_code == type_code_annotation) return .{ .annotation = body };
-    // A number's last eight bytes, as many as a u64 holds: those past push the first out
-    const number = big_endian(u64, body[body.len - @min(body.len, @sizeOf(u64)) ..]);
+    const last_bytes = body[body.len - @min(body.len, @sizeOf(u64)) ..];
+    const number = big_endian(u64, last_bytes);
     const value: Value = switch (type_code) {
         0 => .{ .kind = .pad },
         2 => .{ .kind = .uint, .body = body, .int = number },
@@ -259,9 +260,8 @@ pub fn decode(data: []const u8, position: *u32) Error!Value {
     assert(data.len <= size_max);
     assert(position.* <= data.len);
     const start = position.*;
-    // An annotation wrapper's bytes, and where in them the wrapped value starts.
     var wrapper: []const u8 = data;
-    var wrapped: u32 = 0;
+    var wrapped_at: u32 = 0;
     var cursor = position;
     for (0..annotation_wrappers_max + 1) |_| {
         switch (try read_one(wrapper, cursor)) {
@@ -271,12 +271,12 @@ pub fn decode(data: []const u8, position: *u32) Error!Value {
                 return value;
             },
             .annotation => |body| {
-                wrapped = 0;
-                const annotations_size = try read_var_uint(body, &wrapped);
-                if (annotations_size > body.len - wrapped) return error.Truncated;
-                wrapped += @intCast(annotations_size);
+                wrapped_at = 0;
+                const annotations_size = try read_var_uint(body, &wrapped_at);
+                if (annotations_size > body.len - wrapped_at) return error.Truncated;
+                wrapped_at += @intCast(annotations_size);
                 wrapper = body;
-                cursor = &wrapped;
+                cursor = &wrapped_at;
             },
         }
     }
@@ -290,7 +290,6 @@ pub fn parse(data: []const u8) Error!Value {
     if (data.len >= version_marker.len and std.mem.eql(u8, data[0..4], version_marker)) {
         position = version_marker.len;
     }
-    // Bounded: every value read moves the position on by at least a byte.
     while (position < data.len) {
         const value = try decode(data, &position);
         assert(position <= data.len);
@@ -300,8 +299,7 @@ pub fn parse(data: []const u8) Error!Value {
     return error.Truncated;
 }
 
-test "struct lookup and strings" {
-    // {10: "hi", 11: 300}
+test "a struct's fields are looked up, {10: \"hi\", 11: 300}" {
     const d = [_]u8{ 0xe0, 1, 0, 0xea, 0xd8, 0x8a, 0x82, 'h', 'i', 0x8b, 0x22, 0x01, 0x2c };
     const v = try parse(&d);
     try std.testing.expectEqualStrings("hi", v.get(10).?.text().?);
@@ -309,8 +307,7 @@ test "struct lookup and strings" {
     try std.testing.expect(v.get(12) == null);
 }
 
-test "annotation is transparent and lists iterate" {
-    // Annotation (symbol 4) on the list [1, 2].
+test "an annotation (symbol 4) on the list [1, 2] is looked through, and the list read" {
     const d = [_]u8{ 0xe7, 0x81, 0x84, 0xb4, 0x21, 1, 0x21, 2 };
     var it = (try parse(&d)).items();
     try std.testing.expectEqual(@as(u64, 1), it.next().?.int);
@@ -318,8 +315,7 @@ test "annotation is transparent and lists iterate" {
     try std.testing.expect(it.next() == null);
 }
 
-test "padding between struct fields" {
-    // {10: pad, 11: "hi"}
+test "padding between struct fields is passed over, {10: pad, 11: \"hi\"}" {
     const d = [_]u8{ 0xd7, 0x8a, 0x01, 0x00, 0x8b, 0x82, 'h', 'i' };
     const v = try parse(&d);
     try std.testing.expectEqualStrings("hi", v.get(11).?.text().?);
@@ -333,27 +329,30 @@ test "padding in lists is skipped, even at the end" {
     try std.testing.expect(it.next() == null);
 }
 
-test "an annotation longer than its wrapper is refused, not a crash" {
-    // An annotation wrapper whose annotation list claims 2^64 - 1 bytes.
+test "an annotation of 2^64 - 1 bytes in a wrapper of eleven is refused, not a crash" {
     const d = [_]u8{ 0xeb, 0x01, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0xff, 0x20 };
     try std.testing.expectError(error.Truncated, parse(&d));
 }
 
-test "annotations nested past the limit are refused" {
-    // Nine wrappers, each with an empty annotation list, around the number 1.
-    var d: [3 * 9 + 2]u8 = undefined;
-    for (0..9) |wrapper| {
-        const inside: u8 = @intCast(3 * (9 - wrapper - 1) + 3);
-        d[3 * wrapper ..][0..3].* = .{ 0xee, 0x80 | inside, 0x80 };
+test "annotations nested to the limit are looked through, and one more is refused" {
+    const wrappers = annotation_wrappers_max + 1;
+    const wrapper_bytes = 3;
+    const number_one = [_]u8{ 0x21, 1 };
+    var d: [wrapper_bytes * wrappers + number_one.len]u8 = undefined;
+    for (0..wrappers) |wrapper| {
+        const inside: u8 = @intCast(wrapper_bytes * (wrappers - wrapper - 1) + 3);
+        const no_annotations = 0x80;
+        d[wrapper_bytes * wrapper ..][0..wrapper_bytes].* =
+            .{ 0xee, 0x80 | inside, no_annotations };
     }
-    d[27..29].* = .{ 0x21, 1 };
+    d[wrapper_bytes * wrappers ..].* = number_one;
     try std.testing.expectError(error.TooDeep, parse(&d));
-    // Eight are tolerated.
-    try std.testing.expectEqual(@as(u64, 1), (try parse(d[3..])).int);
+    const one_fewer = d[wrapper_bytes..];
+    try std.testing.expectEqual(@as(u64, 1), (try parse(one_fewer)).int);
 }
 
-/// Reads every value inside `root`, the way the KFX parser does, to reach all the code
-/// a hostile file could steer. Depth first, with a stack as deep as the walk may go.
+/// Reads every value inside `root`, `depth_max` deep, the way the KFX parser does, to reach
+/// all the code a hostile file could steer.
 fn walk_all(root: Value) void {
     const depth_max = 40;
     const Frame = struct { items: Items, fields: Fields, items_done: bool = false };
@@ -362,7 +361,6 @@ fn walk_all(root: Value) void {
     var count: u32 = 1;
     stack[0] = .{ .items = root.items(), .fields = root.fields() };
     _ = .{ root.text(), root.symbol(), root.number() };
-    // Bounded: every step reads a value or pops a frame, and frames hold finite bytes.
     while (count > 0) {
         assert(count <= depth_max);
         const top = &stack[count - 1];
@@ -387,19 +385,24 @@ test "random and broken input never crashes the reader" {
     for (0..20_000) |round| {
         const len = random.uintLessThan(usize, buf.len);
         random.bytes(buf[0..len]);
-        // Half the rounds start like real Ion, so the parser gets past the first byte.
-        if (round % 2 == 0 and len >= 4) @memcpy(buf[0..4], &[_]u8{ 0xe0, 0x01, 0x00, 0xea });
+        const starts_like_ion = round % 2 == 0 and len >= version_marker.len;
+        if (starts_like_ion) @memcpy(buf[0..version_marker.len], version_marker);
         const v = parse(buf[0..len]) catch continue;
         walk_all(v);
     }
 }
 
-test "a value that won't decode ends its list for good, and null.bool is null" {
-    // A uint of one byte, then a string said to run past the end, then a uint
-    var items = Items{ .data = &.{ 0x21, 0x05, 0x85, 0x41, 0x21, 0x07 } };
+test "a value that won't decode ends its list for good, never read on from inside" {
+    const five = [_]u8{ 0x21, 0x05 };
+    const string_past_the_end = [_]u8{ 0x85, 0x41 };
+    const seven = [_]u8{ 0x21, 0x07 };
+    var items = Items{ .data = &(five ++ string_past_the_end ++ seven) };
     try std.testing.expectEqual(@as(u64, 5), items.next().?.int);
     try std.testing.expect(items.next() == null);
-    try std.testing.expect(items.next() == null); // Still ended, not read from inside
+    try std.testing.expect(items.next() == null);
+}
+
+test "a null.bool is null, not false" {
     var typed_null = Items{ .data = &.{0x1f} };
     try std.testing.expectEqual(Kind.null_, typed_null.next().?.kind);
 }

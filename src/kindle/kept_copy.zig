@@ -1,7 +1,6 @@
-//! A file noface ships in its folder and keeps a copy of elsewhere on the Kindle: the
-//! startup file in /etc/upstart (start_at_boot.zig), and the shell file that opens
-//! noface, in the books' folder and KPM's packages (launch_host.zig). How the copy
-//! stands against the shipped file, and the one way it's copied over.
+//! A file noface ships in its folder and keeps a copy of elsewhere on the Kindle: the startup
+//! file in /etc/upstart (start_at_boot.zig), and the shell file that opens noface, in the
+//! books' folder and KPM's packages (launch_host.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
@@ -41,20 +40,18 @@ pub const Kept = struct {
         return if (std.mem.eql(u8, want, have)) .current else .outdated;
     }
 
-    /// Copies the shipped file over the copy, written beside it and renamed over it, so
-    /// a power cut leaves the old copy or the new one whole, never a starter cut short;
-    /// the startup file's folder needs it remounted first, which the caller does.
-    /// Whether the copy is current afterwards, which is what counts.
+    /// Copies the shipped file over the copy, never leaving a part of one, as `copy_file`. Whether
+    /// the copy is current afterwards.
     pub fn copy_over(k: *const Kept) bool {
         assert(k.shipped[0] == '/');
         assert(k.copy[0] == '/');
-        assert(!std.mem.eql(u8, k.shipped, k.copy)); // Never written beside itself
+        assert(!std.mem.eql(u8, k.shipped, k.copy));
         if (!file.copy_file(k.shipped, k.copy)) return false;
         return k.state() == .current;
     }
 };
 
-test "a copy is current, outdated or missing against what's shipped" {
+test "a copy is current, outdated or missing against what's shipped, and nothing's beside it" {
     var buffers: [2][64]u8 = undefined;
     const shipped = try test_paths.file_path(&buffers[0], "kept-shipped");
     const copy = try test_paths.file_path(&buffers[1], "kept-copy");
@@ -66,7 +63,6 @@ test "a copy is current, outdated or missing against what's shipped" {
     try std.testing.expectEqual(Kept.State.outdated, kept.state());
     try std.testing.expect(kept.copy_over());
     try std.testing.expectEqual(Kept.State.current, kept.state());
-    // Written beside the copy and renamed over it: nothing is left beside it
     var beside_buffer: [80]u8 = undefined;
     try std.testing.expect(!file.exists(try file.Beside.path_of(&beside_buffer, copy)));
 }

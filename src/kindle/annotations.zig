@@ -14,9 +14,11 @@ const long_position_raw_size = 9;
 const long_position_size = 12;
 
 comptime {
-    assert(long_position_raw_size == 1 + 4 + 4); // Version, element, offset
+    const version_bytes = 1;
+    const element_bytes = @sizeOf(u32);
+    const offset_bytes = @sizeOf(u32);
+    assert(long_position_raw_size == version_bytes + element_bytes + offset_bytes);
     assert(std.base64.standard.Encoder.calcSize(long_position_raw_size) == long_position_size);
-    // Each kind has its own dataset, and its record IDs their own prefix
     assert(dataset(.highlight) != dataset(.bookmark));
     assert(!std.mem.startsWith(u8, prefix(.highlight), prefix(.bookmark)));
     assert(!std.mem.startsWith(u8, prefix(.bookmark), prefix(.highlight)));
@@ -69,13 +71,14 @@ fn metadata(k: Kind) []const u8 {
     };
 }
 
-/// A book as Amazon's records name it: its key, type and GUID, and whether the reader
-/// owns it, bought or sent rather than copied onto the Kindle. Every record of a book,
-/// a highlight or a place, is named from this, by `book_id` and `book_data`.
+/// A book as Amazon's records name it, a highlight's or a place's alike, by `book_id` and
+/// `book_data`.
 pub const BookName = struct {
     key: []const u8,
-    content_type: []const u8, // PDOC, EBOK and so on
+    /// PDOC, EBOK and so on.
+    content_type: []const u8,
     guid: []const u8,
+    /// Bought or sent, not copied onto the Kindle.
     owned: bool,
 
     /// Whether every part can go into SQL: the ids as the Kindle makes them.
@@ -84,9 +87,10 @@ pub const BookName = struct {
     }
 };
 
-/// How the records name a book in the library: owned unless copied onto the Kindle.
+/// How the records name a book in the library: owned, but one copied onto the Kindle.
 pub fn name_of(entry: *const catalog.Entry) BookName {
-    assert(entry.origin != .walked); // Amazon names no book noface found itself
+    const amazon_names_it = entry.origin != .walked;
+    assert(amazon_names_it);
     const name: BookName = .{
         .key = entry.key,
         .content_type = entry.kind,
@@ -275,11 +279,12 @@ test "every key of the queued record is spelled as the stock reader spells it" {
             .end = .{ .element = 80, .offset = 4705, .short = 382043 },
             .now_ms = 1794005896131,
         });
-        // A key is a quoted name before a colon; the metadata's own keys are escaped
         var keys: [stock_payload_keys.len + 1][]const u8 = undefined;
         var count: u32 = 0;
         for (1..sql.len - 1) |i| {
-            if (sql[i] != '"' or sql[i + 1] != ':' or sql[i - 1] == '\\') continue;
+            const ends_a_key = sql[i] == '"' and sql[i + 1] == ':';
+            const inside_metadata = sql[i - 1] == '\\';
+            if (!ends_a_key or inside_metadata) continue;
             const start = std.mem.lastIndexOfScalar(u8, sql[0..i], '"').?;
             try std.testing.expect(count < keys.len);
             keys[count] = sql[start + 1 .. i];

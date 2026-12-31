@@ -1,12 +1,9 @@
-//! Opening noface when the Kindle starts needs one small file in the system's startup
-//! folder, /etc/upstart. It ships in noface's folder; switching the setting on copies
-//! it there (after the reader agrees), so nobody edits system files by hand. The file
-//! only runs `noface-launch autostart` (src/launcher/boot_guard.zig), which does
-//! nothing while the setting is off, so switching it off leaves the file in place,
-//! idle. Conforms to platform/contracts.zig `StartAtBoot`.
+//! Opening noface when the Kindle starts, by one small file in the system's startup folder,
+//! copied there once the reader agrees (platform/contracts.zig `StartAtBoot`). It only runs
+//! `noface-launch autostart` (src/launcher/boot_guard.zig), which does nothing while the
+//! setting is off, so switching it off leaves it there, idle.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.start_at_boot);
 const paths = @import("paths.zig");
 const process = @import("../sys/process.zig");
@@ -31,19 +28,18 @@ pub fn installed() bool {
     return startup.state() == .current;
 }
 
-/// Runs one step of the install. What it prints and how it ends aren't needed:
-/// `install` compares the files afterwards, which is what counts.
+/// Runs one step of the install, one that didn't run logged. `install` compares the files
+/// afterwards, which is what counts.
 fn install_run(argv: [*:null]const ?[*:0]const u8) void {
     assert(argv[0] != null);
     assert(argv[1] != null);
     var out: [256]u8 = undefined;
-    const length = process.run(argv, &out);
-    if (length) |count| assert(count <= out.len);
+    const ran = process.run(argv, &out) != null;
+    if (!ran) log.info("autostart: {s} {s} didn't run", .{ argv[0].?, argv[1].? });
 }
 
-/// Copies the startup file into place. The system partition is read-only, so it's
-/// remounted writable for the copy, and read-only again straight after. True when the
-/// file is in place.
+/// Copies the startup file into place, the system partition, read-only, made writable for the
+/// copy alone. True when the file is in place.
 pub fn install() bool {
     if (installed()) return true;
     install_run(&.{ "/usr/sbin/mntroot", "rw" });
@@ -53,10 +49,8 @@ pub fn install() bool {
     return ok;
 }
 
-/// Puts the current startup file back where the system's is an older version's (an
-/// update changed it), as the reader agreed to when they turned it on; says so in the
-/// log. Not when the system's is missing: a reader may have deleted it on purpose.
-/// Asked only with the setting on.
+/// Puts the current startup file back where the system's is an older version's, asked only
+/// with the setting on. One missing is left so: a reader may have deleted it on purpose.
 pub fn keep_current() void {
     if (startup.state() != .outdated) return;
     const ok = install();

@@ -1,10 +1,7 @@
-//! How the launcher (src/launch.zig) starts noface on the Kindle: its wait, Amazon's
-//! jobman ended first and the ways to open noface kept current, and its word that
-//! noface can't run, printed by Amazon's eips. Conforms to platform/contracts.zig
-//! `Launch`.
+//! How the launcher (src/launch.zig) starts noface on the Kindle (platform/contracts.zig
+//! `Launch`).
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.launch_host);
 const service = @import("../sys/service.zig");
 const process = @import("../sys/process.zig");
@@ -36,13 +33,12 @@ const kpm_item: Kept = .{ .shipped = paths.starter, .copy = paths.kpm_item };
 /// Ends Amazon's jobman, which competes for the screen, and keeps the ways to open
 /// noface current: the library's item, and KPM's package where KPM is installed.
 pub fn before_start() void {
-    // KPM's copy goes in a folder of noface's own inside KPM's, made only where KPM is
     comptime assert(std.mem.startsWith(u8, paths.kpm_item, paths.kpm_package ++ "/"));
     comptime assert(std.mem.startsWith(u8, paths.kpm_package, paths.kpm_packages ++ "/"));
     _ = service.signal_named("jobman", .TERM);
     keep(&library_item);
     if (file.exists(paths.kpm_packages)) {
-        _ = calls.mkdir(paths.kpm_package, 0o755); // Ignored: there already, or the copy fails
+        os.make_folder(paths.kpm_package);
         keep(&kpm_item);
     }
 }
@@ -62,10 +58,8 @@ fn keep(kept: *const Kept) void {
     }
 }
 
-/// Where a KMC jailbreak keeps its su (gandalf), which runs a command as root for a
-/// program that isn't: the library launcher's, KPM's, then each architecture's own,
-/// the first two linked to the right one by KMC's hotfix. One of another architecture
-/// may run too; one that can't is passed over.
+/// Where a KMC jailbreak keeps its su (gandalf): the library launcher's, KPM's, then each
+/// architecture's own, which the first two are linked to by KMC's hotfix.
 const su_paths = [_][:0]const u8{
     "/var/local/mkk/su",
     "/var/local/kmc/bin/su",
@@ -84,25 +78,29 @@ const refused_lines =
     \\Run the KMC hotfix again, then open noface once more.
 ;
 
-/// Root, which noface needs for the screen and the touch panel: had already from SSH
-/// and KPM; the library's launcher runs noface's starter as the framework user, so the
-/// launcher runs again as root through KMC's su, the first that does it.
+/// Root: had already from SSH and KPM. The library's launcher runs noface's starter as the
+/// framework user, so the launcher runs again as root through the first su that does it.
 pub fn with_rights() contracts.Rights {
     comptime assert(su_paths.len > 0);
-    comptime assert(std.mem.startsWith(u8, paths.launcher, "/")); // As su's shell runs it
+    comptime assert(paths.launcher[0] == '/');
     if (calls.getuid() == 0) return .here;
     for (su_paths) |su| {
         if (!file.exists(su)) continue;
         const argv = [_:null]?[*:0]const u8{ su, "-c", paths.launcher };
         const child = process.spawn(&argv) orelse continue;
-        _ = calls.close(child.out); // Ignored: only read, never written: what it prints is unread
+        os.close(child.out);
         const code = process.wait_until(child.pid, os.now_us() + su_wait_ms * 1000);
         if (code == 0) return .handed_over;
         log.info("launch: {s} gave no root ({?d})", .{ su, code });
     }
-    // To where the library's launcher shows it: its pipe, the launcher's own output
-    std.debug.print("{s}\n", .{refused_lines});
+    say_to_library(refused_lines);
     return .refused;
+}
+
+/// Prints `lines` where the library's launcher shows them: its pipe, this program's output.
+fn say_to_library(lines: []const u8) void {
+    assert(lines.len > 0);
+    std.debug.print("{s}\n", .{lines});
 }
 
 /// Prints `lines` over the Kindle's own screen with eips, a row each, left there until
@@ -111,11 +109,11 @@ pub fn notice(lines: []const [:0]const u8) void {
     assert(lines.len > 0);
     assert(lines.len <= notice_lines_max);
     for (lines, notice_first_row..) |line, row| {
-        var row_text: [4:0]u8 = undefined;
-        comptime assert(notice_first_row + notice_lines_max < 1000); // Three digits at most
-        const made = std.fmt.bufPrintSentinel(&row_text, "{d}", .{row}, 0);
-        const row_arg = made catch unreachable; // Ignored: fits, as asserted
-        const argv = [_:null]?[*:0]const u8{ eips, notice_column, row_arg, line };
+        const row_last = notice_first_row + notice_lines_max;
+        var row_text: [std.fmt.count("{d}", .{row_last}):0]u8 = undefined;
+        const digits = std.fmt.printInt(&row_text, row, 10, .lower, .{});
+        row_text[digits] = 0;
+        const argv = [_:null]?[*:0]const u8{ eips, notice_column, &row_text, line };
         var out: [64]u8 = undefined;
         if (process.run(&argv, &out) == null) log.info("eips: no answer", .{});
     }

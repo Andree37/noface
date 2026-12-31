@@ -22,12 +22,12 @@ pub const answer_us: u64 = lipc.answer_us;
 /// The most commands `process.run_all` runs at once.
 const commands_at_once_max = 16;
 
-/// The name of the Wi-Fi network the Kindle is connected to, into `out`: empty when it
-/// isn't connected or wifid doesn't say. Never logged: it's the reader's own.
+/// The name of the Wi-Fi network the Kindle is connected to, into `out`: empty when it isn't
+/// connected or wifid doesn't say. Never logged: it's the reader's own.
 pub fn network_name(out: []u8) []const u8 {
     assert(out.len > 0);
-    // The table is answered only when asked with one: an empty table, on the input
-    const command = "echo '{}' | " ++ lipc.hash_program ++ " com.lab126.wifid currentEssid";
+    const empty_table = "echo '{}'";
+    const command = empty_table ++ " | " ++ lipc.hash_program ++ " com.lab126.wifid currentEssid";
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command };
     var answer: [network_answer_bytes_max]u8 = undefined;
     const length = process.run_until(&argv, &answer, lipc.deadline()) orelse return out[0..0];
@@ -38,9 +38,8 @@ pub fn network_name(out: []u8) []const u8 {
 /// The most of wifid's table read: a network's fields, each a short line.
 const network_answer_bytes_max = 512;
 
-/// The network's name in wifid's table (`\tessid = "Home"`, with `\tconnected =
-/// "yes"`), into `out`, cut at a character's end where it doesn't fit; empty when it
-/// isn't connected.
+/// The network's name in wifid's table (`\tessid = "Home"`, with `\tconnected = "yes"`), into
+/// `out`, cut at a character's end; empty when it isn't connected, or its name isn't UTF-8.
 pub fn essid_of(answer: []const u8, out: []u8) []const u8 {
     assert(out.len > 0);
     var name: []const u8 = "";
@@ -53,14 +52,13 @@ pub fn essid_of(answer: []const u8, out: []u8) []const u8 {
         }
         if (!std.mem.startsWith(u8, trimmed, "essid = \"")) continue;
         const quoted = trimmed["essid = ".len..];
-        // Between its quotes: the last one on the line ends it
-        const end = std.mem.lastIndexOfScalar(u8, quoted, '"') orelse continue;
-        if (end > 0) name = quoted[1..end];
+        const last_quote = std.mem.lastIndexOfScalar(u8, quoted, '"') orelse continue;
+        if (last_quote > 0) name = quoted[1..last_quote];
     }
     if (!connected) return out[0..0];
-    // A name not in UTF-8 (an old router's Latin-1) can't be drawn: none, so "On" shows
-    if (!unicode.is_utf8(name)) return out[0..0];
-    return unicode.copy_cut(out, name); // Never inside a character
+    const can_be_drawn = unicode.is_utf8(name);
+    if (!can_be_drawn) return out[0..0];
+    return unicode.copy_cut(out, name);
 }
 
 test "the network's name is read from wifid's table while it's connected" {
@@ -68,18 +66,26 @@ test "the network's name is read from wifid's table while it's connected" {
         "\tbssid = \"aa:bb:cc:dd:ee:ff\"\n\tconnected = \"yes\"\n";
     var out: [32]u8 = undefined;
     try std.testing.expectEqualStrings("Casa Nova", essid_of(answer, &out));
-    // Not connected, or no name: none
+}
+
+test "a network not connected, or without a name, has none to show" {
+    var out: [32]u8 = undefined;
     const off = "\tessid = \"Casa\"\n\tconnected = \"no\"\n";
     try std.testing.expectEqualStrings("", essid_of(off, &out));
     try std.testing.expectEqualStrings("", essid_of("\tconnected = \"yes\"\n", &out));
     try std.testing.expectEqualStrings("", essid_of("", &out));
-    // Cut to fit, never inside a character
+}
+
+test "a network's name is cut to fit, never inside a character" {
     var short: [5]u8 = undefined;
     const accented = "\tessid = \"Caf\u{e9}s\"\n\tconnected = \"yes\"\n";
     try std.testing.expectEqualStrings("Caf\u{e9}", essid_of(accented, &short));
     var shorter: [4]u8 = undefined;
     try std.testing.expectEqualStrings("Caf", essid_of(accented, &shorter));
-    // Not UTF-8: no name, so the tile says On
+}
+
+test "a network's name in an old router's Latin-1 is none, so the tile says On" {
+    var out: [32]u8 = undefined;
     const latin1 = "\tessid = \"Caf\xe9\"\n\tconnected = \"yes\"\n";
     try std.testing.expectEqualStrings("", essid_of(latin1, &out));
 }
@@ -89,39 +95,38 @@ const signal_max = 5;
 
 /// Maps wifid's "5/5" to the arcs of the icon.
 pub fn signal_bars(signal: []const u8) u32 {
-    comptime assert(quick_model.Quick.wifi_bars_max * 2 - 1 == signal_max); // Two steps an arc
+    const steps_an_arc = 2;
+    comptime assert(quick_model.Quick.wifi_bars_max * steps_an_arc - 1 == signal_max);
     const slash = std.mem.indexOfScalar(u8, signal, '/') orelse return 0;
     const value = std.fmt.parseInt(u32, signal[0..slash], 10) catch return 0;
-    // Out of 5, rounded up to the arcs. wifid's number is outside data: clamped first,
-    // so rounding it up can't overflow
-    const bars = @divFloor(@min(value, signal_max) + 1, 2);
+    const steps = @min(value, signal_max);
+    const to_round_up = steps_an_arc - 1;
+    const bars = @divFloor(steps + to_round_up, steps_an_arc);
     assert(bars <= quick_model.Quick.wifi_bars_max);
     return bars;
 }
 
-/// Everything the panel and status bar show, waited for. All reads share one short
-/// deadline, so a hung lipc costs one wait, not one per value. A value that can't be
-/// read keeps what `previous` had, so the panel never acts on a made-up zero.
+/// Everything the panel and status bar show, waited for by one short deadline that all reads
+/// share. A value that can't be read keeps what `previous` had, never a made-up zero.
 pub fn read(previous: quick_model.Quick) quick_model.Quick {
     var reading: Reading = undefined;
     begin(&reading, previous);
-    // Bounded by the reading's deadline: each step waits for output till then
     while (reading.batch.step(reading.batch.deadline)) {}
     return reading.answered();
 }
 
-/// The same reading, begun now and looked at later (`ended`), so the event loop never
-/// waits for the device's answers: every value at once, ten small programs side by
-/// side taking about as long as one. Its buffers are its own, lent to the programs.
+/// The same reading, begun now and looked at later (`ended`), so the event loop never waits:
+/// ten small programs side by side, as long as one, printing into its own buffers.
 pub const Reading = struct {
     previous: quick_model.Quick,
     buffers: [readings.len][reading_bytes_max]u8,
     outs: [readings.len][]u8,
-    lengths: [readings.len]?u32, // How much each printed, as `process.Batch` counts it
+    /// How much each printed, as `process.Batch` counts it.
+    lengths: [readings.len]?u32,
     batch: process.Batch,
 
-    /// What the reading found, once every program is done or out of time, in the
-    /// table's order: a value that couldn't be read keeps what `previous` had.
+    /// What the reading found, once every program is done or out of time, in the table's order: a
+    /// value that couldn't be read keeps what `previous` had.
     fn answered(r: *Reading) quick_model.Quick {
         r.batch.finish();
         var quick = r.previous;
@@ -132,19 +137,19 @@ pub const Reading = struct {
         }
         assert(quick.wifi_bars <= 3);
         assert(quick.clock_len <= quick.clock.len);
-        // Plugged in, whether or not it's charging: a computer's port can be too weak
-        // to charge, and a full battery stops; the stock Kindle shows the bolt either
-        // way. The usbState of powerd stays 1 after the cable is pulled, so the
-        // charger's own file decides
-        if (power_supply.power()) |power| quick.plugged = power.plugged;
-        // The offset `read_offset` gives each minute, from the zone, so the two never
-        // disagree; `date`'s where the zone can't be read here
+        plug_by_charger(&quick);
         return read_offset(quick, os.unix_time());
+    }
+
+    /// Plugged in by the charger's own file, as powerd's usbState stays 1 once the cable is
+    /// pulled; charging or not, as a full battery or a weak port isn't, the stock bolt shown.
+    fn plug_by_charger(quick: *quick_model.Quick) void {
+        if (power_supply.power()) |power| quick.plugged = power.plugged;
     }
 };
 
-/// A reading of everything the panel and status bar show, begun into `r` (which must
-/// stay where it is till it's ended), from `previous`.
+/// Begins a reading of everything the panel and status bar show into `r`, which must stay
+/// where it is till it's ended, from `previous`.
 pub fn begin(r: *Reading, previous: quick_model.Quick) void {
     var argvs: [readings.len][*:null]const ?[*:0]const u8 = undefined;
     for (readings, &argvs) |reading, *argv| argv.* = reading.argv;
@@ -154,41 +159,37 @@ pub fn begin(r: *Reading, previous: quick_model.Quick) void {
     assert(r.outs.len == readings.len);
 }
 
-/// What reading `r` found, once it's done: null while its programs may still answer,
-/// looked at without waiting.
+/// What reading `r` found, once it's done: null while its programs may still answer, looked at
+/// without waiting.
 pub fn ended(r: *Reading) ?quick_model.Quick {
     assert(r.outs.len == readings.len);
     if (r.batch.step(os.now_us())) return null;
     return r.answered();
 }
 
-/// The offset from UTC alone at `unix_s`, from the zone the C library reads, without
-/// running `date`: for the reader's page, which shows the clock and nothing else of the
-/// status, each minute, so a change of offset (daylight saving, a time zone set) shows
-/// by the next. A zone that can't be read keeps the offset `previous` had, which `read`
-/// took from `date`.
+/// The offset from UTC alone at `unix_s`, without running `date`: for the reader's page, each
+/// minute. A zone that can't be read keeps the offset `previous` had, `date`'s.
 pub fn read_offset(previous: quick_model.Quick, unix_s: u64) quick_model.Quick {
     var quick = previous;
     if (zone.offset_now(@intCast(unix_s), paths.zone_file)) |offset| quick.utc_offset_s = offset;
-    assert(quick.clock_len == previous.clock_len); // The clock's text is `read`'s alone
+    assert(quick.clock_len == previous.clock_len);
     return quick;
 }
 
-/// The most a reading's answer is read of: one short value each, a number, "5/5", a
-/// state's name, or the clock as `date` prints it ("23:59 - 31 Dec 2099 +1400", 25
-/// bytes), with room to spare; one longer is cut, and read as what fits.
+/// The most a reading's answer is read of: one short value each, the clock as `date` prints it
+/// the longest.
 const reading_bytes_max = 40;
 
 comptime {
     assert("23:59 - 31 Dec 2099 +1400".len < reading_bytes_max);
 }
 
-/// One value the status bar and quick panel show: the command that reads it, what a
-/// healthy Kindle answers (for the scenario tests' pretend one), and where it goes.
 /// Room for a property's key: its service's name and its own.
 pub const Key = [key_bytes_max]u8;
 const key_bytes_max = 96;
 
+/// One value the status bar and quick panel show: the command that reads it, what a healthy
+/// Kindle answers (for the scenario tests' pretend one), and where it goes.
 pub const Value = struct {
     argv: [*:null]const ?[*:0]const u8,
     healthy: []const u8,
@@ -197,7 +198,7 @@ pub const Value = struct {
     /// "service prop", as the pretend Kindle names a property. Empty for `date`.
     pub fn key(r: Value, buffer: *Key) []const u8 {
         const argv = r.argv;
-        assert(argv[0] != null); // A command names its program
+        assert(argv[0] != null);
         if (argv[0] != lipc.get_program) return "";
         const at: u8 = if (std.mem.eql(u8, std.mem.span(argv[1].?), "-s")) 2 else 1;
         const service = argv[at].?;
@@ -210,8 +211,8 @@ pub const Value = struct {
 
 const Apply = *const fn (*quick_model.Quick, []const u8) void;
 
-/// Sets a number in the Quick from the value read, at most `max`: what the Kindle says
-/// is outside data, which the screens draw and step from as a level they know.
+/// Sets a number in the Quick from the value read, at most `max`: what the Kindle says is
+/// outside data, which the screens draw and step from as a level they know.
 fn number(comptime field: []const u8, comptime max: u32) Apply {
     comptime assert(@FieldType(quick_model.Quick, field) == u32);
     comptime assert(field.len > 0);
@@ -227,12 +228,11 @@ fn number(comptime field: []const u8, comptime max: u32) Apply {
 /// Which values of a number mean a switch is on.
 const OnWhen = enum { one, zero, not_zero };
 
-/// Sets a switch in the Quick from the number read: on when it's `on_when`.
+/// Sets a switch in the Quick from the number read, any number taken: on when it's `on_when`.
 fn flag(comptime field: []const u8, comptime on_when: OnWhen) Apply {
     comptime assert(@FieldType(quick_model.Quick, field) == bool);
     comptime assert(field.len > 0);
     return struct {
-        // Assertions: `text` is the device's answer, outside data: any number is taken
         fn apply(quick: *quick_model.Quick, text: []const u8) void {
             assert(text.len > 0);
             const value = lipc.parse_int(text) orelse return;
@@ -256,8 +256,8 @@ fn apply_wifi_signal(quick: *quick_model.Quick, text: []const u8) void {
     assert(quick.wifi_bars <= 3);
 }
 
-/// The clock as `date` printed it, its offset from UTC last (`readings`): the offset
-/// kept apart, the clock shown without it. Without one, the offset stays as it was.
+/// The clock as `date` printed it, its offset from UTC last (`readings`): the offset kept
+/// apart, the clock shown without it. Without one, the offset stays as it was.
 fn apply_clock(quick: *quick_model.Quick, printed: []const u8) void {
     assert(printed.len > 0);
     const space = std.mem.lastIndexOfScalar(u8, printed, ' ') orelse printed.len;
@@ -271,8 +271,8 @@ fn apply_clock(quick: *quick_model.Quick, printed: []const u8) void {
     quick.clock_len = length;
 }
 
-/// Everything `read` asks, each applied on its own: Wi-Fi's signal is kept whether or
-/// not it's connected, and drawn only while it is (`Quick.wifi_shown`).
+/// Everything `read` asks, each applied on its own: Wi-Fi's signal is kept whether or not it's
+/// connected, and drawn only while it is (`Quick.wifi_shown`).
 pub const readings = [_]Value{
     .{
         .argv = &.{ lipc.get_program, "-s", "com.lab126.wifid", "cmState" },
@@ -304,7 +304,6 @@ pub const readings = [_]Value{
         .healthy = "1",
         .apply = flag("airplane", .zero),
     },
-    // 0 off, 1 on, 2 connected
     .{
         .argv = &.{ lipc.get_program, bluetooth.service, "BTstate" },
         .healthy = "0",
@@ -321,7 +320,6 @@ pub const readings = [_]Value{
         .apply = flag("plugged", .not_zero),
     },
     .{
-        // Its offset kept where the zone can't be read here (`read_offset`)
         .argv = &.{ "/bin/date", "+%H:%M - %d %b %Y %z" },
         .healthy = "",
         .apply = apply_clock,
@@ -329,7 +327,6 @@ pub const readings = [_]Value{
 };
 
 comptime {
-    // All at once, as `read` asks them
     assert(readings.len <= commands_at_once_max);
 }
 
@@ -337,7 +334,7 @@ comptime {
 pub fn wifi_connected() ?bool {
     var buffer: [32]u8 = undefined;
     const state = lipc.get_text("com.lab126.wifid", "cmState", &buffer, lipc.deadline());
-    assert(state.len <= buffer.len); // Read into `buffer`
+    assert(state.len <= buffer.len);
     if (state.len == 0) return null;
     return std.mem.eql(u8, state, "CONNECTED");
 }
@@ -346,7 +343,6 @@ test "a light or battery level past its end is read as its end" {
     var quick: quick_model.Quick = .{};
     number("brightness", quick_model.max_brightness)(&quick, "25\n");
     try std.testing.expectEqual(@as(u32, quick_model.max_brightness), quick.brightness);
-    // Within its end on a model with a warm light, past it on one without
     number("warmth", quick_model.max_warmth)(&quick, "7\n");
     try std.testing.expectEqual(@as(u32, @min(7, quick_model.max_warmth)), quick.warmth);
     number("battery", quick_model.battery_full)(&quick, "101\n");
@@ -358,11 +354,14 @@ test "the clock is read with its offset from UTC, which follows a change of seas
     apply_clock(&quick, "12:00 - 29 Mar 2026 +0000");
     try std.testing.expectEqualStrings("12:00 - 29 Mar 2026", quick.clock_text());
     try std.testing.expectEqual(@as(i64, 0), quick.utc_offset_s);
-    // Summer time begun: the next reading moves it, the clock with it
-    apply_clock(&quick, "13:01 - 29 Mar 2026 +0100");
+    const summer_time_begun = "13:01 - 29 Mar 2026 +0100";
+    apply_clock(&quick, summer_time_begun);
     try std.testing.expectEqualStrings("13:01 - 29 Mar 2026", quick.clock_text());
     try std.testing.expectEqual(@as(i64, std.time.s_per_hour), quick.utc_offset_s);
-    // A date without it: the clock taken whole, the offset as it was
+}
+
+test "a clock printed without its offset is taken whole, the offset as it was" {
+    var quick: quick_model.Quick = .{ .utc_offset_s = std.time.s_per_hour };
     apply_clock(&quick, "13:02 - 29 Mar 2026");
     try std.testing.expectEqualStrings("13:02 - 29 Mar 2026", quick.clock_text());
     try std.testing.expectEqual(@as(i64, std.time.s_per_hour), quick.utc_offset_s);
@@ -374,5 +373,8 @@ test "signal maps to icon arcs" {
     try std.testing.expectEqual(@as(u32, 1), signal_bars("1/5"));
     try std.testing.expectEqual(@as(u32, 0), signal_bars("none"));
     try std.testing.expectEqual(@as(u32, 0), signal_bars("0/5"));
-    try std.testing.expectEqual(@as(u32, 3), signal_bars("4294967295/5")); // Not an overflow
+}
+
+test "a signal past any wifid gives is the full one, not an overflow" {
+    try std.testing.expectEqual(@as(u32, 3), signal_bars("4294967295/5"));
 }

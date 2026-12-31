@@ -1524,7 +1524,7 @@ fn find_breaks(io: std.Io, root: std.Io.Dir, gpa: std.mem.Allocator) ![]const Fo
 
 /// How many times `source` breaks `rule`.
 fn count_in(source: []const u8, rule: Rule) !u32 {
-    const breaks = try check_zig("src/sys/a.zig", source, std.testing.allocator);
+    const breaks = try check_zig("src/not_clean/a.zig", source, std.testing.allocator);
     defer std.testing.allocator.free(breaks);
     var count: u32 = 0;
     for (breaks) |b| {

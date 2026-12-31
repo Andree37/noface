@@ -1,8 +1,6 @@
-//! A book's highlights and bookmarks on a Kindle, in its annotation database: read as
-//! the book opens, and queued as the stock reader queues them, so stock's sync sends
-//! them to Amazon and the Kindle apps. Every book Amazon names keeps its notes here; an
-//! EPUB copied over the cable it names none of, so noface keeps its own
-//! (screens/reader/note_store.zig). Conforms to platform/contracts.zig `Notes`.
+//! A book's highlights and bookmarks on a Kindle (platform/contracts.zig `Notes`), in its
+//! annotation database: read as the book opens, and queued as the stock reader queues them,
+//! so stock's sync sends them to Amazon and the Kindle apps.
 const std = @import("std");
 const assert = std.debug.assert;
 const annotations = @import("annotations.zig");
@@ -19,10 +17,7 @@ pub const highlight_prefix: []const u8 = annotations.prefix(.highlight);
 pub const bookmark_prefix: []const u8 = annotations.prefix(.bookmark);
 
 /// A book as the database names it, copied as it opens, so nothing of the library's is
-/// borrowed while it's open: its key, type and GUID (one longer than any the database
-/// could name is empty, which no SQL takes: `safe.safe_id` refuses it), whether the
-/// reader owns it, and whether all of them can go into SQL, as a note is written by all
-/// of them.
+/// borrowed. An id longer than any the database could name is empty, which no SQL takes.
 pub const Book = struct {
     key: Id,
     content_type: Id,
@@ -32,7 +27,7 @@ pub const Book = struct {
 
     fn named(b: *const Book) annotations.BookName {
         assert(b.named_safely);
-        assert(b.key.len > 0); // A safe id is never empty
+        assert(b.key.len > 0);
         return .{
             .key = b.key.slice(),
             .content_type = b.content_type.slice(),
@@ -42,9 +37,8 @@ pub const Book = struct {
     }
 };
 
-/// The book whose notes the database keeps: every one the Kindle lists, never one
-/// noface found itself (an EPUB or a PDF copied over the cable), which Amazon names
-/// none of.
+/// The book whose notes the database keeps: every one the Kindle lists, never one noface
+/// found itself (an EPUB or a PDF copied over the cable), which Amazon names none of.
 pub fn name(entry: *const catalog.Entry) ?Book {
     if (entry.origin == .walked) return null;
     const named = annotations.name_of(entry);
@@ -55,15 +49,14 @@ pub fn name(entry: *const catalog.Entry) ?Book {
         .owned = named.owned,
         .named_safely = named.is_safe(),
     };
-    // Safe ids fit: the copies are whole
-    if (book.named_safely) assert(book.key.len == named.key.len);
+    const copied_whole = book.key.len == named.key.len;
+    if (book.named_safely) assert(copied_whole);
     assert(book.owned != entry.sideloaded);
     return book;
 }
 
-/// The book's notes of `kind`, their ids in `alloc`: `NotKept` when the Kindle has no
-/// notes database at all, `Unavailable` when the database
-/// gave no whole answer.
+/// The book's notes of `kind`, their ids in `alloc`: `NotKept` when the Kindle has no notes
+/// database at all, `Unavailable` when the database gave no whole answer.
 pub fn read(
     alloc: std.mem.Allocator,
     book: *const Book,
@@ -72,7 +65,7 @@ pub fn read(
     assert(book.key.len <= safe.id_size_max);
     const found = try annotation_db.read_notes(alloc, book.key.slice(), kind) orelse
         return error.Unavailable;
-    for (found) |note| assert(note.id.len > 0); // The database's reader keeps none without
+    for (found) |note| assert(note.id.len > 0);
     return found;
 }
 
@@ -95,7 +88,7 @@ pub fn put(
         .end = end,
         .now_ms = os.unix_time() * std.time.ms_per_s,
     }) catch return false;
-    assert(std.mem.endsWith(u8, sql, ";")); // A whole statement
+    assert(std.mem.endsWith(u8, sql, ";"));
     return annotation_db.run_annotation_sql(sql);
 }
 
@@ -107,7 +100,7 @@ pub fn remove(book: *const Book, kind: notes.Kind, id: []const u8) bool {
     var buffer: [900]u8 = undefined;
     const now_ms = os.unix_time() * std.time.ms_per_s;
     const sql = annotations.delete_sql(&buffer, kind, id, key, now_ms) catch return false;
-    assert(std.mem.endsWith(u8, sql, ";")); // A whole transaction, through its commit
+    assert(std.mem.endsWith(u8, sql, ";"));
     return annotation_db.run_annotation_sql(sql);
 }
 
@@ -124,12 +117,13 @@ test "a book Amazon names keeps its notes in the database, copied; one noface fo
         .guid = "CR!0000",
     };
     const book = name(&entry).?;
-    key[0] = 'X'; // The library's bytes change: the book's own copy doesn't
+    const librarys_bytes = &key;
+    librarys_bytes[0] = 'X';
     try std.testing.expectEqualStrings("B000TEST01", book.key.slice());
     try std.testing.expect(book.named_safely and book.owned);
     var found = entry;
     found.path = "/mnt/us/documents/a.pdf";
-    found.origin = .{ .walked = .pdf }; // An EPUB or a PDF copied over the cable
+    found.origin = .{ .walked = .pdf };
     try std.testing.expect(name(&found) == null);
 }
 

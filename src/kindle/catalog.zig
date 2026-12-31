@@ -1,9 +1,7 @@
-//! The Kindle's book catalog, as the family's catalog (platform/contracts.zig
-//! `Catalog`): exported by `noface-launch export` into library.tsv, and read back a
-//! line at a time into the library model.
-//!
-//! The catalog is outside data: a row it can't read is skipped or read as empty, never
-//! asserted.
+//! The Kindle's book catalog, as the family's catalog (platform/contracts.zig `Catalog`):
+//! exported by `noface-launch export` into library.tsv, and read back a line at a time into
+//! the library model. It's outside data: a row that can't be read is skipped or read as
+//! empty, never asserted.
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("paths.zig");
@@ -13,36 +11,39 @@ const os = @import("../sys/os.zig");
 const file = @import("../sys/file.zig");
 const catalog_export = @import("catalog_export.zig");
 const kfx = @import("kfx.zig");
+const log = std.log.scoped(.catalog);
 
-const read_state_finished = 2; // Kindle's own "finished" mark
+/// The Kindle's own "finished" mark, which marking as unread clears.
+const read_state_finished = 2;
 
 const percent_max = 100;
 
 /// Its list names books in Amazon's cloud too, which the store downloads.
 pub const lists_cloud: bool = true;
 
-/// Amazon's catalog, and the log its changes go to first: either changing says the
-/// list may be out of date.
+/// Amazon's catalog, and the log its changes go to first: either changing says the list may be
+/// out of date.
 pub const watched: []const [:0]const u8 = &.{ paths.catalog, paths.catalog ++ "-wal" };
 
 /// Writes the book list from the catalog, as the launcher does before noface starts.
 pub const export_now = catalog_export.run;
 
-/// Whether a book being downloaded is whole: the catalog's flag can stay set long after
-/// a download ended, so the file decides, by its kind: a KFX book pointing past its own
-/// end is partial; a PDF the store sent is whole once its file ends with `%%EOF`, which
-/// a PDF's last line is (ISO 32000-1, 7.5.5), within the last kilobyte readers look in.
+/// Whether a book being downloaded is whole. The catalog's flag can stay set long after a
+/// download ended, so the file decides, by its kind.
 pub fn downloaded(book: [:0]const u8) bool {
     if (book.len == 0) return false;
     const data = file.map(book) catch return false;
     defer file.unmap(data);
-    if (std.ascii.endsWithIgnoreCase(book, ".pdf")) {
-        const end = data[data.len - @min(data.len, pdf_end_bytes) ..];
-        assert(end.len <= pdf_end_bytes);
-        assert(end.len > 0); // A mapped file holds a byte at least
-        return std.mem.indexOf(u8, end, "%%EOF") != null;
-    }
+    if (std.ascii.endsWithIgnoreCase(book, ".pdf")) return pdf_ends(data);
     return kfx.is_complete(data);
+}
+
+/// Whether a PDF the store sent is whole: its file ends with `%%EOF`, which a PDF's last
+/// line is (ISO 32000-1, 7.5.5).
+fn pdf_ends(data: []const u8) bool {
+    const end = data[data.len - @min(data.len, pdf_end_bytes) ..];
+    assert(end.len <= pdf_end_bytes);
+    return std.mem.indexOf(u8, end, "%%EOF") != null;
 }
 
 /// How far from a PDF's end its `%%EOF` is looked for, as readers look.
@@ -56,34 +57,31 @@ pub fn clean_title(raw: []const u8) []const u8 {
     return result;
 }
 
-/// Rebuilds library.tsv from the catalog, by the launcher.
+/// Rebuilds library.tsv from the catalog, by the launcher, which writes it the same way before
+/// noface starts (src/kindle/catalog_export.zig).
 pub fn refresh() void {
-    // By the launcher, which writes it the same way before noface starts
-    // (src/kindle/catalog_export.zig).
     comptime assert(std.mem.endsWith(u8, paths.launcher, "/noface-launch"));
     comptime assert(paths.launcher[0] == '/');
     const argv = [_:null]?[*:0]const u8{ paths.launcher, "export" };
     var out: [16]u8 = undefined;
-    // It prints nothing worth reading: library.tsv is what it makes. Given time past
-    // its own limit, so it's never stopped before removing its copy of the catalog
-    const grace_ms = 5_000;
-    const deadline = os.now_us() + (catalog_export.time_max_ms + grace_ms) * std.time.us_per_ms;
-    // Ignored: the export says how it went in the file it leaves
-    _ = process.run_until(&argv, &out, deadline);
+    const to_remove_its_copy_ms = 5_000;
+    const time_max_ms = catalog_export.time_max_ms + to_remove_its_copy_ms;
+    const deadline = os.now_us() + time_max_ms * std.time.us_per_ms;
+    const ran = process.run_until(&argv, &out, deadline) != null;
+    if (!ran) log.info("the list wasn't exported in {d} ms", .{time_max_ms});
 }
 
-/// Filename conversion turned ":" into "_", and some titles carry a series prefix
-/// like "[Bobiverse 01] \u{2022} We Are Legion".
-// Assertions: it cleans a title from the Kindle's catalog, which is outside data.
+/// A title of the catalog's with its colons back, which filename conversion turned into "_",
+/// and without a series prefix like "[Bobiverse 01] \u{2022} We Are Legion".
 pub fn fix_title(alloc: std.mem.Allocator, raw: []const u8) error{OutOfMemory}![]const u8 {
     var title = clean_title(raw);
     const bullet = "\u{2022} ";
     if (title.len > 0 and title[0] == '[') {
         if (std.mem.indexOf(u8, title, bullet)) |at| title = title[at + bullet.len ..];
     }
+    assert(title.len <= raw.len);
     var out: std.ArrayList(u8) = .empty;
     var rest = title;
-    // Bounded: every step takes at least a byte off what's left.
     while (rest.len > 0) {
         if (std.mem.startsWith(u8, rest, " _ ")) {
             try out.appendSlice(alloc, ": ");
@@ -96,16 +94,14 @@ pub fn fix_title(alloc: std.mem.Allocator, raw: []const u8) error{OutOfMemory}![
             rest = rest[1..];
         }
     }
-    // A colon is never longer than what it replaces.
-    assert(out.items.len <= title.len);
+    const colons_never_longer = out.items.len <= title.len;
+    assert(colons_never_longer);
     const result = std.mem.trimEnd(u8, out.items, "_ ");
     return result;
 }
 
-/// What a row's book is called: the catalog's title, cleaned (`fix_title`); where that
-/// leaves nothing, its file's name, as a book noface's walk finds is named when it gives
-/// no title (`library.file_name`); for a book in the cloud, without a file, the store's
-/// key. Empty only for a row that gives none of them. Its texts in `alloc`.
+/// What a row's book is called, in `alloc`: the catalog's title, cleaned; where that leaves
+/// nothing, its file's name; for one without a file, the store's key. Empty with none of them.
 fn title_of(
     alloc: std.mem.Allocator,
     raw: []const u8,
@@ -116,7 +112,7 @@ fn title_of(
     if (fixed.len > 0) return fixed;
     if (name.title.len > 0) {
         const from_name = name.title_into(try alloc.alloc(u8, name.title.len));
-        assert(from_name.len > 0); // `title_into` keeps a title
+        assert(from_name.len > 0);
         return from_name;
     }
     const from_key = try alloc.dupe(u8, key);
@@ -135,39 +131,46 @@ pub fn clean_author(raw: []const u8) []const u8 {
 pub fn parse(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]library.Entry {
     const entries = try library.parse_list(alloc, data, parse_row);
     for (entries) |entry| assert(entry.percent <= percent_max);
-    for (entries) |entry| assert(entry.title.len > 0); // Its file's name at least
+    for (entries) |entry| assert(entry.title.len > 0);
     return entries;
 }
 
-/// The latest date a row's date columns hold, in seconds since 1970, as the export
-/// writes them (catalog_export.zig `query`): what a u32 holds, till 2106, as the
-/// library's record keeps them (library/index.zig `Record.outside_last`). A number past
-/// it is a date in milliseconds, which would sort as a date thousands of years on, or
-/// none at all: read as none.
+/// The latest date a row's date columns hold, in seconds since 1970, as the library's record
+/// keeps them (library/index.zig `Record.outside_last`): till 2106.
 const date_s_max: u64 = std.math.maxInt(u32);
 
-/// A date column, in seconds: none (0) for one that isn't a number, or isn't seconds.
+/// A date column, in seconds: none (0) for one that isn't a number, or is past `date_s_max`, a
+/// date in milliseconds, which would sort as one thousands of years on.
 fn seconds(text: []const u8) u64 {
     const number = std.fmt.parseInt(u64, text, 10) catch return 0;
-    const date_s = if (number <= date_s_max) number else 0;
-    assert(date_s <= date_s_max);
-    return date_s;
+    return known_date(number);
 }
 
-/// Amazon's latest place, from any device, from its columns: its short position and its
-/// time in milliseconds. None in a list from before the columns.
+/// `date_s` where the columns hold it, else none (0).
+fn known_date(date_s: u64) u64 {
+    const known = if (date_s <= date_s_max) date_s else 0;
+    assert(known <= date_s_max);
+    return known;
+}
+
+/// Amazon's latest place, from any device, from its columns: its short position and its time in
+/// milliseconds. None in a list from before the columns.
 fn outside_place(short_text: []const u8, ms_text: []const u8) ?library.OutsidePlace {
     const short = std.fmt.parseInt(u32, short_text, 10) catch return null;
     const ms = std.fmt.parseInt(u64, ms_text, 10) catch 0;
     const whole_s = ms / std.time.ms_per_s;
-    // Past any date in seconds: not a date this column holds, so none
-    const last = if (whole_s <= date_s_max) whole_s else 0;
-    assert(last <= date_s_max);
-    assert(last == 0 or last == whole_s); // Its seconds, or none
-    return .{ .short = short, .last = last };
+    return .{ .short = short, .last = known_date(whole_s) };
 }
 
-/// One book's row: its fields, tab separated. Null for a row that names no book.
+/// How far in a book is, whole; none (0) for a percent that isn't a number.
+fn percent_of(text: []const u8) u32 {
+    const read = std.fmt.parseFloat(f32, text) catch 0;
+    const percent = if (std.math.isFinite(read)) read else 0;
+    return @intFromFloat(std.math.clamp(percent, 0, percent_max));
+}
+
+/// One book's row: its fields, tab separated, copied into `alloc`, as `line` is read over.
+/// Null for a row that names no book.
 pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!?library.Entry {
     assert(line.len > 0);
     assert(std.mem.indexOfScalar(u8, line, '\n') == null);
@@ -175,9 +178,7 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     const book_path = fields.next() orelse return null;
     const title = fields.next() orelse return null;
     const author = fields.next() orelse return null;
-    // A percent that isn't a number counts as none, as one that isn't there does
-    const percent_read = std.fmt.parseFloat(f32, fields.next() orelse "0") catch 0;
-    const percent = if (std.math.isFinite(percent_read)) percent_read else 0;
+    const percent = percent_of(fields.next() orelse "0");
     const last = seconds(fields.next() orelse "0");
     const read_state = std.fmt.parseInt(u32, fields.next() orelse "0", 10) catch 0;
     const thumbnail = fields.next() orelse "";
@@ -191,35 +192,29 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     const key = fields.next() orelse "";
     const kind = fields.next() orelse "";
     const guid = fields.next() orelse "";
-    // A list from before the column, or a flag that isn't one, counts as bought or sent
-    const sideloaded = std.mem.eql(u8, fields.next() orelse "0", "1");
+    const bought_or_sent = "0";
+    const sideloaded = std.mem.eql(u8, fields.next() orelse bought_or_sent, "1");
     const outside = outside_place(fields.next() orelse "", fields.next() orelse "");
-    if (book_path.len == 0 and availability == .local) return null;
-    // A book in the cloud the store has no key for can be neither downloaded nor opened:
-    // not listed, as a book on the Kindle without a path isn't
-    if (availability == .cloud and key.len == 0) return null;
-    // The export lists only KFX files and cloud books, so never an EPUB; one that came
-    // anyway is left to the library's own walk of the folder, which lists every EPUB
-    if (std.ascii.endsWithIgnoreCase(book_path, ".epub")) return null;
+    const can_open = book_path.len > 0;
+    const can_download = key.len > 0;
+    if (availability == .local and !can_open) return null;
+    if (availability == .cloud and !can_download) return null;
+    const listed_by_the_walk = std.ascii.endsWithIgnoreCase(book_path, ".epub");
+    if (listed_by_the_walk) return null;
     const owned_path = try alloc.dupeSentinel(u8, book_path, 0);
-    // From the copy: its name borrows the path it's read from
     const name = library.file_name(owned_path);
     const named = try title_of(alloc, title, name, key);
-    if (named.len == 0) return null; // Nothing to call it by: no book it names
-    const percent_whole: u32 = @intFromFloat(std.math.clamp(percent, 0, percent_max));
+    if (named.len == 0) return null;
     return .{
         .path = owned_path,
         .title = named,
-        // Every text copied into `alloc`: none borrows `line`, which the next is read into
         .author = try alloc.dupe(u8, clean_author(author)),
-        .percent = percent_whole,
+        .percent = percent,
         .last = last,
-        // The Kindle's own mark, which marking as unread clears.
         .finished = read_state == read_state_finished,
-        .device_percent = percent_whole,
+        .device_percent = percent,
         .device_last = last,
         .thumbnail = if (thumbnail.len > 0) try alloc.dupeSentinel(u8, thumbnail, 0) else null,
-        // The device's own picture, kept where it says, or none
         .cover = if (thumbnail.len > 0) .saved else .none,
         .added = added,
         .availability = availability,
@@ -255,10 +250,9 @@ test "authors lose repeated names" {
     try std.testing.expectEqualStrings("Liu, Cixin", clean_author("Liu, Cixin [Liu, Cixin]"));
 }
 
-test "rows parse and library.sort newest first" {
+test "rows parse, and the one read last sorts first" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // Both read: the one read last comes first
     const data = "/a.kfx\tOld -- x\tA\t12.7\t100\n/b.kfx\tNew\tB\t3\t200\n\n";
     const rows = try parse(arena.allocator(), data);
     library.sort(rows, .recent);
@@ -274,14 +268,18 @@ test "read is the device's finished mark, never how far in a book is" {
     const data = "/a\tA\tx\t99.1\t1\t1\n/b\tB\tx\t40\t1\t2\n" ++
         "/c\tC\tx\t40\t1\t1\n/d\tD\tx\t0\t1\t0\n";
     const rows = try parse(arena.allocator(), data);
-    try std.testing.expect(!rows[0].is_read()); // At its end, not marked
-    try std.testing.expect(rows[0].in_progress());
-    try std.testing.expect(rows[1].is_read()); // Marked, partway in
-    rows[1].percent = 3; // Read again from the start: still marked
-    try std.testing.expect(rows[1].is_read());
-    try std.testing.expect(!rows[2].is_read());
-    try std.testing.expect(rows[2].in_progress());
-    try std.testing.expect(!rows[3].in_progress());
+    const at_its_end = rows[0];
+    try std.testing.expect(!at_its_end.is_read());
+    try std.testing.expect(at_its_end.in_progress());
+    const marked_partway = &rows[1];
+    try std.testing.expect(marked_partway.is_read());
+    marked_partway.percent = 3;
+    try std.testing.expect(marked_partway.is_read());
+    const partway = rows[2];
+    try std.testing.expect(!partway.is_read());
+    try std.testing.expect(partway.in_progress());
+    const not_begun = rows[3];
+    try std.testing.expect(!not_begun.in_progress());
 }
 
 test "cloud books list without a path and never lead; one with no key isn't listed" {
@@ -357,14 +355,14 @@ test "an EPUB in the catalog is left to the library's walk of the folder" {
     try std.testing.expectEqualStrings("/d/b.kfx", rows[0].path);
 }
 
-test "a row whose title cleans away to nothing is named by its file, or its key" {
+test "a row whose title cleans away is named by its file, or its key, and left out with none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const data = "/d/Untitled.kfx\t\tx\n/d/Junk.kfx\t -- x\tx\n" ++
         "/d/Mark.kfx\t[x] \u{2022} _\tx\n/d/.kfx\t_\tx\n" ++
         "\t\tx\t0\t0\t0\t\t0\t1\tKEY\n\t\tx\t0\t0\t0\t\t0\t2\n";
     const rows = try parse(arena.allocator(), data);
-    try std.testing.expectEqual(@as(usize, 5), rows.len); // The last names nothing
+    try std.testing.expectEqual(@as(usize, 5), rows.len);
     try std.testing.expectEqualStrings("Untitled", rows[0].title);
     try std.testing.expectEqualStrings("Junk", rows[1].title);
     try std.testing.expectEqualStrings("Mark", rows[2].title);

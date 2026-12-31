@@ -1,13 +1,6 @@
-//! Every place on the Kindle noface reads or writes, in one list, for the app and its
-//! launcher alike: the family's storage (platform/contracts.zig `Storage`), and the
-//! Kindle's own places besides. The two files that start the launcher, noface.sh (the
-//! library's item, and KPM's launch.sh) and the startup file, name it too; a test below
-//! checks they agree. The release's zip holds the app's folder, its paths those on the
-//! drive (build.zig `family_builds`), and the starter loose, for documents.
-//!
-//! The app sits in `app_dir`, which an update replaces whole. What the reader keeps
-//! (settings, places, stats, notes, dictionaries) sits in `data_dir`, which no update
-//! touches. Scratch files go in /tmp, which is in RAM and empty after a reboot.
+//! Every place on the Kindle noface reads or writes, for the app and its launcher alike: the
+//! family's storage (platform/contracts.zig `Storage`), and the Kindle's own places besides.
+//! Scratch files go in /tmp, which is in RAM and empty after a reboot.
 const std = @import("std");
 const assert = std.debug.assert;
 const own_paths = @import("../sys/paths.zig");
@@ -39,19 +32,16 @@ pub const autostart_conf = app_dir ++ "/noface-autostart.conf";
 /// The shell file that opens noface (device/kindle/noface.sh), shipped with the app, which
 /// keeps its copies below current on every start (launch_host.zig `before_start`).
 pub const starter = app_dir ++ "/noface.sh";
-/// What opens noface from the Kindle's library: the starter among the books, which the
-/// library lists by the name in its header and runs when tapped. The reader copies it
-/// there from the zip the first time.
+/// What opens noface from the Kindle's library, which lists it by the name in its header and
+/// runs it when tapped. The reader copies it there from the zip the first time.
 pub const library_item = documents ++ "/noface.sh";
-/// KPM's packages, there where KPM is installed, and noface's among them: the starter
-/// again, for `;kpm launch noface` where a jailbreak's library doesn't list shell files.
+/// KPM's packages, there where KPM is installed, and noface's among them: the starter again,
+/// for `;kpm launch noface` where a jailbreak's library doesn't list shell files.
 pub const kpm_packages = drive ++ "/kmc/kpm/packages";
 pub const kpm_package = kpm_packages ++ "/noface";
 pub const kpm_item = kpm_package ++ "/launch.sh";
-/// KPM's package as the zip ships it, in the app's folder: the starter again, as
-/// launch.sh in a folder named as noface's in KPM's packages, which the reader copies
-/// there whole where the library lists no shell files, as noface makes its own copy
-/// only once it has run.
+/// KPM's package as the zip ships it, which the reader copies there whole where the library
+/// lists no shell files, as noface makes its own copy only once it has run.
 pub const kpm_shipped = app_dir ++ "/kpm/noface/launch.sh";
 
 /// The Kindle's own files noface needs besides its fonts, which the self-test looks for.
@@ -70,12 +60,12 @@ pub const fallback_font: [:0]const u8 = kindle_fonts ++ "/STSongMedium.ttf";
 /// Amazon's catalog of books, and the copy read so Amazon's own is never held open.
 pub const catalog = "/var/local/cc.db";
 pub const catalog_copy = "/tmp/kf-cc.db";
-/// The stock library's own record of each book, which says which were copied onto the
-/// Kindle rather than bought or sent (`SIDELOAD`); and where the export copies it.
+/// The stock library's own record of each book, which says which were copied onto the Kindle
+/// (`SIDELOAD`); and where the export copies it.
 pub const assets = "/var/local/ksdk.asset.db";
 pub const assets_copy = "/tmp/kf-assets.db";
 /// Amazon's notes and reading places: a folder per account, each with its database
-/// (src/kindle/annotation_db.zig); and where the export copies the current one.
+/// (annotation_db.zig); and where the export copies the current one.
 pub const annotations_dir = drive ++ "/system/ksdk/.annotations";
 pub const annotations_name = "ksdk_annotation_v1.db";
 pub const annotations_copy = "/tmp/kf-notes.db";
@@ -102,21 +92,19 @@ test "noface.sh and the startup file start the launcher named here" {
     }
 }
 
-test "noface.sh gives the launcher no argument, which it takes as launched" {
-    // No argument is the way in of the device's own launcher (src/launch.zig `mode_of`)
+test "noface.sh gives the launcher no argument, the way in of the device's own launcher" {
     const noface_sh: []const u8 = @embedFile("noface_sh");
     const exec_line = "exec " ++ launcher ++ "\n";
     try std.testing.expect(std.mem.endsWith(u8, noface_sh, exec_line));
 }
 
-test "noface.sh opens with the header the library lists it by, its icon a PNG" {
+test "noface.sh opens with the header the library lists it by, its icon a whole PNG" {
     var lines = std.mem.splitScalar(u8, @embedFile("noface_sh"), '\n');
     for (item_header) |expected| try std.testing.expectEqualStrings(expected, lines.next().?);
     const icon_line = lines.next().?;
     try std.testing.expect(std.mem.startsWith(u8, icon_line, item_icon));
     const encoded = icon_line[item_icon.len..];
     const decoder = std.base64.standard.Decoder;
-    // Decoded whole, so a damaged character anywhere in it fails
     const png = try std.testing.allocator.alloc(u8, try decoder.calcSizeForSlice(encoded));
     defer std.testing.allocator.free(png);
     try decoder.decode(png, encoded);
@@ -129,7 +117,6 @@ test "the starter ships in the app's folder, and its copies go among the books a
     }
     try std.testing.expectEqualStrings(app_dir, std.fs.path.dirname(starter).?);
     try std.testing.expectEqualStrings(documents, std.fs.path.dirname(library_item).?);
-    // The zip's loose copy, which the reader puts in documents, is named as the item
     try std.testing.expectEqualStrings(
         std.fs.path.basename(starter),
         std.fs.path.basename(library_item),

@@ -1,7 +1,6 @@
 //! The Kindle: every part noface asks of a device family, each a module of this folder
 //! (or its panel driver in src/panels/), and its own features. Read only by
-//! src/platform.zig, which checks every part against its platform/contracts.zig
-//! contract and resolves each feature, the Kindle's own or a stand-in.
+//! src/platform.zig, which checks each against its contract (platform/contracts.zig).
 const contracts = @import("../platform/contracts.zig");
 const panel = @import("../panels/kindle_hwtcon.zig");
 const events = @import("events.zig");
@@ -45,28 +44,17 @@ pub const parts: contracts.Parts = .{
     .diagnosis = diagnosis,
     .downloads = downloads,
     .features = .{
-        // Places kept in the annotation database, synced with Amazon's Kindle apps
         .reading_place = reading_place,
-        // Highlights and bookmarks in the annotation database, sent by Amazon's sync
         .notes = notes,
-        // The book list exported from Amazon's catalog (cc.db) into library.tsv
         .catalog = catalog,
-        // Amazon's cloud library: download, remove a download, mark read
         .store = store,
-        // The stock Sync (syncAndCheck), and whether one is under way
         .cloud_sync = cloud_sync,
-        // What tmd, archive and the store say of downloads and syncs in the system log
         .sync_health = sync_health,
-        // The upstart jobs tmd, todo and archive, restarted
         .sync_services = sync_services,
-        // Airplane mode, which cuts Bluetooth too
         .radio = radio,
         .bluetooth = bluetooth,
-        // The warmth schedule powerd keeps
         .warmth_schedule = warmth_schedule,
-        // The stock screens, paused while noface runs and handed back as it leaves
         .home = home,
-        // The upstart job that opens noface as the Kindle starts
         .start_at_boot = start_at_boot,
     },
 };

@@ -379,6 +379,14 @@ pub fn restore_signals(before: SignalMask) void {
     assert(rc == 0);
 }
 
+/// Whether `mask` has `signal`.
+pub fn has_signal(mask: *const SignalMask, signal: SIG) bool {
+    const c_signal: c.SIG = @fromBackingInt(@intCast(@backingInt(signal)));
+    const rc = c.sigismember(mask, c_signal);
+    assert(rc == 0 or rc == 1);
+    return rc == 1;
+}
+
 /// As calls.zig `ignore_broken_pipe` says.
 pub fn ignore_broken_pipe() void {
     var c_action: c.Sigaction = std.mem.zeroes(c.Sigaction);

@@ -958,7 +958,8 @@ a panel driver (`src/panels/`) sends updates and waits for them.
   A wait a signal cuts short is made again: taken for the end, it would send the next
   update over one still running.
 - **A thread waits.** The driver only has a wait that blocks, so one thread, the
-  `Waiter`, makes it, with every signal blocked. It's started before memory is sealed, as
+  `Waiter`, makes it, with signals blocked, the ones that stop noface among them; the C
+  library keeps its own two open in every thread. It's started before memory is sealed, as
   its stack is asked of the system. It tells of each update's end by a futex, for a caller
   that waits, and by a byte down a pipe (`wake_fd`), for the event loop's poll. Whoever
   sent the update can work meanwhile (`show_ahead`).

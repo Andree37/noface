@@ -525,8 +525,8 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     assert(s.waiter.wake.read_end() >= 0);
 }
 
-/// Starts a thread with every signal blocked from its first instruction, as one is with
-/// those its starter blocks: they go to the thread that started it.
+/// Starts a thread with the signals its starter blocks (`linux.block_signals`) blocked from its
+/// first instruction: they go to the thread that started it.
 fn spawn_unsignalled(comptime run: anytype, args: anytype) std.Thread.SpawnError!std.Thread {
     const config: std.Thread.SpawnConfig = .{ .stack_size = waiter_stack_bytes };
     const before = linux.block_signals();
@@ -855,7 +855,7 @@ const NoPanel = struct {
         assert(marker >= marker_first);
         const blocked = linux.block_signals();
         linux.restore_signals(blocked);
-        waited_unsignalled.store(std.meta.eql(blocked, all_signals()), .release);
+        waited_unsignalled.store(has_stops(&blocked), .release);
         _ = waits.fetchAdd(1, .acq_rel);
         if (interrupts_left.load(.acquire) > 0) {
             _ = interrupts_left.fetchSub(1, .acq_rel);
@@ -886,11 +886,12 @@ const NoPanel = struct {
         return taken;
     }
 
-    /// The signals a thread has blocked once `block_signals` has blocked all it does.
-    fn all_signals() linux.SignalMask {
-        const before = linux.block_signals();
-        defer linux.restore_signals(before);
-        return linux.block_signals();
+    /// Whether `blocked` has each of the signals that stop noface.
+    fn has_stops(blocked: *const linux.SignalMask) bool {
+        for ([_]linux.SIG{ .TERM, .INT, .HUP }) |stop| {
+            if (!linux.has_signal(blocked, stop)) return false;
+        }
+        return true;
     }
 
     /// Every wait from now on lasts until `let_go`.
@@ -1076,7 +1077,7 @@ test "the waiter says a refresh is done only once the driver's wait returns" {
     try show_settled(&screen, .screen);
 }
 
-test "the waiter has every signal blocked, the thread that starts it as before" {
+test "the waiter has the signals that stop noface blocked, its starter as before" {
     var screen = try panel_screen();
     defer end_test_screen(&screen);
     const before = linux.block_signals();

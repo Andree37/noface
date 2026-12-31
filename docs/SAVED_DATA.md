@@ -107,6 +107,9 @@ a size or a typeface finds them, and the words counted once for all of them.
   SVG's text are placed as its `tspan`s and the text round them say, a link's and the
   last of them no longer lost (render/svg_text.zig), so its lines count their words
   otherwise.
+- **22:** a PNG with a palette is sized with as many pixels as a gray one may have
+  (gfx/png.zig), where each was counted as four, so one of more than 268 million is laid
+  out, not left out.
 
 ## A PDF's text and measures
 
@@ -256,6 +259,12 @@ saved as not measured, as that depends on what else the memory held, not on the 
   doesn't carry the font; and what blends on bare paper laid as itself
   (render/transparency.zig `paper_told`), so such a page's ink differs. The test PDFs'
   print moves with the header alone.
+- **17:** a composite glyph's components scaled once, where they were scaled twice, and put
+  by the points they name, where those stayed at the origin (gfx/truetype.zig); a CFF font
+  in the Expert or ExpertSubset charset drawn by its own names (gfx/cff.zig); and a JPEG
+  2000 picture's tiles after a damaged tile-part decoded (gfx/jpx_codestream.zig): so such
+  a page inks otherwise, and its measure differs. The test PDFs' print moves with the
+  header alone.
 
 ## The library index
 
@@ -374,6 +383,11 @@ or fitted. A raise has each saved cover made again once.
   (render/svg_text.zig), where they stood at the corner; the words of a link in a text,
   and the last of one in many `tspan`s, are drawn; and a style sheet of its own for
   print isn't read, and its rules for elements in others or children of them are.
+- **6:** a PDF's composite glyphs, its fonts in CFF's Expert charsets and its damaged JPEG
+  2000 pictures drawn as in 17 of a PDF's measures; a PNG with a palette decoded with as
+  many pixels as a gray one may have (gfx/png.zig); and an SVG's `transform` read however
+  many functions it lists (render/svg_path.zig), and a group or a text clipped by a
+  `clip-path` in units of its box (render/svg.zig), where both were drawn without.
 
 ## The page shown last
 

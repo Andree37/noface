@@ -595,8 +595,9 @@ How the parts of `src/gfx/` that aren't told by one file alone work together.
 **What work costs.** Drawing is charged in pieces, one a nanosecond on the Paperwhite (12th
 generation), so a page can be refused before it takes too long. Each kind of work has its
 price beside the code that does it, fitted on the device, in the app's own build with its
-safety checks, to pages made of that one kind and to the slowest of pdf.js's. A change to
-the code of one kind means measuring its price again.
+safety checks, to pages made of that one kind and to the slowest of pdf.js's. Prices fit
+when most pages are charged what they took to half as much again, and none far less. A
+change to the code of one kind means measuring its price again.
 
 **Decoders' memory.** The screen's picture decoders share one budget
 (`decoder_memory.zig`). It's the event loop's, which lends it whole to a job beside it and
@@ -611,9 +612,9 @@ own.
 
 A curve is halved (`flatten.zig`) until each piece is flat: its control points stray no
 further than a tolerance from the line between its ends, or from the nearer end for one past
-it. A piece strays from its line by at most 3/4 of its control points' distance, and
-halving quarters that distance, so every curve within `raster.coordinate_most` is flat by
-`depth_max` halvings. The tolerance is what moves an edge's gray by half a step of the
+it. A piece strays from its line by at most 3/4 of its control points' distance. That
+distance is bounded by the curve's second difference, which each halving quarters at least,
+so every curve within `raster.coordinate_most` is flat by `depth_max` halvings. The tolerance is what moves an edge's gray by half a step of the
 panel's. The flatness a PDF page asks for is never used, as it's meant for other devices.
 
 ### Shapes

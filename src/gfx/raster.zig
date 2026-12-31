@@ -1138,7 +1138,8 @@ inline fn rise_in_row(y: f32, start: f32, end: f32) f32 {
     return least_of(y + 1, end) - most_of(y, start);
 }
 
-/// `least(first, second)` for a `first` that's a number, in one compare.
+/// `least(first, second)` for a `first` that's a number, in one compare: `@min` is a call to
+/// `fminf` on the Cortex-A7, for each row of each edge.
 fn least_of(first: f32, second: f32) f32 {
     return if (second < first) second else first;
 }

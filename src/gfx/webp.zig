@@ -541,6 +541,7 @@ test "alpha's filtering is undone from the top-left, along the edges as the form
     try std.testing.expectEqualSlices(u8, &.{ 10, 11, 13, 15, 18, 22 }, &horizontal);
     var vertical = [_]u8{ 10, 1, 2, 5, 3, 4 };
     unfilter(&vertical, 3, .vertical);
+    try std.testing.expectEqualSlices(u8, &.{ 10, 11, 13, 15, 14, 17 }, &vertical);
 }
 
 test "the alpha's gradient filter clamps its prediction, then wraps as it adds" {

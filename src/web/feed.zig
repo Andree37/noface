@@ -402,10 +402,9 @@ const Reading = struct {
 };
 
 /// The text an Atom entry's element `tag` holds that's kept, inside its author or not, an
-/// identifier's whatever its namespace's prefix. Null for one with none, or not `worded`.
+/// identifier's whatever its namespace's prefix. Null for any other, one with no name too.
 fn atom_field(tag: xml.Tag, in_author: bool) ?Field {
     assert(!tag.self_closing);
-    assert(tag.name.len > 0);
     if (in_author) return if (std.mem.eql(u8, tag.name, "name")) .item_author else null;
     if (std.mem.eql(u8, tag.name, "identifier")) return .item_identifier;
     if (!worded(tag)) return null;
@@ -915,6 +914,21 @@ test "an Atom feed's entries are read by their links" {
     try std.testing.expectEqual(@as(usize, 2), feed.items.len);
     try std.testing.expectEqualStrings("https://b.org/one.pdf", feed.items[0].file.?);
     try std.testing.expectEqualStrings("https://b.org/two", feed.items[1].address);
+}
+
+test "a < starting no tag in an Atom entry, as a careless feed writes one, opens nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "5 < 6", "<>", "</>", "< >", "<author>5 < 6</author>" }) |stray| {
+        const atom = try std.mem.concat(arena.allocator(), u8, &.{
+            "<feed><entry><title>A</title><link href=\"/a\"/>",          stray, "</entry>",
+            "<entry><title>B</title><link href=\"/b\"/></entry></feed>",
+        });
+        const feed = (try read(arena.allocator(), atom, "https://b.org/feed")).?;
+        const after_it = feed.items[feed.items.len - 1];
+        try std.testing.expectEqualStrings("B", after_it.title);
+        try std.testing.expectEqualStrings("https://b.org/b", after_it.address);
+    }
 }
 
 test "a plain list's addresses are its items; a page is no list" {

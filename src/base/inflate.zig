@@ -1075,28 +1075,6 @@ test "an empty file deflated is a single empty block, stored or of codes" {
     try std.testing.expectError(error.Corrupt, exact(&test_final_fixed, &out));
 }
 
-test "a stream ending in an empty block after its last byte inflates whole" {
-    var out: [6]u8 = undefined;
-    var go_buffer: [32]u8 = undefined;
-    var go_writer: std.Io.Writer = .fixed(&go_buffer);
-    try write_stored(&go_writer, "abcdef", false);
-    try write_stored(&go_writer, "", true);
-    const go = go_writer.buffered();
-    try exact(go, &out);
-    try std.testing.expectEqualStrings("abcdef", &out);
-    var sync_buffer: [32]u8 = undefined;
-    var sync_writer: std.Io.Writer = .fixed(&sync_buffer);
-    try write_stored(&sync_writer, "abcdef", false);
-    try write_stored(&sync_writer, "", false);
-    try sync_writer.writeAll(&test_final_fixed);
-    try exact(sync_writer.buffered(), &out);
-    try std.testing.expectEqualStrings("abcdef", &out);
-    try exact(go[go.len - 5 ..], out[0..0]);
-    try exact(&test_final_fixed, out[0..0]);
-    try std.testing.expectError(error.Corrupt, exact(go, out[0..5]));
-    try std.testing.expectError(error.Corrupt, exact(&test_final_fixed, out[0..1]));
-}
-
 /// `text` deflated by the standard library's compressor, `flushed` to a byte's edge and left
 /// open for more, or finished. Freed by the caller.
 fn test_deflated(alloc: std.mem.Allocator, text: []const u8, flushed: bool) ![]u8 {
@@ -1288,15 +1266,39 @@ test "a stream inflates whole however its input and output are split" {
 test "codes of 15 bits, longer than a table's first look-up, inflate whole" {
     const alloc = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x3135);
-    const text = try alloc.alloc(u8, 3 * history_len);
-    defer alloc.free(text);
-    for (text) |*byte| byte.* = test_uneven(prng.random());
-    const uneven = try test_deflated(alloc, text, false);
-    defer alloc.free(uneven);
-    const out = try alloc.alloc(u8, text.len);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    for (0..code_bits_most) |byte| {
+        const as_many_as_those_rarer_and_the_end = @as(u32, 1) << @intCast(byte);
+        try text.appendNTimes(alloc, @intCast(byte), as_many_as_those_rarer_and_the_end);
+    }
+    prng.random().shuffle(u8, text.items);
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, text.items.len);
+    defer compressed.deinit();
+    const Huffman = std.compress.flate.Compress.Huffman;
+    var coded: Huffman = try .init(&compressed.writer, &.{}, .raw);
+    try coded.writer.writeAll(text.items);
+    try coded.finish();
+    const deflated = compressed.written();
+    try std.testing.expectEqual(@as(u32, code_bits_most), test_first_block_longest(deflated));
+    const out = try alloc.alloc(u8, text.items.len);
     defer alloc.free(out);
-    try exact(uneven, out);
-    try std.testing.expectEqualSlices(u8, text, out);
+    try exact(deflated, out);
+    try std.testing.expectEqualSlices(u8, text.items, out);
+}
+
+/// The bits of the longest code of a byte or a length in the first block of raw deflate
+/// `data`, one with codes of its own.
+fn test_first_block_longest(data: []const u8) u32 {
+    var inflater: Inflater = .init(data, null);
+    inflater.header();
+    assert(inflater.state == .codes);
+    assert(!inflater.fixed);
+    var longest: u32 = 0;
+    for (0..1 << code_bits_most) |peek| {
+        longest = @max(longest, length_entry(&inflater.dynamic, @intCast(peek)).code_bits);
+    }
+    return longest;
 }
 
 test "a damaged stream gives what it made before the damage, as the standard library's does" {

@@ -28,7 +28,8 @@ const data_size_max = std.math.maxInt(u32);
 pub const whitespace = " \t\r\n";
 const cdata_open = "<![CDATA[";
 const cdata_close = "]]>";
-/// Longer names between `&` and `;` aren't entities: the longest known is "hellip".
+/// Longer names between `&` and `;` aren't entities, the longest known being "hellip": the `;`
+/// is looked for no further, so a chapter of `&`s is read once.
 const entity_name_length_limit = 12;
 
 const named_entities = [_]struct { []const u8, u21 }{
@@ -404,7 +405,7 @@ test "entities decode the same with each `;` looked for only as far as the longe
     }
 }
 
-test "a chapter of `&`s with one `;` at its end decodes in time growing as its length" {
+test "a chapter of `&`s with one `;` at its end is kept as it's written" {
     const alloc = std.testing.allocator;
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(alloc);

@@ -172,8 +172,8 @@ fn raw_text_end(data: []const u8, from: u32, name: []const u8) u32 {
     return @intCast(data.len);
 }
 
-/// Where the comment opening at `start` ends: past its `-->` or `--!>`, or at once for `<!-->`
-/// and `<!--->` (HTML 13.2.5.43 to 13.2.5.52); at the page's end without one.
+/// Where the comment opening at `start` ends (HTML 13.2.5.43 to 13.2.5.52), or the page's end.
+/// A `--!>` is looked for no further than the `-->`, so a page of comments is read once.
 fn comment_end(data: []const u8, start: u32) u32 {
     assert(std.mem.startsWith(u8, data[start..], "<!--"));
     const from: u32 = @intCast(start + "<!--".len);

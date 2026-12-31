@@ -148,7 +148,7 @@ pub const Region = struct {
         assert(region.kind == .bump);
         assert(region.end <= region.touched);
         const from = std.mem.alignForward(u32, region.end, std.heap.page_size_min);
-        const to = std.mem.alignForward(u32, region.touched, unit_bytes);
+        const to = std.mem.alignForward(u32, region.touched, std.heap.page_size_min);
         if (to <= from) return;
         assert(to <= region.bytes.len);
         region.touched = from;
@@ -692,6 +692,8 @@ pub const Budget = struct {
         return pointer;
     }
 
+    /// Takes a block back. One had from the system before `seal` goes back to it after too,
+    /// which `system` would refuse.
     fn free(context: *anyopaque, memory: []u8, alignment: Alignment, return_address: usize) void {
         const budget: *Budget = @ptrCast(@alignCast(context));
         assert(memory.len <= budget.live);
@@ -899,8 +901,19 @@ test "a second budget on a bump region rewinds to its mark, and its pages go bac
     try std.testing.expect(first_unit_alone);
     try std.testing.expectEqual(@as(u64, 1000), book.live);
     try std.testing.expect(kept.ptr == region.bytes.ptr);
+    const given_back = region.bytes_given_back;
     region.give_back_past_end();
+    try std.testing.expectEqual(given_back, region.bytes_given_back);
     try std.testing.expectEqual(end, region.end);
+}
+
+test "a block had from the system before seal goes back to it after" {
+    var b = Budget{ .name = "test", .child = std.testing.allocator, .limit = 100 };
+    const block = try b.allocator().alloc(u8, 60);
+    sealed = true;
+    defer sealed = false;
+    b.allocator().free(block);
+    try std.testing.expectEqual(@as(u64, 0), b.live);
 }
 
 test "after seal, budgets on regions ask the system for nothing, a book too big an error" {

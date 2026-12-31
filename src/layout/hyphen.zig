@@ -382,6 +382,38 @@ pub fn breaks(h: ?*const Hyphenator, word: []const u8, out: *[breaks_max]Break) 
     return out[0..points.len];
 }
 
+/// The most of a run of text either side of a piece that says whether it's an address's: the
+/// longest name in a path (POSIX.1, NAME_MAX), past which one is joined again.
+const address_name_max = 255;
+
+/// Whether the piece of `text` from `start` to `end` is part of an address, no word: a `/` or a
+/// `.` joins the names in the run between spaces it's in (RFC 3986, 3.2.2, 3.3).
+pub fn in_address(text: []const u8, start: u32, end: u32) bool {
+    assert(start < end);
+    assert(end <= text.len);
+    var from = start;
+    while (from > start -| address_name_max and !is_gap(text[from - 1])) from -= 1;
+    var to = end;
+    while (to < @min(text.len, end + address_name_max) and !is_gap(text[to])) to += 1;
+    var after_name = false;
+    var joins = false;
+    var at = unicode.start_at_or_before(text, from);
+    while (at < to) {
+        const c = unicode.character_or_replacement(text, at);
+        const in_name = unicode.is_letter_or_number(c.cp);
+        if (in_name and joins) return true;
+        joins = c.cp == '/' or (c.cp == '.' and after_name);
+        after_name = in_name;
+        at += c.len;
+    }
+    return false;
+}
+
+/// Whether `byte` ends a run of text: a space or a line's end.
+fn is_gap(byte: u8) bool {
+    return std.ascii.isWhitespace(byte);
+}
+
 /// The breaks after the dashes in `word`, with two bytes at least on either side of each:
 /// null when it has no dash but those it ends with.
 fn breaks_after_dashes(word: []const u8, out: *[breaks_max]Break) ?[]Break {
@@ -589,6 +621,26 @@ test "a word that ends with dashes breaks inside its letters, as one without the
         try std.testing.expectEqualStrings(broken, joined(&h, ended, &buf));
         try std.testing.expectEqualStrings(dashes, joined(&h, dashes, &buf));
     }
+}
+
+test "a piece of an address is told by what joins its run, and a word by its sentence isn't" {
+    const cases = [_]struct { []const u8, []const u8, bool }{
+        .{ "see https://a.org/hyphenation-of/", "hyphenation-", true },
+        .{ "at hyphenation/understanding here", "hyphenation/", true },
+        .{ "or hyphenation-understanding.org.", "hyphenation-", true },
+        .{ "a well-understood hyphenation. a.org", "hyphenation.", false },
+        .{ "a.org hyphenation-based.", "hyphenation-", false },
+        .{ "Wait...hyphenation-based", "hyphenation-", false },
+        .{ "(hyphenation\u{2014}understood.)\nb/c", "hyphenation", false },
+        .{ "\xff\u{e9}/hyphenation", "hyphenation", true },
+    };
+    for (cases) |case| {
+        const start: u32 = @intCast(std.mem.indexOf(u8, case[0], case[1]).?);
+        const end: u32 = @intCast(start + case[1].len);
+        try std.testing.expectEqual(case[2], in_address(case[0], start, end));
+    }
+    const far = "a/" ++ @as([2 * address_name_max]u8, @splat('b')) ++ "-";
+    try std.testing.expect(!in_address(far, far.len - 1, far.len));
 }
 
 test "Portuguese words break, accents and all" {

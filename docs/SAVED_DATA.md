@@ -113,7 +113,8 @@ a size or a typeface finds them, and the words counted once for all of them.
   reversed list without a `start` numbered down from how many items it holds
   (epub/lists.zig), where it had no numbers; the text after a `<` that starts no tag
   (base/xml.zig); and a word that ends with a hyphen or dashes, as a compound's first
-  part does, hyphenated (layout/hyphen.zig), so lines and the pages they make fall
+  part does, hyphenated, and one that's part of an address, which a `/` or a `.` joins,
+  not (layout/hyphen.zig), so lines and the pages they make fall
   otherwise.
 
 ## A PDF's text and measures

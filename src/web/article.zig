@@ -1,14 +1,7 @@
-//! The article a web page holds, read from its HTML: the part of the page a reader came
-//! for, as a browser's reader view finds it, written again as XHTML an EPUB's chapter
-//! holds (web/article_book.zig), with the pictures it shows. Menus, sidebars, comments,
-//! forms, scripts and the page's own styling are left behind.
-//!
-//! The page is walked twice by one walk (`Walk`), which numbers its elements the same
-//! way both times. The first counts each element's text, its links' text and its
-//! commas, and scores the paragraphs' containers (`score`), as reader views score them;
-//! the second writes the best container's content, and that of the siblings scoring
-//! near it, as XHTML (`write`). The page is outside data: broken markup is read as well
-//! as it goes, and every count is bounded by its bytes.
+//! The article a web page holds, read from its HTML as a browser's reader view finds it, and
+//! written as the XHTML an EPUB's chapter holds (web/article_book.zig), with its pictures.
+//! One walk (`Walk`) goes over the page twice, numbering its elements alike: to score them
+//! (`score`), then to write the best container and the siblings near it (`write`).
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
@@ -16,16 +9,16 @@ const encoding = @import("../text/encoding.zig");
 const html_mod = @import("html.zig");
 const url = @import("url.zig");
 
-/// The largest page read, as fetched and as read into UTF-8: past any article's HTML,
-/// scripts and all.
+/// The largest page read, as fetched and as read into UTF-8: past any article's HTML, scripts
+/// and all.
 pub const page_bytes_max = 8 << 20;
-/// The deepest elements are nested, as a browser nests them at most (Blink's own limit):
-/// past it, an element's content counts toward the element at this depth.
+/// The deepest elements are nested, as a browser nests them at most (Blink's own limit): past
+/// it, an element's content counts toward the element at this depth.
 const depth_max = 512;
 /// The most pictures an article keeps: past any article's own.
 pub const pictures_max = 256;
-/// The fewest characters a paragraph has to count toward its container's score, as
-/// reader views count them: shorter ones are captions, buttons and bylines.
+/// The fewest characters a paragraph has to count toward its container's score, as reader views
+/// count them: shorter ones are captions, buttons and bylines.
 const paragraph_chars_least = 25;
 /// A paragraph's score for its length: a point a hundred characters, three at most.
 const chars_per_point = 100;
@@ -33,45 +26,49 @@ const length_points_max = 3;
 /// A sibling of the best container is taken with it when it scores this share of it.
 const sibling_share = 0.2;
 
-/// What reading a page gives: its title, its author when it says, its site, its
-/// language when it says, the article as XHTML (the content of a `body`), and the
-/// pictures that XHTML shows, each by its address, kept under `picture_name`. All but
-/// its site, the page's address's, are in the memory it was read into.
+/// What reading a page gives, in the memory it was read into, its `site` in the page's
+/// address.
 pub const Article = struct {
     title: []const u8,
+    /// Empty when the page doesn't say.
     author: []const u8,
     site: []const u8,
+    /// Empty when the page doesn't say.
     language: []const u8,
+    /// XHTML, the content of a `body`.
     body: []const u8,
+    /// The addresses of those the XHTML shows, each kept under its `picture_name`.
     pictures: []const []const u8,
 };
 
+const picture_folder = "pictures/";
 /// The longest picture name (`picture_name`).
-pub const picture_name_bytes_max = "pictures/".len + 10;
+pub const picture_name_bytes_max = picture_folder.len +
+    std.fmt.count("{d}", .{std.math.maxInt(u32)});
 
-/// The name picture `index` of an article is kept under in its book, its kind told by
-/// its bytes as the book is made.
+/// The name picture `index` of an article is kept under in its book, its kind told by its bytes
+/// as the book is made.
 pub fn picture_name(buffer: *[picture_name_bytes_max]u8, index: u32) []const u8 {
     assert(index < pictures_max);
-    // Ignored: the buffer holds the longest index
-    return std.fmt.bufPrint(buffer, "pictures/{d}", .{index}) catch unreachable;
+    buffer[0..picture_folder.len].* = picture_folder.*;
+    const digits = std.fmt.printInt(buffer[picture_folder.len..], index, 10, .lower, .{});
+    return buffer[0 .. picture_folder.len + digits];
 }
 
-/// The index of the picture kept under `name` (`picture_name`): null for a name that
-/// is no picture's, or one written otherwise ("pictures/01").
+/// The index of the picture kept under `name` (`picture_name`): null for a name that is no
+/// picture's, or one written another way ("pictures/01").
 pub fn picture_index(name: []const u8) ?u32 {
-    const folder = "pictures/";
-    if (!std.mem.startsWith(u8, name, folder)) return null;
-    const index = std.fmt.parseInt(u32, name[folder.len..], 10) catch return null;
+    if (!std.mem.startsWith(u8, name, picture_folder)) return null;
+    const digits = name[picture_folder.len..];
+    const index = std.fmt.parseInt(u32, digits, 10) catch return null;
     if (index >= pictures_max) return null;
     var buffer: [picture_name_bytes_max]u8 = undefined;
     if (!std.mem.eql(u8, picture_name(&buffer, index), name)) return null;
     return index;
 }
 
-/// The article in `page`, the page at `page_url`, read into `alloc` in the encoding its
-/// `meta` declares (`html.declared_encoding`), UTF-8 where it declares none read here:
-/// null for a page whose content has no text at all.
+/// The article in `page`, the page at `page_url`, read into `alloc` in the encoding its `meta`
+/// declares, or UTF-8: null for a page whose content has no text at all.
 pub fn read(alloc: std.mem.Allocator, page: []const u8, page_url: []const u8) !?Article {
     assert(url.fetchable(page_url));
     const declared = encoding.of(page, html_mod.declared_encoding(page));
@@ -154,12 +151,12 @@ fn weight_of(attributes: []const u8) i32 {
             if (one_of(word, &likely_words)) weight += class_weight;
         }
     }
-    assert(@rem(weight, class_weight) == 0); // Whole words' weights
+    assert(@rem(weight, class_weight) == 0);
     return weight;
 }
 
-/// The weight a container starts with by its tag, as reader views weigh them: blocks
-/// that hold prose up, lists and headings down.
+/// The weight a container starts with by its tag, as reader views weigh them: blocks that hold
+/// prose up, lists and headings down.
 fn start_score(name: []const u8) i32 {
     if (one_of(name, &.{ "div", "article", "main", "section" })) return 5;
     if (one_of(name, &.{ "pre", "td", "blockquote" })) return 3;
@@ -183,8 +180,8 @@ const Element = struct {
     /// Left out with all inside it: skipped, or weighed down by its class, or inside one.
     dropped: bool,
 
-    /// Its score as a container: what its paragraphs gave it with its own weight, less
-    /// the share of its text in links, as a list of links is no article.
+    /// Its score as a container: what its paragraphs gave it with its own weight, less the share
+    /// of its text in links, as a list of links is no article.
     fn score(e: Element) f32 {
         assert(e.link_chars <= e.chars);
         const density: f32 = if (e.chars == 0)
@@ -196,15 +193,15 @@ const Element = struct {
     }
 };
 
-/// What the walk tells its reader, in the page's order. An element opened is `held`
-/// open for its content, but for an empty one and one nested past the deepest: both
-/// close at once, the latter's content its parent's.
+/// What the walk tells its reader, in the page's order.
 const Event = union(enum) {
     open: struct {
         index: u32,
         name: []const u8,
         attributes: []const u8,
         kind: Kind,
+        /// It's open for its content; an empty one, and one nested past the deepest, whose
+        /// content is its parent's, close at once.
         held: bool,
     },
     close: u32,
@@ -214,11 +211,8 @@ const Event = union(enum) {
 /// Numbered never: an element inside a skipped one, whose content is never read.
 const unnumbered = std.math.maxInt(u32);
 
-/// A walk of a page's elements, nested as a browser nests them (HTML 13.2.6): a tag that
-/// a browser takes to end an element open (a block ending a paragraph, an item the item
-/// before) ends it; a closing tag ends the elements open down to its own, and one with
-/// none of its name open is passed over; its tokens are HTML's (web/html.zig). Each
-/// element is numbered in the order it opens, the same on every walk of the same page.
+/// A walk of a page's elements, nested as a browser nests them (HTML 13.2.6). Each is numbered
+/// in the order it opens, the same on every walk of the same page.
 const Walk = struct {
     tokens: html_mod.Tokens,
     /// The page's length, which bounds the walk.
@@ -230,8 +224,8 @@ const Walk = struct {
     closing: u32 = 0,
     /// An opening tag held while the elements it ends close.
     waiting: ?xml.Tag = null,
-    /// An element opened that closes at once, its closing the next event: one with no
-    /// content, or one nested past the deepest, never put on the stack.
+    /// An element opened that closes at once, its closing the next event: one with no content,
+    /// or one nested past the deepest, never put on the stack.
     closes_now: ?u32 = null,
     /// Inside a skipped element: the depth it's at in the stack.
     skipping: ?u32 = null,
@@ -245,8 +239,8 @@ const Walk = struct {
     fn next(w: *Walk) ?Event {
         assert(w.depth <= depth_max);
         assert(w.closing <= w.depth);
-        // A token read each turn, or an element closed or opened
-        for (0..2 * (w.bytes + depth_max + 1)) |_| {
+        const turns_max = 2 * (w.bytes + depth_max + 1);
+        for (0..turns_max) |_| {
             if (w.closes_now) |index| {
                 w.closes_now = null;
                 return .{ .close = index };
@@ -284,7 +278,7 @@ const Walk = struct {
         assert(w.depth > 0);
         w.depth -= 1;
         if (w.skipping) |at| {
-            assert(at <= w.depth); // Its content closes before it
+            assert(at <= w.depth);
             if (w.depth == at) w.skipping = null;
         }
         const index = w.stack[w.depth].index;
@@ -294,11 +288,11 @@ const Walk = struct {
 
     /// An opening tag's event: none inside a skipped element.
     fn opened(w: *Walk, tag: xml.Tag) ?Event {
-        assert(w.closing == 0); // Every element due to close closed first
+        assert(w.closing == 0);
         assert(w.closes_now == null);
         const kind = kind_of(tag.name);
-        // A self-closing flag is set only where HTML takes it, on foreign elements
-        const closes_at_once = kind == .empty or tag.self_closing or w.depth == depth_max;
+        const holds_nothing = kind == .empty or tag.self_closing;
+        const closes_at_once = holds_nothing or w.depth == depth_max;
         if (w.skipping != null) {
             if (!closes_at_once) w.push(unnumbered, tag.name);
             return null;
@@ -327,21 +321,20 @@ const Walk = struct {
     }
 
     /// How many elements open an opening tag `name` ends, as a browser ends them (HTML
-    /// 13.2.6.4.7): a block ends a paragraph open, an item the item open in its list, a
-    /// row or a cell the one open in its table.
+    /// 13.2.6.4.7): a block a paragraph, and an item, a row or a cell the one before it.
     fn implied(w: *const Walk, name: []const u8) u32 {
         assert(w.skipping == null);
-        var deepest: ?u32 = null; // The outermost element ended
-        if (one_of(name, &ends_paragraph)) deepest = w.open_within(&.{"p"}, &paragraph_scope);
+        var outermost: ?u32 = null;
+        if (one_of(name, &ends_paragraph)) outermost = w.open_within(&.{"p"}, &paragraph_scope);
         const own = w.own_kind_open(name);
-        if (own) |at| deepest = if (deepest) |p| @min(p, at) else at;
-        const at = deepest orelse return 0;
+        if (own) |at| outermost = if (outermost) |paragraph| @min(paragraph, at) else at;
+        const at = outermost orelse return 0;
         assert(at < w.depth);
         return w.depth - at;
     }
 
-    /// Where an item, a term, a row or a cell an opening tag `name` ends is open: the one
-    /// of its own kind, in its own list or table. Null for none, or another tag.
+    /// Where an item, a term, a row or a cell an opening tag `name` ends is open: the one of its
+    /// own kind, in its own list or table. Null for none, or another tag.
     fn own_kind_open(w: *const Walk, name: []const u8) ?u32 {
         assert(name.len > 0);
         if (std.ascii.eqlIgnoreCase(name, "li")) {
@@ -358,8 +351,8 @@ const Walk = struct {
         return null;
     }
 
-    /// Where in the stack the innermost element of `names` is open, looking no further
-    /// out than the innermost of `bounds`: null for none there.
+    /// Where in the stack the innermost element of `names` is open, looking no further out than
+    /// the innermost of `bounds`: null for none there.
     fn open_within(
         w: *const Walk,
         comptime names: []const []const u8,
@@ -375,7 +368,8 @@ const Walk = struct {
         return null;
     }
 
-    /// A closing tag: the elements open down to the one it closes, if one does.
+    /// A closing tag: the elements open down to the one it closes are closed, or none when none
+    /// of its name is open.
     fn close_to(w: *Walk, name: []const u8) void {
         assert(w.closing == 0);
         assert(w.depth <= depth_max);
@@ -408,14 +402,14 @@ const Scores = []const Element;
 
 fn score(alloc: std.mem.Allocator, html: []const u8) !Scores {
     var elements: std.ArrayList(Element) = .empty;
-    var open: std.ArrayList(u32) = .empty; // The elements open, innermost last
-    var links: u32 = 0; // Links open round the text
+    var open_stack: std.ArrayList(u32) = .empty;
+    var links_open: u32 = 0;
     var walk: Walk = .init(html);
     while (walk.next()) |event| switch (event) {
         .open => |o| {
             assert(o.index == elements.items.len);
             const weight = weight_of(o.attributes);
-            const parent: ?u32 = if (open.items.len > 0) open.items[open.items.len - 1] else null;
+            const parent = open_stack.getLastOrNull();
             const inside_dropped = if (parent) |p| elements.items[p].dropped else false;
             const link = std.ascii.eqlIgnoreCase(o.name, "a");
             try elements.append(alloc, .{
@@ -425,16 +419,16 @@ fn score(alloc: std.mem.Allocator, html: []const u8) !Scores {
                 .base = start_score(o.name) + weight,
                 .dropped = inside_dropped or o.kind == .skipped or weight <= -class_weight,
             });
-            try open.append(alloc, o.index);
-            if (link) links += 1;
+            try open_stack.append(alloc, o.index);
+            if (link) links_open += 1;
         },
         .close => |index| {
             if (index == unnumbered) continue;
-            assert(open.items.len > 0);
-            assert(open.items[open.items.len - 1] == index);
-            _ = open.pop();
+            assert(open_stack.items.len > 0);
+            assert(open_stack.items[open_stack.items.len - 1] == index);
+            _ = open_stack.pop();
             const e = elements.items[index];
-            if (e.link) links -= 1;
+            if (e.link) links_open -= 1;
             if (e.kind == .paragraph and !e.dropped) credit(elements.items, index);
             const parent = e.parent orelse continue;
             const p = &elements.items[parent];
@@ -443,15 +437,15 @@ fn score(alloc: std.mem.Allocator, html: []const u8) !Scores {
             p.commas += e.commas;
         },
         .text => |text| {
-            if (open.items.len == 0) continue;
-            const e = &elements.items[open.items[open.items.len - 1]];
+            if (open_stack.items.len == 0) continue;
+            const e = &elements.items[open_stack.items[open_stack.items.len - 1]];
             const chars = visible_chars(text);
             e.chars += chars;
-            if (links > 0) e.link_chars += chars;
+            if (links_open > 0) e.link_chars += chars;
             e.commas += @intCast(std.mem.count(u8, text, ","));
         },
     };
-    assert(open.items.len == 0); // The walk closes every element
+    assert(open_stack.items.len == 0);
     return elements.items;
 }
 
@@ -473,11 +467,11 @@ fn credit(elements: []Element, index: u32) void {
 fn visible_chars(text: []const u8) u32 {
     assert(text.len <= page_bytes_max);
     var count: u32 = 0;
-    var in_space = true; // A space at the start counts for none
+    var after_space_or_start = true;
     for (text) |byte| {
         const space = xml.is_space(byte);
-        if (!space or !in_space) count += 1;
-        in_space = space;
+        if (!space or !after_space_or_start) count += 1;
+        after_space_or_start = space;
     }
     assert(count <= text.len);
     return count;
@@ -485,7 +479,7 @@ fn visible_chars(text: []const u8) u32 {
 
 /// The container that scores best, not dropped: null when no paragraph gave any points.
 fn chosen(scores: Scores) ?u32 {
-    assert(scores.len <= page_bytes_max); // An element a byte at least
+    assert(scores.len <= page_bytes_max);
     var best: ?u32 = null;
     var best_score: f32 = 0;
     for (scores, 0..) |e, index| {
@@ -500,8 +494,8 @@ fn chosen(scores: Scores) ?u32 {
     return best;
 }
 
-/// Whether each element is taken whole into the article: the best container, and its
-/// siblings scoring near it or holding a paragraph's worth of prose.
+/// Whether each element is taken whole into the article: the best container, and its siblings
+/// scoring near it or holding a paragraph's worth of prose.
 fn taken_of(alloc: std.mem.Allocator, scores: Scores, best: u32) ![]bool {
     assert(best < scores.len);
     assert(!scores[best].dropped);
@@ -520,8 +514,8 @@ fn taken_of(alloc: std.mem.Allocator, scores: Scores, best: u32) ![]bool {
     return taken;
 }
 
-/// The tags an article is written with, by what they hold.
-/// Text and inline tags: a paragraph, a heading, a list item.
+/// The tags an article is written with that hold text and inline tags: a paragraph, a heading, a
+/// list item.
 const text_blocks = [_][]const u8{
     "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "li", "figcaption", "dt", "dd", "td", "th",
 };
@@ -532,8 +526,8 @@ const holders = [_][]const u8{
 /// Inline tags, kept inside text.
 const inlines = [_][]const u8{ "em", "i", "strong", "b", "code", "sub", "sup" };
 
-/// What the second walk writes: the article's XHTML, its pictures' addresses, and how
-/// much text it took.
+/// What the second walk writes: the article's XHTML, its pictures' addresses, and how much text
+/// it took.
 const Out = struct {
     alloc: std.mem.Allocator,
     page_url: []const u8,
@@ -545,16 +539,16 @@ const Out = struct {
     /// Where in `open` a paragraph opened round loose text sits, while it's open.
     loose: ?u32 = null,
 
-    /// The tags open: one at most for each element the walk holds open, and a
-    /// paragraph round loose text.
+    /// The tags open: one at most for each element the walk holds open, and a paragraph round
+    /// loose text.
     fn depth(out: *const Out) u32 {
         const count: u32 = @intCast(out.open.items.len);
         assert(count <= depth_max + 1);
         return count;
     }
 
-    /// Whether text may be written here: inside a text block, or a paragraph opened
-    /// round loose text.
+    /// Whether text may be written here: inside a text block, or a paragraph opened round loose
+    /// text.
     fn in_text(out: *const Out) bool {
         for (out.open.items) |name| {
             if (one_of(name, &text_blocks) or one_of(name, &inlines)) return true;
@@ -581,8 +575,8 @@ const Out = struct {
         assert(out.depth() <= to);
     }
 
-    /// Text or an inline tag about to be written outside a text block: a paragraph
-    /// opened round it.
+    /// Text or an inline tag about to be written outside a text block: a paragraph opened round
+    /// it.
     fn text_here(out: *Out) !void {
         if (out.in_text()) return;
         out.loose = out.depth();
@@ -600,16 +594,16 @@ const Out = struct {
     fn text(out: *Out, raw: []const u8) !void {
         assert(raw.len <= page_bytes_max);
         const chars = visible_chars(raw);
-        if (chars == 0 and !out.in_text()) return; // White space between blocks
+        const between_blocks = chars == 0 and !out.in_text();
+        if (between_blocks) return;
         try out.text_here();
         try escaped(&out.xhtml, out.alloc, try html_mod.decoded(out.alloc, raw, .text));
         out.text_chars += chars;
         assert(out.in_text());
     }
 
-    /// A picture, by the page's `img` attributes: its address decoded and taken whole,
-    /// and written under its name in the book; one with no address to fetch, or past
-    /// the most kept, left out.
+    /// A picture, by the page's `img` attributes, written under its name in the book: one with no
+    /// address to fetch, or past the most kept, left out.
     fn picture(out: *Out, attributes: []const u8) !void {
         assert(out.pictures.items.len <= pictures_max);
         const given = picture_source(attributes) orelse return;
@@ -632,15 +626,15 @@ const Out = struct {
     }
 };
 
-/// A picture's address as its `img` gives it: its `src`, unless that's a placeholder a
-/// script swaps for `data-src` (lazy loading), or the first of its `srcset`.
-// Assertions: it reads a page's own attributes, any value of which is valid.
+/// A picture's address as its `img` gives it: its `src`, or what a script swaps a placeholder
+/// there for (`data-src`, lazy loading), or the first of its `srcset`.
 fn picture_source(attributes: []const u8) ?[]const u8 {
     const src = html_mod.attribute(attributes, "src");
     const lazy = html_mod.attribute(attributes, "data-src") orelse
         html_mod.attribute(attributes, "data-original");
     if (src) |given| {
-        if (!std.mem.startsWith(u8, given, "data:")) return given;
+        const is_placeholder = std.mem.startsWith(u8, given, "data:");
+        if (!is_placeholder) return given;
     }
     if (lazy) |given| return given;
     const set = html_mod.attribute(attributes, "srcset") orelse return src;
@@ -648,14 +642,11 @@ fn picture_source(attributes: []const u8) ?[]const u8 {
     return candidates.next() orelse src;
 }
 
-/// `text`, a page's, written as XHTML text or an attribute's value: its markup
-/// characters escaped, and what XML can't hold left out (XML 1.0, 2.2, `Char`): a
-/// control character but a tab or line break, and bytes that aren't UTF-8, each a
-/// replacement character.
+/// `text`, a page's, as XHTML text or an attribute's value: its markup characters escaped, the
+/// controls XML can't hold left out (XML 1.0, 2.2), and bytes that aren't UTF-8 replaced.
 pub fn escaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
     const before = out.items.len;
     var at: u32 = 0;
-    // A character, or a byte that starts none, each turn
     while (at < text.len) {
         const byte = text[at];
         if (byte < 0x80) {
@@ -685,10 +676,8 @@ pub fn escaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const 
     assert(std.unicode.utf8ValidateSlice(out.items[before..]));
 }
 
-/// The tag an element is written with in the article, null for one written as its
-/// content alone: a heading a level down (the book's title is its first), `i` and `b`
-/// as `em` and `strong`, and the rest as they are.
-// Assertions: a table of tags, every name of which has an answer.
+/// The tag an element is written with in the article, null for its content alone: a heading a
+/// level down, as the book's title is its first, and `i` and `b` as `em` and `strong`.
 fn written_tag(name: []const u8) ?[]const u8 {
     const headings = [_][2][]const u8{
         .{ "h1", "h2" }, .{ "h2", "h3" }, .{ "h3", "h4" }, .{ "h4", "h5" }, .{ "h5", "h6" },
@@ -705,39 +694,37 @@ fn written_tag(name: []const u8) ?[]const u8 {
 
 fn write(out: *Out, html: []const u8, scores: Scores, best: u32) !void {
     const taken = try taken_of(out.alloc, scores, best);
-    // For each element the walk has open: how many tags were written below its own
-    var depths: std.ArrayList(u32) = .empty;
-    var inside: ?u32 = null; // The taken element the walk is in
-    var dropping: ?u32 = null; // A dropped element inside it the walk is in
+    var tags_below_each_open: std.ArrayList(u32) = .empty;
+    var inside_taken: ?u32 = null;
+    var inside_dropped: ?u32 = null;
     var walk: Walk = .init(html);
     while (walk.next()) |event| switch (event) {
         .open => |o| {
-            if (inside == null and taken[o.index]) inside = o.index;
-            const in_article = inside != null and dropping == null;
-            if (in_article and scores[o.index].dropped) dropping = o.index;
-            const writing = in_article and dropping == null;
+            if (inside_taken == null and taken[o.index]) inside_taken = o.index;
+            const in_article = inside_taken != null and inside_dropped == null;
+            if (in_article and scores[o.index].dropped) inside_dropped = o.index;
+            const writing = in_article and inside_dropped == null;
             if (writing and o.kind == .empty) try written_empty(out, o.name, o.attributes);
-            // One nested past the deepest closes at once, holding nothing: no tag of its
-            // own is written
-            const own = if (writing and o.held) try written(out, o.name) else out.depth();
-            try depths.append(out.alloc, own);
+            const has_own_tag = writing and o.held;
+            const below = if (has_own_tag) try written(out, o.name) else out.depth();
+            try tags_below_each_open.append(out.alloc, below);
         },
         .close => |index| {
             if (index == unnumbered) continue;
-            const depth = depths.pop().?;
-            if (dropping == index) dropping = null;
-            if (inside != null and dropping == null) try out.close_to(depth);
-            if (inside == index) inside = null;
+            const below = tags_below_each_open.pop().?;
+            if (inside_dropped == index) inside_dropped = null;
+            if (inside_taken != null and inside_dropped == null) try out.close_to(below);
+            if (inside_taken == index) inside_taken = null;
         },
-        .text => |text| if (inside != null and dropping == null) try out.text(text),
+        .text => |text| if (inside_taken != null and inside_dropped == null) try out.text(text),
     };
     try out.close_to(0);
-    assert(depths.items.len == 0);
+    assert(tags_below_each_open.items.len == 0);
     assert(out.open.items.len == 0);
 }
 
-/// What an empty element of the article is written as: a picture, a line break or a
-/// rule, or nothing. It has no content, and leaves no tag open.
+/// What an empty element of the article is written as: a picture, a line break or a rule, or
+/// nothing. It has no content, and leaves no tag open.
 fn written_empty(out: *Out, name: []const u8, attributes: []const u8) !void {
     assert(kind_of(name) == .empty);
     const depth_before = out.depth();
@@ -751,27 +738,26 @@ fn written_empty(out: *Out, name: []const u8, attributes: []const u8) !void {
     }
     if (std.ascii.eqlIgnoreCase(name, "hr")) {
         try out.block_here();
-        // A rule inside text, as markup a browser forgives, is left out
-        if (out.in_text()) return;
+        const misplaced = out.in_text();
+        if (misplaced) return;
         return out.xhtml.appendSlice(out.alloc, "<hr/>");
     }
 }
 
-/// What an element of the article held open for its content is written as as it
-/// opens: its tag, or nothing (its content alone). Gives how many tags are open below
-/// its own, which close with it: a paragraph opened round an inline tag stays open
-/// after it, and a block's closes loose text's before it.
+/// Writes what an element held open for its content opens as: its tag, or nothing. Gives how
+/// many tags are open below its own, all of which stay open after it.
 fn written(out: *Out, name: []const u8) !u32 {
     assert(kind_of(name) != .empty);
     const depth_before = out.depth();
-    defer assert(out.depth() <= depth_before + 2); // A paragraph round it and its tag
+    const paragraph_and_tag = 2;
+    defer assert(out.depth() <= depth_before + paragraph_and_tag);
     const tag = written_tag(name) orelse return out.depth();
     if (one_of(tag, &inlines)) {
         try out.text_here();
     } else {
         try out.block_here();
-        // Inside a text block, as markup a browser forgives, its content goes on the text
-        if (out.in_text()) return out.depth();
+        const misplaced = out.in_text();
+        if (misplaced) return out.depth();
     }
     const below = out.depth();
     try out.open_tag(tag);
@@ -782,9 +768,8 @@ fn written(out: *Out, name: []const u8) !u32 {
 /// What a page's head says of it.
 const Head = struct { title: []const u8, author: []const u8, language: []const u8 };
 
-/// The page's title (its Open Graph title, else its `title`), its author and its
-/// language, as its head and its `html` say, read into `alloc`: each empty where none
-/// is said.
+/// The page's title (its Open Graph title, else its `title`), its author and its language, read
+/// into `alloc`: each empty where none is said.
 fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
     assert(html.len <= page_bytes_max);
     var language: []const u8 = "";
@@ -793,14 +778,12 @@ fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
     var title: std.ArrayList(u8) = .empty;
     var in_title = false;
     var tokens: html_mod.Tokens = .init(html);
-    // Read up to the body: a token a turn
     while (tokens.next()) |token| switch (token) {
         .open => |tag| {
             if (std.ascii.eqlIgnoreCase(tag.name, "body")) break;
             if (std.ascii.eqlIgnoreCase(tag.name, "html")) {
                 language = html_mod.attribute(tag.attributes, "lang") orelse language;
             }
-            // Its content is text to its end tag, however it's written (HTML 13.2.5.2)
             if (std.ascii.eqlIgnoreCase(tag.name, "title")) in_title = true;
             if (std.ascii.eqlIgnoreCase(tag.name, "meta")) {
                 const name = html_mod.attribute(tag.attributes, "property") orelse
@@ -825,13 +808,13 @@ fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
         .author = try decoded_line(alloc, author, .attribute),
         .language = try decoded_line(alloc, language, .attribute),
     };
-    // No reference decodes to twice its bytes or more: `&nGt;`'s 6 the most for 5
-    assert(head.title.len < html.len * 2 or html.len == 0);
+    const under_twice_the_page = head.title.len < html.len * 2;
+    assert(under_twice_the_page or html.len == 0);
     return head;
 }
 
-/// `raw`, read at `place`, with its character references decoded and its white space
-/// each run one space, trimmed, into `alloc`.
+/// `raw`, read at `place`, with its character references decoded and its white space each run
+/// one space, trimmed, into `alloc`.
 fn decoded_line(alloc: std.mem.Allocator, raw: []const u8, place: html_mod.Place) ![]const u8 {
     assert(raw.len <= page_bytes_max);
     const decoded = try html_mod.decoded(alloc, raw, place);
@@ -905,17 +888,20 @@ test "broken markup is read as well as it goes, every tag written closed" {
     try std.testing.expectEqual(@as(i32, 0), depth);
     const nested = "<strong>bold <em>both</em></strong>";
     try std.testing.expect(std.mem.indexOf(u8, article.body, nested) != null);
-    // A page with no text has no article
-    const pictures_alone = "<html><body><img src=a.png></body>";
-    try std.testing.expectEqual(null, try read(alloc, pictures_alone, "https://s.org/"));
 }
 
-test "paragraphs and items left open are ended as a browser ends them, however many" {
+test "a page with no text has no article" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const pictures_alone = "<html><body><img src=a.png></body>";
+    const article = try read(arena.allocator(), pictures_alone, "https://s.org/");
+    try std.testing.expectEqual(null, article);
+}
+
+test "paragraphs and items left open are ended as a browser ends them, more than nest deepest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // Once each unclosed paragraph nested inside the one before, past the deepest, and
-    // the walk failed an assertion; and their text ran together, the list after it lost
     var page: std.ArrayList(u8) = .empty;
     try page.appendSlice(alloc, "<div>");
     for (0..depth_max + 100) |_| {
@@ -959,7 +945,12 @@ test "loose text before a heading and paragraphs leaves them blocks of their own
     try std.testing.expect(std.mem.indexOf(u8, article.body, "<li>An item</li>") != null);
     const intro = "<p>Intro words, loose in the article.</p><h3>";
     try std.testing.expect(std.mem.indexOf(u8, article.body, intro) != null);
-    // Loose text's paragraph goes on past a bold word that opened it
+}
+
+test "loose text's paragraph goes on past a bold word that opened it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     const bold = "<article><b>Bold</b> and plain, loose.<p>A paragraph long enough to count, " ++
         "with commas, here and there.</p></article>";
     const read_bold = (try read(alloc, bold, "https://s.org/")).?;
@@ -984,11 +975,10 @@ test "a script's text is its own, its markup in strings no page's (HTML 13.2.5.4
     const alloc = arena.allocator();
     const article_text = "<p>The first paragraph, long enough to count, with commas.</p>" ++
         "<p>The second paragraph, long enough to count, with commas.</p>";
-    // A script writing markup in a string, mid-article
-    const closing = "<body><div id=\"main\">" ++ article_text ++
+    const page = "<body><div id=\"main\">" ++ article_text ++
         "<script>document.write(\"</div>\");</script>" ++
         "<p>Third, short, still the article's.</p></div></body>";
-    const one = (try read(alloc, closing, "https://s.org/")).?;
+    const one = (try read(alloc, page, "https://s.org/")).?;
     try std.testing.expect(std.mem.indexOf(u8, one.body, "Third, short") != null);
 }
 
@@ -1020,7 +1010,6 @@ test "a page in ISO-8859-1, as its meta says, keeps its accented letters" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // "Le café de la gare, à Paris" in Latin-1: é is E9, à is E0 (WHATWG Encoding)
     const page = "<html><head><meta charset=\"iso-8859-1\"><title>Caf\xe9</title></head>" ++
         "<body><p>Le caf\xe9 de la gare, \xe0 Paris, est ouvert le matin, et le soir.</p>" ++
         "</body></html>";
@@ -1033,11 +1022,11 @@ test "bold nested past the deepest in a blockquote, round loose text, is read" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A blockquote, written as a tag, made the best by its paragraph; then bold nested
-    // past the deepest outside any text block, so a paragraph is opened round it too
     var page: std.ArrayList(u8) = .empty;
-    try page.appendSlice(alloc, "<blockquote><p>A paragraph long enough, with commas, here.</p>");
-    for (0..depth_max + 4) |_| try page.appendSlice(alloc, "<b>");
+    const makes_it_best = "<p>A paragraph long enough, with commas, here.</p>";
+    try page.appendSlice(alloc, "<blockquote>" ++ makes_it_best);
+    const past_the_deepest = depth_max + 4;
+    for (0..past_the_deepest) |_| try page.appendSlice(alloc, "<b>");
     try page.appendSlice(alloc, "deep words</blockquote>");
     const article = (try read(alloc, page.items, "https://s.org/")).?;
     try std.testing.expect(std.mem.indexOf(u8, article.body, "deep words") != null);
@@ -1088,8 +1077,8 @@ test "hostile pages, nested deep, broken and odd, are read without a crash" {
         const count = random.uintLessThan(u32, 200);
         for (0..count) |_| {
             const piece = pieces[random.uintLessThan(usize, pieces.len)];
-            // Now and then a piece many times over, nested past the deepest
-            const times: u32 = if (random.uintLessThan(u32, 50) == 0) depth_max + 8 else 1;
+            const nested_past_the_deepest = random.uintLessThan(u32, 50) == 0;
+            const times: u32 = if (nested_past_the_deepest) depth_max + 8 else 1;
             for (0..times) |_| try page.appendSlice(alloc, piece);
         }
         const article = try read(alloc, page.items, "https://s.org/") orelse continue;

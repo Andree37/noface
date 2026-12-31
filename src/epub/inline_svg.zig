@@ -23,7 +23,7 @@ pub const InlineSvg = struct {
             },
             .text => {},
         }
-        assert(svg.depth + 1 >= before); // A token closes one at most
+        assert(svg.depth + 1 >= before);
         return svg.depth == 0;
     }
 };

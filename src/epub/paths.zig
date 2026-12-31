@@ -5,9 +5,8 @@ const assert = std.debug.assert;
 const zip = @import("zip.zig");
 const xml = @import("../base/xml.zig");
 
-/// Joins an href, as an attribute has it, onto a folder, resolving "..", and drops any
-/// "#fragment". Its entities are decoded first ("Q&amp;A.xhtml" is "Q&A.xhtml"), and
-/// one starting with "/" is from the archive's root, whatever the folder.
+/// The archive's path an href names from a folder, as an attribute has it, its entities
+/// decoded and any "#fragment" dropped; one starting with "/" is from the archive's root.
 pub fn resolve(alloc: std.mem.Allocator, dir: []const u8, href: []const u8) ![]const u8 {
     const plain = without_fragment(try xml.decoded(alloc, href));
     assert(plain.len <= href.len);
@@ -30,11 +29,10 @@ pub fn fragment_of(href: []const u8) ?[]const u8 {
     return href[hash + 1 ..];
 }
 
-/// `path`'s parts joined onto `dir`'s, each "." dropped, each ".." taking the part
-/// before it away, and each URL-decoded: the archive's path of a link that names it
-/// from `dir`, as both `resolve` and `found_by_0_2` take it.
+/// `path`'s parts joined onto `dir`'s, each "." dropped, each ".." taking the part before it
+/// away, and each URL-decoded.
 fn join(alloc: std.mem.Allocator, dir: []const u8, path: []const u8) ![]const u8 {
-    assert(std.mem.indexOfScalar(u8, path, '#') == null); // Without its fragment
+    assert(std.mem.indexOfScalar(u8, path, '#') == null);
     var parts: std.ArrayList([]const u8) = .empty;
     var dirs = std.mem.tokenizeScalar(u8, dir, '/');
     while (dirs.next()) |d| try parts.append(alloc, d);
@@ -46,46 +44,58 @@ fn join(alloc: std.mem.Allocator, dir: []const u8, path: []const u8) ![]const u8
             try parts.append(alloc, try unescape(alloc, part));
         }
     }
-    // Every part is a whole, non-empty piece of `dir` or `path`
     assert(parts.items.len <= dir.len + path.len);
     return std.mem.join(alloc, "/", parts.items);
 }
 
-/// Whether noface 0.2.0 found what `href` names: it joined an href without decoding
-/// its entities, and from the folder even when it starts with "/", so it missed what
-/// such a link names, and numbered the book without it (`Paragraph.skipped_by_0_2`).
+/// Whether noface 0.2.0 found what `href` names, joining it to the folder as written: books
+/// are numbered by what it found (`Paragraph.skipped_by_0_2`).
 pub fn found_by_0_2(
     alloc: std.mem.Allocator,
     files: []const zip.Entry,
     dir: []const u8,
     href: []const u8,
 ) !bool {
-    assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
-    // Never decoded, and from `dir` even when it starts with "/"
+    assert(files.len <= zip.files_max);
     return zip.find(files, try join(alloc, dir, without_fragment(href))) != null;
 }
 
-/// "%20" and friends, as hrefs are URL-encoded.
+/// `text`, a part of an href, with its "%20" and friends decoded: itself when it has none,
+/// or else in `alloc`.
 pub fn unescape(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
-    // A part of an href, from a file inside the book's zip
     assert(text.len <= zip.size_max);
     if (std.mem.indexOfScalar(u8, text, '%') == null) return text;
     var out: std.ArrayList(u8) = .empty;
     var index: u32 = 0;
-    while (index < text.len) : (index += 1) {
-        if (text[index] == '%' and index + 2 < text.len) {
-            if (std.fmt.parseInt(u8, text[index + 1 .. index + 3], 16)) |byte| {
-                try out.append(alloc, byte);
-                index += 2;
-                continue;
-            } else |_| {} // Ignored: a '%' without two hex digits after it is kept as it is
-        }
-        try out.append(alloc, text[index]);
+    while (index < text.len) {
+        const escaped = escaped_byte(text, index);
+        try out.append(alloc, escaped orelse text[index]);
+        index += if (escaped == null) 1 else escape_bytes;
     }
-    // Each escape is three bytes for one, and anything else is kept as it is
     assert(out.items.len > 0);
     assert(out.items.len <= text.len);
     return out.items;
+}
+
+/// A byte escaped in an href: '%' and its two hex digits.
+const escape_bytes = "%20".len;
+
+/// The byte escaped at `at`, or null: a '%' without two hex digits after it is itself.
+fn escaped_byte(text: []const u8, at: u32) ?u8 {
+    if (text[at] != '%' or text.len - at < escape_bytes) return null;
+    return std.fmt.parseInt(u8, text[at + 1 ..][0 .. escape_bytes - 1], 16) catch null;
+}
+
+test "a '%' without two hex digits after it stays as it is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_][2][]const u8{
+        .{ "a%20b", "a b" }, .{ "%41", "A" },       .{ "100%", "100%" },
+        .{ "5%2", "5%2" },   .{ "%zz%20", "%zz " },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqualStrings(case[1], try unescape(arena.allocator(), case[0]));
+    }
 }
 
 test "hrefs resolve against their folder" {
@@ -107,7 +117,7 @@ test "an href's entities are decoded, and one from the root ignores the folder" 
     try std.testing.expectEqualStrings("OEBPS/ch1.xhtml", from_root);
 }
 
-test "what 0.2.0 couldn't find is told: links with entities or from the root it missed" {
+test "0.2.0 missed links with entities or from the root: it looked for them as written" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -118,7 +128,6 @@ test "what 0.2.0 couldn't find is told: links with entities or from the root it 
     }.named;
     const files = [_]zip.Entry{ entry("OEBPS/ch1.xhtml"), entry("OEBPS/Q&A.xhtml") };
     try std.testing.expect(try found_by_0_2(alloc, &files, "OEBPS", "ch1.xhtml"));
-    // It looked for "OEBPS/OEBPS/ch1.xhtml" and "OEBPS/Q&amp;A.xhtml": neither there
     try std.testing.expect(!try found_by_0_2(alloc, &files, "OEBPS", "/OEBPS/ch1.xhtml"));
     try std.testing.expect(!try found_by_0_2(alloc, &files, "OEBPS", "Q&amp;A.xhtml"));
 }

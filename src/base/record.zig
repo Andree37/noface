@@ -1,6 +1,5 @@
 //! A file format's fixed records (an `extern struct` laid out as the file lays it out),
-//! read from and written to their bytes with the numbers in the format's own byte
-//! order, whatever the machine's: a zip's little-endian, a PNG's big-endian.
+//! read from and written to their bytes with the numbers in the format's own byte order.
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
@@ -25,11 +24,11 @@ pub fn bytes_of(
     var file_order = record;
     if (endian != builtin.cpu.arch.endian()) std.mem.byteSwapAllFields(Record, &file_order);
     const bytes = std.mem.toBytes(file_order);
-    assert(std.meta.eql(read(Record, &bytes, endian), record)); // Read back as it was
+    assert(std.meta.eql(read(Record, &bytes, endian), record));
     return bytes;
 }
 
-test "a record's numbers are kept in the order asked, and read back the same" {
+test "a record's numbers are kept in the order asked, and read back the same, whatever follows" {
     const Record = extern struct { short: u16 align(1), long: u32 align(1), byte: u8 };
     const record: Record = .{ .short = 0x0102, .long = 0x03040506, .byte = 7 };
     const big = bytes_of(Record, record, .big);
@@ -37,6 +36,5 @@ test "a record's numbers are kept in the order asked, and read back the same" {
     const little = bytes_of(Record, record, .little);
     try std.testing.expectEqualSlices(u8, &.{ 2, 1, 6, 5, 4, 3, 7 }, &little);
     try std.testing.expectEqual(record, read(Record, &big, .big));
-    // Only its own bytes are read, whatever follows them
     try std.testing.expectEqual(record, read(Record, &(little ++ .{ 9, 9 }), .little));
 }

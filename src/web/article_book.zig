@@ -36,7 +36,6 @@ const nav =
 
 /// A picture's media type, as its bytes say (the core media types, EPUB 3.3, 3.2): null
 /// for none of them, which is left out.
-// Assertions: it reads a picture's bytes, outside data, any of which are valid.
 pub fn media_type(bytes: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return "image/jpeg";
     if (std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n")) return "image/png";
@@ -50,8 +49,8 @@ pub fn media_type(bytes: []const u8) ?[]const u8 {
     return null;
 }
 
-/// How far into a file an SVG's root is looked for: past an XML declaration, a comment
-/// and a doctype.
+/// How far into a file an SVG's root is looked for: past an XML declaration, a comment and a
+/// doctype.
 const svg_sniff_bytes = 1024;
 
 /// The media type of a picture of the article that's kept in its book: null for one
@@ -60,10 +59,8 @@ fn kept_media(picture: ?[]const u8) ?[]const u8 {
     return media_type(picture orelse return null);
 }
 
-/// `article`, fetched from `address` at `modified` (an ISO 8601 date and time, as EPUB's
-/// `dcterms:modified` wants it), made into an EPUB in `alloc`, with `pictures`, each
-/// the bytes of the article's picture of its place, or null for one that couldn't be
-/// fetched.
+/// `article`, fetched from `address` at `modified` (ISO 8601, as `dcterms:modified` wants it),
+/// made into an EPUB in `alloc`: `pictures` are its own's bytes, null for one not fetched.
 pub fn made(
     alloc: std.mem.Allocator,
     article: Article,
@@ -88,7 +85,8 @@ pub fn made(
         try add_file(&archive, alloc, name, bytes);
     }
     const book = try archive.finish(alloc);
-    assert(std.mem.indexOf(u8, book[0..@min(book.len, 64)], mimetype) != null); // First
+    const mimetype_first = std.mem.indexOf(u8, book[0..@min(book.len, 64)], mimetype) != null;
+    assert(mimetype_first);
     return book;
 }
 
@@ -113,6 +111,9 @@ fn add_file(
     assert(archive.count == count + 1);
 }
 
+/// The language of a page that names none (BCP 47).
+const undetermined = "und";
+
 /// The package document (EPUB 3.3, 5): the article's title, author (its site when none
 /// is said), language, address and date, and its chapter, contents and pictures.
 fn package(
@@ -135,8 +136,7 @@ fn package(
     try element(&out, alloc, "dc:title", "dc:title", article.title);
     const creator = if (article.author.len > 0) article.author else article.site;
     try element(&out, alloc, "dc:creator", "dc:creator", creator);
-    // Undetermined, where the page names none (BCP 47's "und")
-    const language = if (article.language.len > 0) article.language else "und";
+    const language = if (article.language.len > 0) article.language else undetermined;
     try element(&out, alloc, "dc:language", "dc:language", language);
     try element(&out, alloc, "dc:source", "dc:source", address);
     try element(&out, alloc, "meta property=\"dcterms:modified\"", "meta", modified);
@@ -172,7 +172,7 @@ fn element(
     close: []const u8,
     text: []const u8,
 ) !void {
-    assert(open.len >= close.len); // The opening tag, its attributes with it
+    assert(open.len >= close.len);
     assert(std.mem.startsWith(u8, open, close));
     try out.print(alloc, "<{s}>", .{open});
     try article_mod.escaped(out, alloc, text);
@@ -219,8 +219,7 @@ fn shown_body(
 ) !void {
     const before = out.items.len;
     var tokens: xml.Tokenizer = .{ .data = body };
-    var copied: u32 = 0; // Where in the body what's appended has reached
-    // A token a turn
+    var copied_to: u32 = 0;
     while (tokens.next()) |token| {
         const tag = switch (token) {
             .open => |tag| tag,
@@ -229,31 +228,36 @@ fn shown_body(
         if (!std.mem.eql(u8, tag.name, "img")) continue;
         const source = xml.attribute(tag.attributes, "src") orelse continue;
         const index = article_mod.picture_index(source) orelse continue;
-        assert(index < pictures.len); // The article names its own pictures alone
+        assert(index < pictures.len);
         if (kept_media(pictures[index]) != null) continue;
-        try out.appendSlice(alloc, body[copied..tokens.token_start]);
-        copied = tokens.position;
+        try out.appendSlice(alloc, body[copied_to..tokens.token_start]);
+        copied_to = tokens.position;
     }
-    try out.appendSlice(alloc, body[copied..]);
+    try out.appendSlice(alloc, body[copied_to..]);
     assert(out.items.len - before <= body.len);
 }
+
+const test_article: Article = .{
+    .title = "Pins & needles",
+    .author = "A Writer",
+    .site = "site.org",
+    .language = "en",
+    .body = "<p>The article's own text, kept as written.</p>" ++
+        "<img src=\"pictures/0\" alt=\"\"/><p>Between.</p><img src=\"pictures/1\" alt=\"\"/>",
+    .pictures = &.{ "https://site.org/a.png", "https://site.org/b.png" },
+};
+const test_png = "\x89PNG\r\n\x1a\nrest";
+const test_not_fetched: ?[]const u8 = null;
+/// The bytes of `test_article`'s pictures.
+const test_pictures = [_]?[]const u8{ test_png, test_not_fetched };
 
 test "an article's book opens as an EPUB, its title, author, text and pictures read" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const article: Article = .{
-        .title = "Pins & needles",
-        .author = "A Writer",
-        .site = "site.org",
-        .language = "en",
-        .body = "<p>The article's own text, kept as written.</p>" ++
-            "<img src=\"pictures/0\" alt=\"\"/><p>Between.</p><img src=\"pictures/1\" alt=\"\"/>",
-        .pictures = &.{ "https://site.org/a.png", "https://site.org/b.png" },
-    };
-    // A PNG's signature for the first; the second couldn't be fetched
-    const pictures = [_]?[]const u8{ "\x89PNG\r\n\x1a\nrest", null };
-    const book = try made(alloc, article, &pictures, "https://site.org/x", "2026-12-18T00:00:00Z");
+    const fetched_at = "2026-12-18T00:00:00Z";
+    const from = "https://site.org/x";
+    const book = try made(alloc, test_article, &test_pictures, from, fetched_at);
     const about = try epub_package.info(alloc, book, false);
     try std.testing.expectEqualStrings("Pins & needles", about.title);
     try std.testing.expectEqualStrings("A Writer", about.author);
@@ -264,8 +268,12 @@ test "an article's book opens as an EPUB, its title, author, text and pictures r
     for (read.paragraphs) |paragraph| try text.appendSlice(alloc, paragraph.text);
     try std.testing.expect(std.mem.indexOf(u8, text.items, "The article's own text") != null);
     try std.testing.expect(std.mem.indexOf(u8, text.items, "site.org") != null);
-    // The picture that couldn't be fetched is left out of the chapter, the other kept
-    const written = try chapter(alloc, article, &pictures);
+}
+
+test "a picture that couldn't be fetched is left out of the chapter, the others kept" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const written = try chapter(arena.allocator(), test_article, &test_pictures);
     const shown = "<img src=\"pictures/0\" alt=\"\"/><p>Between.</p>\n</body>";
     try std.testing.expect(std.mem.indexOf(u8, written, shown) != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "pictures/1") == null);

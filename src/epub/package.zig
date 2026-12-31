@@ -13,27 +13,30 @@ pub const Info = struct {
     title: []const u8,
     author: []const u8,
     cover: ?[]const u8 = null,
-    /// It names an item as its cover, read (`cover`) or not: whether that's a picture
-    /// is found only as it's read.
+    /// It names an item as its cover, whether or not that's read, or a picture.
     names_cover: bool = false,
+    /// Its name a copy, never the archive's own bytes.
     series: ?catalog.Series = null,
 };
 
 /// The package document: metadata, every file it lists, and the reading order.
 pub const Package = struct {
-    dir: []const u8, // Folder of the package file; hrefs are relative to it
+    /// The folder of the package file, which hrefs are from.
+    dir: []const u8,
     title: []const u8 = "",
     author: []const u8 = "",
     items: []Item,
-    spine: []const []const u8, // Item ids, in reading order
-    toc_ncx: ?[]const u8 = null, // EPUB 2 contents, an item id
+    /// Item ids, in reading order.
+    spine: []const []const u8,
+    /// The item id of EPUB 2's contents.
+    toc_ncx: ?[]const u8 = null,
     cover_id: ?[]const u8 = null,
-    // From Calibre's metadata, which most EPUBs carry: an empty name is none
+    /// From Calibre's metadata, which most EPUBs carry: empty for none.
     series_name: []const u8 = "",
     series_index: f32 = 0,
 
-    /// Each item's index by its path in the archive, for what the book's markup names:
-    /// made by `list_paths` for a book being read, empty for its information alone.
+    /// Each item's index by its path in the archive, for what the book's markup names: made by
+    /// `list_paths` for a book being read, empty for its information alone.
     by_path: std.StringHashMapUnmanaged(u32) = .empty,
 
     pub const Item = struct {
@@ -41,8 +44,8 @@ pub const Package = struct {
         href: []const u8,
         media: []const u8,
         properties: []const u8,
-        /// The id of the item to use in its place where it can't be (EPUB 3.3, 3.5.1
-        /// Manifest fallbacks); empty for none.
+        /// The id of the item to use in its place where it can't be (EPUB 3.3, 3.5.1), empty for
+        /// none.
         fallback: []const u8,
     };
 
@@ -77,10 +80,8 @@ pub const Package = struct {
     }
 };
 
-/// A manifest fallback chain walked (EPUB 3.3, 3.5.1 Manifest fallbacks), ended at an
-/// id the manifest doesn't list, or at the first item met again: "A reading system MUST
-/// terminate the fallback chain at the first reference to a manifest item it has
-/// already encountered" (EPUB 3.3 Reading Systems, 5.4 Manifest).
+/// A manifest fallback chain walked (EPUB 3.3, 3.5.1), ended at an id the manifest doesn't
+/// list, or at the first item met again (EPUB 3.3 Reading Systems, 5.4).
 pub const Chain = struct {
     package: *const Package,
     first: Package.Item,
@@ -102,13 +103,17 @@ pub const Chain = struct {
         assert(c.taken <= c.package.items.len);
         if (current.fallback.len == 0) return null;
         const following = c.package.item(current.fallback) orelse return null;
-        // The chain again from its start, over the items given: none of them twice
+        return if (c.has_given(following.id)) null else following;
+    }
+
+    /// Whether the chain, walked again from its start, has given the item `id` names.
+    fn has_given(c: *const Chain, id: []const u8) bool {
         var walked = c.first;
         for (0..c.taken) |_| {
-            if (std.mem.eql(u8, walked.id, following.id)) return null;
+            if (std.mem.eql(u8, walked.id, id)) return true;
             walked = c.package.item(walked.fallback) orelse break;
         }
-        return following;
+        return false;
     }
 };
 
@@ -118,14 +123,12 @@ pub fn info(alloc: std.mem.Allocator, data: []const u8, with_cover: bool) !Info 
     const p = try read(alloc, files);
     assert(p.spine.len > 0);
     const cover = if (with_cover) try cover_in(alloc, files, &p) else null;
-    // Copied into `alloc`, as the title and author are: a package stored as it is is
-    // read in `data` itself, which the library lets go of before it keeps the series
     const series: ?catalog.Series = if (p.series_name.len > 0)
         .{ .name = try alloc.dupe(u8, p.series_name), .index = p.series_index }
     else
         null;
     const names_cover = cover_item(&p) != null;
-    if (cover != null) assert(names_cover); // Read from the item it names
+    if (cover != null) assert(names_cover);
     return .{
         .title = p.title,
         .author = p.author,
@@ -135,30 +138,24 @@ pub fn info(alloc: std.mem.Allocator, data: []const u8, with_cover: bool) !Info 
     };
 }
 
-/// The cover's bytes alone, as `info` reads them, made in `alloc` with what's read to
-/// find them; null for a book without one.
+/// The cover's bytes alone, as `info` reads them, made in `alloc` with what's read to find
+/// them; null for a book without one.
 pub fn cover_of(alloc: std.mem.Allocator, data: []const u8) !?[]const u8 {
     const files = try zip.entries(alloc, data);
     const p = try read(alloc, files);
     assert(p.spine.len > 0);
     const found = try cover_in(alloc, files, &p);
-    if (found != null) assert(p.items.len > 0); // One of the package's items
+    if (found != null) assert(p.items.len > 0);
     return found;
 }
 
-/// The cover's bytes: the item EPUB 3 marks as the cover image, or the one EPUB 2's
-/// metadata names. Null when there's none, or it won't read.
+/// The cover's bytes: null when the package names none, or it won't read.
 fn cover_in(alloc: std.mem.Allocator, files: []const zip.Entry, p: *const Package) !?[]const u8 {
     assert(p.spine.len > 0);
     const i = cover_item(p) orelse return null;
     assert(p.items.len > 0);
     const path = try paths.resolve(alloc, p.dir, i.href);
-    // A cover that won't read means no picture, not no book; one without the room is
-    // the caller's to retry without it
-    return zip.read_named(alloc, files, path) catch |err| {
-        if (err == error.OutOfMemory) return err;
-        return null;
-    };
+    return zip.read_if_sound(alloc, files, path);
 }
 
 /// The item EPUB 3 marks as the cover image, or the one EPUB 2's metadata names.
@@ -169,15 +166,12 @@ fn cover_item(p: *const Package) ?Package.Item {
         const named = if (p.cover_id) |id| std.mem.eql(u8, i.id, id) else false;
         if (marked or named) return i;
     }
-    // None of its items is a cover, though it may name one it doesn't list
     return null;
 }
 
-/// The package the archive's container names (EPUB 3.3, 4.2.6.3.1), its strings the
-/// archive's own where they're stored as they are, else in `alloc`.
+/// The package the archive's container names (EPUB 3.3, 4.2.6.3.1), its strings the archive's
+/// own where they're stored as they are, else in `alloc`.
 pub fn read(alloc: std.mem.Allocator, files: []const zip.Entry) !Package {
-    // A zip without one is no EPUB at all, where one whose package is missing or
-    // damaged is an EPUB damaged: the library lists the second by its name
     const container = zip.read_named(alloc, files, "META-INF/container.xml") catch |err|
         switch (err) {
             error.MissingFile => return error.NoContainer,
@@ -225,7 +219,8 @@ pub fn read(alloc: std.mem.Allocator, files: []const zip.Entry) !Package {
     p.spine = spine.items;
     if (p.spine.len == 0) return error.NoSpine;
     assert(p.spine.len > 0);
-    assert(p.by_path.count() == 0); // For a book being read to list
+    const only_read_to_list = p.by_path.count() == 0;
+    assert(only_read_to_list);
     return p;
 }
 
@@ -235,19 +230,18 @@ fn read_meta(alloc: std.mem.Allocator, p: *Package, meta: *const xml.Tag) !void 
     const name = xml.attribute(meta.attributes, "name") orelse "";
     const content = xml.attribute(meta.attributes, "content");
     if (std.mem.eql(u8, name, "cover")) p.cover_id = content;
-    // An attribute's entities decoded: "Q&amp;A" is "Q&A"
     if (std.mem.eql(u8, name, "calibre:series")) {
         p.series_name = try xml.decoded(alloc, content orelse "");
     }
     if (std.mem.eql(u8, name, "calibre:series_index")) {
         p.series_index = series_place(content orelse "");
     }
-    // Items are gathered aside, and set on the package once it's all read
-    assert(p.items.len == 0);
+    const items_gathered_aside = p.items.len == 0;
+    assert(items_gathered_aside);
 }
 
-/// Calibre's place in a series: a number from 0 to `catalog.max_index`, as a file name's
-/// or a hand-set one is. Anything else ("nan", "inf", "-3", a word) counts as none.
+/// Calibre's place in a series: a number from 0 to `catalog.max_index`, as a file name's or a
+/// hand-set one is, and 0 for anything else.
 fn series_place(text: []const u8) f32 {
     const place = std.fmt.parseFloat(f32, std.mem.trim(u8, text, " ")) catch return 0;
     if (!std.math.isFinite(place)) return 0;
@@ -274,7 +268,9 @@ test "a series place that isn't a number in range counts as none" {
         try read_meta(std.testing.allocator, &p, &meta);
         try std.testing.expectEqual(place[1], p.series_index);
     }
-    // A series' name, its entities decoded
+}
+
+test "a series' name has its entities decoded" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var p = Package{ .dir = "", .items = &.{}, .spine = &.{} };
@@ -282,6 +278,20 @@ test "a series place that isn't a number in range counts as none" {
     const meta = xml.Tag{ .name = "meta", .attributes = named, .self_closing = true };
     try read_meta(arena.allocator(), &p, &meta);
     try std.testing.expectEqualStrings("Tales & Lies", p.series_name);
+}
+test "a zip without a container is no EPUB; one whose package is missing is a damaged one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.NoContainer, read(arena.allocator(), &.{}));
+    const container = "<container><rootfiles><rootfile full-path=\"p.opf\"/>" ++
+        "</rootfiles></container>";
+    const files = [_]zip.Entry{.{
+        .name = "META-INF/container.xml",
+        .method = .store,
+        .data = container,
+        .size = container.len,
+    }};
+    try std.testing.expectError(error.MissingFile, read(arena.allocator(), &files));
 }
 
 test "a package with an empty author or title still lists its chapters" {
@@ -359,6 +369,6 @@ test "a broken package is read or refused, never crashes" {
         _ = read(arena.allocator(), &.{
             .{ .name = named, .method = .store, .data = container, .size = container.len },
             .{ .name = "p.opf", .method = .store, .data = &broken, .size = broken.len },
-        }) catch {}; // Ignored: refused is as good as read
+        }) catch {};
     }
 }

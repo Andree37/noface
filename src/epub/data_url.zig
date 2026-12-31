@@ -21,7 +21,7 @@ const base64_group_bytes = base64_group * base64_bits / @bitSizeOf(u8);
 
 comptime {
     assert(std.base64.standard_alphabet_chars.len == 1 << base64_bits);
-    assert(base64_group * base64_bits % @bitSizeOf(u8) == 0); // A group is whole bytes
+    assert(base64_group * base64_bits % @bitSizeOf(u8) == 0);
     assert(base64_group_bytes == 3);
 }
 
@@ -30,11 +30,8 @@ pub fn is_one(address: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(address, scheme);
 }
 
-/// The picture a data URL holds (RFC 2397), its bytes decoded into `alloc`, which the
-/// book keeps them in, `scratch` for what's worked out on the way. A data URL is no
-/// publication resource of its own (EPUB 3.3, 3.7 Data URLs), so no manifest lists it.
-/// Null, its bytes given back, for one that isn't a picture noface draws; whatever its size,
-/// its bytes are fewer than the markup's that held them.
+/// The picture a data URL holds, its bytes decoded into `alloc`, `scratch` for what's worked
+/// out on the way. Null, its bytes given back, for one that isn't a picture noface draws.
 pub fn read(
     alloc: std.mem.Allocator,
     scratch: std.mem.Allocator,
@@ -44,14 +41,12 @@ pub fn read(
     const bytes = try bytes_of(alloc, scratch, url) orelse return null;
     assert(bytes.len <= url.len);
     if (picture.of_bytes(bytes)) |image| return image;
-    alloc.free(bytes); // The last made in `alloc`, so taken back whole
+    alloc.free(bytes);
     return null;
 }
 
-/// A data URL's bytes, as the URL Standard's data: URL processor reads them: what
-/// follows its first comma, percent-decoded, then decoded as base64 when what's
-/// before the comma ends ";base64". Null for one without a comma, or whose base64 is
-/// damaged.
+/// A data URL's bytes, as the URL Standard's data: URL processor reads them: null for one
+/// without a comma, or whose base64 is damaged.
 fn bytes_of(
     alloc: std.mem.Allocator,
     scratch: std.mem.Allocator,
@@ -66,14 +61,14 @@ fn bytes_of(
     return try alloc.dupe(u8, body);
 }
 
-/// `text` decoded as Infra's forgiving-base64, into `alloc`: its ASCII whitespace
-/// passed over, and up to two '=' at its end. Null when a character isn't base64's,
-/// one follows an '=', or the last group is one character, short of a byte.
+/// `text` decoded as Infra's forgiving-base64, into `alloc`: null for a character that isn't
+/// base64's, or one after its padding, or groups that don't make whole bytes.
 fn base64_bytes(alloc: std.mem.Allocator, text: []const u8) !?[]u8 {
     const index_of = &std.base64.standard.Decoder.char_to_index;
     const byte_bits = @bitSizeOf(u8);
-    // Whole bytes for each whole group, and one fewer at most for a last one cut short
-    const out_max = text.len / base64_group * base64_group_bytes + base64_group_bytes - 1;
+    const whole_groups_bytes = text.len / base64_group * base64_group_bytes;
+    const last_group_bytes_most = base64_group_bytes - 1;
+    const out_max = whole_groups_bytes + last_group_bytes_most;
     const out = try alloc.alloc(u8, out_max);
     var bits: u32 = 0;
     var bits_held: u5 = 0;
@@ -109,7 +104,7 @@ fn base64_bytes(alloc: std.mem.Allocator, text: []const u8) !?[]u8 {
     return try alloc.realloc(out, written);
 }
 
-test "a data URL's picture is drawn, base64 or percent-encoded, and anything else isn't" {
+test "a data URL's picture is drawn, base64 with white space in it or percent-encoded" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -118,7 +113,6 @@ test "a data URL's picture is drawn, base64 or percent-encoded, and anything els
     const base64 = std.base64.standard.Encoder.encode(&encoded, jpeg);
     var percent: std.ArrayList(u8) = .empty;
     for (jpeg) |byte| try percent.print(alloc, "%{X:0>2}", .{byte});
-    // Whitespace in base64 passed over, as forgiving-base64 has it
     const spaced = try std.fmt.allocPrint(alloc, "{s}\n  {s}", .{ base64[0..8], base64[8..] });
     const urls = [_][]const u8{
         try std.fmt.allocPrint(alloc, "data:image/jpeg;base64,{s}", .{base64}),
@@ -130,15 +124,26 @@ test "a data URL's picture is drawn, base64 or percent-encoded, and anything els
         try std.testing.expectEqualSlices(u8, jpeg, image.data);
         try std.testing.expectEqual(@as(u32, 80), image.width);
     }
-    const refused = [_][]const u8{
-        "data:image/jpeg;base64", // No comma
-        "data:image/jpeg;base64,/9j@", // Not base64
-        "data:image/jpeg;base64,/9j/4=A", // Data after its padding
-        "data:image/jpeg;base64,/9j/4", // A group of one
-        "data:image/gif;base64,R0lGODlh", // No picture noface draws
-    };
-    for (refused) |url| try std.testing.expect(try read(alloc, alloc, url) == null);
-    // An SVG's, its size its root's
+}
+
+test "a data URL without a comma, of damaged base64 or no picture noface draws holds none" {
+    const no_comma = "data:image/jpeg;base64";
+    const not_base64 = "data:image/jpeg;base64,/9j@";
+    const data_after_padding = "data:image/jpeg;base64,/9j/4=A";
+    const group_of_one = "data:image/jpeg;base64,/9j/4";
+    const gif = "data:image/gif;base64,R0lGODlh";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    for ([_][]const u8{ no_comma, not_base64, data_after_padding, group_of_one, gif }) |url| {
+        try std.testing.expect(try read(alloc, alloc, url) == null);
+    }
+}
+
+test "a data URL's SVG has its root's size" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     const svg = (try read(alloc, alloc, "data:image/svg+xml,%3Csvg%20width='40'" ++
         "%20height='30'%3E%3C/svg%3E")).?;
     try std.testing.expectEqual(@as(u32, 40), svg.width);

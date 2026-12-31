@@ -1,8 +1,7 @@
-//! A chapter's formulas (MathML Core and MathML 3, 3), read as a line of text: powers
-//! raised, indices lowered, and what a formula's layout would show written with signs,
-//! a fraction as "a/b", a root as "√(a)", a fence's brackets round what it holds. It
-//! follows a formula's elements as they open and close and says what each step shows;
-//! the chapter's builder puts it there.
+//! A chapter's formulas (MathML Core and MathML 3, 3), read as a line of text: powers raised,
+//! indices lowered, and what a formula's layout would show written with signs, a fraction as
+//! "a/b", a root as "√(a)", a fence's brackets round what it holds. It follows a formula's
+//! elements as they open and close and says what each step shows, for the chapter's builder.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
@@ -12,17 +11,24 @@ const spacing = @import("spacing.zig");
 
 /// What an element is to a line of text.
 const Kind = enum {
-    row, // Its parts one after the other: `mrow`, `math`, `mstyle`, any not named here
-    identifier, // `mi`, `mn`: a name or a number
-    operator, // `mo`
-    text, // `mtext`, `ms`: words, spaced as written
-    table, // `mtable` and its rows and cells: apart, spaced as written
-    raised, // `msup`, `mover`: a base, then what stands over it
-    lowered, // `msub`, `munder`: a base, then what stands under it
-    lowered_raised, // `msubsup`, `munderover`: a base, then one of each
-    fraction, // `mfrac`
-    root, // `msqrt`
-    fenced, // `mfenced`
+    /// Its parts one after the other: `mrow`, `math`, `mstyle`, any `kinds` doesn't name.
+    row,
+    /// A name or a number.
+    identifier,
+    operator,
+    /// Words, spaced as written.
+    text,
+    /// A table, its rows and its cells: apart, spaced as written.
+    table,
+    /// A base, then what stands over it.
+    raised,
+    /// A base, then what stands under it.
+    lowered,
+    /// A base, then one under and one over it.
+    lowered_raised,
+    fraction,
+    root,
+    fenced,
 
     fn of(name: []const u8) Kind {
         return kinds.get(name) orelse .row;
@@ -53,13 +59,18 @@ const kinds = std.StaticStringMap(Kind).initComptime(.{
 /// An element open in the formula.
 const Element = struct {
     kind: Kind,
-    children: u32 = 0, // Opened in it so far
-    level: book.Level = .base, // Where it stands: what it closes
-    bracketed: bool = false, // In a fraction, in brackets
+    /// Opened in it so far.
+    children: u32 = 0,
+    /// Where it stands: what it closes.
+    level: book.Level = .base,
+    /// In a fraction, in brackets.
+    bracketed: bool = false,
     /// A fence's, as its attributes give them (MathML 3, 3.3.8).
     close: []const u8 = "",
-    separators: []const u8 = "", // Those not shown yet
-    separator: []const u8 = "", // The last shown, which shows again when none are left
+    /// A fence's separators not shown yet.
+    separators: []const u8 = "",
+    /// The last shown, which shows again when none are left.
+    separator: []const u8 = "",
 
     /// The separator before a fence's next child, the first aside.
     fn next_separator(e: *Element) []const u8 {
@@ -89,14 +100,15 @@ pub const Closing = struct {
     level: book.Level = .base,
 };
 
-/// Elements open one inside the other that are followed; what's in one deeper is read
-/// as a row. Formulas nest a dozen or so deep.
+/// Elements open one inside the other that are followed, more than a formula nests; what's in
+/// one deeper is read as a row.
 const depth_max = 64;
 
 /// The formula being read, if any.
 pub const Math = struct {
     open_elements: [depth_max]Element = undefined,
-    depth: u32 = 0, // How many are open, those past `depth_max` counted alone
+    /// How many are open, those past `depth_max` counted alone.
+    depth: u32 = 0,
     /// The last text was an operator between two parts, or a function's name: the space
     /// written after it stays.
     spaced: bool = false,
@@ -138,7 +150,7 @@ pub const Math = struct {
             .raised, .lowered, .lowered_raised, .fraction => {},
         }
         shown.level = element.level;
-        if (element.bracketed) assert(m.depth > 1); // In a fraction
+        if (element.bracketed) assert(m.depth > 1);
         m.open_elements[m.depth - 1] = element;
         return shown;
     }
@@ -174,10 +186,7 @@ pub const Math = struct {
             return if (m.spaced) .kept else .dropped;
         }
         const between = kind == .operator and m.follows_a_part() and is_infix(trimmed);
-        // "sin x", where "xy" is two names multiplied
-        const function = kind == .identifier and trimmed.len > 1 and for (trimmed) |byte| {
-            if (!std.ascii.isAlphabetic(byte)) break false;
-        } else true;
+        const function = kind == .identifier and is_function_name(trimmed);
         m.spaced = between or function;
         if (between) assert(!function);
         if (between) return .kept_before;
@@ -189,7 +198,7 @@ pub const Math = struct {
         assert(m.depth <= depth_max);
         if (m.depth < 2) return false;
         const parent = m.open_elements[m.depth - 2];
-        assert(parent.children > 0); // The one open
+        assert(parent.children > 0);
         return parent.children > 1 and switch (parent.kind) {
             .row, .root, .fenced, .table => true,
             .raised, .lowered, .lowered_raised, .fraction => false,
@@ -198,15 +207,27 @@ pub const Math = struct {
     }
 };
 
-/// What becomes of white space in a formula: kept (in words and tables, round a
-/// function's name, after an operator between two parts); kept, and what came just
-/// before it too (such an operator's own); or dropped.
-pub const Space = enum { kept, kept_before, dropped };
+/// What becomes of white space in a formula.
+pub const Space = enum {
+    /// In words and tables, and after a function's name or an operator between two parts.
+    kept,
+    /// Kept, and what came just before it too: an operator's, between two parts.
+    kept_before,
+    dropped,
+};
+
+/// Whether an identifier is a function's name ("sin"), set with space after it: a variable's
+/// is one letter.
+fn is_function_name(identifier: []const u8) bool {
+    if (identifier.len < 2) return false;
+    return for (identifier) |byte| {
+        if (!std.ascii.isAlphabetic(byte)) break false;
+    } else true;
+}
 
 const root_open = "\u{221a}(";
 
 /// Where the `index`th child of an element stands (MathML 3, 3.4).
-// Assertions: any child of any element has a level
 fn level_in(parent: Kind, index: u32) book.Level {
     if (index == 0) return .base;
     return switch (parent) {
@@ -230,21 +251,38 @@ fn fence(
     return std.mem.trim(u8, try xml.decoded(alloc, written), spacing.whitespace);
 }
 
-/// Whether an operator is set with space round it between two parts (MathML 3, C.4: the
-/// operator dictionary's infix relations, sums, products and arrows).
+/// Whether an operator is set with space round it between two parts: one of the operator
+/// dictionary's infix relations, sums, products and arrows (MathML 3, C.4).
 fn is_infix(operator: []const u8) bool {
     assert(operator.len > 0);
     const character = unicode.character_at(operator, 0) orelse return false;
     assert(character.len <= operator.len);
-    if (character.len != operator.len) return false; // Longer: a word ("mod", "lim")
+    const is_word = character.len != operator.len;
+    if (is_word) return false;
     return switch (character.cp) {
-        '=', '<', '>', '+', '-', 0xb1, 0xd7, 0xf7 => true, // And ± × ÷
-        0x2190...0x21ff => true, // Arrows
-        0x2208...0x220d, 0x2212...0x2214, 0x2217...0x2219 => true, // ∈ to ∍, − ∓, ∗ ∘ ∙
-        0x2227...0x222a, 0x2234...0x22bf => true, // ∧ ∨ ∩ ∪, and relations from ∴
-        0x22c4...0x22ff, 0x2a7d...0x2a98 => true, // Products and relations, ⩽ ⩾ among them
+        '=', '<', '>', '+', '-', '±', '×', '÷' => true,
+        '←'...'⇿' => true,
+        '∈'...'∍', '−'...'∔', '∗'...'∙' => true,
+        '∧'...'∪', '∴'...'⊿' => true,
+        '⋄'...'⋿', '⩽'...'⪘' => true,
         else => false,
     };
+}
+
+test "relations, sums, products and arrows are set with space round them, words aren't" {
+    for ([_][]const u8{ "=", "+", "×", "→", "∈", "−", "∩", "≤", "⋅", "⩾" }) |infix| {
+        try std.testing.expect(is_infix(infix));
+    }
+    for ([_][]const u8{ "mod", "lim", "∑", "!", "(", "∂" }) |other| {
+        try std.testing.expect(!is_infix(other));
+    }
+}
+
+test "a function's name is letters, more than one" {
+    try std.testing.expect(is_function_name("sin"));
+    for ([_][]const u8{ "x", "12", "x1" }) |other| {
+        try std.testing.expect(!is_function_name(other));
+    }
 }
 
 test "a fence's separators run on with their last, and none are none" {

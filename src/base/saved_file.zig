@@ -1,20 +1,12 @@
-//! The head every file noface saves for itself starts with, one scheme for every store
-//! (the library's index, a book's page breaks, a PDF's pages as read): which store's
-//! file it is (`magic`), the version of how that store writes and works out what it
-//! holds, and the key of what it was made from. A file whose magic or version isn't the
-//! store's own, or whose key isn't the one asked for, is never read: it's made again.
-//!
-//! A store's version is raised by hand whenever what it writes, or how what it holds is
-//! worked out, changes. So that can't be forgotten, each store has a test that writes
-//! a fixed input as it saves it and compares the bytes' print with the one recorded
-//! beside its version (`expect_print`): a change fails it until the version is raised
-//! and the print recorded again.
+//! The head every file noface saves for itself starts with: which store's file it is, the
+//! version of how that store works out and writes what it holds, and the key of what it was
+//! made from. A file of another store, version or key is never read: it's made again
+//! (docs/SAVED_DATA.md says when a version is raised).
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 
-/// The first bytes of every saved file, written as the struct lies in memory: the
-/// devices and the computers the tests run on are all little-endian.
+/// The first bytes of every saved file, written as the struct lies in memory, little-endian.
 pub const Head = extern struct {
     magic: [4]u8,
     version: u32,
@@ -64,9 +56,8 @@ pub fn print(bytes: []const u8) u64 {
     return std.hash.Wyhash.hash(0, bytes);
 }
 
-/// For a store's test: `found`, the print of what it writes now from its fixed input,
-/// is the one recorded with its version. Says the new print when it isn't, to record
-/// with the raised version.
+/// For a store's test: `found`, the print of what it writes now from its fixed input, is
+/// the one recorded with its version; the new print is said when it isn't.
 pub fn expect_print(store: []const u8, recorded: u64, found: u64) !void {
     assert(store.len > 0);
     if (found != recorded) {

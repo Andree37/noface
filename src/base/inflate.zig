@@ -1,55 +1,40 @@
-//! Deflate (RFC 1951) inflated: the one inflater every reader uses, for an EPUB's
-//! deflated file, a picture a book keeps deflated, a PNG's picture data and a PDF's
-//! Flate streams. It writes into a buffer its caller gives, whose bytes before where it
-//! starts are what it made before, the last `history_len` of them at least, which its
-//! copies look back over (3.2.5): a buffer as large as the data (`exact`), one grown as
-//! it fills, or a window slid along it (`Stream`). A damaged stream gives what it made
-//! before the damage, and stops.
-//!
-//! Its codes are read through tables of `length_primary_bits` (and of
-//! `distance_primary_bits`) at once, each entry the code's whole meaning: a literal, a
-//! length's base and extra bits, a distance's, or the end of the block. Codes longer
-//! than that are found in a second table the first entry links to. While the input holds
-//! a refill's bytes and the buffer room for the longest copy, codes are read without a
-//! check of either per code (`codes_fast`), the rest one at a time with every check
-//! (`code_careful`).
+//! Deflate (RFC 1951) inflated, into a buffer its caller gives: one as large as the data
+//! (`exact`), one grown as it fills, or a window slid along it (`Stream`). The bytes before
+//! where it goes on are what it made before, which its copies look back over (3.2.5). A
+//! damaged stream gives what it made before the damage, and stops.
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 
 pub const Error = error{Corrupt};
 
-/// What deflate's copies look back over at most (RFC 1951, 3.2.5: a distance is up to
-/// 32768 bytes).
+/// What deflate's copies look back over at most: a distance's most (RFC 1951, 3.2.5).
 pub const history_len = 32 * 1024;
 /// A window inflating is streamed through (`Stream`): the history, and as much again
 /// made after it before it's slid back.
 pub const window_len = 2 * history_len;
 pub const Window = [window_len]u8;
 
-/// The longest copy deflate codes, and the fewest bits it can be coded in (RFC 1951,
-/// 3.2.5 and 3.2.7): length 258 by a length code of one bit with no extra bits, and a
-/// distance code of one bit, as a lone distance code is still given one bit, never none.
+/// The longest copy deflate codes, and the fewest bits it can be coded in: a length code
+/// and a distance code of a bit each, the least a code has (RFC 1951, 3.2.5 and 3.2.7).
 const copy_length_max = 258;
 const copy_bits_min = 1 + 1;
-/// The most bytes a byte of raw deflate inflates to: every bit of it in copies of 258
-/// coded in two bits. Block headers, the literal a copy first needs and the end of a
-/// block only take bits from that, so no stream reaches it.
+/// The most bytes a byte of raw deflate inflates to: all its bits in the longest copies,
+/// with no block's header, literal or end among them.
 pub const expansion_max = copy_length_max * 8 / copy_bits_min;
 
 /// The most bytes a stored block holds: its length is 16 bits (RFC 1951, 3.2.4).
 pub const stored_size_max = std.math.maxInt(u16);
-/// A stored block's header (3.2.3): its first bit says it's the last, its next two are
-/// its type, stored's zeros, and the rest of its byte pads it to the byte's edge.
+/// A stored block's header byte (3.2.3): whether it's the last in its first bit, the rest
+/// zeros, stored's type and padding.
 const stored_header_last = 1;
 const stored_header_more = 0;
 
 /// A block's type, the two bits after its first (3.2.3).
 const BlockType = enum(u2) { stored = 0, fixed = 1, dynamic = 2, reserved = 3 };
 
-/// The longest code (3.2.2: code lengths are 0 to 15) and the most bits one code with
-/// its extra bits takes: a length's code and 5 extra bits, then a distance's code and
-/// 13 (3.2.5).
+/// The longest code (3.2.2), and the most bits a copy takes: a length's code and its extra
+/// bits, then a distance's code and its own (3.2.5).
 const code_bits_most = 15;
 const length_extra_most = 5;
 const distance_extra_most = 13;
@@ -70,8 +55,7 @@ const code_length_bits = 3;
 const code_length_order = [code_length_symbols]u8{
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 };
-/// A dynamic block's counts (3.2.7): HLIT, HDIST and HCLEN, then the code lengths' code
-/// symbols that repeat: the last length 3 to 6 times, a zero 3 to 10 or 11 to 138.
+/// The bits of a dynamic block's counts, and the least and most those stand for (3.2.7).
 const hlit_bits = 5;
 const hdist_bits = 5;
 const hclen_bits = 4;
@@ -79,15 +63,15 @@ const hlit_least = 257;
 const hlit_most = 286;
 const hdist_least = 1;
 const hclen_least = 4;
+/// The code lengths' code's symbols that repeat (3.2.7): the last length, or a zero.
 const repeat_last = 16;
 const repeat_zero = 17;
 const repeat_zero_long = 18;
 /// Lengths the code lengths code at most: every literal/length code and every distance.
 const code_lengths_most = hlit_most + distance_codes;
 
-/// The bits a code's table is first looked up with, and what a second table it links to
-/// may hold at most: one for each code longer than that, in tables of up to
-/// `code_bits_most` less those bits, the most such tables add up to (`linked_most`).
+/// The bits a code's table is first looked up with, and its entries: one for each value of
+/// those bits, then the second tables of longer codes.
 const length_primary_bits = 10;
 const distance_primary_bits = 8;
 const code_length_primary_bits = 7;
@@ -96,41 +80,32 @@ const length_entries = (1 << length_primary_bits) +
 const distance_entries = (1 << distance_primary_bits) +
     linked_most(distance_codes, distance_primary_bits);
 
-/// The bits read ahead, held in a word of the processor's own size, so a 32-bit one
-/// shifts them in one register: up to a word less a bit held, refilled to a word less a
-/// byte at least. That holds a literal/length code with its extra bits, then after a
-/// refill a distance's code, then after another its extra bits; a 64-bit word all of
-/// them at once, its refills before the distance's never needed.
+/// The bits read ahead, in a word of the processor's own size, so shifted in one register:
+/// at most a word less a bit, refilled to a word less a byte at least.
 const Word = @Int(.unsigned, builtin.target.ptrBitWidth());
 const word_bytes = @sizeOf(Word);
 const bit_buffer_most = @bitSizeOf(Word) - 1;
 const refilled_least = @bitSizeOf(Word) - 8;
-/// The input codes read at full speed may read past where one starts: a word refilled
-/// from where the bits read ahead end, at each of up to three refills a code takes, with
-/// the bits of a copy's codes between them.
+/// The input a code read at full speed may read from where it starts: three refills of a
+/// word, the bits of a copy's codes between them.
 const fast_input_room = 3 * word_bytes + copy_bits_most / 8 + 1;
-/// The room the buffer has past where codes are read at full speed: the longest copy and
-/// the `copy_chunk` bytes a copy may write past its end.
+/// The most a copy may write past its end, and the room codes read at full speed need: the
+/// longest copy and that.
 const copy_chunk = 16;
 const fast_room = copy_length_max + copy_chunk;
 
 comptime {
     assert(expansion_max == 1032);
-    // A refill holds a literal/length code with its extra bits, or a distance's code
     assert(refilled_least >= code_bits_most + length_extra_most);
     assert(refilled_least >= distance_extra_most);
     assert(refilled_least + 8 - 1 == bit_buffer_most);
-    assert(code_length_bits * 3 > 7); // A code length's code is 7 bits at most
+    assert(code_length_primary_bits == (1 << code_length_bits) - 1);
     assert(length_entries == 2536);
     assert(distance_entries == 672);
 }
 
-/// The most entries second tables take, for a complete code of `symbols` with tables
-/// first looked up with `primary_bits`. Under each first entry that links, the codes
-/// form a whole binary tree as deep as its table's index bits, `d`, and so take `d + 1`
-/// symbols at least for its `2^d` entries: the most entries come of tables as deep as
-/// they may be, and one of the symbols left. A code that isn't complete is refused
-/// unless it's a single code of one bit (`shape_of`), which links nothing.
+/// The most entries second tables take, for a complete code of `symbols`: tables as deep as
+/// may be, each a whole binary tree of codes, which takes a symbol more than it's deep.
 fn linked_most(symbols: u32, primary_bits: u32) u32 {
     const depth_most = code_bits_most - primary_bits;
     var left = symbols;
@@ -138,25 +113,25 @@ fn linked_most(symbols: u32, primary_bits: u32) u32 {
     for (0..symbols) |_| {
         if (left < 2) break;
         const depth: u32 = @min(depth_most, left - 1);
-        entries += @as(u32, 1) << @intCast(depth);
-        left -= depth + 1;
+        const tree_entries = @as(u32, 1) << @intCast(depth);
+        const tree_symbols_least = depth + 1;
+        entries += tree_entries;
+        left -= tree_symbols_least;
     }
     assert(left < 2);
     assert(entries > 0);
     return entries;
 }
 
-/// What a code's table entry means: a literal byte, a copy's length (and of a distance
-/// table, its distance), the end of the block, a link to a second table, or a code that
-/// isn't one.
+/// What a code's table entry means.
 const Kind = enum(u4) { literal, length, end, link, distance, invalid };
 
-/// A table entry: the code's meaning, the bits its code takes (a link's: those of the
-/// first look-up), and the extra bits after it (3.2.5); a literal's byte, a length's or
-/// distance's base, or for a link, where its table starts and its index bits.
 const Entry = packed struct(u32) {
+    /// A literal's byte, a length's or distance's base, or where a linked table starts.
     value: u16,
+    /// The bits its code takes, a link's those of the first look-up.
     code_bits: u8,
+    /// The extra bits after its code (3.2.5), or a linked table's index bits.
     extra_bits: u4,
     kind: Kind,
 };
@@ -169,9 +144,8 @@ const Tables = struct {
     distances: [distance_entries]Entry,
 };
 
-/// The literal/length alphabet's meanings (3.2.5): each length code's extra bits, none
-/// for the first eight and for 258, one more each four codes; its base the last's
-/// plus what the last's extra bits reach, but 258's.
+/// The literal/length alphabet's meanings, by the table of 3.2.5: each length code's base
+/// follows what the last's extra bits reach, the longest copy's code its own.
 const length_meanings: [length_symbols]Entry = meanings: {
     var meanings: [length_symbols]Entry = @splat(invalid_entry);
     for (0..literal_symbols) |byte| {
@@ -179,9 +153,10 @@ const length_meanings: [length_symbols]Entry = meanings: {
     }
     meanings[end_of_block] = .{ .value = 0, .code_bits = 0, .extra_bits = 0, .kind = .end };
     var base = copy_length_least;
+    const longest = length_codes - 1;
     for (0..length_codes) |index| {
-        const extra_bits = if (index < 8 or index == length_codes - 1) 0 else (index - 4) / 4;
-        const value = if (index == length_codes - 1) copy_length_max else base;
+        const extra_bits = if (index < 8 or index == longest) 0 else (index - 4) / 4;
+        const value = if (index == longest) copy_length_max else base;
         meanings[end_of_block + 1 + index] = .{
             .value = value,
             .code_bits = 0,
@@ -190,8 +165,8 @@ const length_meanings: [length_symbols]Entry = meanings: {
         };
         base += 1 << extra_bits;
     }
-    // Code 284's extra bits reach 258 too, as 285 codes it alone
-    assert(meanings[284].value + (1 << meanings[284].extra_bits) - 1 == copy_length_max);
+    const before_longest = meanings[end_of_block + 1 + longest - 1];
+    assert(before_longest.value + (1 << before_longest.extra_bits) - 1 == copy_length_max);
     break :meanings meanings;
 };
 
@@ -240,9 +215,8 @@ const fixed_tables: Tables = tables: {
     break :tables tables;
 };
 
-/// What a code's lengths make (3.2.2): a complete code, a single code of one bit, no
-/// code at all, or one that can't be, its lengths past what codes of them can number
-/// or short of it otherwise. Which a block takes is the block's to say.
+/// What a code's lengths make (3.2.2): a complete code, a single code of one bit, no code,
+/// or lengths past what codes of them can number, or short of it.
 const Shape = enum { complete, lone, empty, broken };
 
 fn shape_of(lengths: []const u4) Shape {
@@ -251,41 +225,36 @@ fn shape_of(lengths: []const u4) Shape {
     for (lengths) |length| counts[length] += 1;
     const codes = lengths.len - counts[0];
     if (codes == 0) return .empty;
-    // Codes of each length taken from what one more bit leaves
-    var left: u32 = 1;
+    var codes_left: u32 = 1;
     for (counts[1..]) |count| {
-        left *= 2;
-        if (count > left) return .broken;
-        left -= count;
+        codes_left *= 2;
+        if (count > codes_left) return .broken;
+        codes_left -= count;
     }
-    if (left == 0) return .complete;
+    if (codes_left == 0) return .complete;
     if (codes == 1 and counts[1] == 1) return .lone;
     return .broken;
 }
 
 /// `table` filled for the code `lengths` give (3.2.2), its entries `meanings` with each
-/// code's bits: a code of `primary_bits` or fewer in every entry its bits end, read the
-/// least significant first, a longer one in the second table its first `primary_bits`
-/// link to. Every entry no code reaches is invalid. The code's shape is the caller's to
-/// have checked: complete, lone or empty.
+/// code's bits, codes longer than `primary_bits` in second tables their first bits link to.
 fn build(table: []Entry, primary_bits: u4, lengths: []const u4, meanings: []const Entry) void {
     assert(lengths.len <= meanings.len);
     assert(shape_of(lengths) != .broken);
     const primary_size = @as(u32, 1) << primary_bits;
     @memset(table[0..primary_size], invalid_entry);
     var firsts = first_codes(lengths);
-    // The second tables' index bits: as many as the longest code under each first entry
-    var linked_bits: [1 << length_primary_bits]u8 = @splat(0);
+    var second_table_bits: [1 << length_primary_bits]u8 = @splat(0);
     var codes = firsts;
     for (lengths) |length| {
         if (length <= primary_bits) continue;
         const code = reversed(codes[length], length);
         codes[length] += 1;
         const prefix = code & (primary_size - 1);
-        linked_bits[prefix] = @max(linked_bits[prefix], length - primary_bits);
+        second_table_bits[prefix] = @max(second_table_bits[prefix], length - primary_bits);
     }
     var next: u32 = primary_size;
-    for (linked_bits[0..primary_size], 0..) |bits, prefix| {
+    for (second_table_bits[0..primary_size], 0..) |bits, prefix| {
         if (bits == 0) continue;
         table[prefix] = .{
             .value = @intCast(next),
@@ -295,7 +264,7 @@ fn build(table: []Entry, primary_bits: u4, lengths: []const u4, meanings: []cons
         };
         next += @as(u32, 1) << @intCast(bits);
     }
-    assert(next <= table.len); // `linked_most`
+    assert(next <= table.len);
     for (lengths, meanings[0..lengths.len]) |length, meaning| {
         if (length == 0) continue;
         const code = reversed(firsts[length], length);
@@ -364,9 +333,8 @@ inline fn distance_entry(tables: *const Tables, peek: u32) Entry {
     return tables.distances[entry.value + index];
 }
 
-/// What `entry` comes to with the extra bits after its code at the start of `peek`
-/// (3.2.5): a length's or a distance's base and those bits as a number, least
-/// significant first.
+/// What `entry` comes to with the extra bits after its code at the start of `peek`: its
+/// base and those bits as a number, least significant first (3.2.5).
 inline fn with_extra(entry: Entry, peek: u32) u32 {
     const after_code = peek >> @as(u5, @truncate(entry.code_bits));
     return entry.value + (after_code & low_bits(entry.extra_bits));
@@ -388,8 +356,8 @@ pub const Pieces = struct {
 /// at the stream's end or at damage.
 const State = enum { header, stored, codes, ended, damaged };
 
-/// What an inflater stopped at: the buffer full, with more to make; the stream's end;
-/// damage, what it made before standing.
+/// What an inflater stopped at: the buffer full with more to make, the stream's end, or
+/// damage.
 pub const Status = enum { going, ended, damaged };
 
 pub const Inflater = struct {
@@ -440,15 +408,12 @@ pub const Inflater = struct {
         };
     }
 
-    /// Inflates into `buffer` from `end`, the bytes before it what it made before (the
-    /// last `history_len` of them at least, or all): the new end. Stops with the buffer
-    /// full and more to make (`going`), or at the stream's end or damage.
+    /// Inflates into `buffer` from `end`, after the last `history_len` bytes it made or all
+    /// of them, until it's full (`going`), or the stream's end or damage. The new end.
     pub fn inflate(inflater: *Inflater, buffer: []u8, end: u32) u32 {
         assert(buffer.len <= std.math.maxInt(u32));
         assert(end <= buffer.len);
         var at = end;
-        // Each turn reads a block's header, taking 3 bits at least, or reads a block to
-        // its end or the buffer's
         while (inflater.status() == .going) {
             switch (inflater.state) {
                 .header => inflater.header(),
@@ -461,7 +426,7 @@ pub const Inflater = struct {
                     at = inflater.codes(tables, buffer, at);
                     if (inflater.state == .codes) break;
                 },
-                .ended, .damaged => unreachable, // Not going
+                .ended, .damaged => unreachable,
             }
         }
         assert(at >= end);
@@ -521,10 +486,9 @@ pub const Inflater = struct {
             inflater.stored_left -= 1;
             at += 1;
         }
-        // Each turn copies what's left of a piece, or finds the input's end
         while (inflater.stored_left > 0 and at < buffer.len) {
             assert(inflater.count == 0);
-            inflater.bits = 0; // Read ahead of the bytes copied past it
+            inflater.drop_read_ahead();
             if (inflater.at == inflater.input.len and !inflater.next_piece()) {
                 inflater.damage();
                 return at;
@@ -541,9 +505,15 @@ pub const Inflater = struct {
         return at;
     }
 
-    /// A dynamic block's codes (3.2.7), read and made tables: false when they can't be.
-    /// The literal/length code must have the end of a block, and be complete or a single
-    /// code of one bit, the distance code too or none at all.
+    /// Clears the input's next bits a word's refill left above those counted, as the bytes
+    /// they're of are copied and passed.
+    fn drop_read_ahead(inflater: *Inflater) void {
+        assert(inflater.count == 0);
+        inflater.bits = 0;
+    }
+
+    /// A dynamic block's codes (3.2.7), read and made tables: false when they can't be, or
+    /// code no end of the block.
     fn dynamic_header(inflater: *Inflater) bool {
         assert(inflater.state == .header);
         const counts = inflater.take(hlit_bits + hdist_bits + hclen_bits) orelse return false;
@@ -565,9 +535,8 @@ pub const Inflater = struct {
         return true;
     }
 
-    /// The code lengths of a dynamic block into `lengths`, all of them, read through the
-    /// code lengths' own code of `code_length_count` lengths: false when they can't be,
-    /// its code not complete, a repeat with nothing before it or past the last length.
+    /// A dynamic block's code lengths into `lengths`, all of them, read through a code of
+    /// their own of `code_length_count` lengths: false when they can't be.
     fn code_lengths(inflater: *Inflater, lengths: []u4, code_length_count: u32) bool {
         assert(lengths.len <= code_lengths_most);
         assert(code_length_count <= code_length_symbols);
@@ -580,7 +549,6 @@ pub const Inflater = struct {
         var table: [1 << code_length_primary_bits]Entry = undefined;
         build(&table, code_length_primary_bits, &code_length_lengths, &code_length_meanings);
         var index: u32 = 0;
-        // Each turn sets a length at least
         while (index < lengths.len) {
             inflater.refill();
             const entry = table[@as(u7, @truncate(inflater.bits))];
@@ -605,13 +573,11 @@ pub const Inflater = struct {
         return true;
     }
 
-    /// A block's codes into `buffer` from `end`, a copy the buffer filled before first:
-    /// at full speed while they may be, then one with every check, until the block's
-    /// end, the buffer's, or damage. The new end.
+    /// A block's codes into `buffer` from `end`, what's left of a copy first, until the
+    /// block's end, the buffer's, or damage. The new end.
     fn codes(inflater: *Inflater, tables: *const Tables, buffer: []u8, end: u32) u32 {
         assert(inflater.state == .codes);
         var at = inflater.copy_pending(buffer, end);
-        // Each turn reads a code at least
         while (inflater.state == .codes and inflater.copy_left == 0) {
             at = codes_fast(inflater, tables, buffer, at);
             if (inflater.state != .codes) break;
@@ -621,10 +587,8 @@ pub const Inflater = struct {
         return at;
     }
 
-    /// One code read with every check: the input refilled a byte at a time to its end,
-    /// a code past it damage, as is a copy from before the start. False when the buffer
-    /// has no room for its literal, or the code was damage; a copy fills what room there
-    /// is, the rest left for the next call.
+    /// One code read with every check, near the input's end or the buffer's. False when the
+    /// buffer has no room for its literal, or it's damage; a copy may be left part made.
     fn code_careful(inflater: *Inflater, tables: *const Tables, buffer: []u8, at: *u32) bool {
         assert(inflater.copy_left == 0);
         inflater.refill();
@@ -666,13 +630,13 @@ pub const Inflater = struct {
                 inflater.copy_distance = distance;
                 at.* = inflater.copy_pending(buffer, at.*);
             },
-            .link, .distance, .invalid => unreachable, // Not a literal/length code's
+            .link, .distance, .invalid => unreachable,
         }
         return true;
     }
 
-    /// What's left of a copy into `buffer` from `end`, as much as it takes, a byte at a
-    /// time from before, as a copy may reach into what it makes. The new end.
+    /// What's left of a copy into `buffer` from `end`, as much as it takes, a byte at a time,
+    /// as it may reach into what it makes. The new end.
     fn copy_pending(inflater: *Inflater, buffer: []u8, end: u32) u32 {
         assert(inflater.copy_distance <= end or inflater.copy_left == 0);
         const count: u32 = @min(inflater.copy_left, buffer.len - end);
@@ -726,13 +690,8 @@ pub const Inflater = struct {
     }
 };
 
-/// A block's codes into `buffer` from `end`, read without a check of the input or the
-/// buffer per code while the input holds `fast_input_room` and the buffer `fast_room`:
-/// the bits refilled a word at a time, and a copy made in chunks that may write past its
-/// end into that room. Each code is looked up as soon as the one before it is taken,
-/// before the refill, so the look-up never waits for it. Stops before those run short,
-/// at the block's end or at damage. The new end. A function of its own, its state in
-/// locals, so the compiler keeps them in registers.
+/// A block's codes into `buffer` from `end`, with no check of either per code while the input
+/// holds `fast_input_room` and the buffer `fast_room`. The new end.
 fn codes_fast(inflater: *Inflater, tables: *const Tables, buffer: []u8, end: u32) u32 {
     assert(inflater.state == .codes);
     assert(inflater.copy_left == 0);
@@ -740,7 +699,7 @@ fn codes_fast(inflater: *Inflater, tables: *const Tables, buffer: []u8, end: u32
     if (buffer.len < fast_room or inflater.input.len < fast_input_room) return end;
     const out_last = buffer.len - fast_room;
     const in_last = inflater.input.len - fast_input_room;
-    if (end > out_last or inflater.at > in_last) return end; // Not room for one code
+    if (end > out_last or inflater.at > in_last) return end;
     const out = buffer.ptr;
     var ahead: Ahead = .{
         .in = inflater.input.ptr,
@@ -751,8 +710,6 @@ fn codes_fast(inflater: *Inflater, tables: *const Tables, buffer: []u8, end: u32
     var at = end;
     ahead.refill();
     var entry = length_entry(tables, @truncate(ahead.bits));
-    // Each turn reads a code, a bit at least, and a byte of input at least each eight.
-    // The sums can't wrap: each stays within what the loop's test bounds
     while (at <= out_last and ahead.at <= in_last) {
         if (entry.kind == .literal) {
             out[at] = @truncate(entry.value);
@@ -796,13 +753,13 @@ fn codes_fast(inflater: *Inflater, tables: *const Tables, buffer: []u8, end: u32
     inflater.bits = ahead.bits;
     inflater.count = ahead.count;
     assert(ahead.count <= bit_buffer_most);
+    assert(ahead.at <= inflater.input.len);
     assert(at <= buffer.len);
     return at;
 }
 
-/// The bits `codes_fast` reads ahead, in locals: refilled from a word read whole, the
-/// bytes past those counted read again, the same bits or'd in place. Never past the
-/// input, as `codes_fast` reads only while it holds `fast_input_room`.
+/// The bits `codes_fast` reads ahead, in locals: refilled from a word read whole, the bytes
+/// past those counted read again, the same bits or'd in place.
 const Ahead = struct {
     in: [*]const u8,
     at: u32,
@@ -824,10 +781,8 @@ const Ahead = struct {
     }
 };
 
-/// `length` bytes copied to `target` from `distance` before it, which may reach into
-/// what it makes, in chunks that may write up to a chunk past its end, the room past it
-/// the caller's. A copy from nearer than a chunk repeats its first `distance` bytes: a
-/// chunk of them repeated (`repeats_of`) is written at each whole number of them.
+/// `length` bytes copied to `target` from `distance` before it, which may reach into what
+/// it makes, in chunks that may write up to a chunk past its end.
 inline fn copy_fast(target: [*]u8, distance: u32, length: u32) void {
     const Chunk = @Vector(copy_chunk, u8);
     const source = target - distance;
@@ -835,11 +790,9 @@ inline fn copy_fast(target: [*]u8, distance: u32, length: u32) void {
         const repeats = repeats_of(source[0..copy_chunk].*, distance);
         const step = chunk_repeats[distance];
         var index: u32 = 0;
-        // In the buffer's room, so the sums can't wrap
         while (index < length) : (index +%= step) target[index..][0..copy_chunk].* = repeats;
     } else {
         var index: u32 = 0;
-        // Each chunk read whole before it's written, from before what it writes
         while (index < length) : (index +%= copy_chunk) {
             const chunk: Chunk = source[index..][0..copy_chunk].*;
             target[index..][0..copy_chunk].* = chunk;
@@ -859,12 +812,12 @@ inline fn repeats_of(first: @Vector(copy_chunk, u8), distance: u32) @Vector(copy
             };
             return @shuffle(u8, first, undefined, order);
         },
-        else => unreachable, // Nearer than a chunk
+        else => unreachable,
     }
 }
 
-/// The most bytes of a distance's repeats a chunk holds whole, for each distance nearer
-/// than a chunk: a copy from that near is made a chunk of its repeats at a time.
+/// The most bytes of a distance's repeats a chunk holds whole, for each distance nearer than
+/// a chunk.
 const chunk_repeats: [copy_chunk]u8 = repeats: {
     var repeats: [copy_chunk]u8 = @splat(0);
     for (1..copy_chunk) |distance| repeats[distance] = copy_chunk / distance * distance;
@@ -890,8 +843,8 @@ pub const Stream = struct {
     /// (`inflater.status()` says which).
     pub fn read(stream: *Stream, out: []u8) u32 {
         var count: u32 = 0;
-        // Each two turns give a byte at least, or the stream has stopped
-        for (0..2 * out.len + 2) |_| {
+        const turns_max = 2 * out.len + 2;
+        for (0..turns_max) |_| {
             if (count == out.len) break;
             if (stream.given == stream.end) {
                 if (stream.inflater.status() != .going) break;
@@ -902,7 +855,7 @@ pub const Stream = struct {
             @memcpy(out[count..][0..given], stream.window[stream.given..][0..given]);
             stream.given += given;
             count += given;
-        } else unreachable; // Filled, or stopped
+        } else unreachable;
         assert(count <= out.len);
         assert(stream.given <= stream.end);
         return count;
@@ -921,10 +874,8 @@ pub const Stream = struct {
     }
 };
 
-/// A zlib stream's deflate data (RFC 1950, 2.2): what follows its two header bytes when
-/// they name deflate (CM 8) with a window of 32 KB or less (CINFO 7 or less), null when
-/// not. Its check bits and its dictionary flag aren't read, as a PDF's stream is kept
-/// with neither checked: a header made wrong leaves its data readable.
+/// A zlib stream's deflate data: what follows its two header bytes when they name deflate
+/// with a window of 32 KB or less, null when not (RFC 1950, 2.2).
 pub fn zlib_body(stream: []const u8) ?[]const u8 {
     if (stream.len < zlib_header.len) return null;
     const method = stream[0] & 0x0f;
@@ -939,16 +890,15 @@ pub fn zlib_body(stream: []const u8) ?[]const u8 {
 pub const zlib_method_deflate = 8;
 const zlib_window_bits_most = 7;
 
-/// Whether `compressed_size` bytes of raw deflate can inflate to `size` bytes. A size
-/// past that is a container's damage: turned down before memory is taken for it, as a
-/// book of 1.5 KB can say a file of its is 2 GB.
+/// Whether `compressed_size` bytes of raw deflate can inflate to `size` bytes: one past that
+/// is a container's damage, turned down before memory is taken for it.
 pub fn could_inflate_to(compressed_size: u64, size: u64) bool {
     assert(compressed_size <= std.math.maxInt(u32));
     return size <= compressed_size * expansion_max;
 }
 
-/// Inflates `compressed`, raw deflate, into `out`, which it must fill exactly: what
-/// makes more or fewer, or is damaged, is corrupt. `out` holds the history itself.
+/// Inflates `compressed`, raw deflate, into `out`, which it must fill exactly: more or
+/// fewer bytes, or damage, is corrupt.
 pub fn exact(compressed: []const u8, out: []u8) Error!void {
     assert(compressed.len <= std.math.maxInt(u32));
     assert(out.len <= std.math.maxInt(u32));
@@ -970,10 +920,8 @@ pub fn stored_lengths(size: u16) [4]u8 {
     return lengths;
 }
 
-/// `data` as deflate's stored blocks, written from a byte's edge: each block its header
-/// byte, its lengths and up to `stored_size_max` of the bytes as they are, the last
-/// block saying it's the stream's last when `last`. No data is one empty block. The
-/// stream is left at a byte's edge, `data.len` and 5 bytes a block longer.
+/// `data` as deflate's stored blocks (3.2.4), written from a byte's edge to one, the last
+/// the stream's last when `last`: `data.len` and 5 bytes a block. No data is an empty block.
 pub fn write_stored(
     writer: *std.Io.Writer,
     data: []const u8,
@@ -981,7 +929,6 @@ pub fn write_stored(
 ) std.Io.Writer.Error!void {
     assert(data.len <= std.math.maxInt(u32));
     var rest = data;
-    // Each turn writes a block, the last once the rest fits in it
     for (0..data.len / stored_size_max + 1) |_| {
         const size: u16 = @intCast(@min(rest.len, stored_size_max));
         const final = size == rest.len;
@@ -1011,28 +958,33 @@ pub fn write_zlib(
     deflated: []const u8,
 ) std.Io.Writer.Error!void {
     assert(data.len <= std.math.maxInt(u32));
-    assert(deflated.len > 0); // A block's header at least
+    assert(deflated.len > 0);
     try writer.writeAll(&zlib_header);
     try writer.writeAll(deflated);
     try writer.writeInt(u32, std.hash.Adler32.hash(data), .big);
 }
 
-/// An empty fixed-code block, the last: its header's three bits and the end-of-block
-/// code's seven, zeros, as zlib's finish writes it after a flush.
+/// An empty block of the fixed codes, the last: its header's three bits and the end's seven.
 const test_final_fixed = [_]u8{ 0x03, 0x00 };
 
-test "stored blocks hold their bytes as they are, as many as the data needs" {
-    var buffer: [stored_size_max * 2 + 32]u8 = undefined;
+test "stored blocks hold their bytes as they are" {
+    var buffer: [16]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     try write_stored(&writer, "abc", true);
     try std.testing.expectEqualSlices(u8, "\x01\x03\x00\xfc\xffabc", writer.buffered());
-    // None is one empty block: zlib's flush marker, or Go's last
-    writer = .fixed(&buffer);
+}
+
+test "no data is one empty stored block" {
+    var buffer: [16]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
     try write_stored(&writer, "", false);
     try std.testing.expectEqualSlices(u8, "\x00\x00\x00\xff\xff", writer.buffered());
-    // More than a block holds goes on in the next, only the last of them the last
+}
+
+test "more than a stored block holds goes on in the next, only the last of them the last" {
+    var buffer: [stored_size_max * 2 + 32]u8 = undefined;
     const zeros: [stored_size_max + 1]u8 = @splat(0);
-    writer = .fixed(&buffer);
+    var writer: std.Io.Writer = .fixed(&buffer);
     try write_stored(&writer, &zeros, true);
     const written = writer.buffered();
     try std.testing.expectEqual(zeros.len + 2 * 5, written.len);
@@ -1051,15 +1003,15 @@ test "a zlib stream is its header, the deflate stream, and the data's Adler-32" 
     var buffer: [32]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     try write_zlib(&writer, "abc", deflated.buffered());
-    // Adler-32 of "abc": its sums 589 (0x24d) and 1 + 97 + 98 + 99 (0x127)
-    const expected = "\x78\x01" ++ "\x01\x03\x00\xfc\xffabc" ++ "\x02\x4d\x01\x27";
+    const sums_of_abc = "\x02\x4d\x01\x27";
+    const expected = "\x78\x01" ++ "\x01\x03\x00\xfc\xffabc" ++ sums_of_abc;
     try std.testing.expectEqualSlices(u8, expected, writer.buffered());
     var out: [3]u8 = undefined;
     try exact(zlib_body(writer.buffered()).?, &out);
     try std.testing.expectEqualStrings("abc", &out);
 }
 
-test "deflate data inflates only to exactly its size" {
+test "deflate data inflates only to exactly its size, more or fewer bytes corrupt" {
     var buffer: [16]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     try write_stored(&writer, "abcdef", true);
@@ -1067,63 +1019,66 @@ test "deflate data inflates only to exactly its size" {
     var out: [8]u8 = undefined;
     try exact(stored, out[0..6]);
     try std.testing.expectEqualStrings("abcdef", out[0..6]);
-    // More than the size given, or fewer, is corrupt: never the start of it kept
     try std.testing.expectError(error.Corrupt, exact(stored, out[0..3]));
     try std.testing.expectError(error.Corrupt, exact(stored, out[0..7]));
     try std.testing.expectError(error.Corrupt, exact("not deflate", out[0..6]));
 }
 
-test "a size past what deflate can make of the data is corrupt, refused before it's read" {
+test "zeros, deflate's best case, inflate to no more than it can make" {
     const alloc = std.testing.allocator;
-    // Zeros, deflate's best case: the compressor's stream stays within the bound
     const zeros: [64 * 1024]u8 = @splat(0);
     const compressed = try test_deflated(alloc, &zeros, false);
     defer alloc.free(compressed);
     try std.testing.expect(could_inflate_to(compressed.len, zeros.len));
-    try std.testing.expect(compressed.len * 100 < zeros.len); // Far past most files
-    // A byte of deflate makes 1032 bytes at the most, none at all makes nothing
+    try std.testing.expect(compressed.len * 100 < zeros.len);
+}
+
+test "a size past what deflate can make of the data is corrupt, refused before it's read" {
     try std.testing.expect(could_inflate_to(1, expansion_max));
     try std.testing.expect(!could_inflate_to(1, expansion_max + 1));
     try std.testing.expect(could_inflate_to(0, 0));
     try std.testing.expect(!could_inflate_to(0, 1));
-    // Refused before a byte is read
     var out: [expansion_max * 2 + 1]u8 = undefined;
-    try std.testing.expectError(error.Corrupt, exact(compressed[0..2], &out));
+    try std.testing.expectError(error.Corrupt, exact("ab", &out));
 }
 
-test "a stream ending in an empty block after its last byte inflates whole" {
+test "a stream ending in an empty stored block, as Go ends one, inflates whole" {
     var out: [6]u8 = undefined;
-    // Go's: the data's blocks, then an empty stored one, the last, to end
-    var go_buffer: [32]u8 = undefined;
-    var go_writer: std.Io.Writer = .fixed(&go_buffer);
-    try write_stored(&go_writer, "abcdef", false);
-    try write_stored(&go_writer, "", true);
-    const go = go_writer.buffered();
+    var buffer: [32]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_stored(&writer, "abcdef", false);
+    try write_stored(&writer, "", true);
+    const go = writer.buffered();
     try exact(go, &out);
     try std.testing.expectEqualStrings("abcdef", &out);
-    // A sync flush by zlib (an empty stored block, not the last), then its finish with
-    // nothing more: an empty fixed block
-    var sync_buffer: [32]u8 = undefined;
-    var sync_writer: std.Io.Writer = .fixed(&sync_buffer);
-    try write_stored(&sync_writer, "abcdef", false);
-    try write_stored(&sync_writer, "", false);
-    try sync_writer.writeAll(&test_final_fixed);
-    try exact(sync_writer.buffered(), &out);
-    try std.testing.expectEqualStrings("abcdef", &out);
-    // An empty file deflated, as Go writes one: a single empty final block
-    try exact(go[go.len - 5 ..], out[0..0]);
-    try exact(&test_final_fixed, out[0..0]);
-    // Still exact: a byte more asked for than the blocks hold is corrupt
     try std.testing.expectError(error.Corrupt, exact(go, out[0..5]));
-    try std.testing.expectError(error.Corrupt, exact(&test_final_fixed, out[0..1]));
 }
 
-/// `text` deflated by the standard library's compressor, `finish`ed as the last block
-/// unless `flushed`, when its blocks are brought to a byte's edge and the stream left
-/// open for more. Freed by the caller.
+test "a stream flushed then finished with nothing more, as zlib does, inflates whole" {
+    var out: [6]u8 = undefined;
+    var buffer: [32]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_stored(&writer, "abcdef", false);
+    try write_stored(&writer, "", false);
+    try writer.writeAll(&test_final_fixed);
+    try exact(writer.buffered(), &out);
+    try std.testing.expectEqualStrings("abcdef", &out);
+}
+
+test "an empty file deflated is a single empty block, stored or of codes" {
+    var out: [1]u8 = undefined;
+    var buffer: [5]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_stored(&writer, "", true);
+    try exact(writer.buffered(), out[0..0]);
+    try exact(&test_final_fixed, out[0..0]);
+    try std.testing.expectError(error.Corrupt, exact(&test_final_fixed, &out));
+}
+
+/// `text` deflated by the standard library's compressor, `flushed` to a byte's edge and left
+/// open for more, or finished. Freed by the caller.
 fn test_deflated(alloc: std.mem.Allocator, text: []const u8, flushed: bool) ![]u8 {
     assert(text.len > 0);
-    // The compressor asks for room to write into from the start
     var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, text.len);
     errdefer compressed.deinit();
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);
@@ -1132,7 +1087,6 @@ fn test_deflated(alloc: std.mem.Allocator, text: []const u8, flushed: bool) ![]u
     var compress: Compress = try .init(&compressed.writer, window, .raw, .default);
     try compress.writer.writeAll(text);
     if (flushed) try compress.writer.flush() else try compress.finish();
-    // Never empty: even a flush leaves the blocks it wrote
     assert(compressed.written().len > 0);
     return compressed.toOwnedSlice();
 }
@@ -1160,47 +1114,57 @@ test "compressed data that looks back over its own output inflates whole" {
     try std.testing.expectError(error.Corrupt, exact(compressed, out[0 .. text.len - 1]));
 }
 
-test "flushed streams inflate whole, however they end" {
+/// A text longer than the window, so its end's copies reach past what one window holds.
+fn test_long_text(alloc: std.mem.Allocator) ![]u8 {
+    const text = try alloc.alloc(u8, 3 * history_len);
+    test_text(text);
+    return text;
+}
+
+test "a stream flushed full inflates whole, what follows the flush starting afresh" {
     const alloc = std.testing.allocator;
-    // Longer than the window, so the end's copies reach back past what one window holds
-    var text: [3 * history_len]u8 = undefined;
-    test_text(&text);
+    const text = try test_long_text(alloc);
+    defer alloc.free(text);
     const half = text.len / 2;
     const first = try test_deflated(alloc, text[0..half], true);
     defer alloc.free(first);
-    // A full flush: what follows starts afresh, never looking back past the marker, an
-    // empty stored block, not the last
     const rest = try test_deflated(alloc, text[half..], false);
     defer alloc.free(rest);
-    var marker_buffer: [5]u8 = undefined;
-    var marker_writer: std.Io.Writer = .fixed(&marker_buffer);
-    try write_stored(&marker_writer, "", false);
-    const marker = marker_writer.buffered();
-    var final_buffer: [5]u8 = undefined;
-    var final_writer: std.Io.Writer = .fixed(&final_buffer);
-    try write_stored(&final_writer, "", true);
-    const full = try std.mem.concat(alloc, u8, &.{ first, marker, rest });
+    var marker: std.Io.Writer.Allocating = .init(alloc);
+    defer marker.deinit();
+    try write_stored(&marker.writer, "", false);
+    const full = try std.mem.concat(alloc, u8, &.{ first, marker.written(), rest });
     defer alloc.free(full);
     const out = try alloc.alloc(u8, text.len);
     defer alloc.free(out);
     try exact(full, out);
-    try std.testing.expectEqualSlices(u8, &text, out);
-    // A sync flush after all of it, then a finish with nothing more to write
-    const whole = try test_deflated(alloc, &text, true);
+    try std.testing.expectEqualSlices(u8, text, out);
+}
+
+test "a stream flushed whole then finished with nothing more inflates whole" {
+    const alloc = std.testing.allocator;
+    const text = try test_long_text(alloc);
+    defer alloc.free(text);
+    const whole = try test_deflated(alloc, text, true);
     defer alloc.free(whole);
-    const ends = [_][]const u8{ &test_final_fixed, final_writer.buffered() };
-    for (ends) |end| {
-        const sync = try std.mem.concat(alloc, u8, &.{ whole, marker, end });
-        defer alloc.free(sync);
+    var stored_end: std.Io.Writer.Allocating = .init(alloc);
+    defer stored_end.deinit();
+    try write_stored(&stored_end.writer, "", false);
+    try write_stored(&stored_end.writer, "", true);
+    const fixed_end = "\x00\x00\x00\xff\xff" ++ test_final_fixed;
+    const out = try alloc.alloc(u8, text.len);
+    defer alloc.free(out);
+    for ([_][]const u8{ fixed_end, stored_end.written() }) |end| {
+        const flushed = try std.mem.concat(alloc, u8, &.{ whole, end });
+        defer alloc.free(flushed);
         @memset(out, 0);
-        try exact(sync, out);
-        try std.testing.expectEqualSlices(u8, &text, out);
+        try exact(flushed, out);
+        try std.testing.expectEqualSlices(u8, text, out);
     }
 }
 
-/// Bytes of every kind a stream codes: runs repeating every 1 to 9 bytes, copies from
-/// near and far, and stretches whose bytes are drawn so unevenly that the rarest take
-/// codes past the tables' first look-up, up to the longest.
+/// Bytes of every kind a stream codes: runs, copies from near and far, and bytes so unevenly
+/// drawn (`test_uneven`) that the rarest take codes past the tables' first look-up.
 fn test_mixed(random: std.Random, text: []u8) void {
     var index: u32 = 0;
     for (0..text.len) |_| {
@@ -1218,16 +1182,20 @@ fn test_mixed(random: std.Random, text: []u8) void {
                 @memcpy(piece, text[from..][0..span]);
             } else random.bytes(piece),
             else => for (piece) |*byte| {
-                // Each bit halves the odds of the next: a byte of 15 is drawn once in 32768
-                byte.* = @intCast(@min(@ctz(random.int(u16) | 0x8000), 15));
+                byte.* = test_uneven(random);
             },
         }
         index += span;
     }
 }
 
+/// A byte from 0 to 15, the odds halving with each: the last of 1 in 32768.
+fn test_uneven(random: std.Random) u8 {
+    return @min(@ctz(random.int(u16)), 15);
+}
+
 /// What the standard library's inflater makes of raw deflate `data`, the bytes before any
-/// damage kept, as `Inflater` keeps them: the reference it's held to.
+/// damage kept: the reference `Inflater` is held to.
 fn test_reference(alloc: std.mem.Allocator, data: []const u8) ![]u8 {
     var input: std.Io.Reader = .fixed(data);
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);
@@ -1246,8 +1214,7 @@ fn test_reference(alloc: std.mem.Allocator, data: []const u8) ![]u8 {
     return made.toOwnedSlice(alloc);
 }
 
-/// `data` given to `Stream` in pieces of random sizes, some a byte, read in pieces of
-/// random sizes too: what it makes, until it stops.
+/// `data` given to `Stream` in pieces of random sizes, some a byte.
 const TestPieces = struct {
     data: []const u8,
     random: std.Random,
@@ -1280,7 +1247,7 @@ const TestPieces = struct {
     }
 };
 
-test "a stream inflates whole however its input and output are split, its codes up to 15 bits" {
+test "a stream inflates whole however its input and output are split" {
     const alloc = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x696e666c);
     const random = prng.random();
@@ -1294,14 +1261,44 @@ test "a stream inflates whole however its input and output are split, its codes 
         defer alloc.free(made);
         try std.testing.expectEqualSlices(u8, text, made);
     }
-    // The uneven bytes alone: the fixed literals' 9 bits outgrown by a dynamic block's
-    for (text) |*byte| byte.* = @intCast(@min(@ctz(random.int(u16) | 0x8000), 15));
-    const uneven = try test_deflated(alloc, text, false);
-    defer alloc.free(uneven);
-    const out = try alloc.alloc(u8, text.len);
+}
+
+test "codes of 15 bits, longer than a table's first look-up, inflate whole" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x3135);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    for (0..code_bits_most) |byte| {
+        const as_many_as_those_rarer_and_the_end = @as(u32, 1) << @intCast(byte);
+        try text.appendNTimes(alloc, @intCast(byte), as_many_as_those_rarer_and_the_end);
+    }
+    prng.random().shuffle(u8, text.items);
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, text.items.len);
+    defer compressed.deinit();
+    const Huffman = std.compress.flate.Compress.Huffman;
+    var coded: Huffman = try .init(&compressed.writer, &.{}, .raw);
+    try coded.writer.writeAll(text.items);
+    try coded.finish();
+    const deflated = compressed.written();
+    try std.testing.expectEqual(@as(u32, code_bits_most), test_first_block_longest(deflated));
+    const out = try alloc.alloc(u8, text.items.len);
     defer alloc.free(out);
-    try exact(uneven, out);
-    try std.testing.expectEqualSlices(u8, text, out);
+    try exact(deflated, out);
+    try std.testing.expectEqualSlices(u8, text.items, out);
+}
+
+/// The bits of the longest code of a byte or a length in the first block of raw deflate
+/// `data`, one with codes of its own.
+fn test_first_block_longest(data: []const u8) u32 {
+    var inflater: Inflater = .init(data, null);
+    inflater.header();
+    assert(inflater.state == .codes);
+    assert(!inflater.fixed);
+    var longest: u32 = 0;
+    for (0..1 << code_bits_most) |peek| {
+        longest = @max(longest, length_entry(&inflater.dynamic, @intCast(peek)).code_bits);
+    }
+    return longest;
 }
 
 test "a damaged stream gives what it made before the damage, as the standard library's does" {
@@ -1310,35 +1307,34 @@ test "a damaged stream gives what it made before the damage, as the standard lib
     const random = prng.random();
     var text: [5000]u8 = undefined;
     for (0..300) |round| {
-        const size = 16 + random.uintLessThan(u32, text.len - 16); // The compressor's least
+        const compressor_least = 16;
+        const size = compressor_least + random.uintLessThan(u32, text.len - compressor_least);
         test_mixed(random, text[0..size]);
         const compressed = try test_deflated(alloc, text[0..size], round % 3 == 0);
         defer alloc.free(compressed);
-        // Cut short, or a few of its bytes changed
-        var damaged = compressed;
-        if (round % 2 == 0) {
-            damaged = compressed[0..random.uintLessThan(u32, @intCast(compressed.len))];
-        } else {
+        const damaged = if (round % 2 == 0)
+            compressed[0..random.uintLessThan(u32, @intCast(compressed.len))]
+        else changed: {
             for (0..1 + random.uintLessThan(u32, 3)) |_| {
-                damaged[random.uintLessThan(u32, @intCast(damaged.len))] ^= random.int(u8);
+                compressed[random.uintLessThan(u32, @intCast(compressed.len))] ^= random.int(u8);
             }
-        }
+            break :changed compressed;
+        };
         const expected = try test_reference(alloc, damaged);
         defer alloc.free(expected);
-        // Into a buffer as large as anything it could make, and streamed in pieces
-        const buffer = try alloc.alloc(u8, damaged.len * expansion_max);
-        defer alloc.free(buffer);
+        const largest = try alloc.alloc(u8, damaged.len * expansion_max);
+        defer alloc.free(largest);
         var inflater: Inflater = .init(damaged, null);
-        const end = inflater.inflate(buffer, 0);
+        const end = inflater.inflate(largest, 0);
         try std.testing.expect(inflater.status() != .going);
-        try std.testing.expectEqualSlices(u8, expected, buffer[0..end]);
+        try std.testing.expectEqualSlices(u8, expected, largest[0..end]);
         const streamed = try TestPieces.streamed(alloc, random, damaged);
         defer alloc.free(streamed);
         try std.testing.expectEqualSlices(u8, expected, streamed);
     }
 }
 
-test "a buffer filled stops inflating, and goes on from there when given more room" {
+test "a buffer filled stops inflating, in a copy too, and goes on when given more room" {
     const alloc = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x726f6f6d);
     const random = prng.random();
@@ -1349,7 +1345,6 @@ test "a buffer filled stops inflating, and goes on from there when given more ro
     var out: [text.len]u8 = undefined;
     var inflater: Inflater = .init(compressed, null);
     var end: u32 = 0;
-    // Each turn gives a little more room, a copy cut where the room ends
     for (0..text.len + 1) |_| {
         const room = @min(text.len, end + 1 + random.uintLessThan(u32, 300));
         end = inflater.inflate(out[0..room], end);
@@ -1360,13 +1355,25 @@ test "a buffer filled stops inflating, and goes on from there when given more ro
     try std.testing.expectEqualSlices(u8, &text, out[0..end]);
 }
 
-test "a zlib header is read for its method and window, its data after it" {
+test "a zlib stream is read when it's deflate with a window of 256 bytes to 32 KB" {
     try std.testing.expectEqualStrings("data", zlib_body(zlib_header ++ "data").?);
-    // A window of 32 KB and of 256 bytes, the most and the least
-    try std.testing.expect(zlib_body("\x78\x9c") != null);
-    try std.testing.expect(zlib_body("\x08\x1d") != null);
-    // Not deflate, a window past 32 KB, or too short to say
-    try std.testing.expect(zlib_body("\x79\x01") == null);
-    try std.testing.expect(zlib_body("\x88\x01") == null);
-    try std.testing.expect(zlib_body("\x78") == null);
+    const window_most = "\x78\x9c";
+    const window_least = "\x08\x1d";
+    for ([_][]const u8{ window_most, window_least }) |header| {
+        try std.testing.expect(zlib_body(header) != null);
+    }
+    const not_deflate = "\x79\x01";
+    const window_larger = "\x88\x01";
+    const too_short = "\x78";
+    for ([_][]const u8{ not_deflate, window_larger, too_short }) |header| {
+        try std.testing.expect(zlib_body(header) == null);
+    }
+}
+
+test "a zlib header wrong in its check bits, or naming a dictionary, leaves its data readable" {
+    const check_wrong = "\x78\x02";
+    const with_dictionary = "\x78\x20";
+    for ([_][]const u8{ check_wrong, with_dictionary }) |header| {
+        try std.testing.expectEqual(0, zlib_body(header).?.len);
+    }
 }

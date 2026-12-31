@@ -5,18 +5,15 @@ const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 
 /// A place links and the contents name: a file's start ("c1.xhtml") or an element in it
-/// ("c1.xhtml#late"), hashed. A book of many ids keeps a number for each, never a
-/// string; two that collide can only send a link to the other's paragraph, as a target
-/// that isn't there sends it nowhere.
+/// ("c1.xhtml#late"), hashed, so a book of many ids keeps a number for each, never a string.
 pub const Place = u64;
 
-/// `file`'s start, or the element `id` names in it: the one way every place and every
-/// link's target is named, so the two always meet.
-// Assertions: it hashes a book's own names, any bytes at all ('#' too, from "%23").
+/// `file`'s start, or the element `id` names in it: the one way every place and every link's
+/// target is named, so the two always meet.
 pub fn place(file: []const u8, id: ?[]const u8) Place {
     var h = std.hash.Wyhash.init(0);
-    // The file's length first, so where its name ends is never read from its bytes
-    h.update(std.mem.asBytes(&@as(u64, file.len)));
+    const file_bytes: u64 = file.len;
+    h.update(std.mem.asBytes(&file_bytes));
     h.update(file);
     if (id) |name| {
         h.update("#");
@@ -33,10 +30,10 @@ pub const Links = struct {
     paragraphs: std.AutoHashMapUnmanaged(Place, u32) = .empty,
     /// The places partway into their paragraph.
     inside: std.AutoHashMapUnmanaged(Place, void) = .empty,
-    /// The places for the next paragraph: an element's, or a chapter's start. Named when
-    /// seen, so one after its chapter's last paragraph still names that chapter.
+    /// The places for the next paragraph: an element's, or a chapter's start.
     waiting: std.ArrayList(Place) = .empty,
-    made: std.ArrayList(struct { paragraph: u32, link: Link }) = .empty, // In order
+    /// In the order of their paragraphs.
+    made: std.ArrayList(struct { paragraph: u32, link: Link }) = .empty,
 
     /// `noted` is where the next paragraph made starts.
     pub fn note(links: *Links, alloc: std.mem.Allocator, noted: Place) !void {
@@ -63,7 +60,7 @@ pub const Links = struct {
             assert(links.made.items[links.made.items.len - 1].paragraph < index);
         }
         for (own) |link| {
-            assert(link.start < link.end); // Over some text
+            assert(link.start < link.end);
             try links.made.append(alloc, .{ .paragraph = index, .link = link });
         }
     }
@@ -77,7 +74,6 @@ pub const Links = struct {
     ) !void {
         const all = links.made.items;
         var at: u32 = 0;
-        // Bounded: each turn takes a paragraph's links, one at least
         while (at < all.len) {
             const index = all[at].paragraph;
             assert(index < paragraphs.len);

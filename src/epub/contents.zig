@@ -18,17 +18,13 @@ pub fn read(
     p: *const package_mod.Package,
     links: *const Links,
 ) ![]book.Chapter {
-    // Every chapter's start is a place noted, and a book has paragraphs
     assert(links.paragraphs.count() > 0);
     assert(p.spine.len > 0);
     var out: std.ArrayList(book.Chapter) = .empty;
     for (p.items) |i| {
         if (std.mem.indexOf(u8, i.properties, "nav") == null) continue;
         const path = try paths.resolve(alloc, p.dir, i.href);
-        const nav = zip.read_named(alloc, files, path) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            break; // No contents to read there: the NCX's are tried
-        };
+        const nav = try zip.read_if_sound(alloc, files, path) orelse break;
         try read_nav(alloc, &out, path, nav, links);
         if (out.items.len > 0) return out.items;
     }
@@ -36,10 +32,7 @@ pub fn read(
     const ncx_id = p.toc_ncx orelse return out.items;
     const ncx_item = p.item(ncx_id) orelse return out.items;
     const path = try paths.resolve(alloc, p.dir, ncx_item.href);
-    const ncx = zip.read_named(alloc, files, path) catch |err| {
-        if (err == error.OutOfMemory) return err;
-        return out.items; // A book without readable contents has none
-    };
+    const ncx = try zip.read_if_sound(alloc, files, path) orelse return out.items;
     try read_ncx(alloc, &out, path, ncx, links);
     return out.items;
 }
@@ -148,8 +141,8 @@ test "broken contents of either kind are read or refused, never crash" {
         try links.note(alloc, links_mod.place("c.xhtml", "c"));
         try links.add(alloc, 0, &.{});
         var out: std.ArrayList(book.Chapter) = .empty;
-        read_nav(alloc, &out, "nav.xhtml", broken, &links) catch {}; // Ignored: refused is fine
+        read_nav(alloc, &out, "nav.xhtml", broken, &links) catch {};
         out.clearRetainingCapacity();
-        read_ncx(alloc, &out, "toc.ncx", broken, &links) catch {}; // Ignored: as above
+        read_ncx(alloc, &out, "toc.ncx", broken, &links) catch {};
     }
 }

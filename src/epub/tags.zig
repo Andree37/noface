@@ -10,8 +10,8 @@ const lists = @import("lists.zig");
 const Said = styles.Said;
 const Style = styles.Style;
 
-/// How headings are set by their tags, h1 to h4; h5 and h6 as h4. Sizes are a step of
-/// `book.size_scales` each.
+/// How headings are set by their tags, h1 to h4, h5 and h6 as h4: each a step of
+/// `book.size_scales` smaller.
 const heading_styles = [_]Said{
     .{
         .bold = .{ .value = true },
@@ -59,9 +59,8 @@ pub const void_names = [_][]const u8{ "br", "hr", "img", "image", "wbr", "input"
 pub const skipped_names = [_][]const u8{ "style", "script", "head" };
 pub const picture_names = [_][]const u8{ "img", "image" };
 
-/// How preformatted text (`<pre>`, code and verse set as written) is laid out: its own
-/// lines kept, a size smaller, and ragged, so neither indented nor justified (layout
-/// sets only body-size text so), as a browser sets it apart in a fixed-width face.
+/// How preformatted text (`<pre>`, code and verse set as written) is laid out: a size smaller
+/// and ragged, as body-size text alone is indented and justified.
 const preformatted_style: Said = .{
     .size = .{ .root = book.size_scales[book.normal_size - 1] },
     .alignment = .{ .value = .left },
@@ -69,7 +68,7 @@ const preformatted_style: Said = .{
     .space_after = 4,
 };
 
-/// A quotation set apart is in from both margins, as HTML has it (15.3.3: 40 pixels).
+/// A quotation set apart, in from both margins (HTML, 15.3.3).
 const quotation_style: Said = .{
     .margin_left = .{ .root = 2.5 },
     .margin_right = .{ .root = 2.5 },
@@ -79,12 +78,10 @@ comptime {
     assert(heading_styles.len <= heading_levels);
     for (heading_styles) |said| {
         assert(said.bold.?.value);
-        // A heading is never set smaller than the text around it
-        if (said.size) |size| assert(size.root > 1);
+        const larger_than_text = if (said.size) |size| size.root > 1 else true;
+        assert(larger_than_text);
     }
-    // A line break is a block, which `start_block` keeps in its block's look
     assert(eql_any("br", &block_names));
-    // A tag styles text or makes a block, never both: closing it does one thing
     for (bold_names ++ italic_names ++ skipped_names) |name| {
         assert(!eql_any(name, &block_names));
     }
@@ -104,7 +101,6 @@ pub fn heading_style(name: []const u8) ?Said {
 
 /// How an element's tag alone has it set (HTML, 15.3): in a heading, what sets text apart
 /// as a block is the heading's own.
-// Assertions: a damaged book's tag may have any name, or none.
 pub fn tag_style(name: []const u8, in_heading: bool) Said {
     if (eql_any(name, &bold_names)) return .{ .bold = .{ .value = true } };
     if (eql_any(name, &italic_names)) return .{ .italic = .{ .value = true } };
@@ -117,7 +113,6 @@ pub fn tag_style(name: []const u8, in_heading: bool) Said {
 
 pub fn is_block(name: []const u8) bool {
     const block = eql_any(name, &block_names) or heading_style(name) != null;
-    // Closing a tag ends a paragraph or a style, never both
     if (block) {
         assert(!eql_any(name, &bold_names));
         assert(!eql_any(name, &italic_names));
@@ -125,8 +120,7 @@ pub fn is_block(name: []const u8) bool {
     return block;
 }
 
-/// Whether HTML hides what `tag` holds: by its `hidden` (6.1), or a formula's other
-/// version of itself.
+/// Whether HTML hides what `tag` holds: by its `hidden` (6.1), or as a formula's annotation.
 pub fn hides(tag: *const xml.Tag) bool {
     if (eql_any(tag.name, &annotation_names)) return true;
     return xml.attribute(tag.attributes, "hidden") != null;

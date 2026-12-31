@@ -1,10 +1,7 @@
 //! Places and rectangles on the screen, in its pixels, from its top left: where a touch
-//! lands, where something is drawn and so takes taps, and what a refresh covers. One
-//! of each for every folder, so a rectangle drawn is the one hit-tested and refreshed.
-//! A page's own boxes, in its units or in shares of it, are the page's (pdf/matrix.zig
-//! `Box`, model/page_ink.zig `Box`); a glyph's bitmap, placed off its origin, is the
-//! font's (gfx/truetype.zig `Bitmap`), and the pixels a shape reaches the raster's
-//! (gfx/raster.zig `Box`).
+//! lands, where something is drawn and so takes taps, and what a refresh covers. A page's
+//! boxes, a glyph's bitmap and a raster's reach are types of their own (pdf/matrix.zig,
+//! model/page_ink.zig, gfx/truetype.zig, gfx/raster.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -12,17 +9,15 @@ const assert = std.debug.assert;
 /// out from one (a word's nearest edge, a drag's start) may fall off it.
 pub const Point = struct { x: i32, y: i32 };
 
-/// Whether `at` falls in the span from `start`, `length` long: from its start, up to
-/// but not taking in its end, along one side of a rectangle, a word or a picture laid
-/// out. Wide enough for any pixel's place, signed or not.
+/// Whether `at` falls in the span from `start`, `length` long, its end not taken in: along
+/// one side of a rectangle, a word or a picture laid out.
 pub fn in_span(at: i64, start: i64, length: i64) bool {
     assert(length >= 0);
     return at >= start and at - start < length;
 }
 
-/// A rectangle of the screen: from its top left corner (`x`, `y`), `w` across and `h`
-/// down. Wholly on the screen, so never at a negative place: asserted (`within`)
-/// wherever the screen's size is known.
+/// A rectangle wholly on the screen, from its top left corner (`x`, `y`), `w` across and
+/// `h` down.
 pub const Rect = struct {
     x: u32,
     y: u32,

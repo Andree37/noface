@@ -1,15 +1,7 @@
-//! An SVG's elements in the order they're drawn (SVG 1.1 Second Edition), a step at a
-//! time, for what draws them (svg.zig) and what finds the words in them (svg_words.zig).
-//! The root is placed in the picture's size, its view box as `preserveAspectRatio` says
-//! (7.7, 7.8); then each element in order comes with its style computed from its parent's
-//! (svg_style.zig), its transform (7) and its viewport: `g`, `a`, `switch` (its first
-//! child noface draws, 5.8.2), `use` of an element or a `symbol` (5.6, 5.5) and nested
-//! `svg`s (5.1.2) are entered, by a frame each, never by recursion, and end; shapes,
-//! texts and images are leaves. One `display: none`, and all in it, is passed over.
-//!
-//! Untrusted, it's bounded: elements inside each other by `frames_max`, `use` inside
-//! `use` by `uses_max`, and every element, its attributes and rules charged to `budget`,
-//! past which what's open ends and nothing more comes.
+//! An SVG's elements in the order they're drawn (SVG 1.1 Second Edition), a step at a time,
+//! for what draws them (svg.zig) and what finds the words in them (svg_words.zig): each with
+//! its style, its transform (7) and its viewport, those of others entered by a frame each and
+//! ended. Bounded by `frames_max`, `uses_max` and `budget`.
 const std = @import("std");
 const assert = std.debug.assert;
 const rows = @import("../gfx/rows.zig");
@@ -42,14 +34,15 @@ comptime {
     assert(frames_max >= svg_tree.depth_max);
 }
 
-/// An element whose children come next: the element; the next of them, or a `use`'s one
-/// element or a `switch`'s first, once; the style, transform and viewport its children's
-/// are made from; and how many `use`s it's inside.
+/// An element entered, whose children come next.
 const Frame = struct {
     element: u32,
     next: u32,
+    /// Whether `next` is the one that's drawn: a `use`'s element, or a `switch`'s first.
     only: bool = false,
+    /// What its children are placed from.
     placed: Placed,
+    /// How many `use`s it's inside.
     uses: u32,
 };
 
@@ -72,7 +65,8 @@ pub const Leaf = struct { element: u32, placed: Placed };
 /// element entered ending.
 pub const Step = union(enum) { entered: Entered, leaf: Leaf, ended };
 
-/// A document gone through: `start`, then `next` until it's null.
+/// A document gone through: `start`, then `next` until it's null. Hundreds of kilobytes of
+/// frames, kept in a picture's own memory and off the stack.
 pub const Walk = struct {
     doc: *const svg_tree.Document,
     budget: *Budget,
@@ -85,19 +79,7 @@ pub const Walk = struct {
         assert(walk.count == 0);
         const root = &walk.doc.nodes[0];
         assert(root.kind == .svg);
-        const header = svg_header.root_of(root.attributes);
-        // Without a view box, its own size in user units stretched to the picture's,
-        // which has its shape (svg_header.zig `size`)
-        const own = svg_header.size_of(&header);
-        const view = header.view_box orelse svg_header.ViewBox{
-            .x = 0,
-            .y = 0,
-            .width = @floatFromInt(own.width),
-            .height = @floatFromInt(own.height),
-        };
-        const fit: svg_header.Fit = if (header.view_box != null) header.fit else .{
-            .stretch = true,
-        };
+        const view, const fit = root_view(root);
         const width: f32 = @floatFromInt(size.width);
         const height: f32 = @floatFromInt(size.height);
         const ctm = svg_path.placement_matrix(svg_header.placement(view, fit, width, height));
@@ -127,7 +109,7 @@ pub const Walk = struct {
             frame.next = if (frame.only) svg_tree.none else walk.doc.nodes[child].next_sibling;
             if (walk.visit(child)) |step| return step;
         }
-        unreachable; // Each element passed over spends some of the budget
+        unreachable;
     }
 
     /// Element `child` of the innermost one entered comes again, before those after it.
@@ -137,10 +119,8 @@ pub const Walk = struct {
         walk.frames[walk.count - 1].next = child;
     }
 
-    /// `element` entered from outside the order (a pattern, for its cell), its children
-    /// placed by `ctm` in `viewport`, in the style it has where it's written, not where
-    /// the walk is; its `use`s counted from its own first, so it comes to the same
-    /// wherever it's entered from. Whether it was: not past the frames or the budget.
+    /// `element` (a pattern, for its cell) entered out of order, styled as where it's written, its
+    /// children placed by `ctm` in `viewport`. Whether it was: not past the frames or the budget.
     pub fn enter_apart(walk: *Walk, element: u32, ctm: Matrix, viewport: Viewport) bool {
         assert(element < walk.doc.nodes.len);
         if (walk.count == frames_max) return false;
@@ -185,16 +165,14 @@ pub const Walk = struct {
             .g, .a, .@"switch" => walk.enter(child, &placed, parent.uses),
             .svg, .symbol => walk.enter_viewport(child, &placed, parent),
             .use => walk.enter_use(child, &placed, parent.uses),
-            // Never drawn alone, as checked above
             .defs, .tspan, .clip_path, .linear_gradient, .radial_gradient => unreachable,
             .stop, .pattern, .chars => unreachable,
         };
         return if (entered) |made| .{ .entered = made } else null;
     }
 
-    /// A group entered: all of its children, or a `switch`'s first (5.8.2: noface
-    /// supports no feature or extension a child may test for, and `foreignObject` isn't
-    /// kept, so the first kept is the one whose test passes).
+    /// A group entered: all of its children, or a `switch`'s first, whose test passes as noface
+    /// supports no feature or extension one may test for (5.8.2).
     fn enter(walk: *Walk, element: u32, placed: *const Placed, uses: u32) ?Entered {
         if (walk.count == frames_max) return null;
         const node = &walk.doc.nodes[element];
@@ -234,9 +212,8 @@ pub const Walk = struct {
         return .{ .placed = moved };
     }
 
-    /// A nested `svg`, or a `symbol` a `use` draws (5.1.2, 5.5): a viewport of its own at
-    /// its `x` and `y`, its size its `width` and `height` (a symbol's its `use`'s), all of
-    /// its parent's unless given, its view box placed in it, and clipped to it.
+    /// A nested `svg`, or a `symbol` in the `use` that sizes it (5.1.2, 5.5), entered: a viewport
+    /// of its own, all of its parent's by default, its view box placed in it.
     fn enter_viewport(
         walk: *Walk,
         element: u32,
@@ -247,14 +224,16 @@ pub const Walk = struct {
         const style = &placed.style;
         const node = &walk.doc.nodes[element];
         assert(node.kind == .svg or node.kind == .symbol);
-        // A symbol is drawn only by a `use`, the frame it's drawn in
-        const sized = if (node.kind == .symbol) &walk.doc.nodes[parent.element] else node;
+        const around = &walk.doc.nodes[parent.element];
+        if (node.kind == .symbol) assert(around.kind == .use);
+        const sized = if (node.kind == .symbol) around else node;
         const whole = placed.viewport;
         const x = length_of(node, "x", style, whole.width, 0);
         const y = length_of(node, "y", style, whole.height, 0);
         const width = length_of(sized, "width", style, whole.width, whole.width);
         const height = length_of(sized, "height", style, whole.height, whole.height);
-        if (!(width > 0) or !(height > 0)) return null; // Drawn as nothing (5.1.2)
+        // SVG 1.1, 5.1.2
+        if (!(width > 0) or !(height > 0)) return null;
         const header = svg_header.root_of(node.attributes);
         const at = (Matrix{ .e = x, .f = y }).then(placed.ctm);
         var inner = at;
@@ -276,10 +255,8 @@ pub const Walk = struct {
         return .{ .placed = placed.*, .clipped = .{ .box = box, .ctm = at } };
     }
 
-    /// The style of `element` where it's written: inherited from each element it's in,
-    /// the outermost first, their lengths' percentages of `viewport`: the root, or, in a
-    /// damaged file, one written after the root's end. Null once reading them spends the
-    /// budget.
+    /// The style of `element` where it's written, inherited from each element it's in, their
+    /// lengths' percentages of `viewport`: null once reading them spends the budget.
     fn style_in_place(walk: *Walk, element: u32, viewport: Viewport) ?Style {
         const doc = walk.doc;
         const budget = walk.budget;
@@ -292,8 +269,8 @@ pub const Walk = struct {
             around[count] = at;
             count += 1;
             at = doc.nodes[at].parent;
-        } else unreachable; // No element is kept deeper
-        assert(count > 0); // Itself, at least
+        } else unreachable;
+        assert(count > 0);
         var style: Style = .{};
         for (0..count) |inside| {
             const index = around[count - 1 - inside];
@@ -304,9 +281,24 @@ pub const Walk = struct {
     }
 };
 
+/// What the picture shows of `root`, and how it fits: its view box, or all of its own size
+/// stretched to the picture's, which has its shape (svg_header.zig `size`).
+fn root_view(root: *const Node) struct { svg_header.ViewBox, svg_header.Fit } {
+    assert(root.kind == .svg);
+    const header = svg_header.root_of(root.attributes);
+    if (header.view_box) |view| return .{ view, header.fit };
+    const own = svg_header.size_of(&header);
+    const whole: svg_header.ViewBox = .{
+        .x = 0,
+        .y = 0,
+        .width = @floatFromInt(own.width),
+        .height = @floatFromInt(own.height),
+    };
+    return .{ whole, .{ .stretch = true } };
+}
+
 /// Whether an element of `kind` is drawn as a child of an element of `parent`: what's
 /// only read for drawing others never is, and a `symbol` only by a `use` (5.5).
-// Assertions: it names each kind's part, and every kind is one.
 fn drawn_alone(kind: svg_tree.Kind, parent: svg_tree.Kind) bool {
     return switch (kind) {
         .g, .a, .@"switch", .svg, .use, .text, .image => true,
@@ -325,7 +317,6 @@ pub fn own_transform(node: *const Node) Matrix {
 
 /// An element's length `name` in user units, its percentage of `whole`, its `em` of
 /// its font's size; `default` where it has none, or one that isn't a length.
-// Assertions: it reads the file's own attribute, which may hold anything.
 pub fn length_of(
     node: *const Node,
     name: []const u8,

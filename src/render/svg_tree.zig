@@ -1,12 +1,7 @@
-//! An SVG document read into the elements noface draws (SVG 1.1 Second Edition): a
-//! tree of them, each its kind, its name, its attributes as written and where it sits,
-//! with the runs of characters of its text, its ids found once (5.10.1), and its
-//! `<style>` elements' rules (6.4), after those of the chapter it's written into. An
-//! element noface doesn't draw, and everything inside it, isn't kept: scripting (18),
-//! animation (19), filters (15), masks (14.4), markers (11.6), `foreignObject` (23.3),
-//! fonts (20) and the document's metadata, so none of them is drawn. The tree is bounded: past
-//! `elements_max` elements, or `depth_max` deep, an element isn't kept, so a damaged
-//! file's markup takes no more than that, read once through.
+//! An SVG document read into the elements noface draws (SVG 1.1 Second Edition): a tree of
+//! them and the runs of characters of their text, its ids found once (5.10.1), and its
+//! style sheets' rules (6.4). An element of another kind isn't kept, nor one past
+//! `elements_max` or `depth_max`, with everything inside it.
 const std = @import("std");
 const assert = std.debug.assert;
 const css = @import("../text/css.zig");
@@ -21,8 +16,7 @@ pub const elements_max = 1 << 16;
 /// The deepest an element is kept, the document's root at one: deeper ones aren't.
 pub const depth_max = 64;
 /// The most elements one's `href`s lead through for what it doesn't say (13.2.2, 13.3),
-/// itself the first: past them, what's left unsaid is the initial value. A loop of them
-/// ends there too.
+/// itself the first, a loop of them ended there too.
 pub const chain_max = 8;
 /// The work visiting an element takes; looking past one of its attributes each time
 /// another is looked for, and past or through a byte of them.
@@ -81,7 +75,12 @@ const kinds = [_]struct { []const u8, Kind }{
 };
 
 comptime {
-    assert(kinds.len + 1 == std.enums.values(Kind).len); // Every element's, but a run's
+    for (std.enums.values(Kind)) |kind| {
+        const names_count = for (kinds) |known| {
+            if (known[1] == kind) break 1;
+        } else 0;
+        assert(names_count == @intFromBool(kind != .chars));
+    }
 }
 
 pub const Node = struct {
@@ -90,7 +89,7 @@ pub const Node = struct {
     name: []const u8,
     /// Its attributes as written, read by `xml.attribute`; a run's raw text.
     attributes: []const u8,
-    id: ?[]const u8 = null, // As its attributes say, found once
+    id: ?[]const u8 = null,
     classes: []const u8 = "",
     parent: u32,
     first_child: u32 = none,
@@ -136,9 +135,8 @@ pub const Document = struct {
         return doc.by_id(href[1..]);
     }
 
-    /// The style of element `index`, whose parent is styled `parent`, its lengths'
-    /// percentages of `viewport`: the reading of the rules that match it charged to
-    /// `budget`, but not `element_work`, which whoever visits it pays.
+    /// The style of element `index` in one styled `parent`, its lengths' percentages of
+    /// `viewport`: the rules read charged to `budget`, `element_work` left to whoever visits it.
     pub fn style_of(
         doc: *const Document,
         index: u32,
@@ -166,7 +164,6 @@ pub const Document = struct {
         assert(index < doc.nodes.len);
         var start: u32 = depth_max;
         var at = doc.nodes[index].parent;
-        // Bounded: none is kept deeper than `depth_max`
         while (at != none) {
             start -= 1;
             room[start] = doc.nodes[at].element();
@@ -197,8 +194,7 @@ pub const Document = struct {
     }
 
     /// Whether paint server `node`'s numbers are in its element's box, by `units`, its
-    /// `gradientUnits` or `patternUnits` (13.2.2, 13.3: `objectBoundingBox`, the default),
-    /// rather than user space.
+    /// `gradientUnits` or `patternUnits`: `objectBoundingBox`, the default (13.2.2, 13.3).
     pub fn chain_in_box(doc: *const Document, node: u32, units: []const u8) bool {
         const said = doc.chain_attribute(node, units) orelse return true;
         return !std.mem.eql(u8, said, "userSpaceOnUse");
@@ -208,27 +204,28 @@ pub const Document = struct {
     /// attributes read, and the style sheet's rules matched against it.
     pub fn element_work(doc: *const Document, index: u32) u64 {
         assert(index < doc.nodes.len);
-        assert(doc.nodes[index].kind != .chars); // A run of text, whose bytes aren't attributes
+        assert(doc.nodes[index].kind != .chars);
         const text = doc.nodes[index].attributes;
         var attributes: xml.Attributes = .{ .text = text };
         var read = @as(u64, text.len) * attribute_byte_work;
-        while (attributes.next()) |_| read += attribute_work; // An attribute a turn
+        while (attributes.next()) |_| read += attribute_work;
         const matching = css.matching_work(doc.sheet.count, &doc.nodes[index].element());
         return visit_work + read + matching * svg_style.rule_work;
     }
 };
 
-/// What reading a document holds as it goes: the elements open, and an element not kept
-/// that's open, with how deep inside it the markup is.
+/// What reading a document holds as it goes.
 const Reading = struct {
     nodes: std.ArrayList(Node),
+    /// The elements open, the root first.
     open: [depth_max]u32 = undefined,
     open_count: u32 = 0,
     /// The depth of tags open inside an element passed over; none while none is.
     passing: u32 = 0,
     /// Inside a `<style>` element: its text is its rules.
     in_style: bool = false,
-    styles: std.ArrayList([]const u8) = .empty, // Its own sheets' texts
+    /// Its own style sheets' texts.
+    styles: std.ArrayList([]const u8) = .empty,
     names: svg_style.Names = .{},
 
     /// Whether what's read next is a text's: straight in it, or in the `tspan`s and links
@@ -247,10 +244,8 @@ const Reading = struct {
     }
 };
 
-/// The document in `data`, read into `work`: null when it isn't an SVG (its first
-/// element isn't `svg`). `styles` are the style sheets of the chapter it's written into,
-/// their rules before the document's own; none for one that's a file of its own. Reading
-/// the rules is charged to `budget`, as a chapter's are read again for each SVG in it.
+/// The document in `data`, read into `work`: null when its first element isn't `svg`. The
+/// rules of its chapter's sheets, `styles`, come before its own, all read on `budget`.
 pub fn parse(
     work: std.mem.Allocator,
     data: []const u8,
@@ -260,12 +255,12 @@ pub fn parse(
     const sheet = try work.create(svg_style.Sheet);
     sheet.* = .{};
     var reading: Reading = .{ .nodes = .empty };
-    // Each node a tag or the text after one at most: made once, never outgrown
-    const tags = std.mem.count(u8, data, "<");
-    try reading.nodes.ensureTotalCapacity(work, @min(elements_max, 2 * tags + 1));
+    const tags_most = std.mem.count(u8, data, "<");
+    const texts_most = tags_most + 1;
+    const nodes_most = @min(elements_max, tags_most + texts_most);
+    try reading.nodes.ensureTotalCapacity(work, nodes_most);
     var ids: std.StringHashMapUnmanaged(u32) = .empty;
     var t: xml.Tokenizer = .{ .data = data };
-    // Bounded: each token moves on through the data
     while (t.next()) |token| switch (token) {
         .open => |tag| {
             if (reading.nodes.items.len == 0 and !std.mem.eql(u8, tag.name, "svg")) return null;
@@ -275,7 +270,7 @@ pub fn parse(
         .text => |text| try text_read(work, &reading, text),
     };
     if (reading.nodes.items.len == 0) return null;
-    // Its elements all known, the rules that may be for one of them
+    assert(reading.nodes.items.len <= nodes_most);
     sheet.source_begun();
     for (styles) |text| sheet.add(text, &reading.names, budget);
     sheet.source_begun();
@@ -332,9 +327,8 @@ fn opened(
     assert(reading.open_count <= depth_max);
 }
 
-/// A closing tag: the element passed over inside ends, else the style, else the open
-/// element of that name and those left open inside it, as a forgiving reader takes a
-/// file whose tags don't nest; one closing nothing open is passed over.
+/// A closing tag: the end of the element passed over or the style sheet it's in, or of the
+/// open element of that name, if there's one, and those left open inside it.
 fn closed(reading: *Reading, name: []const u8) void {
     assert(reading.open_count <= depth_max);
     if (reading.passing > 0) {
@@ -350,7 +344,7 @@ fn closed(reading: *Reading, name: []const u8) void {
     for (0..reading.open_count) |_| {
         depth -= 1;
         if (std.mem.eql(u8, nodes[reading.open[depth]].name, name)) break;
-    } else return; // None open of that name
+    } else return;
     reading.open_count = depth;
     assert(reading.open_count < depth_max);
 }
@@ -395,7 +389,7 @@ fn kind_of(name: []const u8) ?Kind {
     return null;
 }
 
-test "a document is read into the elements drawn, those that aren't left out with theirs" {
+test "a document is read into the elements drawn, those they hold, and the rules for them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const svg =
@@ -407,8 +401,8 @@ test "a document is read into the elements drawn, those that aren't left out wit
     ;
     var budget: Budget = .unlimited;
     const doc = (try parse(arena.allocator(), svg, &.{"g { fill: blue }"}, &budget)).?;
-    try std.testing.expectEqual(@as(u32, 2), doc.sheet.count); // Those for one of them
-    try std.testing.expect(doc.by_id("blur") == null); // Inside a filter: not kept
+    try std.testing.expectEqual(@as(u32, 2), doc.sheet.count);
+    try std.testing.expect(doc.by_id("blur") == null);
     try std.testing.expect(doc.by_id("f") == null);
     const g = doc.by_id("g1").?;
     try std.testing.expectEqual(Kind.g, doc.nodes[g].kind);
@@ -420,8 +414,16 @@ test "a document is read into the elements drawn, those that aren't left out wit
     try std.testing.expectEqualStrings("Hello ", doc.nodes[chars].attributes);
     const tspan = doc.nodes[chars].next_sibling;
     try std.testing.expectEqual(Kind.tspan, doc.nodes[tspan].kind);
-    // The path left open closes with the root, and is its last child
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
+}
+
+test "an element left open ends with the one it's in, and a page's isn't a document" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var budget: Budget = .unlimited;
+    const svg = "<svg><g><path><rect></g><circle/></svg>";
+    const doc = (try parse(arena.allocator(), svg, &.{}, &budget)).?;
+    try std.testing.expectEqual(Kind.circle, doc.nodes[doc.nodes[0].last_child].kind);
     const page = "<html><svg/></html>";
     try std.testing.expect(try parse(arena.allocator(), page, &.{}, &budget) == null);
 }
@@ -444,7 +446,7 @@ test "an element is styled by what it's in, in the document" {
     }
 }
 
-test "a sheet of its own for print isn't read, one for screens is" {
+test "a sheet of its own for print is passed over, one for screens and what's after read" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const svg = "<svg><style media='print'>rect{fill:red} g{fill:red}</style>" ++
@@ -452,7 +454,7 @@ test "a sheet of its own for print isn't read, one for screens is" {
     var budget: Budget = .unlimited;
     const doc = (try parse(arena.allocator(), svg, &.{}, &budget)).?;
     try std.testing.expectEqual(@as(u32, 1), doc.sheet.count);
-    try std.testing.expect(doc.by_id("r") != null); // Read on past the sheet left out
+    try std.testing.expect(doc.by_id("r") != null);
 }
 
 test "elements past the depth kept aren't, nor what's inside them" {
@@ -467,9 +469,10 @@ test "elements past the depth kept aren't, nor what's inside them" {
     try markup.appendSlice(alloc, "<rect id='after'/></svg>");
     var budget: Budget = .unlimited;
     const doc = (try parse(alloc, markup.items, &.{}, &budget)).?;
-    // The root and the groups inside it to the depth kept, and the rectangle after them
-    try std.testing.expectEqual(@as(usize, depth_max + 1), doc.nodes.len);
+    const root_and_groups = depth_max;
+    try std.testing.expectEqual(@as(usize, root_and_groups + 1), doc.nodes.len);
     try std.testing.expect(doc.by_id("deep") == null);
     const after = doc.by_id("after").?;
-    try std.testing.expectEqual(@as(u32, 0), doc.nodes[after].parent); // Back at the root
+    const root = 0;
+    try std.testing.expectEqual(@as(u32, root), doc.nodes[after].parent);
 }

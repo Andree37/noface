@@ -30,7 +30,6 @@ pub const chain_max = 8;
 const visit_work = 2_000;
 const attribute_work = 4_500;
 const attribute_byte_work = 180;
-const rule_work = 300;
 /// No node: an element without a parent, a child or a sibling after it.
 pub const none = std.math.maxInt(u32);
 
@@ -92,6 +91,8 @@ pub const Node = struct {
     name: []const u8,
     /// Its attributes as written, read by `xml.attribute`; a run's raw text.
     attributes: []const u8,
+    id: ?[]const u8 = null, // As its attributes say, found once
+    classes: []const u8 = "",
     parent: u32,
     first_child: u32 = none,
     last_child: u32 = none,
@@ -100,7 +101,12 @@ pub const Node = struct {
     /// The element as the style sheet's selectors see it.
     pub fn element(node: *const Node) css.Element {
         assert(node.kind != .chars);
-        return .of(node.name, node.attributes);
+        return .{
+            .name = node.name,
+            .attributes = node.attributes,
+            .id = node.id,
+            .classes = node.classes,
+        };
     }
 
     pub fn attribute(node: *const Node, name: []const u8) ?[]const u8 {
@@ -142,10 +148,33 @@ pub const Document = struct {
         budget: *Budget,
     ) svg_style.Style {
         assert(index < doc.nodes.len);
-        const declared: svg_style.Declared = .of(doc.nodes[index].element(), doc.sheet, budget);
+        var room: [depth_max]css.Element = undefined;
+        const ancestors = if (doc.sheet.nested) doc.ancestors_of(index, &room) else &.{};
+        const element = doc.nodes[index].element();
+        const declared: svg_style.Declared = .of(element, ancestors, doc.sheet, budget);
         const style = svg_style.computed(parent, &declared, viewport);
         assert(style.font_size >= 0);
         return style;
+    }
+
+    /// The elements `index` is in, the outermost first, in `room`: those of the document,
+    /// not of a chapter it's written into.
+    fn ancestors_of(
+        doc: *const Document,
+        index: u32,
+        room: *[depth_max]css.Element,
+    ) []const css.Element {
+        assert(index < doc.nodes.len);
+        var start: u32 = depth_max;
+        var at = doc.nodes[index].parent;
+        // Bounded: none is kept deeper than `depth_max`
+        while (at != none) {
+            start -= 1;
+            room[start] = doc.nodes[at].element();
+            at = doc.nodes[at].parent;
+        }
+        assert(start <= depth_max);
+        return room[start..];
     }
 
     /// The first value of `name` along the chain of `href`s from paint server `node`,
@@ -186,7 +215,7 @@ pub const Document = struct {
         var read = @as(u64, text.len) * attribute_byte_work;
         while (attributes.next()) |_| read += attribute_work; // An attribute a turn
         const matching = css.matching_work(doc.sheet.count, &doc.nodes[index].element());
-        return visit_work + read + matching * rule_work;
+        return visit_work + read + matching * svg_style.rule_work;
     }
 };
 
@@ -279,13 +308,16 @@ fn opened(
         if (!tag.self_closing) reading.passing = 1;
         return;
     }
+    const element: css.Element = .of(tag.name, tag.attributes);
     const index = try add(work, reading, .{
         .kind = kind.?,
-        .name = tag.name,
-        .attributes = tag.attributes,
+        .name = element.name,
+        .attributes = element.attributes,
+        .id = element.id,
+        .classes = element.classes,
         .parent = undefined,
     });
-    if (xml.attribute(tag.attributes, "id")) |id| {
+    if (element.id) |id| {
         const slot = try ids.getOrPut(work, id);
         if (!slot.found_existing) slot.value_ptr.* = index;
     }
@@ -390,6 +422,24 @@ test "a document is read into the elements drawn, those that aren't left out wit
     try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
     const page = "<html><svg/></html>";
     try std.testing.expect(try parse(arena.allocator(), page, "", &budget) == null);
+}
+
+test "an element is styled by what it's in, in the document" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const svg = "<svg><g class='k'><g><rect id='in'/></g><rect id='child'/></g>" ++
+        "<rect id='out'/></svg>";
+    var budget: Budget = .unlimited;
+    const sheet = ".k rect { font-size: 20px } .k > rect { font-size: 30px }";
+    const doc = (try parse(arena.allocator(), svg, sheet, &budget)).?;
+    const viewport: svg_style.Viewport = .{ .width = 10, .height = 10 };
+    const cases = [_]struct { []const u8, f32 }{
+        .{ "in", 20 }, .{ "child", 30 }, .{ "out", numbers.font_size_default },
+    };
+    for (cases) |case| {
+        const style = doc.style_of(doc.by_id(case[0]).?, &.{}, viewport, &budget);
+        try std.testing.expectEqual(case[1], style.font_size);
+    }
 }
 
 test "a sheet of its own for print isn't read, one for screens is" {

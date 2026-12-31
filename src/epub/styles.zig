@@ -1,10 +1,10 @@
-//! How a chapter's elements are styled (CSS 2.1): by the sheets its head links and
-//! holds, read by text/css.zig, and the element's own `style`, over what HTML gives its
-//! tag; then inherited down the markup (6.2). Only what a reader leaves to the book is
-//! read: slant, weight, small capitals, size against the text round it, alignment, how
-//! far in a block is set, what's hidden, and a list's and a quotation's marks. The
-//! reader's own settings decide the rest, justified text too, and the size and margins
-//! most of the book is set at are the reader's (`Usual`).
+//! How a chapter's elements are styled (CSS 2.1): by the sheets it links and holds, read
+//! by text/css.zig, and the element's own `style`, over what HTML gives its tag; then
+//! inherited down the markup (6.2). Only what a reader leaves to the book is read: slant,
+//! weight, small capitals, size against the text round it, alignment, how far in a block
+//! is set, what's hidden, and a list's and a quotation's marks. The reader's own settings
+//! decide the rest, justified text too, and the size and margins most of the book is set
+//! at are the reader's (`Usual`).
 //!
 //! Untrusted, it's bounded: a chapter's sheets by `text_bytes_max` and `rules_max`, a
 //! book's by `book_bytes_max` read and `book_tests_max` rules tried on its elements,
@@ -18,6 +18,7 @@ const xml = @import("../base/xml.zig");
 const memory = @import("../base/memory.zig");
 const paths = @import("paths.zig");
 const zip = @import("zip.zig");
+const InlineSvg = @import("inline_svg.zig").InlineSvg;
 
 /// The most a chapter's sheets hold together: InDesign's and calibre's take some tens
 /// of kilobytes.
@@ -26,6 +27,10 @@ const text_bytes_max = 1 << 20;
 const rules_max = 4096;
 /// The most kinds of element (tag, classes, id) a chapter's styles are kept for.
 const known_max = 4096;
+/// The most places of rules kept as those that pick a kind of element, over all kinds.
+const picked_max = 1 << 16;
+/// The most attributes its rules ask for by name: `data-type`, `hidden`, a few.
+const attributes_max = 16;
 /// The most sheets a chapter's head has read: books link one or two.
 const sheets_max = 64;
 /// The most sheets' files looked for over a book, each among all its files.
@@ -447,6 +452,13 @@ fn tenths(ems: f32) u16 {
     return @intFromFloat(@round(ems * 10));
 }
 
+/// An element as the rules see it, with prints of what decides which match it: its kind,
+/// of what's its own, and its path, of what it's in too.
+pub const Placed = struct { element: css.Element, kind: u64, path: u64 };
+
+/// Some of the places in `Styles.picked`.
+const Range = struct { start: u32, count: u32 };
+
 /// The rules of the chapter being read, and what they say of each kind of element.
 pub const Styles = struct {
     /// What the sheets' text is read into, let go of when a chapter's sheets change.
@@ -455,9 +467,25 @@ pub const Styles = struct {
     said: []Said, // What each rule says
     order: []u32, // They apply in, once a chapter's are all there (`settle`)
     count: u32 = 0,
-    /// The ids rules name, hashed: only an element with one of them may be styled
-    /// otherwise than others of its tag and classes.
+    /// The sheets' texts, in `memory`, in the order they apply.
+    sheets: [sheets_max][]const u8 = undefined,
+    sheet_count: u32 = 0,
+    /// They together, in the book's memory, once an SVG needs them (`kept_text`).
+    kept: ?[]const u8 = null,
+    /// Whether what an element is in decides any rule.
+    nested: bool = false,
+    /// The ids rules name, hashed: only an element with one of them, or in one, may be
+    /// styled otherwise than others of its tag and classes, in the same.
     ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The attributes rules name: elements told apart by them, as by the ids.
+    attributes: [attributes_max][]const u8 = undefined,
+    attribute_count: u32 = 0,
+    /// The rules whose subject each kind of element is, in the order they apply: a place
+    /// it's new in has only those to try.
+    picks: std.AutoHashMapUnmanaged(u64, Range) = .empty,
+    picked: []u32,
+    picked_count: u32 = 0,
+    /// What the rules say of the element at each path.
     known: std.AutoHashMapUnmanaged(u64, Said) = .empty,
     /// Which sheets the rules are of: a chapter with the same ones keeps them.
     key: u64 = 0,
@@ -472,7 +500,9 @@ pub const Styles = struct {
             .selectors = try alloc.alloc(css.Selector, rules_max),
             .said = try alloc.alloc(Said, rules_max),
             .order = try alloc.alloc(u32, rules_max),
+            .picked = try alloc.alloc(u32, picked_max),
         };
+        try styles.picks.ensureTotalCapacity(alloc, known_max);
         try styles.known.ensureTotalCapacity(alloc, known_max);
         try styles.ids.ensureTotalCapacity(alloc, rules_max);
         assert(styles.count == 0);
@@ -480,8 +510,8 @@ pub const Styles = struct {
         return styles;
     }
 
-    /// The rules of the sheets the head of the chapter `xhtml`, in the folder `dir`, names
-    /// among `files` or holds, unless they're the chapter before's: as most of a book's
+    /// The rules of the sheets the chapter `xhtml`, in the folder `dir`, names among
+    /// `files` or holds, unless they're the chapter before's: as most of a book's
     /// are. One that isn't in the book, or is damaged, or past the room for them, is
     /// passed over.
     pub fn read(
@@ -497,7 +527,7 @@ pub const Styles = struct {
         defer scratch.rewind(at);
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(dir);
-        var named: Head = .{ .t = .{ .data = xhtml } };
+        var named: Sheets = .{ .t = .{ .data = xhtml } };
         for (0..sheets_max) |_| switch (named.next() orelse break) {
             inline .file, .text => |said, kind| {
                 hasher.update(@tagName(kind));
@@ -505,7 +535,7 @@ pub const Styles = struct {
             },
         };
         if (styles.is_of(hasher.final())) return;
-        var head: Head = .{ .t = .{ .data = xhtml } };
+        var head: Sheets = .{ .t = .{ .data = xhtml } };
         for (0..sheets_max) |_| switch (head.next() orelse break) {
             .file => |href| {
                 if (!styles.take_file()) continue;
@@ -529,8 +559,14 @@ pub const Styles = struct {
         if (styles.key == key) return true;
         styles.memory.reset();
         styles.count = 0;
+        styles.sheet_count = 0;
+        styles.kept = null;
+        styles.nested = false;
+        styles.attribute_count = 0;
         styles.ids.clearRetainingCapacity();
         styles.known.clearRetainingCapacity();
+        styles.picks.clearRetainingCapacity();
+        styles.picked_count = 0;
         styles.key = key;
         assert(styles.known.count() == 0);
         return false;
@@ -557,6 +593,9 @@ pub const Styles = struct {
     /// that say nothing read here are left out, as most do.
     fn add(styles: *Styles, text: []const u8) void {
         assert(styles.known.count() == 0); // Before any element
+        assert(styles.sheet_count < sheets_max); // No more are asked for
+        styles.sheets[styles.sheet_count] = text;
+        styles.sheet_count += 1;
         var groups: css.Groups = .{ .text = text };
         while (groups.next()) |group| {
             var said: Said = .{};
@@ -565,38 +604,81 @@ pub const Styles = struct {
             var selectors = group.each();
             while (selectors.next()) |selector| {
                 if (styles.count == rules_max) return;
+                if (!styles.take_names(&selector)) continue;
                 styles.selectors[styles.count] = selector;
                 styles.said[styles.count] = said;
                 styles.count += 1;
-                if (selector.id) |id| styles.ids.putAssumeCapacity(hash_of(id), {});
+                if (selector.nested()) styles.nested = true;
             }
         }
         assert(styles.count <= rules_max);
+    }
+
+    /// The ids and attributes `selector` names, among those rules do: whether there was
+    /// room for them.
+    fn take_names(styles: *Styles, selector: *const css.Selector) bool {
+        var parts = selector.parts();
+        while (parts.next()) |part| {
+            if (part.attribute) |attribute| {
+                if (!styles.take_attribute(attribute.name)) return false;
+            }
+            const id = part.id orelse continue;
+            if (styles.ids.contains(hash_of(id))) continue;
+            if (styles.ids.count() == rules_max) return false;
+            styles.ids.putAssumeCapacity(hash_of(id), {});
+        }
+        assert(styles.ids.count() <= rules_max);
+        assert(styles.known.count() == 0);
+        return true;
+    }
+
+    fn take_attribute(styles: *Styles, name: []const u8) bool {
+        assert(name.len > 0);
+        assert(styles.attribute_count <= attributes_max);
+        for (styles.attributes[0..styles.attribute_count]) |known| {
+            if (std.mem.eql(u8, known, name)) return true;
+        }
+        if (styles.attribute_count == attributes_max) return false;
+        styles.attributes[styles.attribute_count] = name;
+        styles.attribute_count += 1;
+        return true;
+    }
+
+    /// The chapter's sheets' text together, as an SVG written into it is styled by it:
+    /// copied into `alloc`, the book's memory, once for the chapters that share it.
+    pub fn kept_text(styles: *Styles, alloc: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        assert(styles.sheet_count <= sheets_max);
+        assert(styles.bytes_left <= book_bytes_max);
+        const text = styles.kept orelse
+            try std.mem.concat(alloc, u8, styles.sheets[0..styles.sheet_count]);
+        assert(text.len <= text_bytes_max);
+        styles.kept = text;
+        return text;
     }
 
     /// The chapter's sheets are all added: its elements may be styled.
     fn settle(styles: *Styles) void {
         assert(styles.count <= rules_max);
         css.sort(styles.selectors[0..styles.count], styles.order[0..styles.count]);
-        assert(styles.ids.count() <= styles.count);
+        if (styles.count == 0) assert(!styles.nested);
     }
 
-    /// What's said of the element `tag` opens: by HTML of its tag, `usual`, then the
-    /// sheets, then its own `style` (6.4.1).
-    pub fn of(styles: *Styles, tag: *const xml.Tag, usual: *const Said) Said {
-        const by_rules = styles.by_rules_of(tag);
-        var said = usual.with(&by_rules);
-        if (xml.attribute(tag.attributes, "style")) |own| said.declare(own);
+    /// The element `tag` opens, in one whose path is `parent`: 0 for none.
+    pub fn placed(styles: *const Styles, tag: *const xml.Tag, parent: u64) Placed {
         assert(styles.count <= rules_max);
-        return said;
-    }
-
-    /// What the sheets say of it: kept, as a book's elements are of a few kinds.
-    fn by_rules_of(styles: *Styles, tag: *const xml.Tag) Said {
-        if (styles.count == 0) return .{};
+        assert(styles.order.len == styles.selectors.len);
+        if (styles.count == 0) { // None to see its id or classes
+            const plain: css.Element = .{
+                .name = tag.name,
+                .attributes = tag.attributes,
+                .id = null,
+                .classes = "",
+            };
+            return .{ .element = plain, .kind = 0, .path = 0 };
+        }
         const element: css.Element = .of(tag.name, tag.attributes);
         var hasher = std.hash.Wyhash.init(0);
-        hasher.update(tag.name);
+        hasher.update(element.name);
         hasher.update(" "); // In no name
         hasher.update(element.classes);
         if (element.id) |id| {
@@ -605,20 +687,96 @@ pub const Styles = struct {
                 hasher.update(id);
             }
         }
+        for (styles.attributes[0..styles.attribute_count]) |name| {
+            const value = xml.attribute(element.attributes, name) orelse continue;
+            hasher.update("[");
+            hasher.update(name);
+            hasher.update("=");
+            hasher.update(value);
+        }
         const kind = hasher.final();
-        if (styles.known.get(kind)) |said| return said;
+        const path = if (styles.nested) std.hash.int(parent ^ std.hash.int(kind)) else kind;
+        return .{ .element = element, .kind = kind, .path = path };
+    }
+
+    /// What's said of `opened`, in `ancestors`, the outermost first: by HTML of its tag,
+    /// `usual`, then the sheets, then its own `style` (6.4.1).
+    pub fn of(
+        styles: *Styles,
+        opened: *const Placed,
+        ancestors: []const css.Element,
+        usual: *const Said,
+    ) Said {
+        const by_rules = styles.by_rules_of(opened, ancestors);
+        var said = usual.with(&by_rules);
+        const attributes = opened.element.attributes;
+        if (xml.attribute(attributes, "style")) |own| said.declare(own);
         assert(styles.count <= rules_max);
-        const work = css.matching_work(styles.count, &element);
-        if (work > styles.tests_left) return .{};
+        return said;
+    }
+
+    /// `element` to be matched with the rules at the places in `order`: charged for them.
+    /// Null when no more may be tried over the book.
+    fn matching(
+        styles: *Styles,
+        element: *const css.Element,
+        ancestors: []const css.Element,
+        order: []const u32,
+    ) ?css.Matching {
+        assert(order.len <= styles.count);
+        const work = css.matching_work(@intCast(order.len), element);
+        if (work > styles.tests_left) return null;
         styles.tests_left -= @intCast(work);
-        var said: Said = .{};
-        var matching: css.Matching = .{
+        assert(styles.tests_left <= book_tests_max);
+        return .{
             .selectors = styles.selectors[0..styles.count],
-            .order = styles.order[0..styles.count],
-            .element = &element,
+            .order = order,
+            .element = element,
+            .ancestors = ancestors,
+            .work_left = styles.tests_left,
         };
-        while (matching.next()) |index| said = said.with(&styles.said[index]);
-        if (styles.known.count() < known_max) styles.known.putAssumeCapacity(kind, said);
+    }
+
+    /// The places of the rules whose subject `opened` is, in the order they apply, found
+    /// once for its kind while there's room to keep them: null when no more may be tried.
+    fn picks_of(styles: *Styles, opened: *const Placed) ?[]const u32 {
+        assert(styles.picked_count <= picked_max);
+        if (styles.picks.get(opened.kind)) |range| {
+            return styles.picked[range.start..][0..range.count];
+        }
+        const order = styles.order[0..styles.count];
+        const start = styles.picked_count;
+        if (order.len > picked_max - start) return order; // Any of them may pick it
+        if (styles.picks.count() == known_max) return order;
+        var trying = styles.matching(&opened.element, &.{}, order) orelse return null;
+        while (trying.next_subject()) |place| {
+            styles.picked[styles.picked_count] = place;
+            styles.picked_count += 1;
+        }
+        styles.tests_left = trying.work_left;
+        const count = styles.picked_count - start;
+        assert(count <= order.len);
+        styles.picks.putAssumeCapacity(opened.kind, .{ .start = start, .count = count });
+        return styles.picked[start..][0..count];
+    }
+
+    /// What the sheets say of it: kept, as a book's elements are of a few kinds, in a few
+    /// places.
+    fn by_rules_of(
+        styles: *Styles,
+        opened: *const Placed,
+        ancestors: []const css.Element,
+    ) Said {
+        if (styles.count == 0) return .{};
+        if (styles.known.get(opened.path)) |said| return said;
+        assert(styles.count <= rules_max);
+        const picks = styles.picks_of(opened) orelse return .{};
+        var said: Said = .{};
+        var trying = styles.matching(&opened.element, ancestors, picks) orelse return .{};
+        while (trying.next()) |index| said = said.with(&styles.said[index]);
+        assert(trying.work_left <= styles.tests_left);
+        styles.tests_left = trying.work_left;
+        if (styles.known.count() < known_max) styles.known.putAssumeCapacity(opened.path, said);
         assert(styles.known.count() <= known_max);
         return said;
     }
@@ -628,20 +786,27 @@ fn hash_of(id: []const u8) u64 {
     return std.hash.Wyhash.hash(0, id);
 }
 
-/// A chapter's sheets, in the order its head gives them (HTML, 4.2.4 and 4.2.6): a file
-/// linked, or a `<style>`'s text.
-const Head = struct {
+/// A chapter's sheets, in the order its markup gives them (HTML, 4.2.4 and 4.2.6): a file
+/// linked, or a `<style>`'s text. An SVG's in it are its own.
+const Sheets = struct {
     t: xml.Tokenizer,
+    svg: ?InlineSvg = null,
     in_style: bool = false,
 
     const Sheet = union(enum) { file: []const u8, text: []const u8 };
 
     // Assertions: it reads the book's own markup, which may hold anything.
-    fn next(head: *Head) ?Sheet {
+    fn next(head: *Sheets) ?Sheet {
         // Bounded: each token moves on through the markup
-        while (head.t.next()) |token| switch (token) {
+        while (head.t.next()) |token| if (head.svg) |*open| {
+            if (open.ends(token)) head.svg = null;
+        } else switch (token) {
             .open => |tag| {
-                if (std.mem.eql(u8, tag.name, "body")) return null;
+                if (std.mem.eql(u8, tag.name, "body") and !head.has_more()) return null;
+                if (std.mem.eql(u8, tag.name, "svg") and !tag.self_closing) {
+                    head.svg = .{ .start = head.t.token_start };
+                    continue;
+                }
                 if (!css.for_screens(tag.attributes)) continue;
                 if (std.mem.eql(u8, tag.name, "style")) head.in_style = !tag.self_closing;
                 if (!std.mem.eql(u8, tag.name, "link")) continue;
@@ -655,6 +820,21 @@ const Head = struct {
             .text => |text| if (head.in_style and text.len > 0) return .{ .text = text },
         };
         return null;
+    }
+
+    /// Whether a `<style>` comes later: in a chapter's body one hardly ever does, and
+    /// looking for one takes far less than reading all its markup for it.
+    fn has_more(head: *const Sheets) bool {
+        const markup = head.t.data;
+        var at = head.t.position;
+        assert(at <= markup.len);
+        // Bounded: each is further through the markup
+        while (std.mem.indexOfScalarPos(u8, markup, at, '<')) |open| {
+            assert(open >= at);
+            if (std.mem.startsWith(u8, markup[open + 1 ..], "style")) return true;
+            at = @intCast(open + 1);
+        }
+        return false;
     }
 };
 
@@ -697,6 +877,14 @@ pub const Usual = struct {
     }
 };
 
+/// What `styles` says of the element `tag` opens, in none.
+fn test_said(styles: *Styles, tag: *const xml.Tag, usual: *const Said) Said {
+    assert(!styles.nested);
+    const element = styles.placed(tag, 0);
+    assert(element.path == element.kind);
+    return styles.of(&element, &.{}, usual);
+}
+
 fn test_styles(arena: std.mem.Allocator, sheet: []const u8) !Styles {
     var styles: Styles = try .init(arena);
     assert(!styles.is_of(1));
@@ -715,17 +903,17 @@ test "an element is styled by its tag, the sheets, then its own style, and its p
     const attributes = " class='i' id='x' style='font-weight: 700'";
     const tag: xml.Tag = .{ .name = "p", .attributes = attributes, .self_closing = false };
     const usual: Said = .{ .italic = .{ .value = false }, .alignment = .{ .value = .right } };
-    const said = styles.of(&tag, &usual);
+    const said = test_said(&styles, &tag, &usual);
     const style: Style = .of(&.{ .left = 1, .rem = 0.5 }, &said);
     try std.testing.expect(style.italic and style.bold and style.small_caps);
     try std.testing.expectEqual(book.Look.Alignment.center, style.alignment);
     try std.testing.expectApproxEqAbs(@as(f32, 0.45), style.rem, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.9), style.left, 0.001); // Its own ems
     const gone: xml.Tag = .{ .name = "p", .attributes = " class='gone'", .self_closing = false };
-    try std.testing.expect(styles.of(&gone, &.{}).hidden.?);
+    try std.testing.expect(test_said(&styles, &gone, &.{}).hidden.?);
     const off: xml.Tag = .{ .name = "ul", .attributes = " class='off'", .self_closing = false };
-    try std.testing.expectEqual(Marks.none, styles.of(&off, &.{}).marks.?.value);
-    try std.testing.expect(!styles.of(&off, &.{}).quoted.?.value);
+    try std.testing.expectEqual(Marks.none, test_said(&styles, &off, &.{}).marks.?.value);
+    try std.testing.expect(!test_said(&styles, &off, &.{}).quoted.?.value);
 }
 
 test "sizes, lengths and the shorthands are read as CSS gives them" {
@@ -743,14 +931,15 @@ test "sizes, lengths and the shorthands are read as CSS gives them" {
     try std.testing.expect(length_of("1e9em") == null);
 }
 
-test "a head's sheets are found in order, another medium's and an alternate's left out" {
-    var head: Head = .{ .t = .{ .data = "<html><head><link rel='stylesheet' href='a.css'/>" ++
+test "a chapter's sheets are found in order, another medium's and an alternate's left out" {
+    var head: Sheets = .{ .t = .{ .data = "<html><head><link rel='stylesheet' href='a.css'/>" ++
         "<style media='print'>.p{}</style><style>.a{}</style>" ++
         "<link rel='alternate stylesheet' href='b.css'/><link rel='Stylesheet' href='c.css'/>" ++
-        "</head><body><style>.late{}</style></body></html>" } };
+        "</head><body><svg><style>.own{}</style></svg><style>.late{}</style></body></html>" } };
     try std.testing.expectEqualStrings("a.css", head.next().?.file);
     try std.testing.expectEqualStrings(".a{}", head.next().?.text);
     try std.testing.expectEqualStrings("c.css", head.next().?.file);
+    try std.testing.expectEqualStrings(".late{}", head.next().?.text);
     try std.testing.expect(head.next() == null);
 }
 
@@ -779,12 +968,12 @@ test "a chapter's rules are bounded, and rules tried on its elements over a book
     for (0..rules_max + 9) |i| try text.print(alloc, ".c{d}{{quotes:none}}", .{i});
     var styles = try test_styles(alloc, text.items);
     try std.testing.expectEqual(@as(u32, rules_max), styles.count);
-    styles.tests_left = rules_max;
+    styles.tests_left = rules_max + 1; // All of them, then the one that picks it
     const first: xml.Tag = .{ .name = "p", .attributes = " class='c1'", .self_closing = false };
     const second: xml.Tag = .{ .name = "p", .attributes = " class='c2'", .self_closing = false };
-    try std.testing.expect(!styles.of(&first, &.{}).quoted.?.value);
-    try std.testing.expect(styles.of(&second, &.{}).quoted == null); // None left to try
-    try std.testing.expect(!styles.of(&first, &.{}).quoted.?.value); // Known already
+    try std.testing.expect(!test_said(&styles, &first, &.{}).quoted.?.value);
+    try std.testing.expect(test_said(&styles, &second, &.{}).quoted == null); // None left to try
+    try std.testing.expect(!test_said(&styles, &first, &.{}).quoted.?.value); // Known already
     try std.testing.expect(styles.room(text_bytes_max + 1) == null);
 }
 
@@ -816,20 +1005,20 @@ test "an element's own id costs nothing where no rule names it, long classes wha
     for (0..100) |i| {
         const attributes = try std.fmt.allocPrint(alloc, " class='i' id='p{d}'", .{i});
         const tag: xml.Tag = .{ .name = "p", .attributes = attributes, .self_closing = false };
-        try std.testing.expect(styles.of(&tag, &.{}).italic.?.value);
+        try std.testing.expect(test_said(&styles, &tag, &.{}).italic.?.value);
     }
-    try std.testing.expectEqual(book_tests_max - styles.count, styles.tests_left);
+    try std.testing.expectEqual(book_tests_max - styles.count - 1, styles.tests_left);
     const cover: xml.Tag = .{
         .name = "p",
         .attributes = " class='i' id='cover'",
         .self_closing = false,
     };
-    try std.testing.expect(styles.of(&cover, &.{}).alignment != null);
+    try std.testing.expect(test_said(&styles, &cover, &.{}).alignment != null);
     const before = styles.tests_left;
     const letters: [6400]u8 = @splat('x');
     const long = try std.mem.concat(alloc, u8, &.{ " class='", &letters, "'" });
     const tag: xml.Tag = .{ .name = "p", .attributes = long, .self_closing = false };
-    _ = styles.of(&tag, &.{});
+    _ = test_said(&styles, &tag, &.{});
     try std.testing.expect(before - styles.tests_left > 100 * styles.count);
 }
 
@@ -837,4 +1026,30 @@ test "a number is read however long it's written, and one past any page isn't" {
     try std.testing.expectApproxEqAbs(@as(f32, 4.0 / 3.0), number_of("1.3333333333333333").?, 1e-6);
     try std.testing.expectEqual(@as(?f32, null), number_of(&@as([60]u8, @splat('9'))));
     try std.testing.expectEqual(@as(?f32, null), number_of(""));
+}
+
+test "an element is styled by what it's in, each place of it known by its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var styles = try test_styles(arena.allocator(), ".q p { font-style: italic } " ++
+        "#x > p, [data-type='x'] p { font-weight: bold } p { text-align: center }");
+    const tag: xml.Tag = .{ .name = "p", .attributes = "", .self_closing = false };
+    const cases = [_]struct { []const u8, bool, bool }{
+        .{ "", false, false },
+        .{ " class='q'", true, false },
+        .{ " id='x'", false, true },
+        .{ " id='y'", false, false },
+        .{ " data-type='x'", false, true },
+        .{ " data-type='y'", false, false },
+    };
+    for (0..2) |_| for (cases) |case| { // Known, the second time
+        const round: xml.Tag = .{ .name = "div", .attributes = case[0], .self_closing = false };
+        const outer = styles.placed(&round, 0);
+        const inner = styles.placed(&tag, outer.path);
+        const said = styles.of(&inner, &.{outer.element}, &.{});
+        try std.testing.expectEqual(case[1], said.italic != null);
+        try std.testing.expectEqual(case[2], said.bold != null);
+        try std.testing.expect(said.alignment != null);
+    };
+    try std.testing.expectEqual(@as(u32, 5), styles.known.count()); // An id none names is none
 }

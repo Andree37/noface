@@ -29,6 +29,8 @@ const sources_max = 2;
 /// The work reading a byte of a style sheet takes, and one of a rule's declarations, for
 /// each element it matches.
 const declaration_byte_work = 120;
+/// The work a rule matched to an element takes, or to one it's in.
+pub const rule_work = 300;
 /// The most a dash array holds (path.zig's), its lengths given twice over when it has
 /// an odd count (SVG 1.1, 11.4).
 const dash_given_max = path_mod.dash_max / 2;
@@ -182,6 +184,8 @@ pub const Sheet = struct {
     /// The order they apply in, once they're all there (`settle`).
     order: [rules_max * sources_max]u32 = undefined,
     ordered: u32 = 0,
+    /// Whether what an element is in decides any of them.
+    nested: bool = false,
     /// The rules held before those past the source being read are passed over.
     count_most: u32 = 0,
 
@@ -193,7 +197,7 @@ pub const Sheet = struct {
     }
 
     /// The rules in a style sheet's `text` added after those before: what isn't a rule
-    /// of simple selectors passed over. None once `budget` can't pay for reading it.
+    /// of selectors read passed over. None once `budget` can't pay for reading it.
     pub fn add(sheet: *Sheet, text: []const u8, budget: *Budget) void {
         assert(sheet.count_most > 0); // A source is begun
         assert(sheet.count <= sheet.count_most);
@@ -228,6 +232,7 @@ pub const Sheet = struct {
             if (sheet.count == sheet.count_most) return;
             sheet.selectors[sheet.count] = selector;
             sheet.declarations[sheet.count] = group.declarations;
+            if (selector.nested()) sheet.nested = true;
             sheet.count += 1;
         }
         assert(sheet.count <= sheet.count_most);
@@ -240,15 +245,21 @@ pub const Sheet = struct {
 pub const Declared = struct {
     values: [property_count]?[]const u8 = @splat(null),
 
-    /// `element`'s, the reading of the rules that match it charged to `budget`: once
-    /// it's spent, those left aren't read, as nothing more is drawn.
-    pub fn of(element: css.Element, sheet: *const Sheet, budget: *Budget) Declared {
+    /// `element`'s, in `ancestors`, the outermost first, the reading of the rules that
+    /// match it charged to `budget`: once it's spent, those left aren't read, as nothing
+    /// more is drawn.
+    pub fn of(
+        element: css.Element,
+        ancestors: []const css.Element,
+        sheet: *const Sheet,
+        budget: *Budget,
+    ) Declared {
         assert(sheet.count <= sheet.selectors.len);
         var declared: Declared = .{};
         for (std.enums.values(Property), &declared.values) |property, *value| {
             value.* = xml.attribute(element.attributes, property_names[@backingInt(property)]);
         }
-        declared.from_rules(element, sheet, budget);
+        declared.from_rules(element, ancestors, sheet, budget);
         if (xml.attribute(element.attributes, "style")) |style| declared.from_text(style);
         assert(declared.values.len == property_count);
         return declared;
@@ -259,6 +270,7 @@ pub const Declared = struct {
     fn from_rules(
         declared: *Declared,
         element: css.Element,
+        ancestors: []const css.Element,
         sheet: *const Sheet,
         budget: *Budget,
     ) void {
@@ -268,12 +280,16 @@ pub const Declared = struct {
             .selectors = sheet.selectors[0..sheet.count],
             .order = sheet.order[0..sheet.count],
             .element = &element,
+            .ancestors = ancestors,
+            .work_left = std.math.lossyCast(u32, budget.left / rule_work),
         };
+        const work = matching.work_left;
         while (matching.next()) |index| {
             const text = sheet.declarations[index];
             if (!budget.spend(@as(u64, text.len) * declaration_byte_work)) return;
             declared.from_text(text);
         }
+        _ = budget.spend(@as(u64, work - matching.work_left) * rule_work);
     }
 
     /// `text`'s declarations (`name: value; ...`), each over what was declared before.
@@ -679,12 +695,12 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
     sheet.add("/* made */ @media print { .x { fill: blue } } .fil0 {fill:red} " ++
         "path.fil0 { stroke: #00f } #a, g > p { stroke-width: 3 } " ++
         ".text{font-size:1500px}", &budget);
-    try std.testing.expectEqual(@as(u32, 4), sheet.count); // The combinator's passed over
+    try std.testing.expectEqual(@as(u32, 5), sheet.count);
     const parent: Style = .{ .fill_rule = .even_odd };
     sheet.settle();
     const element: css.Element = .of("path", " id='a' class='fil0 other' fill='green' " ++
         "stroke-width='2' style='stroke-width: 5; opacity: 0.5 !important'");
-    const declared = Declared.of(element, &sheet, &budget);
+    const declared = Declared.of(element, &.{}, &sheet, &budget);
     const style = computed(&parent, &declared, .{ .width = 100, .height = 100 });
     const red = color_of("red", black).?;
     try std.testing.expectEqual(red.gray, style.fill.color.gray); // The rule over the attribute
@@ -731,7 +747,7 @@ test "a source's rules past its room are passed over, never the next source's" {
     sheet.add("p { fill: white }", &budget);
     try std.testing.expectEqual(@as(u32, rules_max + 1), sheet.count);
     sheet.settle();
-    const declared: Declared = .of(.of("p", ""), &sheet, &budget);
+    const declared: Declared = .of(.of("p", ""), &.{}, &sheet, &budget);
     const style = computed(&.{}, &declared, .{ .width = 1, .height = 1 });
     try std.testing.expectEqual(@as(u8, 255), style.fill.color.gray); // Of two alike, the later
 }
@@ -745,7 +761,7 @@ test "reading a rule's declarations stops once the picture's time is spent" {
     sheet.add(rules, &budget);
     try std.testing.expectEqual(@as(u64, matched * declaration_byte_work), budget.left);
     sheet.settle();
-    const declared: Declared = .of(.of("p", ""), &sheet, &budget);
+    const declared: Declared = .of(.of("p", ""), &.{}, &sheet, &budget);
     try std.testing.expectEqualStrings("white", declared.get(.fill).?);
     try std.testing.expect(declared.get(.stroke) == null);
     try std.testing.expectEqual(@as(u64, 0), budget.left);

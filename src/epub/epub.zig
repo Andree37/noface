@@ -57,9 +57,6 @@ const Chapter = struct {
     /// (`Paragraph.skipped_by_0_2`).
     skipped_by_0_2: bool = false,
     language: []const u8 = "", // As its `<html>` or `<body>` says
-    /// Its style sheet (`inline_svg.chapter_styles`), once an SVG written into it needs it.
-    svg_styles: ?[]const u8 = null,
-
     in_body: bool = false,
     skipping: ?[]const u8 = null, // Inside <head>, <style> or <script>: no text
     elements: elements_mod.Elements = .{}, // Those open in its body
@@ -231,7 +228,9 @@ const Builder = struct {
                 .text => |text| if (c.in_body and c.skipping == null) try b.add_text(text),
                 .open => |tag| if (c.opens_svg(&tag)) {
                     svg = .{ .start = t.token_start };
-                    b.start_hidden(&tag, b.styles.of(&tag, &.{}).hidden orelse false);
+                    const placed = b.styles.placed(&tag, c.elements.path());
+                    const said = b.styles.of(&placed, c.elements.ancestors(), &.{});
+                    b.start_hidden(&tag, said.hidden orelse false);
                     if (xml.attribute(tag.attributes, "id")) |id| try b.note_place(id);
                 } else try b.open_tag(&tag),
                 .close => |name| try b.close_tag(name),
@@ -342,8 +341,7 @@ const Builder = struct {
         const c = &b.chapter;
         var image = found;
         image.data = try b.alloc.dupe(u8, markup);
-        if (c.svg_styles == null) c.svg_styles = try inline_svg.chapter_styles(b.alloc, xhtml);
-        image.styles = c.svg_styles.?;
+        image.styles = try b.styles.kept_text(b.alloc);
         image = try b.pictures.with_parts(image, c.dir());
         // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
         try b.add_image(image, c.skipped_by_0_2 or image.parts.len == 0);
@@ -357,7 +355,12 @@ const Builder = struct {
         if (is_body or std.mem.eql(u8, tag.name, "html")) {
             if (xml.attribute(tag.attributes, "lang")) |language| c.language = language;
         }
-        if (!c.in_body) return;
+        if (!c.in_body) {
+            // It styles no text itself, but rules may ask for what's in it
+            const root = std.mem.eql(u8, tag.name, "html") and !tag.self_closing;
+            if (root) c.elements.enter(&b.styles.placed(tag, c.elements.path()), &.{});
+            return;
+        }
         assert(c.section > 0); // It's begun
         if (tags.eql_any(tag.name, &tags.skipped_names) and !tag.self_closing) {
             c.skipping = tag.name;
@@ -368,10 +371,11 @@ const Builder = struct {
         if (c.elements.closes_before(tag.name)) try b.close_tag(tag.name);
         const usual = tags.tag_style(tag.name, c.heading_depth > 0);
         if (tags.is_block(tag.name)) try b.start_block(tag.name);
-        const said = b.said_of(tag, &usual);
+        const placed = b.styles.placed(tag, c.elements.path());
+        const said = b.said_of(&placed, &usual);
         b.start_hidden(tag, said.hidden orelse false);
         // A tag that closes itself ("<i/>", "<a id='x'/>") holds no text to style or link
-        if (!tag.self_closing) try b.enter(tag, &said);
+        if (!tag.self_closing) try b.enter(tag, &placed, &said);
         if (c.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
@@ -392,12 +396,17 @@ const Builder = struct {
 
     /// Goes into the element `tag` opens, said to be styled as `said`: one that can hold
     /// text styles it, and a list or its item marks it.
-    fn enter(b: *Builder, tag: *const xml.Tag, said: *const Said) !void {
+    fn enter(
+        b: *Builder,
+        tag: *const xml.Tag,
+        placed: *const styles_mod.Placed,
+        said: *const Said,
+    ) !void {
         assert(!tag.self_closing);
         const c = &b.chapter;
         assert(c.in_body);
         if (!tags.eql_any(tag.name, &tags.void_names)) {
-            c.elements.enter(tag.name, said);
+            c.elements.enter(placed, said);
             try b.draft.set(c.setting());
         }
         c.start_list(tag);
@@ -446,15 +455,17 @@ const Builder = struct {
         try b.end_hidden(name);
     }
 
-    /// What's said of the element `tag` opens, by its tag alone `usual`. How far in a list
-    /// or its item is set is the layout's, by how deep it is, so its markers have room.
-    fn said_of(b: *Builder, tag: *const xml.Tag, usual: *const Said) Said {
+    /// What's said of the element `placed`, just opened, by its tag alone `usual`. How far
+    /// in a list or its item is set is the layout's, by how deep it is, so its markers
+    /// have room.
+    fn said_of(b: *Builder, placed: *const styles_mod.Placed, usual: *const Said) Said {
         assert(b.chapter.in_body);
-        var said = b.styles.of(tag, usual);
-        if (lists.is_list(tag.name) or std.mem.eql(u8, tag.name, "li")) {
+        const name = placed.element.name;
+        var said = b.styles.of(placed, b.chapter.elements.ancestors(), usual);
+        if (lists.is_list(name) or std.mem.eql(u8, name, "li")) {
             said.margin_left = null;
             said.padding_left = null;
-            assert(tags.is_block(tag.name));
+            assert(tags.is_block(name));
         }
         return said;
     }
@@ -977,6 +988,30 @@ test "every link lands on the paragraph its target names, the first of an id twi
     for (links, &targets) |l, *target| target.* = l.target;
     std.mem.sort(u32, &targets, {}, std.sort.asc(u32));
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, &targets);
+}
+
+test "elements are styled by what they're in, a list's item's text by its list" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html class='k'><head><style>.verse p, ul.plain > li " ++
+        "{ font-style: italic } .verse p b { font-weight: normal } html.k h2 { display: none }" ++
+        "</style></head><body><p>Plain.</p><div class='verse'><div><p>In <b>it</b>.</p></div>" ++
+        "</div><h2>Gone</h2><ul class='plain'><li>One</li></ul><p>Out.</p>" ++
+        "<style>.last > p { text-align: right }</style><div class='last'><p>End.</p></div>" ++
+        "</body></html>");
+    const wanted = [_]struct { []const u8, bool }{
+        .{ "Plain.", false }, .{ "In it.", true }, .{ "Gone", false },
+        .{ "One", true },     .{ "Out.", false },  .{ "End.", false },
+    };
+    try std.testing.expectEqual(wanted.len, paragraphs.len);
+    for (wanted, paragraphs) |want, *p| {
+        try std.testing.expectEqualStrings(want[0], p.text);
+        try std.testing.expectEqual(want[1], p.look.italic);
+    }
+    try std.testing.expectEqual(@as(usize, 0), paragraphs[1].runs.len); // Not bold in it
+    try std.testing.expect(paragraphs[2].hidden);
+    try std.testing.expectEqual(book.Look.Alignment.right, paragraphs[5].look.alignment);
 }
 
 test "a link left open ends with its chapter" {

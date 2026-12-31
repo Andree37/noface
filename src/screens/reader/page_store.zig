@@ -86,9 +86,11 @@ const saved_file = @import("../../base/saved_file.zig");
 /// say (epub/styles.zig): sizes, alignment, margins, small capitals and what's hidden.
 /// 21: a style sheet's sizes and margins are read however many digits they're written in,
 /// a sheet for screens among others is read, and a form feed in one is white space
-/// (epub/styles.zig); and the words of an SVG's text are placed as its `tspan`s and the
-/// text round them say, a link's and the last of them no longer lost
-/// (render/svg_text.zig), so its lines count their words otherwise.
+/// (epub/styles.zig), its rules for elements in others or children of them and those in a
+/// `@media` for screens applied, a `<style>` in a chapter's body read; and the words of
+/// an SVG's text are placed as its `tspan`s and the text round them say, a link's and the
+/// last of them no longer lost (render/svg_text.zig), so its lines count their words
+/// otherwise.
 const layout_version: u32 = 21;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

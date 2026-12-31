@@ -1,7 +1,6 @@
-//! A sheet that rises from the bottom, where thumbs are, over a dimmed screen: a
-//! title, a line under it, a paragraph under them when it has one, and rows to tap.
-//! Tapping above it closes it. The library's book actions and the reader's menu are
-//! both sheets.
+//! A sheet that rises from the bottom, where thumbs are, over a dimmed screen: a title, a
+//! line under it, a paragraph under them when it has one, and rows to tap. A tap above it
+//! closes it.
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
@@ -10,22 +9,25 @@ const style = @import("style.zig");
 const Fonts = @import("fonts.zig").Fonts;
 
 const header = style.space.wide + style.space.tall;
-const cover_header = 2 * style.space.tall; // Room for a small cover beside the title
+/// The header with a small cover beside the title.
+const cover_header = 2 * style.space.tall;
 const cover_gap = style.space.roomy;
-const cover_top = style.space.wide; // From the sheet's top to a cover's
-const title_baseline = style.space.band; // From the sheet's top, without a cover
-const subtitle_gap = style.space.wide; // From the title's baseline to the subtitle's
-const row_height = style.space.band; // A fingertip and some
+/// From the sheet's top to a cover's.
+const cover_top = style.space.wide;
+/// From the sheet's top, without a cover.
+const title_baseline = style.space.band;
+/// From the title's baseline to the subtitle's.
+const subtitle_gap = style.space.wide;
+const row_height = style.space.band;
 const bottom_pad = style.space.tiny + style.space.roomy;
 /// The most rows a sheet is laid out for.
 pub const rows_longest = 6;
-/// A sheet's paragraph (`Head`): at most this many lines of small text, the last
-/// clipped, the room they take kept whatever it says, so its rows stand still.
+/// The most lines of small text a sheet's paragraph (`Head`) shows, the last clipped.
 const about_lines = 4;
 const about_step = style.line_step(style.text.small);
-const about_room = about_lines * about_step + style.space.wide; // A gap over the rows
-/// The most rows a sheet with a paragraph is laid out for: a few to tap under what it
-/// says of something.
+/// The room a paragraph takes however short it is, a gap over the rows in it.
+const about_room = about_lines * about_step + style.space.wide;
+/// The most rows a sheet with a paragraph is laid out for.
 pub const rows_under_about = 3;
 
 comptime {
@@ -34,19 +36,16 @@ comptime {
     assert(title_baseline + subtitle_gap < header);
     assert(cover_top < title_baseline);
     assert(bottom_pad < row_height);
-    // The longest sheet, with a cover, covers less than the screen
     assert(cover_header + rows_longest * row_height + bottom_pad < style.screen_height);
     assert(rows_under_about < rows_longest);
-    // The longest sheet with a paragraph, and a cover, as tall at most as the longest
     assert(about_room + rows_under_about * row_height <= rows_longest * row_height);
 }
 
-/// A book's cover shown small beside the title, already scaled.
+/// A book's cover shown small beside the title, already scaled to fit the header.
 pub const Cover = struct { pixels: []const u8, width: u32, height: u32 };
 
-/// What a sheet's head holds besides its title and the line under it, each when given:
-/// a small cover beside the title, and a paragraph under them, as a book's summary, set
-/// quiet, as words to read, never to tap.
+/// What a sheet's head holds besides its title and the line under it, each when given: a
+/// small cover beside the title, and a paragraph under them, set quiet.
 pub const Head = struct { cover: ?Cover = null, about: []const u8 = "" };
 
 fn header_for(head: Head) u32 {
@@ -58,8 +57,8 @@ fn header_for(head: Head) u32 {
     return result;
 }
 
-/// One row. Info rows are facts rather than actions, set lighter; a danger row
-/// (removing something) is set bold, so it isn't mistaken for the others.
+/// One row: a fact, set lighter when `quiet`, or an action, set bold when it's a `danger`, as
+/// removing something is.
 pub const Row = struct { label: []const u8, quiet: bool = false, danger: bool = false };
 
 /// The rows of a card asking whether to download something: Download, then Not now.
@@ -67,14 +66,13 @@ pub const download_rows = [_]Row{ .{ .label = "Download" }, .{ .label = "Not now
 
 pub fn height(rows: u32) u32 {
     const result = height_with(rows, .{});
-    assert(result > rows * row_height); // The header and padding besides
+    assert(result > rows * row_height);
     return result;
 }
 
 fn height_with(rows: u32, head: Head) u32 {
     if (head.about.len > 0) assert(rows <= rows_under_about);
     const result = header_for(head) + rows * row_height + bottom_pad;
-    // A sheet taller than the screen would start above it
     assert(result <= style.screen_height);
     assert(result >= header + bottom_pad);
     return result;
@@ -83,9 +81,9 @@ fn height_with(rows: u32, head: Head) u32 {
 /// The middle of row `i` of a card of `rows` (one without a cover), for tests to tap.
 pub fn row_centre(rows: u32, i: u32) u32 {
     assert(i < rows);
-    assert(rows * row_height < style.screen_height); // A sheet fits the screen
-    const below = rows - i; // Rows from this one to the bottom
-    const centre = style.screen_height - bottom_pad - below * row_height + row_height / 2;
+    assert(rows * row_height < style.screen_height);
+    const rows_to_foot = rows - i;
+    const centre = style.screen_height - bottom_pad - rows_to_foot * row_height + row_height / 2;
     assert(centre > top(rows));
     assert(centre < style.screen_height - bottom_pad);
     return centre;
@@ -96,16 +94,14 @@ pub fn place(rows: u32, i: u32) style.Point {
     return .{ .x = style.screen_width / 2, .y = @intCast(row_centre(rows, i)) };
 }
 
-/// A tap above every card, which closes whichever is open: just under the status strip,
-/// over the tallest card, with a cover.
+/// A tap above every card, which closes whichever is open: just under the status strip.
 pub fn place_above() style.Point {
     const y = style.status_height + style.fingertip / 2;
     comptime assert(y < style.screen_height - height_with(rows_longest, cover_sized));
     comptime assert(y < style.screen_height - height_with(rows_under_about, about_sized));
     return .{ .x = style.screen_width / 2, .y = y };
 }
-/// A cover's place, and a paragraph's, for sizing the tallest cards: only their being
-/// there counts.
+/// Heads as tall as any, for sizing the tallest cards.
 const cover_sized: Head = .{ .cover = .{ .pixels = &.{}, .width = 0, .height = 0 } };
 const about_sized: Head = .{ .cover = cover_sized.cover, .about = "A" };
 
@@ -122,9 +118,8 @@ test "a row's middle is a tap on that row" {
     };
 }
 
-/// Which row a tap at height `y` lands on: `rows` itself for on the sheet but on no row
-/// (its header, or the room below its last), null above it. Every row spans the sheet,
-/// so where across doesn't matter.
+/// Which row a tap at height `y` lands on: `rows` itself for the sheet's header, or the room
+/// below its last row, null above it.
 pub fn hit(y: i32, rows: u32) ?u32 {
     const result = hit_with(y, rows, .{});
     if (result) |row| assert(row <= rows);
@@ -132,7 +127,7 @@ pub fn hit(y: i32, rows: u32) ?u32 {
 }
 
 pub fn hit_with(y: i32, rows: u32, head: Head) ?u32 {
-    assert(rows * row_height < style.screen_height); // A sheet fits the screen
+    assert(rows * row_height < style.screen_height);
     const sheet_top: i32 = @intCast(style.screen_height - height_with(rows, head));
     assert(sheet_top >= 0);
     if (y < sheet_top) return null;
@@ -143,8 +138,7 @@ pub fn hit_with(y: i32, rows: u32, head: Head) ?u32 {
     return if (row < rows) row else rows;
 }
 
-/// Draws the sheet over `page`, which should hold what's behind it. That gets dimmed,
-/// so the sheet is plainly in front.
+/// Draws the sheet over `page`, dimming what it holds, which is behind the sheet.
 pub fn render(
     fonts: Fonts,
     page: Page,
@@ -171,7 +165,6 @@ pub fn render_with(
     var x: f32 = style.margin;
     var title_y: u32 = sheet_top + title_baseline;
     if (head.cover) |c| {
-        // Scaled by us to fit the header, beside the title
         assert(c.pixels.len == c.width * c.height);
         assert(cover_top + c.height <= cover_header);
         const cover_y = sheet_top + cover_top;
@@ -221,14 +214,15 @@ pub fn render_with(
     }
 }
 
-test "taps map to rows, the header, or nothing above the sheet" {
+test "taps map to rows, to none of them on the header and the foot, or nothing above" {
     const first: i32 = @intCast(top(3) + header);
     const middle = row_height / 2;
     try std.testing.expectEqual(@as(u32, 0), hit(first + middle, 3).?);
     try std.testing.expectEqual(@as(u32, 2), hit(first + 2 * row_height + middle, 3).?);
-    try std.testing.expectEqual(@as(u32, 3), hit(first - 1, 3).?); // The header
-    // The bottom padding
-    try std.testing.expectEqual(@as(u32, 3), hit(style.screen_height - 1, 3).?);
+    const on_header = hit(first - 1, 3).?;
+    const on_foot = hit(style.screen_height - 1, 3).?;
+    try std.testing.expectEqual(@as(u32, 3), on_header);
+    try std.testing.expectEqual(@as(u32, 3), on_foot);
     try std.testing.expect(hit(@as(i32, @intCast(top(3))) - 1, 3) == null);
 }
 

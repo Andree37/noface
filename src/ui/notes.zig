@@ -17,13 +17,13 @@ const header_baseline = style.space.wider;
 const header_rule = style.stroke;
 const edge = style.space.hair;
 const margin = style.space.band;
-/// The panel's heights, smallest first, from the screen's; the smallest has room for a
-/// line of the largest text under its header, whatever the screen.
+/// The panel's heights, smallest first, as shares of the screen's.
 const heights = [_]u32{
     @max(style.screen_height / 5, least_height),
     style.screen_height / 3,
     style.screen_height / 2,
 };
+/// Room for a line of the largest text under the panel's header.
 const least_height: u32 = layout.margin_top + layout.margin_bottom +
     @as(u32, @intFromFloat(line_most)) + 1;
 const line_most = settings_model.sizes[settings_model.sizes.len - 1] *
@@ -44,7 +44,6 @@ const layout = text.Layout{
 };
 
 comptime {
-    // Panels grow in steps, and even the smallest has room for a line under its header.
     for (heights[1..], heights[0 .. heights.len - 1]) |taller, smaller| assert(taller > smaller);
     assert(layout.margin_top + layout.margin_bottom + line_most < heights[0]);
     assert(heights[heights.len - 1] < style.screen_height);
@@ -64,8 +63,8 @@ fn geometry(width: u32, height: u32, stride: u32) Page {
 
 pub const Fit = struct { height: u32, next: ?book_model.Pos };
 
-/// Picks the smallest panel that holds the text from `start`.
-/// A fixed `height` keeps the panel steady while paging through a long note.
+/// The smallest panel that holds the text from `start` whole, or the tallest when none does.
+/// A part after a note's first is given that one's height, `fixed`.
 pub fn fit(
     font: *Font,
     parts: []const book_model.Paragraph,
@@ -75,13 +74,10 @@ pub fn fit(
     fixed: ?u32,
 ) !Fit {
     assert(width > 2 * margin);
-    // A fixed height is the one the note's first part was given.
     if (fixed) |h| {
         assert(is_panel_height(h));
         return fit_in(font, parts, start, geometry(width, h, stride), h);
     }
-    // The shortest panel the note fits in whole, laid out once each; the tallest, with
-    // the rest of the note to follow, if none holds it
     const shorter = heights[0 .. heights.len - 1];
     for (shorter) |h| {
         const fitted = try fit_in(font, parts, start, geometry(width, h, stride), h);
@@ -116,11 +112,10 @@ pub fn render(
     more: bool,
 ) !void {
     assert(panel.width > 2 * margin);
-    assert(is_panel_height(panel.height)); // As `fit` chose
+    assert(is_panel_height(panel.height));
     _ = try text.render_page(font, panel, parts, start, &layout, null);
     panel.fill_rect(0, 0, panel.width, edge, style.black);
     try fonts.title.draw(panel, margin, header_baseline, "Note");
-    // Ending at the margin, whichever it says
     const right: f32 = @floatFromInt(panel.width - margin);
     const action = if (more) "More >" else "Close";
     const action_x = right - try fonts.small.measure(action);

@@ -15,24 +15,28 @@ pub fn word_under(words: []const book_model.Word, x: i32, y: i32) ?book_model.Wo
     return null;
 }
 
+/// How far `at` is from the span from `start`, `length` long: zero inside it.
+fn away(at: i32, start: i32, length: i32) i32 {
+    const end = start + length;
+    const result = if (at < start) start - at else if (at >= end) at - end + 1 else 0;
+    assert(result >= 0);
+    return result;
+}
+
 /// The word under or nearest to a point. Lines match by height first.
 pub fn word_at(words: []const book_model.Word, x: i32, y: i32) ?u32 {
     var best: ?u32 = null;
     var best_row: i32 = std.math.maxInt(i32);
     var best_column: i32 = std.math.maxInt(i32);
     for (words, 0..) |w, index| {
-        // How far the point is from the word, down and across: zero when inside it
-        const row = if (y < w.y) w.y - y else if (y >= w.y + w.h) y - (w.y + w.h) + 1 else 0;
-        const column = if (x < w.x) w.x - x else if (x >= w.x + w.w) x - (w.x + w.w) + 1 else 0;
-        assert(row >= 0);
-        assert(column >= 0);
+        const row = away(y, w.y, w.h);
+        const column = away(x, w.x, w.w);
         if (row < best_row or (row == best_row and column < best_column)) {
             best = @intCast(index);
             best_row = row;
             best_column = column;
         }
     }
-    // Any word at all is nearest to somewhere.
     assert((best == null) == (words.len == 0));
     const found = best orelse return null;
     assert(found < words.len);
@@ -41,14 +45,15 @@ pub fn word_at(words: []const book_model.Word, x: i32, y: i32) ?u32 {
 
 const underline = style.space.hair;
 const handle_radius = style.space.small;
-const handle_reach = style.space.roomy; // Above the first line and below the last
-pub const grab_distance = style.space.wider; // How near a finger counts as grabbing a handle
+/// Above the first line and below the last.
+const handle_reach = style.space.roomy;
+/// How near a finger counts as grabbing a handle.
+pub const grab_distance = style.space.wider;
 /// A handle's stem, and how far out from its word's edge it stands.
 const stem = style.space.hair;
 const handle_outset = style.border;
 
 comptime {
-    // A finger anywhere on a handle's disc grabs it, and the disc clears the line.
     assert(grab_distance > handle_radius);
     assert(handle_radius < handle_reach);
 }
@@ -72,9 +77,8 @@ pub fn near_handle(h: Handle, x: i32, y: i32) bool {
     return @abs(x - h.x) < grab_distance and @abs(y - h.y) < grab_distance;
 }
 
-/// Underlines the selected words, each run of them along a line in one stroke, with a
-/// handle at each end. They're in reading order, which may go up the page or back along
-/// a line: a drawing's labels, or a PDF's, come in the order the file sets them.
+/// Underlines the selected words, each run of them along a line in one stroke, with a handle
+/// at each end.
 pub fn draw(page: Page, selected: []const book_model.Word) void {
     assert(selected.len > 0);
     var i: u32 = 0;
@@ -92,10 +96,9 @@ pub fn draw(page: Page, selected: []const book_model.Word) void {
         page.fill_rect(@intCast(left), line_y, @intCast(width), underline, style.black);
         i = j + 1;
     }
-    assert(i == selected.len); // Every line underlined, none twice
+    assert(i == selected.len);
     const first = selected[0];
     const start = start_handle(selected);
-    // Each handle's stem runs from the handle to its word, downward.
     assert(start.y <= first.y + first.h);
     const start_stem = first.y + first.h - start.y;
     const stem_left = start.x - stem / 2;
@@ -173,9 +176,9 @@ test "band includes the handles" {
     try std.testing.expect(b.top + b.height > 200);
 }
 
-test "words chosen up the page and back along a line are each underlined, in the band" {
-    // Labels in the order a drawing sets them: the lowest first, then right before left
-    const apart = 2 * (handle_reach + handle_radius) + style.space.wide; // Room for handles
+test "words chosen up the page and back along a line are underlined, all in the band" {
+    const room_for_handles = 2 * (handle_reach + handle_radius);
+    const apart = room_for_handles + style.space.wide;
     const words = [_]book_model.Word{
         word(apart, 3 * apart), word(2 * apart, apart), word(apart, apart),
     };
@@ -199,7 +202,6 @@ test "words chosen up the page and back along a line are each underlined, in the
         const column: u32 = @intCast(w.x + @divTrunc(w.w, 2));
         try std.testing.expectEqual(@as(u8, 0), pixels[row * side + column]);
     }
-    // Nothing is drawn out of it, so putting its rows back takes the selection away
     for (0..side) |row| {
         const inside = row >= b.top and row < b.top + b.height;
         const inked = std.mem.indexOfScalar(u8, pixels[row * side ..][0..side], 0) != null;
@@ -210,8 +212,8 @@ test "words chosen up the page and back along a line are each underlined, in the
 test "a finger near a handle grabs it" {
     const words = [_]book_model.Word{ word(100, 100), word(200, 100) };
     const end = end_handle(&words);
-    const reach = grab_distance - 1; // The farthest a finger still grabs it
-    try std.testing.expect(near_handle(end, end.x + reach, end.y - reach));
+    const farthest = grab_distance - 1;
+    try std.testing.expect(near_handle(end, end.x + farthest, end.y - farthest));
     try std.testing.expect(!near_handle(end, end.x + grab_distance, end.y));
     try std.testing.expect(!near_handle(end, end.x, end.y - grab_distance));
 }

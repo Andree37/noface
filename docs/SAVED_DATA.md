@@ -9,12 +9,26 @@ When a change alters what a store holds or how it's written, raise its version, 
 here what changed, and record its print again. A store is raised once a release: a
 second change before the release joins the same version.
 
+A file is read whole, or mapped only while it's read back: one renamed over on the user
+drive while it's mapped faults the program on its next read of it. Nothing in it is
+trusted. Anything off, a length, a count or a number no file is written with, reads as
+nothing saved. A book opened with a password has none of its text or pages saved, as they
+would lie on the drive unlocked.
+
+The breaks, a PDF's text and measures, and the page shown last each have a print of what
+the code finds in the test books, recorded beside the version. A test fails when it
+changes, so a change that alters what's saved can't leave the version behind, and one
+that doesn't leaves every reader's files in place.
+
 ## Page breaks
 
 `layout_version` in `src/screens/reader/page_store.zig`. Where each book's pages break,
 and its words counted. The scenario that checks the recorded page breaks
 (`src/testdata/recorded/<model>/breaks.txt`) says when to raise it. A raise has each
 book laid out once again as it's next opened.
+
+A book's file keeps the breaks of the last few settings it was read with, so going back to
+a size or a typeface finds them, and the words counted once for all of them.
 
 - **4:** a note's mark is told by its letters in any script (model/notes.zig `is_mark`),
   so a book with marks in Cyrillic or Japanese flows otherwise.
@@ -86,6 +100,12 @@ book laid out once again as it's next opened.
 `version` in `src/screens/reader/fixed_store.zig`. What reading a PDF's text and
 measuring its pages' ink found. `made_by_print` says when to raise it. A raise has each
 PDF read and measured once again.
+
+Pages are measured in the fonts the PDF embeds, and in noface's stand-in faces for those it
+can't draw. Most PDFs never need them, so the faces aren't in the key: the file says
+whether a page measured may have been set in them, and which they were, and one measured
+in other faces than today's is measured again. A page whose measure ran out of memory is
+saved as not measured, as that depends on what else the memory held, not on the page.
 
 - **1:** the first.
 - **2:** pages measured with text's contrast (render/painter.zig `text_ink`), its faint
@@ -346,6 +366,10 @@ or fitted. A raise has each saved cover made again once.
 
 `version` in `src/screens/reader/shown_store.zig`. The page a PDF was left at, shown as
 it's opened again. `made_by_print` says when to raise it.
+
+It's the page as the renderer draws it, before the reader's marks, the ribbon and the
+footer, so nothing the reader sets changes it. Its key holds the renderer's version and
+the program's build too, so a page drawn by another noface is never shown.
 
 - **1:** the first.
 - **2:** the matrix the page was placed on the screen by is saved with it, and the page

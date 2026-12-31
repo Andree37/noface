@@ -577,6 +577,24 @@ shown a page at a
 time is `goto.Pages` (`ui/goto.zig`); a card of rows is `card.over`
 (`screens/card.zig`); following a finger is `Drag` (`screens/drag.zig`).
 
+What a screen may declare:
+
+| Declaration | What it's for |
+|---|---|
+| `Result` | what it gives back when it's done, `void` for nothing |
+| `draw(s, Part)` | draws it, all of it or what changes as it's used |
+| `on_tap(s, Tap)` | what a tap does |
+| `touches` | how it takes touches, usually `input_modes.Modes.sheet`; without it, they stay as they were |
+| `tick_us` and `on_tick(s)` | how often it's ticked, and what a tick does; without them, no ticks |
+| `setting(s)` | in place of `touches` and `tick_us`, when they change as it's used (the library, a book, the lock screen) |
+| `on_action(s, Action)` | holds, swipes and drags |
+| `takes` | a lock, or leaving, handled by it and not ending it (the library, a book, the lock screen) |
+| `on_open(s)` | called once it's drawn as it opens, to open another at once |
+| `on_resume(s)` | the screen it opened has ended; a screen that opens others needs it |
+| `host` | it only leads to others (a book's actions, setting a series): `on_open` and `on_resume` each open another or end it, so it's never in front, and has no hook an action or a drawing would reach |
+| `leaves_strip` | it draws nothing over the status strip of the screen under it; over a screen with no strip (a hidden book's page under its PIN) that band is cleared to white as it opens, in the same refresh as its own drawing |
+| `strip_setting(s)`, `on_strip_tick(s)` and `on_strip_charger(s)` | its status strip, while a screen over it leaves that showing: how soon it wants a tick, a tick, and the charger come or gone |
+
 The build checks each screen: anything else made `pub` on it, a misspelled hook
 (`onTik`), or `tick_us` without `on_tick` fails with a message saying what's wrong. The
 `Example` at the end of `screens/screen.zig` is the screen to copy from.
@@ -605,6 +623,35 @@ due, the loop's work goes first, so ticks that are always due can't hold off wor
 time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's step is,
 comes due only in a wait, so a screen that leaves the strip showing must not tick all the
 time.
+
+## How a book is opened and read
+
+The reader (`src/screens/reader.zig`) opens a book into its session
+(`src/screens/reader/session.zig`), which holds its pages, the reader's place in them,
+the pace and what's kept with the book.
+
+- **Opening** (`reader/book_open.zig`): the text is parsed, or for a book laid out by its
+  file, read as saved. Then its pages: those saved for these settings, or a first few laid
+  out from the reader's place, which are shown at once. The rest are laid out a step at a
+  time while the reader is idle. Until they all are, there is no page count, no percent,
+  and the page before the place ends where the place starts. When only the device's percent
+  says where the reader is, every page is needed first, so the book is laid out whole.
+- **The place** is a paragraph and a byte, never a page, so it survives a change of
+  settings. A later one from the device's own reader on this Kindle is opened at; a later
+  one from another device is offered.
+- **Pages ahead**: once a page is shown, the ones either side are drawn, one a step, while
+  the panel changes and then between touches, so a turn is a copy. A page can't be drawn in
+  parts, so a touch waits for one at most. A PDF's page is drawn by the worker, which is
+  lent the book's view, the pages budget and the screen's decoders until the page is taken
+  back. Anything but a turn takes it back before it starts.
+- **Saving**: the place is saved as the reader moves. What takes longer is saved only
+  where they stop, as the device locks or the book closes: page breaks, a PDF's text and
+  measures, the speed and the day's reading. A PDF's page as shown is saved only as the
+  book closes, so the lock screen never waits for it.
+- **The reading clock** runs only while the page alone is in front of the reader. A page
+  read from its top, for the first time, through to the next, teaches the reading speed,
+  unless it has a picture. The time left goes by the speed known as the sitting started,
+  so it only falls while they read.
 
 ## Drawing and pictures
 

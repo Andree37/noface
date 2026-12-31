@@ -1,10 +1,7 @@
-//! When noface has done all its touches asked: every action it read is handled, each
-//! screen it opened drawn and its panel refresh done, and it's back waiting for the
-//! next touch. In a test run noface says so in its log ("idle: lifted at 81234567"),
-//! with when the last finger it read lifted, by the panel's clock (CLOCK_MONOTONIC,
-//! as `os.now_us`). The device tests (tools/e2e.zig) wait for it before their next
-//! touch: one made earlier may land before the screen it's meant for is shown, and
-//! noface drops it as meant for the one before (screens/screen.zig `route`).
+//! What noface says in its log, in a test run, once every action it read is handled and
+//! the screens they opened are shown: "idle: lifted at 81234567", with when the last finger
+//! it read lifted, on the monotonic clock. The device tests (tools/e2e.zig) touch only then,
+//! as noface drops a touch made before its screen is shown (screens/screen.zig `route`).
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -21,14 +18,12 @@ pub fn say(lifted_us: u64) void {
 /// Whether a log's text says noface went idle after reading a finger that lifted at
 /// `lifted_us_min` or later: it had then read that lift, and done all it asked.
 pub fn since(log_text: []const u8, lifted_us_min: u64) bool {
-    comptime assert(std.mem.endsWith(u8, prefix, " ")); // The number follows it, alone
+    comptime assert(std.mem.endsWith(u8, prefix, " "));
     var lines = std.mem.splitScalar(u8, log_text, '\n');
-    // Bounded by the log's lines
     while (lines.next()) |line| {
         const start = std.mem.indexOf(u8, line, prefix) orelse continue;
         assert(start + prefix.len <= line.len);
         const rest = std.mem.trimEnd(u8, line[start + prefix.len ..], "\r");
-        // A line cut short as the log is written is read again on the next look
         const lifted_us = std.fmt.parseInt(u64, rest, 10) catch continue;
         if (lifted_us >= lifted_us_min) return true;
     }
@@ -47,7 +42,11 @@ test "idle is found only once noface has read a lift at or after the one asked f
     try std.testing.expect(since(text, 2000));
     try std.testing.expect(!since(text, 2001));
     try std.testing.expect(!since("idle: lifted at 99", 100));
-    try std.testing.expect(!since("idle: lifted at ", 0)); // Cut short as it was written
+}
+
+test "a line cut short as the log is written says nothing yet" {
+    try std.testing.expect(!since("idle: lifted at ", 0));
+    try std.testing.expect(!since("idle: lif", 0));
     try std.testing.expect(!since("", 0));
 }
 

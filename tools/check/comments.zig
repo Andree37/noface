@@ -7,8 +7,11 @@ const assert = std.debug.assert;
 pub const clean = [_][]const u8{
     "src/base/",
     "src/epub/",
+    "src/input/",
     "src/kindle/",
     "src/launcher/",
+    "src/library/",
+    "src/model/",
     "src/platform/",
     "src/pretend/",
     "src/sys/",
@@ -41,15 +44,15 @@ const undone = [_][]const u8{ "FIXME", "TODO", "XXX" };
 
 /// What a citation starts with: the names of the specs noface follows.
 const specs = [_][]const u8{
-    "Adobe",          "BCP",                "CSS",       "CSS Cascading",
-    "CSS Color",      "CSS Counter Styles", "CSS Fonts", "CSS Lists",
-    "CSS Namespaces", "CSS Values",         "Encoding",  "EPUB",
-    "FIPS",           "HTML",               "ISO",       "Infra",
-    "JPEG",           "OCF",                "OPDS",      "OpenType",
-    "PDF",            "PNG",                "RFC",       "RSS",
-    "SVG",            "T.4",                "T.6",       "T.800",
-    "T.81",           "T.88",               "TrueType",  "UAX",
-    "Unicode",        "WebP",               "XML",
+    "Adobe",     "BCP",                "CSS",        "CSS Cascading",
+    "CSS Color", "CSS Counter Styles", "CSS Fonts",  "CSS Generated Content",
+    "CSS Lists", "CSS Namespaces",     "CSS Values", "Encoding",
+    "EPUB",      "FIPS",               "HTML",       "ISO",
+    "Infra",     "JPEG",               "OCF",        "OPDS",
+    "OpenType",  "PDF",                "PNG",        "RFC",
+    "RSS",       "SVG",                "T.4",        "T.6",
+    "T.800",     "T.81",               "T.88",       "TrueType",
+    "UAX",       "Unicode",            "WebP",       "XML",
 };
 /// The words a citation may have between its sections.
 const between_sections = [_][]const u8{ "and", "annex", "figure", "table", "to" };

@@ -6,8 +6,7 @@ const highlights = @import("highlights.zig");
 
 pub const Bookmark = struct { id: []const u8, para: u32, byte: u32 };
 
-/// Bookmarks from stored notes. A bookmark starts and ends at the same place, so only
-/// the start counts.
+/// Bookmarks from stored notes, each at its note's start.
 pub fn parse(
     alloc: std.mem.Allocator,
     paragraphs: []const book_model.Paragraph,
@@ -33,7 +32,6 @@ fn at_or_after(b: Bookmark, pos: book_model.Pos) bool {
 
 /// True when bookmark `b` falls on the page from `from` up to `to` (the next page's start).
 pub fn is_on_page(b: Bookmark, from: book_model.Pos, to: ?book_model.Pos) bool {
-    // Pages follow each other: the next page never starts before this one.
     if (to) |end| assert(from.para <= end.para);
     if (!at_or_after(b, from)) return false;
     const end = to orelse return true;
@@ -55,7 +53,12 @@ test "a bookmark belongs to the page it falls on" {
     try std.testing.expect(is_on_page(b, .{ .para = 4, .byte = 20 }, .{ .para = 4, .byte = 21 }));
     try std.testing.expect(!is_on_page(b, .{ .para = 4, .byte = 21 }, null));
     try std.testing.expect(!is_on_page(b, .{ .para = 3, .byte = 0 }, .{ .para = 4, .byte = 20 }));
-    try std.testing.expect(is_on_page(b, .{ .para = 2, .byte = 0 }, null)); // Last page
+}
+
+test "a bookmark past the last page's start is on it" {
+    const b = Bookmark{ .id = "x", .para = 4, .byte = 20 };
+    const last_page: book_model.Pos = .{ .para = 2, .byte = 0 };
+    try std.testing.expect(is_on_page(b, last_page, null));
 }
 
 test "bookmark notes become positions" {

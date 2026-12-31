@@ -17,11 +17,12 @@ pub const level_step = 2;
 comptime {
     assert(level_step > 0);
     assert(level_step <= max_brightness);
-    // A warm light, on a model with one, steps as the brightness does
-    assert(max_warmth == 0 or level_step <= max_warmth);
-    // Stepping up from zero lands on the brightest and the warmest level exactly.
-    assert(max_brightness % level_step == 0);
-    assert(max_warmth % level_step == 0);
+    const has_warm_light = max_warmth > 0;
+    if (has_warm_light) assert(level_step <= max_warmth);
+    const steps_reach_brightest = max_brightness % level_step == 0;
+    const steps_reach_warmest = max_warmth % level_step == 0;
+    assert(steps_reach_brightest);
+    assert(steps_reach_warmest);
 }
 
 pub const Quick = struct {
@@ -30,24 +31,25 @@ pub const Quick = struct {
     schedule: bool = false,
     airplane: bool = false,
     /// Airplane mode is noface's own, turned on a while into a book to save the battery
-    /// (src/wifi_saver.zig): Wi-Fi paused, not the reader's airplane mode.
+    /// (src/wifi_saver.zig), not the reader's.
     wifi_paused: bool = false,
     bluetooth: bool = false,
     syncing: bool = false,
     battery: u32 = 0,
-    plugged: bool = false, // On a charger or a computer: the status bar shows a bolt
-    wifi_on: bool = false, // Connected
-    wifi_bars: u32 = 0, // The signal, 0 to `wifi_bars_max`: shown only while connected
-    /// The name of the network connected to, as long as a Wi-Fi name can be: read
-    /// when the panel opens, empty when not connected.
+    /// On a charger or a computer: the status bar shows a bolt.
+    plugged: bool = false,
+    /// Connected.
+    wifi_on: bool = false,
+    /// The signal, 0 to `wifi_bars_max`, for while connected (`wifi_shown`).
+    wifi_bars: u32 = 0,
+    /// The name of the network connected to, read when the panel opens; empty when not
+    /// connected.
     network: [network_bytes_max]u8 = undefined,
     network_len: u32 = 0,
     clock: [clock_bytes_max]u8 = undefined,
     clock_len: u32 = 0,
-    /// Seconds east of UTC, read from the zone (else with the clock): the one source of
-    /// local time, for the reader's clock, the journal's days and the library's, so a
-    /// change of daylight saving or time zone reaches all of them as it reaches the
-    /// clock the status shows.
+    /// Seconds east of UTC, read from the zone, else with the clock: the one source of local
+    /// time, for the clock, the journal's days and the library's alike.
     utc_offset_s: i64 = 0,
 
     pub const network_bytes_max = 32;
@@ -74,16 +76,14 @@ pub const Quick = struct {
         return time;
     }
 
-    /// The Wi-Fi bars drawn: the signal while connected, none otherwise.
+    /// The Wi-Fi bars drawn: the signal while connected, null while not.
     pub fn wifi_shown(q: *const Quick) ?u32 {
         assert(q.wifi_bars <= wifi_bars_max);
         return if (q.wifi_on) q.wifi_bars else null;
     }
 
-    /// Whether two readings show the same in a status strip along a screen's top (the
-    /// library's): its clock, the battery and its bolt, and the Wi-Fi signal
-    /// (ui/icons.zig `status_cluster`), so a strip drawn from the first needs no redraw
-    /// for the second, whatever else moved on (the light, a switch in the panel).
+    /// Whether two readings show the same in a status strip along a screen's top (ui/icons.zig
+    /// `status_cluster`), so one drawn from the first needs no redraw for the second.
     pub fn same_strip(a: *const Quick, b: *const Quick) bool {
         assert(a.clock_len <= a.clock.len);
         assert(b.clock_len <= b.clock.len);
@@ -93,10 +93,8 @@ pub const Quick = struct {
         return std.mem.eql(u8, a.clock_time(), b.clock_time());
     }
 
-    /// Whether two readings would draw the same, so a screen drawn from the first
+    /// Whether two readings would draw the same, by every field: a screen drawn from the first
     /// needs no redraw for the second.
-    /// Every field counts, so a new one can't be left out: the clock and the signal
-    /// as they're drawn.
     pub fn same(a: *const Quick, b: *const Quick) bool {
         assert(a.clock_len <= a.clock.len);
         assert(b.clock_len <= b.clock.len);
@@ -152,8 +150,11 @@ test "readings compare by what they show" {
     b = a;
     @memcpy(b.clock[0..5], "21:16");
     try std.testing.expect(!a.same(&b));
-    // The signal shows only while connected: off, it changes nothing drawn
-    b = a;
+}
+
+test "the signal counts only while connected" {
+    var a = Quick{ .wifi_bars = 2 };
+    var b = a;
     b.wifi_bars = 3;
     try std.testing.expect(a.same(&b));
     a.wifi_on = true;
@@ -180,7 +181,7 @@ test "a light's level stops at both ends, each light at its own" {
     try std.testing.expectEqual(@as(u32, 24), step_level(23, true, max_brightness));
     try std.testing.expectEqual(@as(u32, 0), step_level(1, false, max_brightness));
     try std.testing.expectEqual(@as(u32, 12), step_level(10, true, max_brightness));
-    // A light with a shorter range stops at its own top, not brightness's
-    try std.testing.expectEqual(@as(u32, 10), step_level(9, true, 10));
-    try std.testing.expectEqual(@as(u32, 10), step_level(10, true, 10));
+    const shorter_range = 10;
+    try std.testing.expectEqual(@as(u32, 10), step_level(9, true, shorter_range));
+    try std.testing.expectEqual(@as(u32, 10), step_level(10, true, shorter_range));
 }

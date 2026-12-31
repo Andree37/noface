@@ -1,8 +1,6 @@
-//! Running mode's phrases: the book a sentence at a time, for reading while running.
-//! A bouncing head loses its line on a page; one sentence, large, at a fixed spot, has
-//! few lines and no page to lose them in. A sentence too long for the space is cut at
-//! its last clause that fits (a comma, a semicolon, a dash), or failing one, at its
-//! last word that does: each piece reads as sense, not a few words cut off mid-thought.
+//! Running mode's phrases: the book a sentence at a time, large, at a fixed spot, for a head
+//! that bounces and would lose its line on a page. A sentence too long is cut at a clause
+//! (a comma, a semicolon, a dash) or a word, so each piece reads as sense.
 const std = @import("std");
 const assert = std.debug.assert;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -10,16 +8,14 @@ const book_model = @import("book.zig");
 const unicode = @import("../text/unicode.zig");
 const stats = @import("stats.zig");
 
-/// A phrase's time is its words at the pace, a little longer after a sentence or a
-/// paragraph, and between these bounds: e-ink takes a moment to change.
+/// The bounds of a phrase's time on the screen, as e-ink takes a moment to change.
 pub const phrase_us_min = 1500 * std.time.us_per_ms;
-/// About the words a phrase aims at: enough to read as a piece of the story, few
-/// enough to take in at a glance from a treadmill.
-pub const words_aim = 8;
-/// The most words in a phrase: a longer sentence is cut, so a phrase is still taken in
-/// a glance or two, not read line by line as a page is.
-pub const words_max = 18;
 pub const phrase_us_max = 40 * std.time.us_per_s;
+/// About the words a phrase aims at: enough to read as a piece of the story, few enough to
+/// take in at a glance from a treadmill.
+pub const words_aim = 8;
+/// The most words in a phrase, still taken in a glance or two.
+pub const words_max = 18;
 
 comptime {
     assert(phrase_us_min < phrase_us_max);
@@ -55,12 +51,11 @@ pub const Phrase = struct {
     }
 };
 
-/// The phrase at `from`, or the first after it: paragraphs with no words (a picture,
-/// a note's text, kept out of the flow) are passed over. Null past the book's last word.
+/// The phrase at `from`, or the first after it: paragraphs with no words (a picture, a note's
+/// text) are passed over, and a word begun on the page before is taken whole.
 pub fn at(paras: []const book_model.Paragraph, from: book_model.Pos, fits: Fits) ?Phrase {
     var para = from.para;
     var byte = from.byte;
-    // Each turn passes a paragraph
     while (para < paras.len) : ({
         para += 1;
         byte = 0;
@@ -70,8 +65,6 @@ pub fn at(paras: []const book_model.Paragraph, from: book_model.Pos, fits: Fits)
         assert(byte <= p.text.len);
         const after_spaces = skip_spaces(p.text, byte);
         if (after_spaces == p.text.len) continue;
-        // From its word's start: a page may begin inside one, broken with a hyphen, and
-        // the words left are counted from there too
         const first = skip_spaces(p.text, 0);
         const start = last_word_start(p.text, first, after_spaces + 1);
         assert(start <= after_spaces);
@@ -80,51 +73,42 @@ pub fn at(paras: []const book_model.Paragraph, from: book_model.Pos, fits: Fits)
     return null;
 }
 
-/// The phrase starting at `start` in `text`, a word's first byte: balanced, neither
-/// a few words cut off nor a wall of text. A sentence that fits is whole, and a short
-/// one takes the sentences after it in its paragraph, whole, until there are about
-/// `words_aim` words or no more fit. One too long is cut into pieces about as long as
-/// each other, at a clause's end near where an even cut falls, if there is one.
+/// The phrase starting at `start` in `text`, a word's first byte: the sentence there, with
+/// the short ones after it that fit, or an even piece of it when it doesn't fit.
 fn in_text(text: []const u8, para: u32, start: u32, fits: Fits) Phrase {
     assert(start < text.len);
     assert(!space_at(text, start));
     var sentence: Sentence = undefined;
     const n = sentence.read(text, start);
     assert(n > 0);
-    // How many of its words fit, found by halving: what fits grows with the words. A
-    // word too long by itself is a phrase alone
-    var fit: u32 = 1; // Fits, or is the first word, which is taken whatever its length
-    var over: u32 = n + 1; // The fewest words known not to fit
-    if (fits.fits(text[start..sentence.ends[n - 1]])) fit = n else over = n;
-    // Each turn halves the words between the two
-    while (over - fit > 1) {
-        const middle = fit + (over - fit) / 2;
-        if (fits.fits(text[start..sentence.ends[middle - 1]])) fit = middle else over = middle;
-    }
-    assert(fit >= 1);
-    assert(fit <= n);
-    fit = @min(fit, words_max);
-    if (fit < n) {
-        const count = even_cut(&sentence, n, fit);
+    const taken = @min(sentence.words_fitting(text, start, n, fits), words_max);
+    if (taken < n) {
+        const count = even_cut(&sentence, n, taken);
         assert(count > 0);
-        assert(count <= fit);
+        assert(count <= taken);
         return phrase_to(text, para, start, sentence.ends[count - 1], count);
     }
-    // Whole: and, while short, the whole sentences after it that fit with it
-    var end = sentence.ends[n - 1];
-    var words = n;
-    // Each turn takes a sentence, at least a word
+    return with_more(text, phrase_to(text, para, start, sentence.ends[n - 1], n), fits);
+}
+
+/// Phrase `whole`, and while it's short the sentences after it in its paragraph, each whole,
+/// that fit with it.
+fn with_more(text: []const u8, whole: Phrase, fits: Fits) Phrase {
+    var end = whole.end;
+    var words = whole.words;
     while (words < words_aim) {
         const next = skip_spaces(text, end);
         if (next == text.len) break;
         var more: Sentence = undefined;
         const m = more.read(text, next);
-        if (words + m > words_max) break; // Too long to take whole
-        if (!fits.fits(text[start..more.ends[m - 1]])) break;
+        if (words + m > words_max) break;
+        if (!fits.fits(text[whole.start..more.ends[m - 1]])) break;
         end = more.ends[m - 1];
         words += m;
     }
-    return phrase_to(text, para, start, end, words);
+    assert(end >= whole.end);
+    assert(words >= whole.words);
+    return phrase_to(text, whole.para, whole.start, end, words);
 }
 
 /// The phrase from `start` to `end`, and what it ends there.
@@ -183,17 +167,48 @@ const Sentence = struct {
             at_byte = word_end;
             if (sentence.marks[count - 1] == .sentence) break;
         }
-        assert(count > 0); // `start` is a word's first byte
+        assert(count > 0);
         return count;
+    }
+
+    /// How many of its `n` words from `start` in `text` fit, found by halving, or 1 when
+    /// not even its first does: that is a phrase alone.
+    fn words_fitting(s: *const Sentence, text: []const u8, start: u32, n: u32, fits: Fits) u32 {
+        assert(n > 0);
+        assert(n <= words_max_read);
+        if (fits.fits(text[start..s.ends[n - 1]])) return n;
+        var taken: u32 = 1;
+        var too_many = n;
+        while (too_many - taken > 1) {
+            const middle = taken + (too_many - taken) / 2;
+            const middle_fits = fits.fits(text[start..s.ends[middle - 1]]);
+            if (middle_fits) taken = middle else too_many = middle;
+        }
+        assert(taken <= n);
+        return taken;
     }
 };
 
-/// What a word ends, by its last mark before any closing quote or bracket.
+/// What a word ends, by its last mark before any closing quotes or brackets.
 fn ending(word: []const u8) End {
     assert(word.len > 0);
+    const marked = without_closing(word);
+    const sentence = [_][]const u8{ ".", "!", "?", "\u{2026}" } ++ full_width_sentence;
+    for (sentence) |m| if (std.mem.endsWith(u8, marked, m)) return .sentence;
+    const clause = [_][]const u8{ ",", ";", ":", "\u{2014}", "\u{2013}" } ++ full_width_clause;
+    for (clause) |m| if (std.mem.endsWith(u8, marked, m)) return .clause;
+    return .word;
+}
+
+/// The marks Chinese and Japanese end their sentences and their clauses with.
+const full_width_sentence = [_][]const u8{ "\u{3002}", "\u{FF01}", "\u{FF1F}" };
+const full_width_clause = [_][]const u8{ "\u{3001}", "\u{FF0C}", "\u{FF1B}", "\u{FF1A}" };
+
+/// `word` without the closing quotes and brackets at its end, of any script ("”", "」"), its
+/// first character kept.
+fn without_closing(word: []const u8) []const u8 {
+    assert(word.len > 0);
     var trimmed = word;
-    // Closing quotes and brackets, of any script ("”", "」"), come after the mark that
-    // counts: as many as the word has, keeping its first character
     for (0..word.len) |_| {
         const last_at = unicode.start_at_or_before(trimmed, @intCast(trimmed.len - 1));
         if (last_at == 0) break;
@@ -201,15 +216,7 @@ fn ending(word: []const u8) End {
         if (!unicode.is_closing(last.cp)) break;
         trimmed = trimmed[0..last_at];
     }
-    // Chinese and Japanese end theirs with full-width marks
-    const sentence = [_][]const u8{ ".", "!", "?", "\u{2026}", "\u{3002}", "\u{FF01}", "\u{FF1F}" };
-    for (sentence) |m| if (std.mem.endsWith(u8, trimmed, m)) return .sentence;
-    const clause = [_][]const u8{
-        ",",        ";",        ":",        "\u{2014}", "\u{2013}",
-        "\u{3001}", "\u{FF0C}", "\u{FF1B}", "\u{FF1A}",
-    };
-    for (clause) |m| if (std.mem.endsWith(u8, trimmed, m)) return .clause;
-    return .word;
+    return trimmed;
 }
 
 /// How long a phrase stays up at `wpm`.
@@ -246,14 +253,12 @@ fn skip_spaces(text: []const u8, from: u32) u32 {
     return at_byte;
 }
 
-/// Where the word starting at `from` ends: at a space, or, for Chinese and Japanese,
-/// which put no spaces between words, after one character and the marks after it
-/// ("猫。"). A word in another script ends where such a character starts.
+/// Where the word starting at `from` ends, by the rule of `unicode.word_step`, as words are
+/// counted: Chinese and Japanese, with no spaces, a character and the marks after it ("猫。").
 fn word_end_at(text: []const u8, from: u32) u32 {
     assert(from < text.len);
     var it = unicode.Characters{ .text = text, .at = from };
-    const first = it.next().?; // `from` is inside the text
-    // By the one rule of where words start, which the words left are counted by too
+    const first = it.next().?;
     var state = unicode.word_step(.space, first.cp).after;
     var at_byte = it.at;
     while (it.next()) |c| {
@@ -271,7 +276,6 @@ fn last_word_start(text: []const u8, start: u32, end: u32) u32 {
     assert(start < end);
     var word_start = start;
     var at_byte = start;
-    // Each turn passes a word, so this ends by `end`
     while (at_byte < end) {
         word_start = at_byte;
         at_byte = skip_spaces(text, word_end_at(text, at_byte));
@@ -303,32 +307,38 @@ fn test_phrases(paras: []const book_model.Paragraph, bytes: u32, out: [][]const 
     return count;
 }
 
-test "short sentences join, long ones are cut evenly at a clause, and pictures are skipped" {
+test "short sentences join while they fit, and pictures and footnotes are skipped" {
     const paras = [_]book_model.Paragraph{
         .{ .text = "He sat. She stood. They waited by the old gate for an hour or more." },
         .{ .text = "", .image = .{ .data = "", .width = 1, .height = 1 } },
         .{ .text = "  \u{201C}Wait!\u{201D} she said.  " },
         .{ .text = "A footnote", .note = true },
-        .{ .text = "one two three four five six, seven eight nine ten eleven twelve" },
+        .{ .text = "The end." },
     };
     var out: [16][]const u8 = undefined;
     const count = try test_phrases(&paras, 80, &out);
     const expected = [_][]const u8{
-        // Two short sentences take the third, as all fit
         "He sat. She stood. They waited by the old gate for an hour or more.",
         "\u{201C}Wait!\u{201D} she said.",
-        "one two three four five six, seven eight nine ten eleven twelve",
+        "The end.",
     };
     try std.testing.expectEqual(@as(u32, expected.len), count);
     for (expected, out[0..count]) |e, got| try std.testing.expectEqualStrings(e, got);
-    // With less room: two pieces of six at its comma, not nine and a leftover three
-    const short = try test_phrases(paras[4..], 50, &out);
-    try std.testing.expectEqual(@as(u32, 2), short);
-    try std.testing.expectEqualStrings("one two three four five six,", out[0]);
-    // Short sentences join only while they fit
     const tight = try test_phrases(paras[0..1], 20, &out);
     try std.testing.expectEqualStrings("He sat. She stood.", out[0]);
     try std.testing.expect(tight > 2);
+}
+
+test "a sentence too long for the space is cut evenly at its comma, no few words left over" {
+    const paras = [_]book_model.Paragraph{
+        .{ .text = "one two three four five six, seven eight nine ten eleven twelve" },
+    };
+    var out: [4][]const u8 = undefined;
+    const room_for_nine_words = 50;
+    const count = try test_phrases(&paras, room_for_nine_words, &out);
+    try std.testing.expectEqual(@as(u32, 2), count);
+    try std.testing.expectEqualStrings("one two three four five six,", out[0]);
+    try std.testing.expectEqualStrings("seven eight nine ten eleven twelve", out[1]);
 }
 
 test "a long sentence is cut into even pieces of at most the most words, however wide the space" {
@@ -337,12 +347,12 @@ test "a long sentence is cut into even pieces of at most the most words, however
     };
     var out: [8][]const u8 = undefined;
     const count = try test_phrases(&paras, 1000, &out);
-    // 37 words: three pieces of 13, 13 and 11, not 18, 18 and 1
     try std.testing.expectEqual(@as(u32, 3), count);
-    for (out[0..count]) |piece| {
-        const words = std.mem.count(u8, piece, " ") + 1;
-        try std.testing.expect(words >= 11);
+    const words_in_pieces = [_]u32{ 13, 12, 12 };
+    for (words_in_pieces, out[0..count]) |words, piece| {
         try std.testing.expect(words <= words_max);
+        const spaces: u32 = @intCast(std.mem.count(u8, piece, " "));
+        try std.testing.expectEqual(words, spaces + 1);
     }
 }
 
@@ -368,44 +378,39 @@ test "a phrase's time grows with its words and what it ends, within bounds" {
 }
 
 test "Chinese and Japanese, without spaces, are read a sentence at a time, a word a character" {
-    // 吾輩は猫である。名前はまだ無い。: two sentences of seven and six characters
-    const paras = [_]book_model.Paragraph{.{
-        .text = "\u{543e}\u{8f29}\u{306f}\u{732b}\u{3067}\u{3042}\u{308b}\u{3002}" ++
-            "\u{540d}\u{524d}\u{306f}\u{307e}\u{3060}\u{7121}\u{3044}\u{3002}",
-    }};
+    const seven_words = "\u{543e}\u{8f29}\u{306f}\u{732b}\u{3067}\u{3042}\u{308b}\u{3002}";
+    const seven_more = "\u{540d}\u{524d}\u{306f}\u{307e}\u{3060}\u{7121}\u{3044}\u{3002}";
+    const paras = [_]book_model.Paragraph{.{ .text = seven_words ++ seven_more }};
     var out: [8][]const u8 = undefined;
-    // Room for one sentence (24 bytes) but not both
-    const count = try test_phrases(&paras, 30, &out);
+    const room_for_one: u32 = seven_words.len + 6;
+    const count = try test_phrases(&paras, room_for_one, &out);
     try std.testing.expectEqual(@as(u32, 2), count);
-    try std.testing.expect(std.mem.endsWith(u8, out[0], "\u{3002}"));
-    const first = at(&paras, .{}, test_fits(&@as(u32, 30))).?;
+    try std.testing.expectEqualStrings(seven_words, out[0]);
+    const first = at(&paras, .{}, test_fits(&room_for_one)).?;
     try std.testing.expectEqual(@as(u32, 7), first.words);
     try std.testing.expectEqual(End.sentence, first.ends);
 }
 
-test "a phrase never holds more words than are counted from its start" {
-    // Running shows the words left in the chapter from each phrase, which hold the
-    // phrase's own: both count by one rule (`unicode.word_step`)
-    const texts = [_][]const u8{
-        "吾輩は猫であるね。The End", // A sentence's stop stays with it; letters after start anew
-        "won-derful day.", // A page may start inside a word broken with a hyphen
-        "「猫」と言った。“Yes,” he said.",
-    };
+test "a phrase never holds more words than running counts as left from its start" {
+    const stop_then_letters = "吾輩は猫であるね。The End";
+    const hyphenated = "won-derful day.";
+    const quotes = "「猫」と言った。“Yes,” he said.";
+    const texts = [_][]const u8{ stop_then_letters, hyphenated, quotes };
     const wide: u32 = 1000;
     for (texts) |text| {
         const paras = [_]book_model.Paragraph{.{ .text = text }};
         var from: book_model.Pos = .{ .para = 0, .byte = 0 };
-        // Each phrase passes some of the text
         for (0..text.len) |_| {
             const p = at(&paras, from, test_fits(&wide)) orelse break;
-            // As running counts them: the paragraph's words less those before it
             const left = stats.count_words(text) - stats.count_words(text[0..p.start]);
             try std.testing.expect(left >= p.words);
             from = p.after();
         }
     }
-    // A sentence's stop, then a quote opening: the sentence ends at its stop, the quote
-    // and what it says start the next, never cut inside a word
+}
+
+test "a sentence ends at its stop, and the quote opening after it starts the next" {
+    const wide: u32 = 1000;
     const quoted = "彼女は静かに言った。「あなたの名前は何ですか？」";
     const said = [_]book_model.Paragraph{.{ .text = quoted }};
     const first = at(&said, .{ .para = 0, .byte = 0 }, test_fits(&wide)).?;
@@ -413,8 +418,14 @@ test "a phrase never holds more words than are counted from its start" {
     try std.testing.expectEqual(End.sentence, first.ends);
     const next = at(&said, first.after(), test_fits(&wide)).?;
     try std.testing.expect(std.mem.endsWith(u8, quoted[next.start..next.end], "」"));
-    try std.testing.expectEqual(End.sentence, ending("ですか？」")); // Under its "」"
-    // Started inside a word, the phrase starts at the word's start
+}
+
+test "a word's mark is the one under its closing quote" {
+    try std.testing.expectEqual(End.sentence, ending("ですか？」"));
+}
+
+test "a phrase looked for inside a word starts at the word's start" {
+    const wide: u32 = 1000;
     const broken = [_]book_model.Paragraph{.{ .text = "wonderful day." }};
     const p = at(&broken, .{ .para = 0, .byte = 4 }, test_fits(&wide)).?;
     try std.testing.expectEqual(@as(u32, 0), p.start);

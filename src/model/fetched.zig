@@ -1,6 +1,7 @@
 //! What a fetch from the web that failed came to, in the reader's terms: each device
 //! family reads its own fetching tool's exit codes into one of these
 //! (platform/contracts.zig `Downloads`), so a card can say what to do about it.
+const std = @import("std");
 
 /// What a fetch is written as in its folder: a link's, a list's, or a test's.
 pub const fetched_name = "fetched";
@@ -24,10 +25,7 @@ pub const Failure = enum {
     /// Any other way.
     other,
 
-    /// Whether trying again later would come to the same: only something larger than
-    /// a fetch takes. A refusal may be a site busy for now (HTTP 429 and 503 come to a
-    /// refusal too), and an empty answer a connection cut short, so those are tried
-    /// again, a few times at most (reading_lists.zig `tries_max`).
+    /// Whether trying again later would come to the same (reading_lists.zig `tries_max`).
     pub fn lasting(f: Failure) bool {
         return switch (f) {
             .too_large => true,
@@ -36,7 +34,6 @@ pub const Failure = enum {
     }
 
     /// What the reader is told, and what to do about it.
-    // Assertions: a table, every failure of which has a line.
     pub fn said(f: Failure) []const u8 {
         return switch (f) {
             .no_host => "Couldn't find that site. Check the address's spelling.",
@@ -50,3 +47,11 @@ pub const Failure = enum {
         };
     }
 };
+
+test "a site busy for now or a connection cut short may be tried again, a file too large not" {
+    const busy: Failure = .refused;
+    const cut_short: Failure = .empty;
+    try std.testing.expect(!busy.lasting());
+    try std.testing.expect(!cut_short.lasting());
+    try std.testing.expect(Failure.too_large.lasting());
+}

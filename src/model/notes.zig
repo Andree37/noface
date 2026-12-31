@@ -11,8 +11,8 @@ pub const Kind = enum {
     highlight,
     bookmark,
 
-    /// The kind's word in the reader's own notes file (screens/reader/note_store.zig):
-    /// the format's, kept here so renaming a tag never changes what's on the drive.
+    /// The kind's word in the reader's own notes file (screens/reader/note_store.zig), which
+    /// a tag renamed leaves as it is.
     pub fn file_word(k: Kind) []const u8 {
         return switch (k) {
             .highlight => "highlight",
@@ -29,10 +29,8 @@ pub const Kind = enum {
     }
 };
 
-/// Why a store of notes gave no whole answer: never taken for none, which would show
-/// the book without them and let the next save write over them. `NotKept` is the one
-/// answer that is whole: the device keeps no notes at all (one never signed in to an
-/// account has no notes database), so the book's are noface's own.
+/// Why a store of notes gave no whole answer, never taken for no notes: a save would write
+/// over them. `NotKept` is whole: the device keeps none at all, the book's all noface's own.
 pub const ReadError = error{ OutOfMemory, Unavailable, NotKept };
 
 /// A place in a book's text by its own numbering: the element and the character offset
@@ -48,8 +46,10 @@ const max_note_gap = 3;
 pub const max_note_parts = 8;
 
 comptime {
-    // Each kind has its own word in the reader's notes file
-    assert(!std.mem.eql(u8, Kind.highlight.file_word(), Kind.bookmark.file_word()));
+    const highlight_word = Kind.highlight.file_word();
+    const bookmark_word = Kind.bookmark.file_word();
+    const words_differ = !std.mem.eql(u8, highlight_word, bookmark_word);
+    assert(words_differ);
     assert(max_label_bytes <= max_reference_bytes);
     assert(max_note_gap < max_note_parts);
 }
@@ -68,45 +68,48 @@ pub fn note_length(paragraphs: []const book.Paragraph, target: u32) u32 {
     return n;
 }
 
+/// Whether `p`, one of `paragraphs`, links to a note's start.
 fn has_note_reference(p: *const book.Paragraph, paragraphs: []const book.Paragraph) bool {
-    assert(paragraphs.len > 0); // `p` is one of them
     for (p.links) |l| {
-        assert(l.target < paragraphs.len); // A book's links point at its paragraphs
+        assert(l.target < paragraphs.len);
         if (paragraphs[l.target].note_start) return true;
     }
     return false;
 }
 
-/// Note marks are numbers or symbols. A word in a link is an ordinary cross-reference.
+/// Whether `s` marks a note, a number or a symbol: a word linked is a cross-reference. Marks
+/// decide what flows on a page, so with this page_store.zig `layout_version` changes too.
 pub fn is_mark(s: []const u8) bool {
     var letters: u32 = 0;
     var it = unicode.Characters{ .text = s };
     while (it.next()) |c| {
         if (unicode.is_letter(c.cp)) letters += 1;
     }
-    assert(letters <= s.len); // A letter takes a byte at least
+    assert(letters <= s.len);
     return letters <= 1;
 }
 
 /// Whether `text` begins with the letters and digits of `mark`, ignoring the brackets,
-/// spaces and marks around either, whole characters each: "[12] See…" opens with "12",
-/// as does "12. See…".
+/// spaces and marks around either: "[12] See…" opens with "12", as does "12. See…".
 fn opens_with(text: []const u8, mark: []const u8) bool {
-    const core_start = letters_start(mark);
-    // A mark of symbols only has no letters: nothing between its first and last
-    const core = mark[core_start..@max(core_start, letters_end(mark))];
-    if (core.len == 0) return true; // An asterisk or dagger: nothing to compare
+    const core = letters_of(mark);
+    const only_symbols = core.len == 0;
+    if (only_symbols) return true;
     const start = text[letters_start(text)..];
     if (!std.mem.startsWith(u8, start, core)) return false;
     assert(start.len >= core.len);
-    // "1" opens "1 The note", not "12 Another": the mark goes on only by a character of
-    // its last one's kind. A smaller note set without a space ("1The note", "①这是")
-    // still opens with its mark
     if (start.len == core.len) return true;
     const after = unicode.character_or_replacement(start, @intCast(core.len));
     const last_at = unicode.start_at_or_before(core, @intCast(core.len - 1));
     const last = unicode.character_or_replacement(core, last_at);
-    return !same_kind(last.cp, after.cp);
+    const mark_goes_on = same_kind(last.cp, after.cp);
+    return !mark_goes_on;
+}
+
+/// `s` from its first letter or digit to its last: empty when it has none.
+fn letters_of(s: []const u8) []const u8 {
+    const start = letters_start(s);
+    return s[start..@max(start, letters_end(s))];
 }
 
 /// Whether two characters are both letters, or both numbers: one goes on from the
@@ -139,41 +142,52 @@ fn letters_end(s: []const u8) u32 {
     return end;
 }
 
-/// A short link inside longer text pointing forward is a note reference.
-/// That leaves out contents pages, where the link is the whole line, and
-/// back-links inside notes, which point backward.
+/// Marks each note of a book, whole, by the short links in its text that point forward to
+/// where one starts. A contents line is a link whole, and a note's link back points backward.
 pub fn mark_notes(paragraphs: []book.Paragraph) void {
     for (paragraphs, 0..) |p, i| {
         for (p.links) |l| {
-            // Forward only, to a paragraph of the book
-            if (l.target <= i or l.target >= paragraphs.len) continue;
-            // A page marker partway into a paragraph, a heading or a picture: body, not a
-            // note. (A list of illustrations links its page numbers to such places.)
-            // Notes themselves are often set smaller than the text, so only larger counts.
-            const t = paragraphs[l.target];
-            if (l.inside or t.image != null or t.look.size > book.normal_size) continue;
-            // A link comes from the book: one not over this paragraph's text is no mark
-            if (l.start >= l.end or l.end > p.text.len) continue;
-            const span = l.end - l.start;
-            if (span > max_reference_bytes or span * 2 > p.text.len) continue;
-            const mark = p.text[l.start..l.end];
-            if (!is_mark(mark)) continue;
-            // Smaller than the text: a note only if it opens with the same mark, as
-            // notes do ("1 The…"); a caption a list of pictures links to doesn't
-            if (t.look.size < book.normal_size and !opens_with(t.text, mark)) continue;
+            if (!references_note(paragraphs, @intCast(i), l)) continue;
             paragraphs[l.target].note = true;
             paragraphs[l.target].note_start = true;
         }
     }
+    take_text_after_labels(paragraphs);
+    take_gaps(paragraphs);
+    take_hidden_parts(paragraphs);
+}
 
-    // Some books put the number in its own paragraph, with the text in the next.
+/// Whether link `l` of paragraph `from` is a note's reference. A note may be set smaller than
+/// the text, and then opens with its mark; a heading, a picture or a place inside is body.
+fn references_note(paragraphs: []const book.Paragraph, from: u32, l: book.Link) bool {
+    const text = paragraphs[from].text;
+    const forward = l.target > from and l.target < paragraphs.len;
+    const over_text = l.start < l.end and l.end <= text.len;
+    if (!forward or !over_text) return false;
+    const target = paragraphs[l.target];
+    const target_is_body = l.inside or target.image != null or
+        target.look.size > book.normal_size;
+    if (target_is_body) return false;
+    const span = l.end - l.start;
+    const short = span <= max_reference_bytes and span * 2 <= text.len;
+    if (!short) return false;
+    const mark = text[l.start..l.end];
+    if (!is_mark(mark)) return false;
+    const set_smaller = target.look.size < book.normal_size;
+    return !set_smaller or opens_with(target.text, mark);
+}
+
+/// Some books put a note's number in its own paragraph, with its text in the next.
+fn take_text_after_labels(paragraphs: []book.Paragraph) void {
     for (paragraphs, 0..) |p, i| {
         const label_only = p.note_start and p.text.len <= max_label_bytes;
         if (label_only and i + 1 < paragraphs.len) paragraphs[i + 1].note = true;
     }
+}
 
-    // Short gaps between two notes of a section are the rest of the first note,
-    // unless a gap paragraph itself references a note, which makes it body text.
+/// A short gap between two notes of a section is the rest of the first, or body text when
+/// a paragraph of it references a note itself.
+fn take_gaps(paragraphs: []book.Paragraph) void {
     var previous: ?u32 = null;
     for (paragraphs, 0..) |p, i| {
         if (!p.note_start) continue;
@@ -183,26 +197,24 @@ pub fn mark_notes(paragraphs: []book.Paragraph) void {
         assert(paragraphs[from].note_start);
         if (paragraphs[from].section != p.section or i - from - 1 > max_note_gap) continue;
         const gap = paragraphs[from + 1 .. i];
-        var is_body = false;
-        for (gap) |*g| {
-            if (has_note_reference(g, paragraphs)) is_body = true;
-        }
+        const is_body = for (gap) |*g| {
+            if (has_note_reference(g, paragraphs)) break true;
+        } else false;
         if (is_body) continue;
         for (gap) |*g| g.note = true;
     }
-    take_hidden_parts(paragraphs);
 }
 
 /// A note the book hides, to show it as a reference is tapped, has its later paragraphs
 /// hidden with it: they're the note's, up to what's shown again, or the next section.
 fn take_hidden_parts(paragraphs: []book.Paragraph) void {
-    var inside: ?u32 = null; // The section of the hidden note being passed
+    var hidden_note_section: ?u32 = null;
     for (paragraphs) |*p| {
-        if (!p.hidden) inside = null;
-        if (inside) |section| {
-            if (p.section == section) p.note = true else inside = null;
+        if (!p.hidden) hidden_note_section = null;
+        if (hidden_note_section) |section| {
+            if (p.section == section) p.note = true else hidden_note_section = null;
         }
-        if (p.hidden and p.note_start) inside = p.section;
+        if (p.hidden and p.note_start) hidden_note_section = p.section;
         if (p.note_start) assert(p.note);
     }
 }
@@ -236,7 +248,8 @@ test "short forward references mark their target as a note" {
     };
     mark_notes(&paras);
     try std.testing.expect(paras[2].note);
-    try std.testing.expect(!paras[0].note); // Back-link from the note
+    const links_back = &paras[0];
+    try std.testing.expect(!links_back.note);
     try std.testing.expect(!paras[1].note);
 }
 
@@ -381,29 +394,36 @@ test "a smaller caption a list of pictures links to stays in the text" {
 }
 
 test "a note's mark has a letter at most, counted in any script" {
-    // Which links are marks decides what flows on the page: changing this changes where
-    // saved pages break, so screens/reader/page_store.zig `layout_version` goes up with it
     try std.testing.expect(is_mark("12"));
     try std.testing.expect(is_mark("*"));
     try std.testing.expect(is_mark("a"));
-    try std.testing.expect(is_mark("\u{8a33}")); // 訳: one letter
-    try std.testing.expect(!is_mark("\u{43f}\u{440}\u{438}\u{43c}")); // прим: a word
-    try std.testing.expect(!is_mark("\u{8a33}\u{6ce8}1")); // 訳注1
+    const japanese_one_letter = "\u{8a33}";
+    const russian_word = "\u{43f}\u{440}\u{438}\u{43c}";
+    const japanese_word_numbered = "\u{8a33}\u{6ce8}1";
+    try std.testing.expect(is_mark(japanese_one_letter));
+    try std.testing.expect(!is_mark(russian_word));
+    try std.testing.expect(!is_mark(japanese_word_numbered));
     try std.testing.expect(!is_mark("see"));
 }
 
-test "a note's mark matches its note by whole characters, and a symbol matches any" {
+test "a note's mark matches its note by whole characters" {
     try std.testing.expect(opens_with("[12] See the map.", "12"));
     try std.testing.expect(opens_with("12. See the map.", "[12]"));
     try std.testing.expect(!opens_with("12 Another note", "1"));
-    // Set smaller without a space: the mark still opens it, a letter after a number
+}
+
+test "a mark set small without a space opens its note, unless a word or number goes on" {
     try std.testing.expect(opens_with("1The note itself.", "1"));
     try std.testing.expect(opens_with("\u{2460}\u{8fd9}\u{662f}\u{6ce8}\u{91ca}", "\u{2460}"));
     try std.testing.expect(!opens_with("ab note", "a"));
-    // A dagger or asterisk has nothing to compare: any note
+}
+
+test "a mark of symbols matches any note, with no letter to compare" {
     try std.testing.expect(opens_with("\u{2021} Another note", "\u{2020}"));
     try std.testing.expect(opens_with("A note", "*"));
-    // Marks in other scripts, around no-break spaces
+}
+
+test "a mark in another script matches between no-break spaces, by whole words" {
     try std.testing.expect(opens_with("\u{a0}\u{8a33}\u{a0}See", "\u{8a33}"));
     try std.testing.expect(!opens_with("\u{8a33}\u{6ce8} See", "\u{8a33}"));
 }
@@ -412,7 +432,9 @@ test "a notes file's word names its kind, and no other word does" {
     for (std.enums.values(Kind)) |k| {
         try std.testing.expectEqual(@as(?Kind, k), Kind.from_file_word(k.file_word()));
     }
-    // The numbering line the notes file starts with is never a note
+}
+
+test "the numbering line a notes file starts with names no kind" {
     try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word("numbering-5"));
     try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word(""));
 }

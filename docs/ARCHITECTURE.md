@@ -302,12 +302,12 @@ that named it: till it ends, the device's transfer service is started again, or 
 newer ones need the room. How it's doing is said only while that's fresh. A network
 failure counts only for a transfer tried on a network. Downloads are stuck when one
 fails with its next try further off than the device leaves one at first, which one line
-tells, or when two fail apart enough to be two tries, with none lost between: one moment
-without Wi-Fi is neither. A sync that failed before the one noface asked is said only if
-that one ends in nothing in its 3 minutes, which are its own: a watch that goes on for a
-book coming down doesn't have a later sync, the device's own, taken for it.
-`Health.problem` is settled each time all of it is read; noface's log says when it
-changes.
+tells (how many tries it has had tells nothing: a turn given up to others counts), or
+when two fail apart enough to be two tries, with none lost between: one moment without
+Wi-Fi is neither. A sync that failed before the one noface asked is said only if that
+one ends in nothing in its 3 minutes, which are its own: a watch that goes on for a book
+coming down doesn't have a later sync, the device's own, taken for it. `Health.problem`
+is settled each time all of it is read; noface's log says when it changes.
 
 The services behind them can stop getting anything through once they've run for days,
 the network fine: seen on a Kindle on 2026-12-26 and cured by restarting them; why isn't
@@ -587,6 +587,47 @@ two at once. One wholly inside what's kept of another kind is shown by that one'
 refresh, and one covering it whole is kept in its place. Only one that would reach over
 part of what's kept of another kind, alone or joined, waits for what's kept to be shown
 first. Any other refresh, and a new screen put up, waits for what's kept first.
+
+Page turns made faster than the panel refreshes are summed (`input/input.zig`
+`take_turn`): each touch already waiting is judged against the page on screen, the one the
+finger saw, and one refresh goes straight to where they lead. The first that isn't a turn
+ends the sum. If a finger made it, and the page did change, it's dropped, as it was aimed
+at the page before.
+
+When a tick of the front screen and the event loop's own work (`Wakes.loop_at_us`) are both
+due, the loop's work goes first, so ticks that are always due can't hold off work set for a
+time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's step is,
+comes due only in a wait, so a screen that leaves the strip showing must not tick all the
+time.
+
+## The library's index
+
+`src/library/index.zig` keeps three files in the data folder's `library` folder, each with
+the head of its version and the build it's part of (`base/saved_file.zig`): `records`, a
+record of fixed size for each book, those listed and then those hidden, so nothing that
+looks through the books listed meets a hidden one; `text`, each book's texts; and
+`header`, written last, so a build cut short leaves the old index or none. The user drive's
+FUSE file system faults on a mapped file that's renamed over, so an index is closed before a
+build's files take its place. An index is checked whole as it's opened. After that only
+noface writes it, a record at a time.
+
+How many books it takes (`books_max`) comes from the 3 GB a 32-bit program can address: the
+index maps half, two thirds of it texts, and the rest is for noface's own memory and the open
+book. That is past what a Kindle can hold. A build that finds more says in the log how many
+it left out.
+
+An index is built again when what it was built from has changed (`index.Sources`): the size
+and time of the device's list and of the series and hidden books' files, and the paths of
+the books found on the drive. Looking at each book's own size and time at every load would
+take a second or more for a library of thousands. So a book copied over one of the same name
+is read again at the next build, which sees that its file changed and makes its cover again.
+A build that couldn't read all there is (`Build.incomplete`) keeps what it has, with sources
+that match nothing, so the next load builds again. A folder that can't be listed is no such
+case, or every load would build.
+
+What noface keeps of each book (its place, time read) is merged into the records at every
+load (`builder.sync_states`), from one listing of the data folder. A place that is there but
+can't be read leaves the record as it was, so the book isn't shown unread.
 
 ## Files on the drive
 

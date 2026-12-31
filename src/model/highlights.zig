@@ -2,6 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
+const line_of = @import("../text/line.zig").of;
 const check = @import("../base/check.zig");
 const book_model = @import("book.zig");
 const Pos = book_model.Pos;
@@ -17,7 +18,6 @@ pub const Span = struct {
     last_byte: u32,
 
     pub fn of(lo: book_model.Word, hi: book_model.Word) Span {
-        // Layout never makes a word that ends before it starts.
         assert(lo.start <= lo.end);
         assert(hi.start <= hi.end);
         return .{
@@ -61,9 +61,8 @@ pub fn extent(list: []const Highlight, id: []const u8) ?Span {
     return out;
 }
 
-/// The range after dragging one end to `head`. The other end stays where it
-/// was, even off this page, unless the drag crossed `fixed`, the on-page word
-/// that end sits on.
+/// The range after dragging one end to `head`. The other end stays where it was, even off
+/// this page, or is `fixed`, the on-page word it sits on, once the drag has `crossed` it.
 pub fn dragged(
     whole: Span,
     fixed: book_model.Word,
@@ -78,64 +77,68 @@ pub fn dragged(
     if (grab_start) {
         out.first_para = head.para;
         out.first_byte = head.start;
-        assert(out.last_byte == whole.last_byte); // The other end stays where it was
+        const other_end_stays = out.last_byte == whole.last_byte;
+        assert(other_end_stays);
     } else {
         out.last_para = head.para;
         out.last_byte = head.end;
-        assert(out.first_byte == whole.first_byte);
+        const other_end_stays = out.first_byte == whole.first_byte;
+        assert(other_end_stays);
     }
     return out;
 }
 
-/// The start of `s`, at most `max` bytes, ending at a word and never inside a
-/// character, for showing a highlight or bookmark in a list.
+/// The start of `s`, at most `max` bytes, ending at a word and never inside a character, for
+/// a list of highlights or bookmarks. A byte that isn't UTF-8 is a character of its own.
 pub fn excerpt(s: []const u8, max: u32) []const u8 {
     const trimmed = std.mem.trimStart(u8, s, " ");
     if (trimmed.len <= max) return trimmed;
-    var end = max;
-    end = unicode.start_at_or_before(trimmed, end); // Never inside a character
+    var end = unicode.start_at_or_before(trimmed, max);
     if (std.mem.lastIndexOfScalar(u8, trimmed[0..end], ' ')) |space| {
-        if (space > max / 2) end = @intCast(space); // Before `end`, so below `max`
+        const cuts_little = space > max / 2;
+        if (cuts_little) end = @intCast(space);
     }
     assert(end <= max);
-    // Before a character, never inside one: in text that isn't UTF-8, a stray byte is
-    // a character of its own, so no byte is asserted on here (`start_at_or_before`)
     assert(end <= trimmed.len);
     return trimmed[0..end];
 }
 
-/// Amazon's short position for a place in paragraph `p`: its first position plus the
-/// characters before `byte`. In a picture's words, past its start, the words' first
-/// position (`book_model.number_picture_words`). Null for a paragraph Amazon doesn't
-/// number, and for a place past the largest position, which only a damaged book has.
-/// `locate` turns it back into a place.
+/// Amazon's short position for the place `byte` in paragraph `p`, which `locate` turns back.
+/// Null in a paragraph Amazon doesn't number, or past the largest position (a damaged book).
 pub fn short_at(p: *const book_model.Paragraph, byte: u32) ?u32 {
     assert(byte <= p.text.len);
     const chars = p.characters_before(byte);
-    const in_picture = p.image != null and chars > 0;
-    const numbered = if (in_picture) p.words_position else p.position;
-    const position = numbered orelse return null; // Not numbered
-    // A KFX's positions are sums of its own numbers, which stop at the largest
+    const in_picture_words = p.image != null and chars > 0;
+    const position = (if (in_picture_words) p.words_position else p.position) orelse return null;
     const short = std.math.add(u32, position, chars) catch return null;
     assert(short >= position);
     return short;
 }
 
 /// Finds the paragraph and byte for one of Amazon's short positions.
-pub fn locate(
-    paragraphs: []const book_model.Paragraph,
-    short: u32,
-) ?struct { para: u32, byte: u32 } {
-    var found: ?struct { para: u32, position: u32 } = null;
-    // In a picture's words, numbered after all the text
+pub fn locate(paragraphs: []const book_model.Paragraph, short: u32) ?Place {
+    return locate_in_pictures(paragraphs, short) orelse locate_in_text(paragraphs, short);
+}
+
+const Place = struct { para: u32, byte: u32 };
+
+/// Finds a position in a picture's words, whose numbers come after all the text's
+/// (`book_model.number_picture_words`), as many as the picture has bytes.
+fn locate_in_pictures(paragraphs: []const book_model.Paragraph, short: u32) ?Place {
     for (paragraphs, 0..) |*p, i| {
         const position = p.words_position orelse continue;
-        const size = p.image.?.stored_size(); // As many numbers as it was given
-        if (short < position or short - position > size) continue;
+        const numbers_given = p.image.?.stored_size();
+        if (short < position or short - position > numbers_given) continue;
         return .{ .para = @intCast(i), .byte = p.byte_at(short - position) };
     }
+    return null;
+}
+
+/// Finds a position in the last numbered paragraph that starts at it or before.
+fn locate_in_text(paragraphs: []const book_model.Paragraph, short: u32) ?Place {
+    var found: ?struct { para: u32, position: u32 } = null;
     for (paragraphs, 0..) |p, i| {
-        const position = p.position orelse continue; // Not numbered
+        const position = p.position orelse continue;
         if (position > short) break;
         found = .{ .para = @intCast(i), .position = position };
     }
@@ -151,8 +154,8 @@ pub fn locate(
 /// the device's own notes and noface's own file alike.
 pub const Note = struct { id: []const u8, start: u32, end: u32 };
 
-/// Reads "id|start|end" lines from the annotation database: each laid on the book as
-/// `add` lays a highlight made here, its id copied once into `alloc`.
+/// The highlights of `notes` laid on the book as `add` lays one made here, each id copied
+/// once into `alloc`. A note whose positions aren't the book's is passed over.
 pub fn parse(
     alloc: std.mem.Allocator,
     paragraphs: []const book_model.Paragraph,
@@ -176,9 +179,7 @@ pub fn parse(
 }
 
 /// A highlight's mark in paragraph `para`, from byte `start` to `end`, or null where it
-/// covers no letter: the part in the last paragraph of one that ends where that
-/// paragraph starts, an empty paragraph it crosses, or a device's note whose positions
-/// end where (or before) they start. Every mark covers a letter at least.
+/// covers no letter: every mark covers one at least.
 fn piece(para: u32, start: u32, end: u32) ?book_model.Mark {
     if (end <= start) return null;
     return .{ .para = para, .start = start, .end = end };
@@ -189,14 +190,8 @@ fn overlaps(m: book_model.Mark, w: book_model.Word) bool {
     return w.para == m.para and w.start < m.end and w.end > m.start;
 }
 
-/// An ID for a highlight starting at `short`, taken by none in `list` nor in `stored`:
-/// the IDs of every highlight the book's notes held as it opened, those `parse` could
-/// not place on its text too, as saving under one would write over it. Moving a
-/// highlight's start keeps its ID, so that spot can already be taken by a highlight
-/// elsewhere. A damaged book's positions can reach the largest number, past which
-/// there's no ID to give: `error.PositionTooLarge`, and the highlight can't be saved.
-/// Each id is `prefix` and a number: the device's own, as its notes name them
-/// (src/platform.zig `notes`).
+/// An ID, `prefix` and a number, for a highlight starting at `short` or the nearest number
+/// past it that none in `list` or `stored` (every ID the book's notes held) has.
 pub fn free_id(
     alloc: std.mem.Allocator,
     comptime prefix: []const u8,
@@ -206,14 +201,12 @@ pub fn free_id(
 ) ![]const u8 {
     assert(list.len < std.math.maxInt(u32));
     assert(stored.len < std.math.maxInt(u32) - list.len);
-    // Of `list.len + stored.len + 1` IDs in a row, the two can't hold them all: one is free
-    next: for (0..list.len + stored.len + 1) |offset| {
+    const taken_max = list.len + stored.len;
+    next: for (0..taken_max + 1) |offset| {
         const candidate = std.math.add(u32, short, @intCast(offset)) catch
             return error.PositionTooLarge;
-        // Each candidate written on the stack: only the free one is kept, in `alloc`
         var id_buffer: [id_bytes_max(prefix)]u8 = undefined;
-        const written = std.fmt.bufPrint(&id_buffer, prefix ++ "{d}", .{candidate});
-        const id = written catch unreachable; // Ignored: sized for the largest (id_bytes_max)
+        const id = line_of(&id_buffer, prefix ++ "{d}", .{candidate});
         for (list) |h| {
             if (std.mem.eql(u8, h.id, id)) continue :next;
         }
@@ -222,7 +215,7 @@ pub fn free_id(
         }
         return alloc.dupe(u8, id);
     }
-    unreachable;
+    @panic("more ids are tried than are taken, yet none was free");
 }
 
 /// The longest id a note made here has: its `prefix` and the largest u32.
@@ -231,7 +224,8 @@ pub fn id_bytes_max(comptime prefix: []const u8) u32 {
     return prefix.len + std.fmt.count("{d}", .{std.math.maxInt(u32)});
 }
 
-/// Adds a highlight, one mark per paragraph it crosses.
+/// Adds a highlight, one mark per paragraph it covers a letter of. One whose ends are the
+/// wrong way round, as a damaged note's may be, is put in order.
 pub fn add(
     list: *std.ArrayList(Highlight),
     alloc: std.mem.Allocator,
@@ -239,9 +233,6 @@ pub fn add(
     id: []const u8,
     span_given: Span,
 ) !void {
-    // A damaged record from the annotation database can end before it starts, and
-    // dragging one end of it keeps the other: that's outside data, so it's put in
-    // order rather than stopping the reader.
     const span = ordered(span_given);
     assert(span.first_para <= span.last_para);
     check.that(span.last_para < paragraphs.len, "highlight ends inside the book");
@@ -254,8 +245,8 @@ pub fn add(
         const mark = piece(index, first, last) orelse continue;
         try list.append(alloc, .{ .mark = mark, .id = id });
     }
-    // A mark for each paragraph the highlight covers a letter of, at most one each
-    assert(list.items.len - count_before <= span.last_para - span.first_para + 1);
+    const paragraphs_crossed = span.last_para - span.first_para + 1;
+    assert(list.items.len - count_before <= paragraphs_crossed);
 }
 
 /// `span` with its ends swapped if it ends before it starts.
@@ -274,8 +265,8 @@ fn ordered(span: Span) Span {
     return swapped;
 }
 
-/// Whether `list[i]` is the first mark of its highlight. A highlight keeps a mark per
-/// paragraph it covers; this lists or counts each one once.
+/// Whether `list[i]` is the first mark of its highlight, which has one per paragraph it
+/// covers: for listing or counting each highlight once.
 pub fn first_of_id(list: []const Highlight, i: u32) bool {
     assert(i < list.len);
     for (list[0..i]) |earlier| {
@@ -293,8 +284,8 @@ pub fn count(list: []const Highlight) u32 {
     var highlights: u32 = 0;
     for (0..list.len) |i| highlights += @intFromBool(first_of_id(list, @intCast(i)));
     assert(highlights <= list.len);
-    // The first mark is always the first of its highlight.
-    if (list.len > 0) assert(highlights > 0);
+    const has_a_first = highlights > 0;
+    if (list.len > 0) assert(has_a_first);
     return highlights;
 }
 
@@ -358,19 +349,25 @@ test "short positions find paragraph and byte" {
     try std.testing.expectEqual(@as(u32, 2), a.byte);
     const b = locate(&paras, 107).?;
     try std.testing.expectEqual(@as(u32, 1), b.para);
-    try std.testing.expectEqual(@as(u32, 2), b.byte); // The accent takes two bytes
+    const bytes_after_accent = "\u{e1}".len;
+    try std.testing.expectEqual(@as(u32, bytes_after_accent), b.byte);
     try std.testing.expect(locate(&paras, 50) == null);
 }
 
-test "a picture's words are numbered after the text, which stays where it was" {
-    const picture: book_model.Image = .{ .data = "a dozen bytes", .width = 1, .height = 1 };
-    var drawing = picture;
+/// A drawing whose words are read, and a picture that has none, for the tests.
+const test_picture: book_model.Image = .{ .data = "a dozen bytes", .width = 1, .height = 1 };
+const test_drawing: book_model.Image = drawing: {
+    var drawing = test_picture;
     drawing.svg = true;
+    break :drawing drawing;
+};
+
+test "a picture's words are numbered after the text, which stays where it was" {
     var paras = [_]book_model.Paragraph{
         .{ .text = "abc" },
-        .{ .text = "", .image = drawing },
-        .{ .text = "", .image = picture },
-        .{ .text = "", .image = drawing },
+        .{ .text = "", .image = test_drawing },
+        .{ .text = "", .image = test_picture },
+        .{ .text = "", .image = test_drawing },
         .{ .text = "def" },
     };
     book_model.number_positions(&paras);
@@ -380,29 +377,42 @@ test "a picture's words are numbered after the text, which stays where it was" {
     book_model.number_positions(&paras);
     book_model.number_picture_words(&paras);
     try std.testing.expectEqual(last, short_at(&paras[4], 3).?);
-    // Every place of every paragraph is found again by its number
-    for (&paras, 0..) |*p, para| {
+    try expect_places_found(&paras);
+}
+
+/// Every place of every paragraph is found again by its number.
+fn expect_places_found(paras: []const book_model.Paragraph) !void {
+    assert(paras.len > 0);
+    for (paras, 0..) |*p, para| {
         for (0..p.text.len + 1) |byte| {
-            const at = locate(&paras, short_at(p, @intCast(byte)).?).?;
-            try std.testing.expectEqual(para, at.para);
-            try std.testing.expectEqual(byte, at.byte);
+            const place: Place = .{ .para = @intCast(para), .byte = @intCast(byte) };
+            try std.testing.expectEqual(place, locate(paras, short_at(p, place.byte).?));
         }
     }
-    // Another picture's words don't move with what's read of one
-    const three = short_at(&paras[3], 1).?;
-    paras[1].text = "";
+}
+
+test "a picture's words keep their numbers whatever is read of another's" {
+    var paras = [_]book_model.Paragraph{
+        .{ .text = "one two", .image = test_drawing },
+        .{ .text = "three", .image = test_drawing },
+    };
+    book_model.number_positions(&paras);
     book_model.number_picture_words(&paras);
-    try std.testing.expectEqual(three, short_at(&paras[3], 1).?);
+    const three = short_at(&paras[1], 1).?;
+    paras[0].text = "";
+    book_model.number_picture_words(&paras);
+    try std.testing.expectEqual(three, short_at(&paras[1], 1).?);
 }
 
 test "notes become marks, split across paragraphs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const paras = [_]book_model.Paragraph{ sample("abcdef", 100), sample("ghijkl", 106) };
+    const before_the_book: Note = .{ .id = "outside", .start = 1, .end = 2 };
     const notes = [_]Note{
         .{ .id = "kindle.highlight-101", .start = 101, .end = 104 },
         .{ .id = "kindle.highlight-104", .start = 104, .end = 108 },
-        .{ .id = "outside", .start = 1, .end = 2 }, // Before the book's first position
+        before_the_book,
     };
     const list = try parse(arena.allocator(), &paras, &notes);
     try std.testing.expectEqual(@as(u32, 3), list.len);
@@ -520,16 +530,13 @@ test "a new highlight never takes an ID in use" {
     try std.testing.expectEqualStrings("kindle.highlight-102", after);
 }
 
-test "a new highlight never takes the ID of a stored one that wasn't placed" {
-    // A device's note ending where it starts covers no letter, so `parse` skipped it;
-    // it's still stored under its ID
+test "a new highlight never takes the ID of a stored one that covers no letter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const paragraphs = [_]book_model.Paragraph{.{ .text = "Some text.", .position = 10 }};
-    const notes = [_]Note{
-        .{ .id = "kindle.highlight-12", .start = 12, .end = 12 },
-        .{ .id = "kindle.highlight-14", .start = 14, .end = 17 },
-    };
+    const covers_no_letter: Note = .{ .id = "kindle.highlight-12", .start = 12, .end = 12 };
+    const covers_some: Note = .{ .id = "kindle.highlight-14", .start = 14, .end = 17 };
+    const notes = [_]Note{ covers_no_letter, covers_some };
     const placed = try parse(arena.allocator(), &paragraphs, &notes);
     try std.testing.expect(placed.len == 1);
     try std.testing.expectEqualStrings("kindle.highlight-12", try free_id(
@@ -559,14 +566,16 @@ test "a highlight at the largest position has no ID to take, and never overflows
 test "excerpts end at a word and never split a character" {
     try std.testing.expectEqualStrings("short", excerpt("short", 20));
     try std.testing.expectEqualStrings("one two", excerpt("one two three", 10));
-    try std.testing.expectEqualStrings("caf", excerpt("caf\u{e9}", 4)); // The accent is two bytes
+    const half_an_accent = "caf\u{e9}".len - 1;
+    try std.testing.expectEqualStrings("caf", excerpt("caf\u{e9}", half_an_accent));
     try std.testing.expectEqualStrings("lead", excerpt("  lead", 20));
-    // Text that isn't UTF-8 is cut where it's asked, without stopping noface: a run of
-    // cp1252 dashes (0x97), and Shift-JIS kana, whose second bytes look like UTF-8's
-    const dashes = "a" ++ @as([12]u8, @splat(0x97));
-    try std.testing.expect(excerpt(dashes, 8).len <= 8);
-    const kana_pair = [_]u8{ 0x83, 0x41, 0x83, 0x43, 0x83, 0x45 };
-    const kana = kana_pair ++ kana_pair ++ kana_pair ++ kana_pair;
+}
+
+test "an excerpt of text that isn't UTF-8 is cut where it's asked" {
+    const cp1252_dashes = "a" ++ @as([12]u8, @splat(0x97));
+    try std.testing.expect(excerpt(cp1252_dashes, 8).len <= 8);
+    const shift_jis_kana = [_]u8{ 0x83, 0x41, 0x83, 0x43, 0x83, 0x45 };
+    const kana = shift_jis_kana ++ shift_jis_kana ++ shift_jis_kana ++ shift_jis_kana;
     try std.testing.expect(excerpt(&kana, 10).len <= 10);
 }
 
@@ -606,17 +615,21 @@ test "a highlight's pieces that cover no letter are no marks" {
     };
     var list: std.ArrayList(Highlight) = .empty;
     defer list.deinit(std.testing.allocator);
-    // From the first paragraph's middle to where the third begins: the empty second
-    // and the third's nothing make no marks
-    const span: Span = .{ .first_para = 0, .first_byte = 6, .last_para = 2, .last_byte = 0 };
+    const middle_of_first = 6;
+    const start_of_third = 0;
+    const span: Span = .{
+        .first_para = 0,
+        .first_byte = middle_of_first,
+        .last_para = 2,
+        .last_byte = start_of_third,
+    };
     try add(&list, std.testing.allocator, &paragraphs, "h", span);
     try std.testing.expectEqual(@as(usize, 1), list.items.len);
     try std.testing.expectEqual(@as(u32, 0), list.items[0].mark.para);
     for (list.items) |h| try std.testing.expect(h.mark.start < h.mark.end);
 }
 
-test "finding a free id keeps only the one it gives" {
-    // Ids 12 to 14 taken: 15 is given, and nothing else is left allocated
+test "finding a free id leaves nothing allocated but the one it gives" {
     const stored = [_][]const u8{
         "kindle.highlight-12",
         "kindle.highlight-13",

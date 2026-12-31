@@ -1,8 +1,7 @@
-//! Looking through the library's index (index.zig): every book's id sorted in memory,
-//! 8 bytes a book, by the same comparisons `model/catalog.zig` sorts a list with; then,
-//! beside each, how many of the books up to it the filter and search let through, so
-//! the page shown is found by halves. The rest (the book to continue, a series' next,
-//! the totals for the stats) are each one pass over the records.
+//! Looking through the library's index (index.zig): every book's id sorted in memory, 8
+//! bytes a book, as `model/catalog.zig` sorts a list; then, beside each, how many of the
+//! books up to it the filter and search let through, so a page is found by halves. The rest
+//! are each one pass over the records.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
@@ -13,9 +12,8 @@ const builder = @import("builder.zig");
 /// A book's id, and a number to go by: what `sort`, `count_through` and `page` work on.
 pub const Item = index.Item;
 
-/// What the library uses beside its books read back, taken once at startup: an item for
-/// every book it can hold, and the buffers a build writes through. One library uses
-/// them at a time.
+/// What the library uses beside its books read back, taken once at startup and used by one
+/// library at a time: an item for every book it can hold, and a build's buffers.
 pub const Shared = struct {
     items: []Item,
     buffers: builder.Buffers,
@@ -35,8 +33,7 @@ pub const Shared = struct {
     }
 };
 
-/// The books of `ix` in `part` (listed, or hidden) in `items`, sorted by `order`: as
-/// many of them as there are.
+/// The books of `ix` in `part` in `items`, sorted by `order`: as many of them as there are.
 pub fn sort(
     ix: *const index.Index,
     items: []Item,
@@ -54,13 +51,8 @@ pub fn sort(
     return sorted;
 }
 
-/// The books of an index, for `catalog.sort_by`: by their numbers first, which needn't
-/// find their texts, and whole only where those don't tell. Recently, an item's key is
-/// when its book was last read or added, the later (`catalog.Numbers.latest`); by date
-/// added, when it was added: each seconds since
-/// 1970, which a u32 holds till 2106 (`catalog.series_last_max`), so comparing two
-/// reads no record. By series, it's when its series was last read; by author, where its
-/// author's surname is in their name: its start, then its length, 16 bits each.
+/// The books of an index, for `catalog.sort_by`: by an item's key first, set to a number of
+/// the book's its order goes by, so that comparing two need read no record.
 const Books = struct {
     ix: *const index.Index,
     order: catalog.Order,
@@ -72,8 +64,10 @@ const Books = struct {
             .series => if (e.series) |*s| {
                 s.last = item.key;
             },
-            .author => e.surname = e.author[item.key >> 16 ..][0 .. item.key & 0xffff],
-            // The key's numbers, compared before the entry is found
+            .author => {
+                const surname: SurnameAt = @bitCast(item.key);
+                e.surname = e.author[surname.start..][0..surname.len];
+            },
             .recent, .progress, .title, .added => {},
         }
         if (b.order == .author) assert(e.surname.len <= e.author.len);
@@ -83,17 +77,18 @@ const Books = struct {
     /// What book `item` is compared by first, only what the order compares filled: from
     /// its key (`set_numbers`), or its record.
     pub fn numbers(b: Books, item: Item) catalog.Numbers {
-        assert(b.order.numbers_first()); // Asked only in an order that goes by them
+        assert(b.order.numbers_first());
         assert(item.id < b.ix.header.records());
         return switch (b.order) {
             .recent => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .added => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .progress => .of(b.ix.numbers(item.id)),
-            .title, .author, .series => unreachable, // Asserted above
+            .title, .author, .series => @panic("an order of texts compares no numbers first"),
         };
     }
 
-    /// Book `item`'s key set to the number its order compares first, when one fits it.
+    /// Book `item`'s key set to the time its order compares first, in seconds since 1970, or
+    /// 0 in an order that goes by more than a key holds.
     pub fn set_numbers(b: Books, item: *Item) void {
         assert(b.order.numbers_first());
         const max = catalog.series_last_max;
@@ -101,11 +96,14 @@ const Books = struct {
         item.key = switch (b.order) {
             .recent => @intCast(@min(of_book.latest(), max)),
             .added => @intCast(@min(of_book.added, max)),
-            .progress => 0, // Its record read as it's compared: more than a key holds
-            .title, .author, .series => unreachable, // Asserted above
+            .progress => 0,
+            .title, .author, .series => @panic("an order of texts sets no numbers"),
         };
         if (b.order == .recent) assert(item.key <= of_book.latest());
     }
+
+    /// Where in its author's name a book's surname is, as an item's key.
+    const SurnameAt = packed struct(u32) { len: u16, start: u16 };
 
     pub fn set_surname(b: Books, item: *Item) void {
         assert(b.order == .author);
@@ -113,20 +111,21 @@ const Books = struct {
         const surname = catalog.surname(author);
         const start = @intFromPtr(surname.ptr) - @intFromPtr(author.ptr);
         comptime assert(index.text_bytes_max <= std.math.maxInt(u16));
-        assert(start + surname.len <= author.len); // A part of the name
-        item.key = @intCast(start << 16 | surname.len);
+        assert(start + surname.len <= author.len);
+        const at: SurnameAt = .{ .start = @intCast(start), .len = @intCast(surname.len) };
+        item.key = @bitCast(at);
     }
 
+    /// Book `item`'s key set to when its series was last read, as `sort_by` gives it.
     pub fn set_series_last(_: Books, item: *Item, last: u64) void {
         comptime assert(catalog.series_last_max == std.math.maxInt(u32));
-        item.key = @intCast(last); // At most `series_last_max`, as sort_by gives it
+        assert(last <= catalog.series_last_max);
+        item.key = @intCast(last);
     }
 };
 
 /// Sets each item's key to how many of the books up to it `view` lets through, but
-/// `leave_out`: how many in all. `sorted` names books of `books` by id (`at`): a
-/// part's books of an index (`ById`) as `sort` gave them, or a list's in its order
-/// (`catalog.InList`).
+/// `leave_out`: how many in all. `sorted` names books of `books` by id (`at`).
 pub fn count_through(
     books: anytype,
     sorted: []Item,
@@ -151,8 +150,8 @@ pub fn count_through(
 pub fn page(sorted: []const Item, first: u32, end: u32, ids: []u32) u32 {
     assert(first <= end);
     assert(end - first <= ids.len);
-    // The first book let through after `first` others: its count is `first + 1`
-    var at = std.sort.lowerBound(Item, sorted, first + 1, struct {
+    const count_of_first = first + 1;
+    var at = std.sort.lowerBound(Item, sorted, count_of_first, struct {
         fn order(through: u32, item: Item) std.math.Order {
             return std.math.order(through, item.key);
         }
@@ -162,7 +161,8 @@ pub fn page(sorted: []const Item, first: u32, end: u32, ids: []u32) u32 {
     for (sorted[at..]) |item| {
         if (filled == end - first) break;
         at += 1;
-        if (item.key == before) continue; // Not let through: its count is the last one's
+        const let_through = item.key > before;
+        if (!let_through) continue;
         assert(item.key == before + 1);
         ids[filled] = item.id;
         filled += 1;
@@ -186,10 +186,8 @@ pub const ById = struct {
     }
 };
 
-/// The books of one part of an index (listed, or hidden), by their place in it, the
-/// first 0: for the catalog's rules that look through books (`catalog.pick_hero`,
-/// `catalog.next_in_series`), which give back a place, `id` the book's id at it. So a
-/// rule looks through one part alone, as a series stays within its part.
+/// The books of one part of an index, by their place in it, the first 0: for the catalog's
+/// rules that look through books, one part alone, and give back a place.
 pub const InPart = struct {
     ix: *const index.Index,
     part: index.Part,
@@ -223,7 +221,8 @@ pub fn first_matches(
     var found: u32 = 0;
     for (sorted) |item| {
         if (!catalog.matches_query(ix.entry(item.id), words)) continue;
-        if (found == ids.len) return found + 1; // More than fit
+        const fits = found < ids.len;
+        if (!fits) return found + 1;
         ids[found] = item.id;
         found += 1;
     }
@@ -240,8 +239,7 @@ pub const Totals = struct {
     seconds_this_year: u64 = 0,
 };
 
-/// The library's totals; "this year" is from `year_start`, a day as the journal counts
-/// them, by `day_of`.
+/// The library's totals; "this year" is from `year_start`, a day as `day_of` gives one.
 pub fn totals(
     ix: *const index.Index,
     year_start: i32,
@@ -256,7 +254,7 @@ pub fn totals(
         if (e.in_progress()) t.in_progress += 1;
         if (e.last == 0 or day_of(e.last, utc_offset) < year_start) continue;
         if (e.is_read()) t.finished_this_year += 1;
-        t.seconds_this_year += e.seconds_read;
+        t.seconds_this_year +|= e.seconds_read;
     }
     assert(t.books == ix.header.count);
     assert(t.finished + t.in_progress <= t.books);
@@ -268,8 +266,8 @@ fn test_through(filter: catalog.Filter, words: []const u8) catalog.Through {
     return .{ .filter = filter, .words = words, .documents = "/d", .lists = &.every };
 }
 
-/// The indexes of `entries` `through` lets through, but `leave_out`, in order: by
-/// `count_through` and `page`, as the library finds a page's books.
+/// The indexes of `entries` `through` lets through, but `leave_out`, in order, as the
+/// library finds a page's books.
 fn test_shown(
     entries: []const catalog.Entry,
     through: catalog.Through,

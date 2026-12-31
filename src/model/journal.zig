@@ -1,12 +1,13 @@
-//! The reading journal: how long was read each day, how many pages, and how many
-//! books were finished, for the stats screen. Days are local calendar days, counted
-//! from 1970. Every day is kept in the file, for good; memory holds the last `kept`
-//! (about a year and a month, all the stats look at day by day) and, for a streak
-//! longer than that, how many reading days in a row came just before them.
+//! The reading journal: how long was read each day, how many pages, and how many books were
+//! finished, by local calendar days counted from 1970. The file keeps every day, for good;
+//! memory the last `kept`, all the stats look at day by day, and how many reading days in a
+//! row came just before them.
 const std = @import("std");
 const assert = std.debug.assert;
 const calendar = @import("../base/calendar.zig");
+const line_of = @import("../text/line.zig").of;
 
+/// How many days memory holds: about a year and a month.
 pub const kept = 400;
 
 pub const Day = struct { day: i32, seconds: u32 = 0, pages: u32 = 0, finished: u16 = 0 };
@@ -15,27 +16,24 @@ pub const Day = struct { day: i32, seconds: u32 = 0, pages: u32 = 0, finished: u
 pub const streak_seconds = 60;
 
 pub const Journal = struct {
+    /// Oldest first.
     days: [kept]Day = undefined,
-    len: u32 = 0, // Oldest first
-    /// Reading days in a row, in the file, ending the day before `days[0]`: what a
-    /// streak reaching back past the days in memory adds.
+    len: u32 = 0,
+    /// Reading days in a row, in the file, ending the day before `days[0]`.
     run_before: u32 = 0,
 
-    fn find(j: *Journal, day: i32) *Day {
+    /// The entry of `day`, or the last one's when the clock was set back before it, so time
+    /// is never counted in days gone by.
+    fn day_entry(j: *Journal, day: i32) *Day {
         assert(j.len <= kept);
-        if (j.len > 0 and j.days[j.len - 1].day == day) return &j.days[j.len - 1];
-        // A new day, or the clock went back: start a new entry, dropping the oldest
-        // when full. An older day than the last is treated as the last, so totals
-        // never go back in time.
-        if (j.len > 0 and day < j.days[j.len - 1].day) return &j.days[j.len - 1];
+        if (j.len > 0 and day <= j.days[j.len - 1].day) return &j.days[j.len - 1];
         if (j.len == kept) {
-            // The oldest leaves memory, not the file: a streak through it carries on
             j.run_before = run_after(j.run_before, j.days[0], j.days[1].day);
             std.mem.copyForwards(Day, j.days[0 .. kept - 1], j.days[1..kept]);
             j.len -= 1;
         }
         assert(j.len < kept);
-        if (j.len > 0) assert(j.days[j.len - 1].day < day); // Days stay in order
+        if (j.len > 0) assert(j.days[j.len - 1].day < day);
         j.days[j.len] = .{ .day = day };
         j.len += 1;
         return &j.days[j.len - 1];
@@ -44,7 +42,7 @@ pub const Journal = struct {
     /// Time and pages read, counted on `day`.
     pub fn add(j: *Journal, day: i32, seconds: u32, pages: u32) void {
         if (seconds == 0 and pages == 0) return;
-        const d = j.find(day);
+        const d = j.day_entry(day);
         d.seconds +|= seconds;
         d.pages +|= pages;
         assert(d.seconds >= seconds);
@@ -53,15 +51,14 @@ pub const Journal = struct {
 
     /// A book finished on `day`.
     pub fn finish(j: *Journal, day: i32) void {
-        const d = j.find(day);
+        const d = j.day_entry(day);
         d.finished +|= 1;
         assert(d.finished > 0);
         assert(j.len > 0);
     }
 
-    /// A book marked finished then unread: taken back from the last day, up to `day`,
-    /// that counted one. Which day the book itself was counted on isn't kept; when
-    /// marked and unmarked in one sitting, as is usual, it's that day.
+    /// A book marked finished then unread: taken back from the last day, up to `day`, that
+    /// counted one, whichever day the book itself was counted on.
     pub fn unfinish(j: *Journal, day: i32) void {
         assert(j.len <= kept);
         var i = j.len;
@@ -103,13 +100,11 @@ pub const Journal = struct {
         var at = day;
         if (j.get(day).seconds < streak_seconds) at -= 1;
         var n: u32 = 0;
-        // Bounded: a day missing from the journal ends the streak, so it runs at most
-        // one step for each day kept.
         while (j.get(at).seconds >= streak_seconds) : (at -= 1) n += 1;
         assert(n <= j.len);
         assert(at < day);
-        // Every day back to the first in memory read: the run before it goes on
-        if (j.len > 0 and at == j.days[0].day - 1) n += j.run_before;
+        const all_in_memory_read = j.len > 0 and at == j.days[0].day - 1;
+        if (all_in_memory_read) n += j.run_before;
         return n;
     }
 
@@ -135,27 +130,25 @@ pub const Journal = struct {
 /// Reading days in a row ending the day before `next_day`, given `day` and the run
 /// that ended the day before it.
 fn run_after(run_before_day: u32, day: Day, next_day: i32) u32 {
-    assert(next_day > day.day); // Days stay in order
+    assert(next_day > day.day);
     const read = day.seconds >= streak_seconds;
     const run: u32 = if (read) run_before_day + 1 else 0;
     return if (next_day == day.day + 1) run else 0;
 }
 
-/// The local calendar day of a Unix time, `utc_offset` seconds east of UTC. A clock
-/// reset to 1970 and set west of UTC reads before it, which is no day the journal
-/// counts: such a time is day 0. A time from a damaged file, past any day a day's
-/// number holds, is the last of them.
+/// The local calendar day of a Unix time, `utc_offset` seconds east of UTC, held within the
+/// days the journal counts, from 0 on.
 pub fn day_of(unix: u64, utc_offset: i64) i32 {
-    // `date`'s offset, read: a zone's is within a day either way
-    const offset = std.math.clamp(utc_offset, -std.time.s_per_day, std.time.s_per_day);
-    const seconds: i64 = @intCast(@min(unix, std.math.maxInt(i64) - std.time.s_per_day));
+    const zone_max = std.time.s_per_day;
+    const offset = std.math.clamp(utc_offset, -zone_max, zone_max);
+    const seconds: i64 = @intCast(@min(unix, std.math.maxInt(i64) - zone_max));
     const day = @divFloor(seconds + offset, std.time.s_per_day);
     return @intCast(std.math.clamp(day, 0, std.math.maxInt(i32)));
 }
 
 /// The first day of the year `day` falls in.
 pub fn year_start(day: i32) i32 {
-    assert(day >= 0); // Days are from 1970: `day_of` and the file's days never go before
+    assert(day >= 0);
     const es = std.time.epoch.EpochDay{ .day = @intCast(day) };
     const year = es.calculateYearDay().year;
     var start: i32 = 0;
@@ -166,40 +159,38 @@ pub fn year_start(day: i32) i32 {
     return start;
 }
 
-/// Weekday of a day, 0 for Monday, as the week of the reading stats starts: the
-/// calendar's, which counts from Sunday, moved on a day.
+/// Weekday of a day, 0 for Monday, as the week of the reading stats starts.
 pub fn weekday(day: i32) u32 {
     const week = calendar.days_per_week;
-    // Each a day back, Sunday round to the week's end
-    const monday_first = (calendar.weekday_of(day) + week - 1) % week;
+    const sunday_first = calendar.weekday_of(day);
+    const monday_first = (sunday_first + week - 1) % week;
     assert(monday_first < week);
     return monday_first;
 }
 
 const format_tag = "journal 1";
 
-/// The longest line a day can take: an i32, two u32s and a u16, three spaces, a newline.
+/// The longest line a day can take.
 const day_line_size_max = std.fmt.count("{d} {d} {d} {d}\n", .{
     std.math.minInt(i32), std.math.maxInt(u32), std.math.maxInt(u32), std.math.maxInt(u16),
 });
 
 comptime {
-    assert(kept > 366); // Over a year, so a year so far always fits
+    const days_in_a_year_max = 366;
+    assert(kept > days_in_a_year_max);
     assert(day_line_size_max <= 40);
     assert(format_tag.len + 1 <= 16);
 }
 
-/// The saved journal: its last `kept` days, and the reading run before them. The file
-/// sits on the USB drive and must never stop noface, nor lose more than it must: a line
-/// that doesn't read (a torn write, a power cut) is passed over, and the rest kept.
+/// The saved journal: its last `kept` days, and the reading run before them. A line that
+/// doesn't read, as one torn by a power cut, is passed over, and the rest kept.
 pub fn parse(content: []const u8) Journal {
     const days = count_days(content);
     var j = Journal{};
     var lines: Days = .init(content);
-    // The days older than memory holds: only the run of reading days they end with
     var previous: ?Day = null;
     for (0..days -| kept) |_| {
-        const d = lines.next().?.day; // Counted by `count_days`, which reads them alike
+        const d = lines.next().?.day;
         if (previous) |p| j.run_before = run_after(j.run_before, p, d.day);
         previous = d;
     }
@@ -220,22 +211,22 @@ fn count_days(content: []const u8) u32 {
     var lines: Days = .init(content);
     var count: u32 = 0;
     while (lines.next()) |_| count += 1;
-    assert(count <= content.len); // A day takes a line, and a line some bytes
+    assert(count <= content.len);
     return count;
 }
 
-/// The days of a journal file, a line at a time, in order. A line that isn't a day
-/// (the tag, a blank line, one torn or damaged) or that comes out of order is passed
-/// over: damage costs that line and nothing else.
+/// The days of a journal file, a line at a time, in order: a line that isn't a day, or that
+/// comes out of order, is passed over.
 const Days = struct {
     lines: std.mem.TokenIterator(u8, .scalar),
-    last: ?i32 = null, // The day read last, which the next must come after
+    /// The day read last, which the next must come after.
+    last: ?i32 = null,
 
     /// A day, and where its line starts in the file.
     const Line = struct { day: Day, start: u32 };
 
     fn init(content: []const u8) Days {
-        assert(content.len <= std.math.maxInt(u32)); // Mapped on a 32-bit device
+        assert(content.len <= std.math.maxInt(u32));
         return .{ .lines = std.mem.tokenizeScalar(u8, content, '\n') };
     }
 
@@ -246,8 +237,8 @@ const Days = struct {
                 if (day.day <= last) continue;
             }
             d.last = day.day;
-            // The tokenizer stops at the line's end
-            const start = d.lines.index - text.len;
+            const line_end = d.lines.index;
+            const start = line_end - text.len;
             assert(std.mem.eql(u8, d.lines.buffer[start..][0..text.len], text));
             return .{ .day = day, .start = @intCast(start) };
         }
@@ -255,10 +246,9 @@ const Days = struct {
     }
 };
 
-// Assertions: it reads a line of the journal file, which sits on the USB drive: outside data.
+/// The day `line` of the file tells of, or null for one that tells of none.
 fn parse_day(line: []const u8) ?Day {
     var f = std.mem.tokenizeScalar(u8, line, ' ');
-    // Unsigned: days are from 1970, and one before it is no line of the journal's
     const day = std.fmt.parseInt(u31, f.next() orelse return null, 10) catch return null;
     const seconds = std.fmt.parseInt(u32, f.next() orelse return null, 10) catch return null;
     const pages = std.fmt.parseInt(u32, f.next() orelse return null, 10) catch return null;
@@ -266,18 +256,15 @@ fn parse_day(line: []const u8) ?Day {
     return .{ .day = day, .seconds = seconds, .pages = pages, .finished = finished };
 }
 
-/// The lines of the journal file `content` for days before `first_day`, which memory
-/// no longer holds, to be written again ahead of those it does: all of them when
-/// memory holds no day (null). As they are in the file, from its first day on, lines
-/// that don't read among them (`parse` passes over them); then a line break when the
-/// file's last line had none, so the next line written starts a line of its own.
+/// The lines of the file `content` for days before `first_day`, all with null, as they are
+/// there from its first day on, for writing back; then a line break if they end without one.
 pub fn older_lines(content: []const u8, first_day: ?i32) [2][]const u8 {
     var lines: Days = .init(content);
-    const first = lines.next() orelse return .{ "", "" }; // No day in it: none to keep
+    const first = lines.next() orelse return .{ "", "" };
     var end: u32 = @intCast(content.len);
     var at: ?Days.Line = first;
     while (at) |line| : (at = lines.next()) {
-        const memory_first = first_day orelse break; // Memory holds none: all of them
+        const memory_first = first_day orelse break;
         if (line.day.day >= memory_first) {
             end = line.start;
             break;
@@ -292,19 +279,22 @@ pub fn older_lines(content: []const u8, first_day: ?i32) [2][]const u8 {
 /// The journal's tag line, which `format` starts with, so older lines can follow it.
 pub const tag_line_bytes: u32 = format_tag.len + 1;
 
-/// Writes the journal into `buf`, a line a day: sized for the longest, so whole.
+/// Writes the journal into `buf`, a line a day.
 pub fn format(buf: *[max_format_bytes]u8, j: *const Journal) []const u8 {
     assert(j.len <= kept);
-    var w: std.Io.Writer = .fixed(buf);
-    // Ignored: the buffer holds the tag and every day kept at its longest
-    w.print("{s}\n", .{format_tag}) catch unreachable;
+    const tag_line = format_tag ++ "\n";
+    comptime assert(tag_line.len == tag_line_bytes);
+    buf[0..tag_line.len].* = tag_line.*;
+    var len: u32 = tag_line.len;
     for (j.days[0..j.len]) |d| {
+        var line_buffer: [day_line_size_max]u8 = undefined;
         const fields = .{ d.day, d.seconds, d.pages, d.finished };
-        // Ignored: as above
-        w.print("{d} {d} {d} {d}\n", fields) catch unreachable;
+        const line = line_of(&line_buffer, "{d} {d} {d} {d}\n", fields);
+        assert(line[line.len - 1] == '\n');
+        @memcpy(buf[len..][0..line.len], line);
+        len += @intCast(line.len);
     }
-    assert(w.buffered().len >= tag_line_bytes);
-    return w.buffered();
+    return buf[0..len];
 }
 
 pub const max_format_bytes = tag_line_bytes + kept * day_line_size_max;
@@ -333,12 +323,14 @@ test "streaks run back from today, or yesterday until today has reading" {
     var j = Journal{};
     j.add(10, 600, 1);
     j.add(11, 600, 1);
-    j.add(12, 30, 1); // Under a minute: not a reading day
+    const under_a_minute = 30;
+    j.add(12, under_a_minute, 1);
     j.add(13, 600, 1);
     j.add(14, 600, 1);
-    try std.testing.expectEqual(@as(u32, 2), j.streak(14));
-    try std.testing.expectEqual(@as(u32, 2), j.streak(15)); // Nothing yet today
-    try std.testing.expectEqual(@as(u32, 0), j.streak(16)); // Yesterday missed
+    const last_read = 14;
+    try std.testing.expectEqual(@as(u32, 2), j.streak(last_read));
+    try std.testing.expectEqual(@as(u32, 2), j.streak(last_read + 1));
+    try std.testing.expectEqual(@as(u32, 0), j.streak(last_read + 2));
 }
 
 test "the oldest days leave memory when full, and a streak through them goes on" {
@@ -352,18 +344,20 @@ test "the oldest days leave memory when full, and a streak through them goes on"
 
 test "every day stays in the file, and a streak over years is counted whole" {
     const days = 3 * 365;
+    const first_day = 1000;
+    const day_not_read = 10;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(std.testing.allocator);
     try text.appendSlice(std.testing.allocator, format_tag ++ "\n");
     for (0..days) |i| {
-        // One day without reading, early on: the streak starts after it
-        const seconds: u32 = if (i == 10) 0 else 600;
-        try text.print(std.testing.allocator, "{d} {d} 1 0\n", .{ 1000 + i, seconds });
+        const seconds: u32 = if (i == day_not_read) 0 else 600;
+        const fields = .{ first_day + i, seconds };
+        try text.print(std.testing.allocator, "{d} {d} 1 0\n", fields);
     }
     const j = parse(text.items);
     try std.testing.expectEqual(@as(u32, kept), j.len);
-    try std.testing.expectEqual(@as(u32, days - 11), j.streak(1000 + days - 1));
-    // Saving writes back the days memory no longer holds, then those it does
+    const read_since = days - (day_not_read + 1);
+    try std.testing.expectEqual(@as(u32, read_since), j.streak(first_day + days - 1));
     const older = older_lines(text.items, j.days[0].day);
     try std.testing.expectEqual(@as(usize, days - kept), std.mem.count(u8, older[0], "\n"));
     try std.testing.expectEqualStrings("", older[1]);
@@ -388,23 +382,26 @@ fn test_save(buf: []u8, content: []const u8, j: *const Journal) ![]const u8 {
 }
 
 test "a damaged line costs only itself, now and after the next save" {
-    // A torn tag, blank lines, a damaged and an out-of-order day, and no final break
-    const content = "jour\n\n100 600 1 0\n10x 60 1 0\n\n101 600 2 0\n99 1 1 0\n102 60 1 1";
+    const torn_tag = "jour";
+    const damaged_day = "10x 60 1 0";
+    const out_of_order = "99 1 1 0";
+    const content = torn_tag ++ "\n\n100 600 1 0\n" ++ damaged_day ++ "\n\n101 600 2 0\n" ++
+        out_of_order ++ "\n102 60 1 1";
     const j = parse(content);
     try std.testing.expectEqual(3, j.len);
     try std.testing.expectEqual(@as(u32, 600), j.get(101).seconds);
     try std.testing.expectEqual(@as(u16, 1), j.get(102).finished);
-    // Memory holds every day: none of them are written twice
     var buf: [1024]u8 = undefined;
     const saved = try test_save(&buf, content, &j);
     try std.testing.expectEqualStrings("journal 1\n100 600 1 0\n101 600 2 0\n102 60 1 1\n", saved);
 }
 
 test "the days memory no longer holds are kept as they are, damage and all" {
+    const today = 20_001;
     var j = Journal{};
-    j.add(20_001, 60, 1); // Today, after the last line in the file, which has no break
+    j.add(today, 60, 1);
     const content = "journal 1\n19999 5 1 0\nbroken\n20000 10 2 0";
-    const older = older_lines(content, 20_001);
+    const older = older_lines(content, today);
     try std.testing.expectEqualStrings("19999 5 1 0\nbroken\n20000 10 2 0", older[0]);
     try std.testing.expectEqualStrings("\n", older[1]);
     var buf: [1024]u8 = undefined;
@@ -412,8 +409,10 @@ test "the days memory no longer holds are kept as they are, damage and all" {
     const back = parse(saved);
     try std.testing.expectEqual(3, back.len);
     try std.testing.expectEqual(@as(u32, 10), back.get(20_000).seconds);
-    try std.testing.expectEqual(@as(u32, 60), back.get(20_001).seconds);
-    // A file with no day in it keeps nothing, and memory's days are all that's written
+    try std.testing.expectEqual(@as(u32, 60), back.get(today).seconds);
+}
+
+test "a file with no day in it has no line to keep" {
     try std.testing.expectEqualStrings("", older_lines("not a journal\n", 5)[0]);
     try std.testing.expectEqualStrings("1 2 3 4\n", older_lines("not a journal\n1 2 3 4\n", 5)[0]);
 }
@@ -436,11 +435,17 @@ test "a book marked finished, unread and finished again counts once" {
     j.unfinish(19_800);
     j.finish(19_800);
     try std.testing.expectEqual(@as(u32, 2), j.since(19_000, 19_900).finished);
-    j.unfinish(19_900); // Taken from the last day that counted one
+}
+
+test "a book marked unread is taken from the last day that counted one, none below none" {
+    var j = Journal{};
+    j.finish(19_700);
+    j.finish(19_800);
+    j.unfinish(19_900);
     try std.testing.expectEqual(@as(u16, 0), j.get(19_800).finished);
     try std.testing.expectEqual(@as(u16, 1), j.get(19_700).finished);
     j.unfinish(19_900);
-    j.unfinish(19_900); // None left to take back
+    j.unfinish(19_900);
     try std.testing.expectEqual(@as(u32, 0), j.since(19_000, 19_900).finished);
 }
 
@@ -459,19 +464,30 @@ test "journal survives saving, and a line that isn't a day in order is passed ov
     try std.testing.expectEqual(@as(usize, 0), parse("journal 1\n-5 1 1 0\n").len);
 }
 
-test "calendar helpers" {
+test "a time is a day the journal counts, even from a clock reset or a damaged file" {
+    const day_last = std.math.maxInt(i32);
+    const west = -3600;
+    const east = 3600;
     try std.testing.expectEqual(@as(i32, 0), day_of(3600, 0));
-    // A damaged file's time is the last day, never a stop
-    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), day_of(std.math.maxInt(u64), 0));
-    // A clock reset to 1970, west of UTC: day 0, not before it
-    try std.testing.expectEqual(@as(i32, 0), day_of(0, -3600));
-    try std.testing.expectEqual(@as(i32, 0), year_start(day_of(0, -3600)));
+    try std.testing.expectEqual(@as(i32, day_last), day_of(std.math.maxInt(u64), 0));
+    try std.testing.expectEqual(@as(i32, 0), day_of(0, west));
+    try std.testing.expectEqual(@as(i32, 0), year_start(day_of(0, west)));
+    const half_past_eleven_pm = 86400 - 1800;
+    try std.testing.expectEqual(@as(i32, 1), day_of(half_past_eleven_pm, east));
+}
+
+test "a line of a day before 1970 is none of the journal's" {
     try std.testing.expectEqual(null, parse_day("-5 1 1 0"));
-    // Past midnight an hour east
-    try std.testing.expectEqual(@as(i32, 1), day_of(86400 - 1800, 3600));
-    try std.testing.expectEqual(@as(u32, 3), weekday(0)); // Thursday
-    // 2026-11-10 is day 20767, a Tuesday; 2026 began on day 20454
-    try std.testing.expectEqual(@as(i32, 20454), year_start(20767));
-    try std.testing.expectEqual(@as(i32, 20454), year_start(20454));
-    try std.testing.expectEqual(@as(u32, 1), weekday(20767));
+}
+
+test "a day's year starts on its first, and its week on Monday" {
+    const thursday = 3;
+    const day_1970_01_01 = 0;
+    try std.testing.expectEqual(@as(u32, thursday), weekday(day_1970_01_01));
+    const tuesday = 1;
+    const day_2026_01_01 = 20454;
+    const day_2026_11_10 = 20767;
+    try std.testing.expectEqual(@as(u32, tuesday), weekday(day_2026_11_10));
+    try std.testing.expectEqual(@as(i32, day_2026_01_01), year_start(day_2026_11_10));
+    try std.testing.expectEqual(@as(i32, day_2026_01_01), year_start(day_2026_01_01));
 }

@@ -1,14 +1,6 @@
 //! Looking words up in noface's own dictionary files, built from Wiktionary by
-//! tools/build_dictionary.zig. A file is:
-//!
-//!   "NFDICT1\n", then the entry count as u32, then count + 1 offsets as u32 (all
-//!   little-endian), then the entries back to back. Entry i runs from offsets[i] to
-//!   offsets[i + 1] in the part after the offsets: its key, a zero byte, the word as
-//!   written, a zero byte, then lines of definition.
-//!
-//! Keys are folded (lowercase, accents off, as search folds them) and sorted, so a
-//! lookup is a binary search. A definition line is a part of speech ("noun"), a
-//! numbered sense ("1 a large house"), or "=run", meaning "see run too".
+//! tools/build_dictionary.zig: a header, where each entry starts, and the entries sorted by
+//! key (`Written`), so a lookup is a binary search. A test below spells a file out.
 const std = @import("std");
 const assert = std.debug.assert;
 const search = @import("search.zig");
@@ -22,13 +14,18 @@ const offsets_start = magic.len + offset_bytes;
 const offset_bytes = @sizeOf(u32);
 
 comptime {
-    assert(magic.len == 8);
-    assert(offsets_start % offset_bytes == 0); // The offsets are u32s, aligned in the file
+    const mapped_header_bytes = 8;
+    assert(magic.len == mapped_header_bytes);
+    const offsets_aligned = offsets_start % offset_bytes == 0;
+    assert(offsets_aligned);
 }
 
 pub const Entry = struct {
-    word: []const u8, // As the dictionary writes it, like "Polish"
-    text: []const u8, // Its definition lines
+    /// As the dictionary writes it, like "Polish".
+    word: []const u8,
+    /// Its lines: a part of speech ("noun"), a numbered sense ("1 a large house"), or
+    /// "=run", for a form of another word.
+    text: []const u8,
 
     /// The word this one is a form of, from a "=run" line, if any.
     pub fn base_form(e: Entry) ?[]const u8 {
@@ -58,10 +55,13 @@ pub const Dictionary = struct {
         if (body > data.len) return null;
         const d = Dictionary{ .data = data, .count = count };
         if (d.offset(count) > data.len - body) return null;
-        // Every offset is readable now, and the last entry ends inside the file.
-        assert(body <= d.data.len);
-        assert(body + d.offset(count) <= d.data.len);
+        assert(d.offsets_fit());
         return d;
+    }
+
+    /// Whether every offset is in the file, so that any may be read.
+    fn offsets_fit(d: Dictionary) bool {
+        return body_start(d.count) <= d.data.len;
     }
 
     /// Where the entries start: after the header and `count + 1` offsets.
@@ -74,9 +74,8 @@ pub const Dictionary = struct {
 
     fn offset(d: Dictionary, i: u32) u32 {
         assert(i <= d.count);
+        assert(d.offsets_fit());
         const at = offsets_start + @as(u64, i) * offset_bytes;
-        // `open` saw all `count + 1` offsets fit.
-        assert(at + offset_bytes <= d.data.len);
         return std.mem.readInt(u32, d.data[@intCast(at)..][0..offset_bytes], .little);
     }
 
@@ -144,7 +143,8 @@ pub const Dictionary = struct {
 pub const max_key = 64;
 
 comptime {
-    assert(max_key >= 4); // A key holds a code point at least
+    const character_bytes_max = 4;
+    assert(max_key >= character_bytes_max);
 }
 
 /// The letters of a word without what surrounds it: quotes, commas, dashes.
@@ -173,15 +173,14 @@ fn is_word_byte(word: []const u8, i: u32) bool {
     return unicode.is_letter_or_number(c.cp);
 }
 
-/// A dictionary key: lowercase, accents off, curly apostrophes made straight. Null
-/// when it won't fit or isn't text.
+/// A dictionary key: lowercase, accents off, curly apostrophes made straight and ligatures
+/// their letters, as search folds them. Null when it won't fit or isn't text.
 pub fn fold(buf: []u8, word: []const u8) ?[]const u8 {
     var n: u32 = 0;
     var i: u32 = 0;
     while (i < word.len) {
         const c = unicode.character_at(word, i) orelse return null;
         i += c.len;
-        // A curly apostrophe plain too, and a ligature its letters, as the search has them
         const letters = search.fold(c.cp);
         for (letters.slice()) |letter| {
             var out: [4]u8 = undefined;
@@ -199,24 +198,23 @@ pub fn fold(buf: []u8, word: []const u8) ?[]const u8 {
 /// An entry as it's written: its key (`fold`ed), the word as written, its lines.
 pub const Written = struct { key: []const u8, word: []const u8, text: []const u8 };
 
-/// Writes a dictionary file of `entries`, sorted by key, to `w`: the one writer of the
-/// format this file reads, for tools/build_dictionary.zig and the tests alike.
+/// Writes a dictionary file of `entries`, sorted by key and each key once, to `w`.
 pub fn write(w: *std.Io.Writer, entries: []const Written) !void {
-    // Sorted, each key once: a lookup halves its way to it
     for (0..entries.len -| 1) |i| assert(std.mem.lessThan(u8, entries[i].key, entries[i + 1].key));
     if (entries.len > std.math.maxInt(u32)) return error.DictionaryTooLarge;
     try w.writeAll(magic);
     try w.writeInt(u32, @intCast(entries.len), .little);
-    var at: u64 = 0; // Where each entry starts, after the offsets
+    var entry_start: u64 = 0;
     for (entries) |e| {
         assert(e.key.len > 0);
         assert(e.key.len <= max_key);
-        if (at > std.math.maxInt(u32)) return error.DictionaryTooLarge;
-        try w.writeInt(u32, @intCast(at), .little);
-        at += e.key.len + 1 + e.word.len + 1 + e.text.len;
+        if (entry_start > std.math.maxInt(u32)) return error.DictionaryTooLarge;
+        try w.writeInt(u32, @intCast(entry_start), .little);
+        entry_start += e.key.len + 1 + e.word.len + 1 + e.text.len;
     }
-    if (at > std.math.maxInt(u32)) return error.DictionaryTooLarge;
-    try w.writeInt(u32, @intCast(at), .little);
+    const entries_end = entry_start;
+    if (entries_end > std.math.maxInt(u32)) return error.DictionaryTooLarge;
+    try w.writeInt(u32, @intCast(entries_end), .little);
     for (entries) |e| {
         try w.writeAll(e.key);
         try w.writeByte(0);
@@ -234,8 +232,22 @@ fn build(alloc: std.mem.Allocator, entries: []const [3][]const u8) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     try write(&out.writer, written.items);
     const file = try out.toOwnedSlice();
-    assert(Dictionary.open(file).?.count == entries.len); // Reads back
+    const read_back = Dictionary.open(file).?;
+    assert(read_back.count == entries.len);
     return file;
+}
+
+test "a file is its magic, its count, where each entry starts and ends, then the entries" {
+    const alloc = std.testing.allocator;
+    const file = try build(alloc, &.{
+        .{ "acao", "ação", "noun" },
+        .{ "ran", "ran", "=run" },
+    });
+    defer alloc.free(file);
+    const count = "\x02\x00\x00\x00";
+    const offsets = "\x00\x00\x00\x00" ++ "\x10\x00\x00\x00" ++ "\x1c\x00\x00\x00";
+    const entries = "acao\x00ação\x00noun" ++ "ran\x00ran\x00=run";
+    try std.testing.expectEqualStrings(magic ++ count ++ offsets ++ entries, file);
 }
 
 test "words are found however the book writes them" {
@@ -258,9 +270,7 @@ test "words are found however the book writes them" {
     try std.testing.expect(d.lookup("\u{2014}") == null);
 }
 
-test "a word set with a ligature finds the plain word's entry" {
-    // A PDF's text keeps a ligature's glyph as its one character (ﬁ, U+FB01): the key
-    // is folded to its letters, as the dictionary's keys are
+test "a word a PDF sets with a ligature's one character finds the plain word's entry" {
     const alloc = std.testing.allocator;
     const file = try build(alloc, &.{
         .{ "affix", "affix", "noun\n1 an addition to a word" },
@@ -275,8 +285,8 @@ test "a word set with a ligature finds the plain word's entry" {
 test "a damaged file is refused, not read past its end" {
     try std.testing.expect(Dictionary.open("NFDICT1\n") == null);
     try std.testing.expect(Dictionary.open("something else entirely") == null);
-    // Claims a million entries in a few bytes
-    try std.testing.expect(Dictionary.open("NFDICT1\n\x40\x42\x0f\x00") == null);
+    const a_million = "\x40\x42\x0f\x00";
+    try std.testing.expect(Dictionary.open(magic ++ a_million) == null);
 }
 
 test "trimming keeps the letters and digits of a word" {

@@ -5,6 +5,11 @@ and its key (`src/base/saved_file.zig`). A file of another version is never read
 it held is worked out again, once. The reader's places, notes and stats aren't among
 them, and outlive every raise.
 
+The lists and catalogs the reader follows, and what's kept of them, are lines of text with
+no such head, and most can't be worked out again. The last four sections say what each
+does with a file of another version: a raise must never lose what the reader follows, nor
+the folders their books are in.
+
 When a change alters what a store holds or how it's written, raise its version, note
 here what changed, and record its print again. A store is raised once a release: a
 second change before the release joins the same version.
@@ -384,3 +389,80 @@ the program's build too, so a page drawn by another noface is never shown.
   is shown only where it's placed so again (`put`): one saved while its measure failed,
   shown whole, and measured on opening again, is drawn, never shown with its words where
   the page is placed now.
+
+## The reading lists and the catalogs followed
+
+`version` in `src/source_lines.zig`, whose `Store` reads and writes both files:
+`reading-lists.txt` (`src/reading_lists.zig`) and `catalogs.txt` (`src/opds_catalogs.zig`),
+in the data folder, named for a reader who opens them over USB.
+
+A line is a web address, its title after a tab, and after another tab the store's own
+fields: a catalog's is the template its search is made from. A reader may write a file too.
+A line starting with `#` is a note, kept as it is whenever noface writes the file again, and
+a UTF-8 byte order mark, as an editor may write first, is passed over. A store may name
+lines it holds before its file is ever written (`defaults`, Project Gutenberg's catalog):
+read as the file while there's none, and written with it the first time noface changes it,
+so one taken out stays out.
+
+The version is said on a note of its own, `# version N`, written under the file's header,
+among the notes the file starts with; a reader's note further on never says one. A file
+without one, written before versions were, is of the first. One of a newer version, written
+by a later noface, reads as holding nothing and is never written over, so going back to an
+older noface loses none of it. So does one whose version line says no version noface has had,
+as a hand may leave it.
+
+- **1:** the first.
+
+A line is known by its key, the hash of its address (`key`), never by its title. It's what
+the files below name it by, so how it's made never changes.
+
+## The folder a source's books are saved in
+
+`folders`' `version` in `src/reading_lists.zig` and `src/opds_catalogs.zig`: the files
+`reading-lists-folders` and `catalogs-folders`, written by noface alone. A line is a source's
+key in hex, a tab, and its folder's name. It's written the first time the folder is wanted,
+named after the source's title then, and never written again: a source retitled after, by
+hand or by noface naming an untitled one, keeps saving its books in the folder they're in,
+and one taken out and added again takes its folder back. It's added only once the file was
+read through with none for the source, so there's never a second; while the file can't be
+read or written, or is a later noface's, the folder is named after the title each time. A
+source saved into before folders were kept has its books in the folder its title names, so
+the first name kept is the right one.
+
+- **1:** the first. An older version's lines are kept as they are (`Keyed.older`).
+
+## What waits in the reading lists, and what was tried
+
+`src/reading_lists.zig`. Neither file has a version.
+
+`reading-lists-waiting` holds the items found new, waiting for the reader to get them. A
+line's fields, tabs apart: how many times its fetch failed in a way that may pass, one digit;
+what's fetched for it, its book file or else its link; its title; its list's title as it was
+written down, which names the list's folder only where none is kept yet; and its list's key
+in hex. An item done with, saved or given up on, has its first byte written over with `#`
+where it lies. Those, and the items of lists followed no more, are left out as the file is
+written again, before a getting and after it.
+
+`reading-lists-tried` holds a key in hex a line: of each link tried, whatever came of it, so
+none is fetched again, and of each list checked once. On a list's first check its newest
+items alone are written down as waiting; the older ones are noted as tried before that, with
+the list itself, so a write cut short leaves only the newest to be found at the next check,
+never an older one in their place.
+
+## The books saved from catalogs
+
+`saved`'s `version` in `src/opds_catalogs.zig`: the file `catalogs-saved`. A line is the
+catalog's key, the key of the address of the entry the book was saved from, both in hex, and
+where the book's file is in the Catalogs folder, tabs apart. An entry says Saved by its
+address, never by a title another may share, and only while its book is there and no other
+was saved by that name since. A file of an older version reads as none saved, and is made
+again: an entry saved before offers Download again, which saves another book beside the
+first, numbered, and nothing worse.
+
+- **1:** the first, which said no version and named no file.
+- **2:** the file's name.
+- **3:** its catalog's folder before the file's name: two catalogs of one title share a
+  folder, and a file of one may be named as another's taken off the device.
+- **4:** an entry's key is the address of the entry that offered its file (web/feed.zig
+  `Feed.offered`): a Project Gutenberg book got from its page of editions was keyed by its
+  row's link to that page, so its edition's row offered it again.

@@ -45,7 +45,6 @@ const NotePath = @import("sys/wifi_note.zig").NotePath;
 const platform = @import("platform.zig");
 const Input = platform.Input;
 const unix_time = os.unix_time;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.app);
 
 /// The clock over the page: its band's top, height and width, its text inside.
@@ -61,21 +60,20 @@ const notice_height_px = style.fingertip;
 const notice_above_bottom_px = 2 * style.space.tall;
 
 comptime {
-    // The clock's text is drawn inside the band its partial refresh covers.
     assert(clock_height_px < clock_width_px);
     assert(notice_height_px < notice_above_bottom_px);
     assert(notice_width_px < style.screen.width_px);
-    // A face's book size and the reader's size each fit a byte of a font's key
-    assert(book_model.size_scales.len <= std.math.maxInt(u8));
-    assert(settings_model.sizes.len <= std.math.maxInt(u8));
-    // The interface's own family is the first, and always offered.
+    const size_index_max = std.math.maxInt(@FieldType(typefaces.FaceKey, "size"));
+    const scale_index_max = std.math.maxInt(@FieldType(typefaces.FaceKey, "scale"));
+    assert(settings_model.sizes.len <= size_index_max);
+    assert(book_model.size_scales.len <= scale_index_max);
     assert(settings_model.builtin_families.len >= 1);
-    // A face's book size starts at its normal step.
     assert(book_model.normal_size < book_model.size_scales.len);
 }
 
 pub const App = struct {
-    alloc: std.mem.Allocator, // Lives as long as the app, counted by app_budget
+    /// Lives as long as the app, counted by `app_budget`.
+    alloc: std.mem.Allocator,
     app_budget: *memory.Budget,
     /// The memory it reads in, reserved at startup like the app's (regions.zig).
     regions: *Regions,
@@ -86,9 +84,7 @@ pub const App = struct {
     display: Display,
     input: *Input,
     body: *Font,
-    // The reading face's fonts by family, face (bold, italic), reader size and book
-    // size, and each family's name in itself for Aa: made on first use, the least used
-    // given up past a fixed number
+    /// The reading face's fonts, and each family's name in itself for Aa.
     typefaces: Typefaces = .{},
     aa_kept: aa.Kept = .{},
     note_font: *Font,
@@ -102,30 +98,35 @@ pub const App = struct {
     state_dir: []const u8,
     library_path: [*:0]const u8,
     battery_path: [*:0]const u8,
-    documents: []const u8, // Where EPUBs copied over USB are found (setup.zig)
+    /// Where EPUBs copied over USB are found.
+    documents: []const u8,
     /// A test run, on a test folder's books: where what moves with the text was drawn
     /// goes in the log for its tests to tap (screens/placed.zig). Never the reader's own.
     logs_placed: bool = false,
     /// A test run of the scenarios: a library page shown as a copy of one drawn ahead is
     /// drawn again fresh and compared, the log saying whether they're the same.
     checks_copies: bool = false,
-    battery_last: ?battery_model.Sample = null, // Last level noted, so only changes are logged
-    dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
+    /// The last level noted, so only changes are logged.
+    battery_last: ?battery_model.Sample = null,
+    /// Where dictionaries download from.
+    dictionary_base: []const u8 = dict_download.default_base,
     /// When Wi-Fi goes off while a book is read (src/wifi_saver.zig).
     wifi_pause: wifi_pause_policy.Pause = .{},
     /// The device's sync, wanted on waking and as a book closes, waiting for Wi-Fi to
     /// connect: looked at by the screen loop (screens/online.zig `look_to_sync`).
     sync_wait: wifi_pause_policy.WifiWait = .{},
-    /// How the device's own downloads and syncs are doing, as last heard; when what it
-    /// says of them is looked at, while downloads asked for are given to come down
-    /// (screens/online.zig `watch_downloads`); and where reading it has got to.
+    /// How the device's own downloads and syncs are doing, as last heard.
     health: sync_health.Health = .{},
+    /// When what the device says of them is looked at, while downloads asked for are given
+    /// to come down (screens/online.zig `watch_downloads`).
     health_watch: Looks = .{},
+    /// Where reading what the device says has got to.
     health_reader: platform.sync_health.Reader = .{},
-    /// The device's sync services restarted by noface: when it last did, the restart under
-    /// way, and when that's next looked at, null for none (screens/online.zig `repair`).
+    /// When noface last restarted the device's sync services (screens/online.zig `repair`).
     repairs: sync_repair.Repairs = .{},
+    /// The restart under way.
     restart: platform.sync_services.Restart = .{},
+    /// When that restart is next looked at, null for none under way.
     restart_look_us: ?u64 = null,
     /// The downloads the reader asked for, held till the store can be asked.
     downloads_held: sync_repair.Held = .{},
@@ -140,10 +141,10 @@ pub const App = struct {
     downloads: book_downloads.Downloads = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
-    pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
-    /// The faces a PDF's text is drawn in where its fonts aren't embedded, the CJK one
-    /// and the symbols one among them when their files were found (setup.zig
-    /// `stand_in_faces`).
+    /// Pictures of the open book, ready to copy onto pages.
+    pictures: picture_cache.Pictures = .{},
+    /// The faces a PDF's text is drawn in where its fonts aren't embedded, as many as had
+    /// their files found (setup.zig `stand_in_faces`).
     stand_in: stand_in_faces.Faces = .{},
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,
@@ -154,13 +155,10 @@ pub const App = struct {
     /// Hyphenation and dictionaries, by language (languages.zig).
     languages: Languages,
 
-    /// Lets go of everything the App holds for its whole life: the buffers
-    /// `setup.assemble` made, the hyphenation and pictures in `alloc`, and the font and
-    /// dictionary files mapped. On the device noface exits instead; the scenarios
-    /// assemble an App for each, in turn, on the device's own budget, so each gives
-    /// all of it back for the next. Its book and library are closed by then.
+    /// Lets go of everything the App holds for its whole life, its book and library closed
+    /// first: for the scenarios, which assemble an App each, in turn, on one budget.
     pub fn release(a: *App) void {
-        assert(a.regions.book.empty()); // The book let go of its own first
+        assert(a.regions.book.empty());
         a.typefaces.release();
         a.languages.release();
         a.pictures.clear(a.alloc);
@@ -181,7 +179,6 @@ pub const App = struct {
 
     /// Fonts are kept per size, so stepping through sizes doesn't reload them.
     pub fn apply_settings(a: *App) !void {
-        // Parsing clamps every setting to its steps: one past them is a bug of ours
         assert(a.user.settings.margin < settings_model.margins.len);
         a.body = try a.face(false, false, book_model.normal_size);
         a.layout.faces = .{ .ctx = a, .pick = pick_face };
@@ -193,9 +190,8 @@ pub const App = struct {
         assert(a.body.line_height > 0);
     }
 
-    /// The typefaces on the Aa sheet's page of them, from `family_first`, at interface
-    /// size, to show their names in themselves. One that can't be loaded is null, and
-    /// its name shows in the interface font.
+    /// The typefaces on the Aa sheet's page of them, from `family_first`, to show their names
+    /// in themselves: null for one that can't be loaded, shown in the interface's.
     pub fn load_family_samples(a: *App) []const ?*Font {
         const offered = a.families();
         const first = a.aa_kept.family_first;
@@ -208,11 +204,10 @@ pub const App = struct {
         return a.aa_kept.family_sample_ptrs[0..shown];
     }
 
-    /// The body font for a weight, slant and book size, in the reader's family and size.
-    /// The reader's Bold setting makes everything bold.
+    /// The body font for a weight, slant and book size, in the reader's family and size, its
+    /// lines spaced as set now. The reader's Bold setting makes everything bold.
     pub fn face(a: *App, bold_text: bool, italic: bool, size: u8) !*Font {
         assert(size < book_model.size_scales.len);
-        // Parsing clamps every setting to its steps: one past them is a bug of ours
         assert(a.user.settings.size < settings_model.sizes.len);
         const bold = bold_text or a.user.settings.bold;
         const which: u2 = @as(u2, @intFromBool(bold)) | @as(u2, @intFromBool(italic)) << 1;
@@ -223,15 +218,17 @@ pub const App = struct {
             .size = @intCast(a.user.settings.size),
             .scale = size,
         };
-        // The body font is in use between pages too, so it's never the one given up
-        const font = try a.typefaces.face(key, a.user.settings.px() * scale, a.body);
-        // Spacing can change without the font changing, so set it every time.
+        const in_use_between_pages = a.body;
+        const px = a.user.settings.px() * scale;
+        const font = try a.typefaces.face(key, px, in_use_between_pages);
         const line_height_px: f32 = @floatFromInt(a.user.settings.line_height());
         font.line_height = @intFromFloat(line_height_px * scale);
         assert(font.line_height > 0);
         return font;
     }
 
+    /// The page layout's way to a picture's pixels, installed by `apply_settings`. One that
+    /// can't be made is a placeholder, not kept, so it's tried again when next drawn.
     fn draw_image(
         ctx: *anyopaque,
         page_buf: Page,
@@ -242,7 +239,6 @@ pub const App = struct {
         h: u32,
     ) void {
         const a: *App = @ptrCast(@alignCast(ctx));
-        // Only apply_settings installs this, with the App as its context
         assert(a.layout.images != null);
         assert(a.layout.images.?.ctx == ctx);
         const box: style.Rect = .{ .x = x, .y = y, .w = w, .h = h };
@@ -258,12 +254,11 @@ pub const App = struct {
                 };
             }
             const pixels = made orelse {
-                // Not kept, so a picture that fails for want of memory is tried again
                 log.info("picture not drawn: {d}x{d}", .{ image.width, image.height });
                 cover.placeholder(page_buf, box, style.button_corner);
                 return;
             };
-            assert(pixels.len == @as(u64, w) * h); // Prepared at the size asked for
+            assert(pixels.len == @as(u64, w) * h);
             a.pictures.put(a.alloc, image.data.ptr, w, h, pixels);
             break :blk pixels;
         };
@@ -271,12 +266,11 @@ pub const App = struct {
     }
 
     fn prepared_device_picture(alloc: std.mem.Allocator, data: []const u8, w: u32, h: u32) ?[]u8 {
-        assert(formats.device_picture(data)); // Only called for one, by draw_image
+        assert(formats.device_picture(data));
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         const gray = formats.decode_device_picture(arena.allocator(), data, w, h) orelse
             return null;
-        // No room to make it: drawn as a placeholder, as one that won't decode
         const pixels = cover.prepare(alloc, gray, .{ .width = w, .height = h }) catch return null;
         assert(pixels.len == @as(u64, w) * h);
         return pixels;
@@ -284,7 +278,6 @@ pub const App = struct {
 
     fn pick_face(ctx: *anyopaque, bold: bool, italic: bool, size: u8) anyerror!*Font {
         const a: *App = @ptrCast(@alignCast(ctx));
-        // Only apply_settings installs this, with the App as its context
         assert(a.layout.faces != null);
         assert(a.layout.faces.?.ctx == ctx);
         return a.face(bold, italic, size) catch a.face(false, false, size);
@@ -292,11 +285,11 @@ pub const App = struct {
 
     /// Writes the time into the page on screen, without refreshing the panel.
     pub fn stamp_clock(a: *App) void {
-        a.stamp_clock_at(unix_time()); // Once: the minute drawn is the minute kept
+        a.stamp_clock_at(unix_time());
     }
 
-    /// Writes the time `now_s` (seconds since 1970) into the page on screen, without
-    /// refreshing the panel: for a decision that read the clock once.
+    /// Writes the time `now_s` (seconds since 1970), read once so the minute drawn is the
+    /// minute kept, into the page on screen, without refreshing the panel.
     pub fn stamp_clock_at(a: *App, now_s: u64) void {
         if (!a.user.settings.clock) return;
         assert(a.display.screen.width >= clock_width_px);
@@ -304,12 +297,14 @@ pub const App = struct {
         const target = a.display.on_screen();
         const left = (a.display.screen.width - clock_width_px) / 2;
         target.fill_rect(left, clock_top_px, clock_width_px, clock_height_px, 0xff);
-        var buf: ["HH:MM".len]u8 = undefined; // What `format_clock` writes
+        var buf: ["HH:MM".len]u8 = undefined;
         const time = clock.format_clock(&buf, @intCast(now_s), a.quick.utc_offset_s);
         const center_x: f32 = @floatFromInt(a.display.screen.width / 2);
         const font = a.ui.caption;
         const baseline_y = font.centred_baseline(clock_top_px, clock_height_px);
-        draw.centered(font, target, center_x, baseline_y, time) catch {}; // Ignored: a blank clock.
+        draw.centered(font, target, center_x, baseline_y, time) catch |err| {
+            log.info("clock left blank: {s}", .{@errorName(err)});
+        };
         a.clock_minute = now_s / std.time.s_per_min;
     }
 
@@ -344,14 +339,14 @@ pub const App = struct {
     /// Where a book's reading position is kept.
     pub fn state_path(a: *const App, buf: []u8, book_path: []const u8) ![:0]u8 {
         const path = try state.path_for(buf, a.state_dir, book_path);
-        assert(std.mem.startsWith(u8, path, a.state_dir)); // Inside the data folder
+        assert(std.mem.startsWith(u8, path, a.state_dir));
         assert(path.len > a.state_dir.len);
         return path;
     }
 };
 
-/// Says something went wrong, over the page, for a moment. One that can't be drawn is
-/// only missed, never an error of the screen that said it.
+/// Says something went wrong, over the page, for a moment. One that can't be drawn is only
+/// logged, never an error of the screen that said it.
 pub fn show_notice(a: *App, message: []const u8) void {
     show_notice_drawn(a, message) catch |err| {
         log.info("notice not shown: {s}", .{@errorName(err)});
@@ -371,6 +366,6 @@ fn show_notice_drawn(a: *App, message: []const u8) !void {
     const baseline = a.ui.small.centred_baseline(@intCast(top), notice_height_px);
     try draw.centered(a.ui.small, screen_page, center_x, baseline, message);
     try d.show_rect(left, top, notice_width_px, notice_height_px);
-    try d.screen.settle(); // On the panel, for the moment it's said for
+    try d.screen.settle();
     os.sleep_ms(notice_ms);
 }

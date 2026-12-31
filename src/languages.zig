@@ -4,7 +4,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.languages);
 const hyphen = @import("layout/hyphen.zig");
 const dictionary = @import("model/dictionary.zig");
@@ -12,11 +11,6 @@ const file = @import("sys/file.zig");
 
 /// How many languages noface hyphenates and has dictionaries for.
 pub const count = @typeInfo(hyphen.Lang).@"enum".field_names.len;
-
-comptime {
-    // Every language has a dictionary file, named in `dictionary_file`
-    assert(count == 2);
-}
 
 /// The file a language's dictionary is kept in, in the data folder.
 pub fn dictionary_file(lang: hyphen.Lang) []const u8 {
@@ -34,7 +28,7 @@ pub const Languages = struct {
 
     /// Lets go of every hyphenation made and every dictionary mapped.
     pub fn release(l: *Languages) void {
-        assert(l.dir.len > 0); // Set as the App is assembled
+        assert(l.dir.len > 0);
         for (std.enums.values(hyphen.Lang)) |lang| l.forget_dictionary(lang);
         for (&l.hyphenators) |*slot| {
             if (slot.*) |*made| made.deinit();
@@ -58,7 +52,6 @@ pub const Languages = struct {
                 return null;
             };
         }
-        // Made with its patterns: a word's breaks keep letters on each side
         assert(slot.*.?.left > 0);
         assert(slot.*.?.right > 0);
         return &slot.*.?;
@@ -74,7 +67,7 @@ pub const Languages = struct {
             const name = dictionary_file(which);
             const path = path_in(&buf, l.dir, name) catch return null;
             const data = file.map(path) catch return null;
-            assert(data.len > 0); // An empty file is an error from file.map
+            assert(data.len > 0);
             slot.* = dictionary.Dictionary.open(data) orelse {
                 file.unmap(data);
                 log.info("dictionary {s} unreadable", .{name});
@@ -89,10 +82,10 @@ pub const Languages = struct {
     /// Forgets a language's dictionary, so the next lookup maps the file again: after
     /// one has just been downloaded.
     pub fn forget_dictionary(l: *Languages, lang: hyphen.Lang) void {
-        assert(l.dir.len > 0); // Where it was mapped from, set as the App is assembled
+        assert(l.dir.len > 0);
         const slot = &l.dictionaries[@backingInt(lang)];
         if (slot.*) |d| {
-            assert(d.data.len > 0); // An empty file is an error from file.map
+            assert(d.data.len > 0);
             file.unmap(d.data);
         }
         slot.* = null;

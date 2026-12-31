@@ -2,8 +2,8 @@
 
 pub const own_paths = @import("sys/paths.zig");
 
-// The device, whichever family the build is for (src/platform.zig).
 const platform = @import("platform.zig");
+
 /// Where noface, the reader's things and the books are.
 pub const storage = platform.storage;
 /// The device's own typefaces.
@@ -21,14 +21,12 @@ pub const device_catalog = platform.catalog;
 /// The device's own event sources: where its touch panel is.
 pub const events = platform.events;
 
-// Linux.
 pub const calls = @import("sys/calls.zig");
 pub const clock = @import("base/clock.zig");
 pub const file = @import("sys/file.zig");
 pub const os = @import("sys/os.zig");
 pub const process = @import("sys/process.zig");
 
-// Ours.
 pub const book = @import("model/book.zig");
 pub const note_rules = @import("model/notes.zig");
 pub const catalog = @import("model/catalog.zig");
@@ -92,7 +90,6 @@ pub const evdev = @import("sys/evdev.zig");
 pub const test_books = @import("testdata/books.zig");
 /// Hyphenation's languages, told from a book's text as it opens.
 pub const hyphen = @import("layout/hyphen.zig");
-// PDF documents and their pages drawn, for the PDF benchmark (tools/pdf_bench.zig).
 pub const pdf_document = @import("pdf/document.zig");
 /// PDFs written for the tests, and for the fuzzer's regressions.
 pub const pdf_test_files = @import("pdf/test_files.zig");
@@ -128,17 +125,14 @@ pub const page_ink = @import("model/page_ink.zig");
 pub const pdf_store = @import("screens/reader/fixed_store.zig");
 pub const pdf_shown = @import("screens/reader/shown_store.zig");
 /// A PDF's pages shown as the reader shows them, in the area it shows them in: for the
-/// benchmark, the conformance tool and the fuzzer, which show pages the reader's way.
+/// benchmark, the conformance tool and the fuzzer.
 pub const pdf_view = @import("render/view.zig");
 pub const pdf_place = @import("screens/reader/pdf_place.zig");
-// The way a book is opened whatever its format, an EPUB's title and author as the
-// library reads them, and gray pages written as PNG, for the conformance suites
-// (tools/conformance.zig), which open public test files as the reader opens books.
+/// A book opened whatever its format, as the reader opens it.
 pub const formats = @import("formats.zig");
 pub const epub = @import("epub/epub.zig");
 pub const epub_package = @import("epub/package.zig");
 pub const png_write = @import("gfx/png_write.zig");
-// The readers the fuzzers damage files for (tools/fuzz.zig), and the files they start from.
 pub const jpeg = @import("gfx/jpeg.zig");
 pub const decoded = @import("gfx/decoded.zig");
 pub const jpx = @import("gfx/jpx.zig");

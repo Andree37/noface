@@ -12,12 +12,10 @@ const file = @import("sys/file.zig");
 const calls = @import("sys/calls.zig");
 const test_paths = @import("sys/test_paths.zig");
 const os = @import("sys/os.zig");
-/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.user_data);
 
-/// Where each of the reader's files is, in the data folder. Settings and speed are read
-/// whole and written back whole: as `file.Kept`, so one there but unreadable as noface
-/// starts is never written over with the defaults this run uses instead.
+/// Where each of the reader's files is, in the data folder: as `file.Kept`, so one there but
+/// unreadable as noface starts is never written over with this run's defaults.
 pub const Files = struct {
     settings: file.Kept,
     speed: file.Kept,
@@ -29,23 +27,22 @@ pub const Files = struct {
 pub const UserData = struct {
     files: Files,
     settings: settings_model.Settings,
-    speed: stats.Speed = .{}, // How fast this reader reads, across every book
-    /// The running pace (model/running.zig), once running mode has been used: words a
-    /// minute while reading on a treadmill, learned apart from `speed`.
+    /// How fast this reader reads, across every book.
+    speed: stats.Speed = .{},
+    /// The running pace, once running mode has been used, as `Speeds` has it.
     running_pace: ?f64 = null,
-    journal: journal_model.Journal = .{}, // What was read each day, for the stats screen
+    /// What was read each day, for the stats screen.
+    journal: journal_model.Journal = .{},
 
     /// Everything saved in `files`, or what a new reader starts with where a file
     /// isn't there or doesn't read.
     pub fn load(files: Files) UserData {
-        // Read through their own `Kept`s, which keep what each read found out: both
-        // read before the files are kept with the data
-        var kept = files;
-        const speeds = load_speed(&kept.speed);
-        const settings = load_settings(&kept.settings);
-        const journal = load_journal(&kept.journal);
+        var as_found = files;
+        const speeds = load_speed(&as_found.speed);
+        const settings = load_settings(&as_found.settings);
+        const journal = load_journal(&as_found.journal);
         const u: UserData = .{
-            .files = kept,
+            .files = as_found,
             .settings = settings,
             .speed = speeds.speed,
             .running_pace = speeds.running_pace,
@@ -83,14 +80,12 @@ const settings_bytes_max = settings_model.file_bytes_max;
 const speed_bytes_max = 128;
 
 comptime {
-    // The speed's line and the pace's, as saved together, read back whole
     assert(@sizeOf(stats.SpeedLine) + @sizeOf(running_model.PaceLine) <= speed_bytes_max);
 }
 
 pub fn load_settings(kept: *file.Kept) settings_model.Settings {
     var buf: [settings_bytes_max]u8 = undefined;
     const settings = settings_model.parse(kept.read(&buf));
-    // Parsing clamps every value to its steps
     assert(settings.size < settings_model.sizes.len);
     assert(settings.font.len > 0);
     return settings;
@@ -99,9 +94,7 @@ pub fn load_settings(kept: *file.Kept) settings_model.Settings {
 pub fn save_settings_to(kept: *const file.Kept, s: settings_model.Settings) void {
     var buf: [settings_bytes_max]u8 = undefined;
     const content = settings_model.format(&buf, &s);
-    // Every setting but the name is a word or a number: the name is the only long one
     assert(content.len > 0);
-    // Unwritten, the file keeps what it had: said, as the settings in use aren't saved
     if (!kept.write(&.{content})) log.info("settings not saved", .{});
 }
 
@@ -113,7 +106,7 @@ pub fn load_speed(kept: *file.Kept) Speeds {
     var buf: [speed_bytes_max]u8 = undefined;
     const content = kept.read(&buf);
     const speed = stats.parse(content);
-    assert(speed.seconds >= 0); // Parsing starts over on anything else
+    assert(speed.seconds >= 0);
     assert(speed.words >= 0);
     return .{ .speed = speed, .running_pace = running_model.parse_pace(content) };
 }
@@ -125,33 +118,29 @@ pub fn save_speed_to(kept: *const file.Kept, speeds: Speeds) void {
     assert(speeds.speed.words >= 0);
     const wpm = speeds.running_pace;
     const pace = if (wpm) |w| running_model.format_pace(&pace_buf, w) else "";
-    // Unwritten, the file keeps what it had: said, as what was learned isn't saved
     const parts = [_][]const u8{ stats.format(&buf, speeds.speed), pace };
     if (!kept.write(&parts)) log.info("reading speed not saved", .{});
 }
 
-/// The journal saved in `kept`: every day is in the file, which is mapped, never read
-/// whole into memory; the journal keeps its latest days. One there but unreadable
-/// reads as none, and `kept` then never writes over it.
+/// The latest days of the journal saved in `kept`, mapped, never read whole into memory.
+/// One there but unreadable reads as none, and `kept` then never writes over it.
 pub fn load_journal(kept: *file.Kept) journal_model.Journal {
     const content = kept.mapped() orelse return .{};
     defer file.unmap(content);
     const journal = journal_model.parse(content);
-    assert(journal.len <= journal.days.len); // The latest days, the rest in the file
+    assert(journal.len <= journal.days.len);
     return journal;
 }
 
-/// Saves the journal: the days already in the file and older than memory holds, as
-/// they are, then the days memory holds. Not saved when the file was there but couldn't
-/// be read, as it loaded or now: written over, the days only it holds would be lost.
+/// Saves the journal: the days in the file older than memory holds, as they are, then those
+/// memory holds. Not saved over a file that couldn't be read, as it loaded or now.
 pub fn save_journal_to(kept: *const file.Kept, journal: *const journal_model.Journal) void {
     var buf: [journal_model.max_format_bytes]u8 = undefined;
     const path = kept.path;
     assert(journal.len <= journal.days.len);
     const content = journal_model.format(&buf, journal);
-    assert(content.len >= journal_model.tag_line_bytes); // Sized for the longest journal
+    assert(content.len >= journal_model.tag_line_bytes);
     const old: ?[]const u8 = file.map(path) catch |err| switch (err) {
-        // No file yet, or nothing in it: nothing older to keep
         error.NotFound, error.EmptyFile => null,
         error.OpenFailed, error.SeekFailed, error.MmapFailed => {
             log.info("journal not saved: {s}", .{@errorName(err)});
@@ -160,42 +149,52 @@ pub fn save_journal_to(kept: *const file.Kept, journal: *const journal_model.Jou
     };
     defer if (old) |o| file.unmap(o);
     const first_day: ?i32 = if (journal.len > 0) journal.days[0].day else null;
-    // No file, or nothing in it, has no day to keep
-    const older = journal_model.older_lines(old orelse "", first_day);
+    const older_lines, const line_break_if_cut =
+        journal_model.older_lines(old orelse "", first_day);
     const parts = [_][]const u8{
         content[0..journal_model.tag_line_bytes],
-        older[0],
-        older[1], // A line break, when the file's last line had none
+        older_lines,
+        line_break_if_cut,
         content[journal_model.tag_line_bytes..],
     };
     if (!kept.write(&parts)) log.info("journal not saved", .{});
 }
 
+/// Puts at `path` what is there but can't be opened, as on a drive that fails a read: a link
+/// to itself, in place of any file there.
+fn make_unreadable(path: [:0]const u8) !void {
+    os.remove(path);
+    try std.testing.expect(!os.failed(calls.symlink(path, path)));
+    try std.testing.expectError(error.OpenFailed, file.map(path));
+}
+
 test "a journal that's there but can't be read is never written over" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "journal-unreadable");
-    defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
+    defer os.remove(path);
     var journal: journal_model.Journal = .{};
     journal.add(20_000, 600, 3);
     var kept = file.Kept.at(path);
     save_journal_to(&kept, &journal);
     try std.testing.expectEqual(1, load_journal(&kept).len);
-    // A link to itself is there but can't be opened, as on a drive that fails a read
-    _ = calls.unlink(path); // Ignored: checked by the link made in its place
-    try std.testing.expect(!os.failed(calls.symlink(path, path)));
+    try make_unreadable(path);
     journal.add(20_001, 600, 3);
     save_journal_to(&kept, &journal);
-    // Still the link: nothing was renamed over it
     try std.testing.expectError(error.OpenFailed, file.map(path));
-    // Unreadable as it loads, and readable again by the save: never written over, as
-    // the days it held weren't read
-    _ = calls.unlink(path); // Ignored: the file put back just below
-    try std.testing.expect(!os.failed(calls.symlink(path, path)));
+}
+
+test "a journal unreadable as it loads, readable by the save, is never written over" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "journal-unread");
+    defer os.remove(path);
+    try make_unreadable(path);
     var loaded = file.Kept.at(path);
     try std.testing.expectEqual(0, load_journal(&loaded).len);
     try std.testing.expect(!loaded.known);
-    _ = calls.unlink(path); // Ignored: written just below
+    os.remove(path);
     try std.testing.expect(file.write_small(path, "days the reader read\n"));
+    var journal: journal_model.Journal = .{};
+    journal.add(20_000, 600, 3);
     save_journal_to(&loaded, &journal);
     var back: [64]u8 = undefined;
     try std.testing.expectEqualStrings("days the reader read\n", try file.read_small(path, &back));
@@ -204,13 +203,11 @@ test "a journal that's there but can't be read is never written over" {
 test "the longest typeface name a setting holds saves and comes back" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "settings-test");
-    defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
-    // The longest a font file's name can make one: 255 characters, three bytes each
-    const long: [255 * 3]u8 = comptime blk: {
-        var name: [255 * 3]u8 = undefined;
-        for (0..255) |i| name[i * 3 ..][0..3].* = "\u{6587}".*;
-        break :blk name;
-    };
+    defer os.remove(path);
+    const file_name_characters_max = 255;
+    const three_byte_characters: [file_name_characters_max][3]u8 = @splat("\u{6587}".*);
+    const long: [file_name_characters_max * 3]u8 = @bitCast(three_byte_characters);
+    comptime assert(long.len <= settings_model.family_bytes_max);
     const kept = settings_model.builtin_families;
     const families = settings_model.Families.offer(&(kept ++ .{&long}));
     var s = settings_model.Settings{};
@@ -224,8 +221,7 @@ test "the longest typeface name a setting holds saves and comes back" {
 test "the speed and the running pace save and come back" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "speed-test");
-    defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
-    // Values the files hold to their decimals exactly, at a speed and pace in bounds
+    defer os.remove(path);
     const speeds: Speeds = .{
         .speed = .{ .pages = 10, .words = 3000, .seconds = 600 },
         .running_pace = 150,
@@ -246,26 +242,22 @@ test "settings and a speed there but unreadable are never written over" {
     const speed_path = try test_paths.file_path(&speed_buffer, "speed-unreadable");
     var journal_buffer: [64]u8 = undefined;
     const journal_path = try test_paths.file_path(&journal_buffer, "journal-beside");
-    // Links to themselves are there but can't be opened, as on a drive failing a read
-    for ([_][:0]const u8{ settings_path, speed_path }) |path| {
-        try std.testing.expect(!os.failed(calls.symlink(path, path)));
-    }
     defer for ([_][:0]const u8{ settings_path, speed_path, journal_path }) |path| {
-        _ = calls.unlink(path); // Ignored: only /tmp is left fuller
+        os.remove(path);
     };
+    try make_unreadable(settings_path);
+    try make_unreadable(speed_path);
     var u: UserData = .load(.{
         .settings = .at(settings_path),
         .speed = .at(speed_path),
         .journal = .at(journal_path),
     });
-    // Found unreadable, and kept so with the data
     try std.testing.expect(!u.files.settings.known);
     try std.testing.expect(!u.files.speed.known);
     u.settings.size = 4;
     u.speed.pages = 9;
     u.save_settings();
     u.save_speed();
-    // Still the links: nothing was renamed over them
     try std.testing.expectError(error.OpenFailed, file.map(settings_path));
     try std.testing.expectError(error.OpenFailed, file.map(speed_path));
 }

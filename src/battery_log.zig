@@ -6,20 +6,18 @@ const battery = @import("model/battery.zig");
 const file = @import("sys/file.zig");
 const os = @import("sys/os.zig");
 const power_supply = @import("sys/power_supply.zig");
-const linux = @import("sys/calls.zig");
+const test_paths = @import("sys/test_paths.zig");
 
 /// Past this the log is cut to its newest half: weeks of changes either way.
 const log_bytes_max = 48 * 1024;
-/// One line of the log: a time, a level and whether it was plugged in, as
-/// `battery.format_line` writes it.
-const line_bytes_max = 40;
+/// What's read back of the log: all of it, or its newest part where trims that failed let
+/// it grow past this.
+const read_bytes_max = log_bytes_max + 4096;
 
 comptime {
-    // The longest line: a u64 time, a u32 level, a one-letter state, two spaces and a
-    // newline. It always fits, so formatting one never comes back empty.
-    assert(@sizeOf(battery.Line) <= line_bytes_max); // A line as the model writes it
-    // Reading the log back always has room for the half that trimming keeps
-    assert(log_bytes_max / 2 + line_bytes_max < log_bytes_max);
+    const kept_half = log_bytes_max / 2;
+    assert(kept_half + @sizeOf(battery.Line) < log_bytes_max);
+    assert(log_bytes_max + @sizeOf(battery.Line) <= read_bytes_max);
 }
 
 /// The battery now, or null off a device.
@@ -35,7 +33,8 @@ pub fn now() ?battery.Sample {
     return sample;
 }
 
-/// Adds the battery to the log at `path` if it changed since `last`, which it updates.
+/// Adds the battery to the log at `path` if it changed since `last`, which it updates: a
+/// line that can't be written is one sample fewer.
 pub fn note(path: [*:0]const u8, last: *?battery.Sample) void {
     const sample = now() orelse return;
     if (last.*) |previous| {
@@ -47,48 +46,31 @@ pub fn note(path: [*:0]const u8, last: *?battery.Sample) void {
     const line = battery.format_line(&line_buffer, sample);
     assert(line.len > 0);
     assert(line[line.len - 1] == '\n');
-    const rc = linux.open(path, .{
-        .ACCMODE = .WRONLY,
-        .CREAT = true,
-        .APPEND = true,
-        .CLOEXEC = true,
-    }, 0o644);
-    if (os.failed(rc)) return;
-    const fd: i32 = @intCast(rc);
-    // Ignored: A note that doesn't get written is one sample fewer: the next change notes again
-    _ = linux.write(fd, line.ptr, line.len);
-    var size: linux.off_t = 0;
-    const sought = !os.failed(linux.llseek(fd, 0, &size, linux.SEEK.END));
-    const big = sought and size > log_bytes_max;
-    // Ignored: the line above was written or not; its close adds nothing
-    _ = linux.close(fd);
-    if (big) note_trim(path);
+    file.append_file(path, line);
+    if (file.size_of(path) > log_bytes_max) note_trim(path);
 }
 
-/// Keeps the newest half of the log, from a line start.
+/// Keeps the newest half of the log, from a line start. One that can't be written stays
+/// long, and is trimmed at the next sample.
 fn note_trim(path: [*:0]const u8) void {
-    var buffer: [log_bytes_max + 4096]u8 = undefined;
-    // The newest, however long trims that failed let it grow
+    var buffer: [read_bytes_max]u8 = undefined;
     const all = file.read_end(path, &buffer);
     assert(all.len <= buffer.len);
     const cut = all.len / 2;
     const start = (std.mem.indexOfScalarPos(u8, all, cut, '\n') orelse return) + 1;
     assert(start > cut);
     assert(start <= all.len);
-    // Unwritten, the log stays long, and is trimmed at the next sample
     _ = file.write_small(path, all[start..]);
 }
 
-/// The samples in the log, oldest first, as many as `out` holds (the newest).
+/// The samples in the log, oldest first: the newest of them, as many as `out` holds. Read
+/// in one pass, `out` a ring, then turned so its oldest comes first.
 pub fn load(path: [*:0]const u8, out: []battery.Sample) []battery.Sample {
     assert(out.len > 0);
     assert(out.len <= std.math.maxInt(u32));
-    var buffer: [log_bytes_max + 4096]u8 = undefined;
-    // The newest samples, however long trims that failed let it grow
+    var buffer: [read_bytes_max]u8 = undefined;
     const all = file.read_end(path, &buffer);
     assert(all.len <= buffer.len);
-    // Kept in a ring, so a long log costs one pass, then put in order. No more lines
-    // than bytes, so the count fits a u32.
     const out_count: u32 = @intCast(out.len);
     var count: u32 = 0;
     var lines = std.mem.tokenizeScalar(u8, all, '\n');
@@ -99,6 +81,32 @@ pub fn load(path: [*:0]const u8, out: []battery.Sample) []battery.Sample {
     }
     assert(count <= all.len);
     if (count <= out_count) return out[0..count];
-    std.mem.rotate(battery.Sample, out, count % out_count);
+    const oldest_at = count % out_count;
+    std.mem.rotate(battery.Sample, out, oldest_at);
     return out;
+}
+
+test "a log grown past all that's read of it gives its newest samples, and is cut to them" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "battery-log");
+    defer os.remove(path);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    var written: u32 = 0;
+    while (text.items.len <= read_bytes_max) : (written += 1) {
+        var line_buffer: battery.Line = undefined;
+        const sample: battery.Sample = .{ .time = written, .level = 50, .plugged = false };
+        try text.appendSlice(std.testing.allocator, battery.format_line(&line_buffer, sample));
+    }
+    try std.testing.expect(file.write_small(path, text.items));
+    var newest: [3]battery.Sample = undefined;
+    for (0..2) |_| {
+        const read = load(path, &newest);
+        try std.testing.expectEqual(newest.len, read.len);
+        for (read, written - newest.len..) |sample, at| {
+            try std.testing.expectEqual(at, sample.time);
+        }
+        note_trim(path);
+        try std.testing.expect(file.size_of(path) <= log_bytes_max);
+    }
 }

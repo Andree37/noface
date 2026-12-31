@@ -1,8 +1,7 @@
 //! The book formats noface opens, the covers it finds inside books, and the pictures it
-//! decodes beyond its own JPEG and PNG: each of the device family's own (platform.zig
-//! `books`), walked as tables, then PDF and EPUB, on every device. Nothing here names a format
-//! of one device's: a book is opened by what its bytes say it is (`kind`), worked out
-//! once and passed to whatever asks again (`open`, `print`, `cover`).
+//! decodes beyond its own JPEG and PNG: the device family's own (platform.zig `books`), then
+//! PDF and EPUB, on every device. A book is opened by what its bytes say it is (`kind`),
+//! worked out once and passed to whatever asks again (`open`, `print`, `cover`).
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("base/memory.zig");
@@ -28,18 +27,14 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
 /// What a book's bytes say it is (model/book.zig `Kind`).
 pub const Kind = book.Kind;
 
-/// The kind of book in `data`, by its bytes: the device's own first, each known by a
-/// magic its file starts with. Then a file starting with a zip's local header is a zip,
-/// an EPUB or none, whatever its first files hold (a PDF stored in it, whose `%PDF-`
-/// would say PDF within the first KB). Then PDF; then EPUB, a zip known from its end,
-/// which may start with anything (a split archive's marker), so it's asked last. Null
-/// for none noface opens.
-// Assertions: `data` is a file's bytes, outside data, which each format checks itself.
+/// The kind of book in `data`, by how it starts, then, for a zip that starts with anything,
+/// by how it ends; null for none noface opens.
 pub fn kind(data: []const u8) ?Kind {
     inline for (natives) |F| {
         if (F.sniff(data)) return .device;
     }
-    if (std.mem.startsWith(u8, data, &std.zip.local_file_header_sig)) {
+    const starts_as_a_zip = std.mem.startsWith(u8, data, &std.zip.local_file_header_sig);
+    if (starts_as_a_zip) {
         return if (epub_format.sniff(data)) .epub else null;
     }
     if (pdf_format.sniff(data)) return .pdf;
@@ -54,9 +49,8 @@ pub const Opened = union(enum) {
     fixed: pdf_format.Opened,
 };
 
-/// The book in `data`, whose bytes say it's of kind `k` (`kind`), read in `alloc`, its
-/// parts read through `scratch` and let go of. `password` opens a locked PDF; no other
-/// format has one, and it's never given one.
+/// The book in `data`, of kind `k`, read in `alloc`, its parts read through `scratch` and
+/// let go of. `password` opens a locked PDF, and is empty for any other format.
 pub fn open(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
@@ -64,7 +58,7 @@ pub fn open(
     k: Kind,
     password: []const u8,
 ) ParseError!Opened {
-    assert(scratch.kind == .bump); // What a format reads parts through, then lets go
+    assert(scratch.kind == .bump);
     if (!k.fixed_layout()) assert(password.len == 0);
     const opened: Opened = switch (k) {
         .device => .{ .flowing = try open_device(alloc, scratch, data) },
@@ -96,34 +90,28 @@ fn open_device(
     scratch: *memory.Region,
     data: []const u8,
 ) ParseError!book.Book {
-    assert(kind(data) == .device); // Asked only of what said it's one
+    assert(kind(data) == .device);
     inline for (natives) |F| {
         if (F.sniff(data)) return F.parse(alloc, scratch, data);
     }
-    unreachable; // `kind` found one of them
+    unreachable;
 }
 
-/// What tells the book in `data`, of kind `k`, from another file of the same size,
-/// read at every open: what its saved page breaks and words are kept under
-/// (reader/page_store.zig), and a PDF's pages as read (reader/fixed_store.zig), so
-/// another edition of it, the same size, never reads them as its own. Its size, and
-/// for an EPUB its central directory (epub/format.zig `print`), which prints all of its
-/// content from a few KB. Any other book, or an EPUB whose directory can't be read, as
-/// any file (`file_print`).
+/// What tells the book in `data`, of kind `k`, from another edition of it the same size:
+/// what's saved of it is kept under this (reader/page_store.zig, reader/fixed_store.zig).
 pub fn print(data: []const u8, k: Kind) u64 {
     assert(data.len > 0);
     const by_directory = switch (k) {
         .epub => epub_format.print(data),
         .device, .pdf => null,
     };
-    if (by_directory != null) assert(k == .epub); // Only an EPUB has a directory
+    if (by_directory != null) assert(k == .epub);
     const directory = by_directory orelse return file_print(data);
     return digest.of_numbers(0, &.{ data.len, directory });
 }
 
-/// The file in `data` as one number, to tell it from another and from itself changed:
-/// its size, and its first and last bytes (`ends_print`), where a file changed in place
-/// almost always changes (a PDF's header and trailer, a picture's header and end).
+/// The file in `data` as one number, to tell it from another and from itself changed: its
+/// size, and its first and last bytes (`ends_print`).
 pub fn file_print(data: []const u8) u64 {
     assert(data.len > 0);
     return digest.of_numbers(0, &.{ data.len, ends_print(data) });
@@ -133,23 +121,20 @@ pub fn file_print(data: []const u8) u64 {
 /// trailer, or a font's table directory, without reading all of it at every open.
 const ends_bytes = 1024;
 
-/// The file in `data` printed by its first and last `ends_bytes`: what changes when a
-/// file is changed in place, almost always, for a book (formats' headers and trailers)
-/// or a font (its tables' checksums, at its start).
+/// The file in `data` printed by its first and last `ends_bytes`, where one changed in place
+/// almost always changes: formats' headers and trailers, a font's tables' checksums.
 pub fn ends_print(data: []const u8) u64 {
     assert(data.len > 0);
     const ends = @min(data.len, ends_bytes);
-    assert(ends <= data.len); // A file smaller than both ends is read whole, twice
+    assert(ends <= data.len);
     return digest.of_numbers(0, &.{
         std.hash.Wyhash.hash(0, data[0..ends]),
         std.hash.Wyhash.hash(0, data[data.len - ends ..]),
     });
 }
 
-/// The book in `data`'s own cover, of kind `k`: inside it, from the first of the
-/// device's covers that finds one, or the picture an EPUB names its cover, read in
-/// `alloc`; null for none, and an error when there's no room to read the book for it.
-/// A PDF has none inside: its cover is its first page, drawn (render/cover.zig).
+/// The picture inside the book in `data`, of kind `k`, that's its cover, read in `alloc`;
+/// null for none, as in a PDF, whose cover is its first page drawn (render/cover.zig).
 pub fn cover(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -178,8 +163,7 @@ pub fn device_picture(data: []const u8) bool {
 }
 
 /// The picture in `data` decoded by the device's own decoder that takes it, at exactly
-/// `width` x `height`, its pixels in `alloc`, which frees all at once (the decoder's
-/// pixels may sit inside a block of its own); null when none takes it or it fails.
+/// `width` x `height`, or null. Its pixels are freed only with all of `alloc`, an arena.
 pub fn decode_device_picture(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -206,15 +190,24 @@ test "a zip is asked first, so an EPUB holding a PDF's marker opens as an EPUB" 
     const alloc = std.testing.allocator;
     const epub = try alloc.dupe(u8, @embedFile("testdata/scenario.epub"));
     defer alloc.free(epub);
-    // A PDF's marker in its first file, its mimetype, stored as it is at its start
     const marker = "%PDF-";
-    const at = std.mem.indexOf(u8, epub, "application/epub+zip").?;
-    @memcpy(epub[at..][0..marker.len], marker);
-    try std.testing.expect(pdf_format.sniff(epub)); // Both would take it
+    const mimetype_at = std.mem.indexOf(u8, epub, "application/epub+zip").?;
+    @memcpy(epub[mimetype_at..][0..marker.len], marker);
+    try std.testing.expect(pdf_format.sniff(epub));
+    try std.testing.expect(epub_format.sniff(epub));
     try std.testing.expectEqual(@as(?Kind, .epub), kind(epub));
-    // A file starting as a zip but not one: none, never a PDF
-    const cut = epub[0 .. at + marker.len];
-    try std.testing.expectEqual(@as(?Kind, null), kind(cut));
+    const starts_as_a_zip_only = epub[0 .. mimetype_at + marker.len];
+    try std.testing.expect(pdf_format.sniff(starts_as_a_zip_only));
+    try std.testing.expectEqual(@as(?Kind, null), kind(starts_as_a_zip_only));
+}
+
+test "a zip known only by its end is an EPUB, and a PDF with one after it still a PDF" {
+    const epub = @embedFile("testdata/scenario.epub");
+    const after_a_marker = "PK00" ++ epub;
+    try std.testing.expectEqual(@as(?Kind, .epub), kind(after_a_marker));
+    const after_a_pdf = @embedFile("testdata/pages.pdf") ++ epub;
+    try std.testing.expect(epub_format.sniff(after_a_pdf));
+    try std.testing.expectEqual(@as(?Kind, .pdf), kind(after_a_pdf));
 }
 
 test "a PDF opens laid out by its file, an EPUB flowing" {
@@ -232,19 +225,17 @@ test "a PDF opens laid out by its file, an EPUB flowing" {
     try std.testing.expect(!flowing.flowing.fixed_layout);
 }
 
-test "a book's print tells it from another of its size: an EPUB by its directory" {
+test "a book's print tells it from another its size: an EPUB by its directory, a PDF by its end" {
     const alloc = std.testing.allocator;
     const book_epub = @embedFile("testdata/scenario.epub");
     const k = print(book_epub, .epub);
     try std.testing.expectEqual(k, print(book_epub, .epub));
-    // Another edition, the same size: a file in it changed, so its CRC-32 too
     const dir = try zip.directory(book_epub);
-    const crc_at = dir.start + 16; // The first file's CRC-32, in its directory header
+    const crc_at = dir.start + @offsetOf(std.zip.CentralDirectoryFileHeader, "crc32");
     const edited = try alloc.dupe(u8, book_epub);
     defer alloc.free(edited);
     edited[crc_at] +%= 1;
     try std.testing.expect(print(edited, .epub) != k);
-    // Any other book by its ends: a PDF's trailer changed in place
     const pdf = @embedFile("testdata/pages.pdf");
     const trailer = try alloc.dupe(u8, pdf);
     defer alloc.free(trailer);

@@ -1,9 +1,7 @@
-//! The reading typefaces' fonts: each made the first time it's asked for, by family,
-//! face (bold, italic), reader size and book size, and kept in a fixed table, the one
-//! used least lately given up for a new one. Their files are mapped as they're first
-//! needed and kept in a table of their own, shared by every font made from them, and
-//! unmapped only when no font kept uses them and the room is wanted. However many
-//! typefaces there are, and however often the reader changes them, this holds no more.
+//! The reading typefaces' fonts, each made the first time it's asked for and kept in a
+//! fixed table, the one used least lately given up for a new one. Their files, mapped as
+//! first needed, are in a table of their own, shared by the fonts made from them, and
+//! unmapped only when no font kept uses them and the room is wanted.
 const std = @import("std");
 const style = @import("ui/style.zig");
 const assert = std.debug.assert;
@@ -11,26 +9,28 @@ const Font = @import("gfx/font.zig").Font;
 const font_files = @import("font_files.zig");
 const file = @import("sys/file.zig");
 const aa = @import("ui/aa.zig");
+const book = @import("model/book.zig");
 
-/// Fonts kept for the reading face: more than one page can use, so a page never gives
-/// up a font it set text in (four faces at each of five book sizes, in one family and
-/// reader size).
+/// A family's faces: regular, bold, italic, and bold italic.
+const family_faces = 4;
+/// The most fonts one page sets text in: a family's faces at every book size.
+const page_faces_max = family_faces * book.size_scales.len;
+/// Fonts kept for the reading face: a page never gives up one it set text in.
 pub const faces_kept = 32;
-/// Fonts kept to show the typefaces' names in themselves: at least a page of the Aa
-/// sheet's typeface grid, so loading one page's samples never gives up another of them.
+/// Fonts kept to show the typefaces' names in themselves, on the Aa sheet: showing a page
+/// of its grid never gives up one of the page's own.
 pub const samples_kept = 12;
 /// Running's phrase fonts: the phrase's own, bold, and the regular one around it.
 const phrase_faces_kept = 2;
-/// Files kept: one for each font kept, at most (running's phrase fonts too), and one
-/// more, so there's always one to give up when another is needed.
+/// Files kept: more than the fonts, so there's always one no font uses to give up.
 const files_kept = faces_kept + samples_kept + phrase_faces_kept + 1;
 /// The size a typeface's name is shown in, on the Aa sheet, and how close its lines.
 const sample_px = style.text.sample;
 const sample_leading = 1.2;
 
 comptime {
-    // Four faces at every book size, the most one page can set text in
-    assert(faces_kept > 4 * 5);
+    assert(faces_kept > page_faces_max);
+    assert(std.math.maxInt(Which) + 1 == family_faces);
     assert(samples_kept >= aa.family_cells_max);
     assert(files_kept > faces_kept + samples_kept + phrase_faces_kept);
 }
@@ -42,16 +42,20 @@ pub const Which = u2;
 pub const FaceKey = struct {
     family: u32,
     which: Which,
-    size: u8, // The reader's size, one of `settings.sizes`
-    scale: u8, // The book's size, one of `book.size_scales`
+    /// The reader's size, one of `settings.sizes`.
+    size: u8,
+    /// The book's size, one of `book.size_scales`.
+    scale: u8,
 };
 
 const FileSlot = struct {
     family: u32,
     which: Which,
     data: []const u8,
-    mapped: bool, // Mapped here, so unmapped when given up; a stand-in isn't
-    fonts: u32 = 0, // Fonts kept that are made from it
+    /// Mapped here, so unmapped when given up, as a test's stand-in isn't.
+    mapped: bool,
+    /// How many of the fonts kept are made from it.
+    fonts: u32 = 0,
     used: u64,
 };
 
@@ -68,9 +72,9 @@ pub const Typefaces = struct {
     phrases: [phrase_faces_kept]?PhraseSlot = @splat(null),
     /// Counts every use, to tell which was used least lately.
     clock: u64 = 0,
-    /// Every family's four files, for the tests, which have none of
-    /// the device's: null to map each family's own.
-    stand_in: ?[4][]const u8 = null,
+    /// Every family's files, for the tests, which have none of the device's: null to map
+    /// each family's own.
+    stand_in: ?[family_faces][]const u8 = null,
     /// The typefaces on offer and their files (font_files.zig).
     offered: font_files.Offered = .{},
 
@@ -118,8 +122,8 @@ pub const Typefaces = struct {
         return &t.samples[at].?.font;
     }
 
-    /// A font running mode sets its phrases in: `family`, bold or not, at `px`, made
-    /// now unless it's the one kept for that weight.
+    /// A font running mode sets its phrases in: `family`, bold or not, at `px`, the one kept
+    /// for that weight, made now where that's another.
     pub fn phrase_face(t: *Typefaces, family: u32, bold: bool, px: f32) !*Font {
         assert(px > 0);
         t.clock += 1;
@@ -177,7 +181,7 @@ pub const Typefaces = struct {
             if (kept.fonts > 0) continue;
             if (best == null or kept.used < t.files[best.?].?.used) best = @intCast(at);
         }
-        assert(best != null); // More places than fonts, so one is used by none
+        assert(best != null);
         assert(t.files[best.?].?.fonts == 0);
         return best.?;
     }
@@ -209,7 +213,7 @@ pub const Typefaces = struct {
 
 /// A free place in `slots`, or the one used least lately but `pinned`.
 fn least_used(comptime Slot: type, slots: []?Slot, pinned: ?*const Font) u32 {
-    assert(slots.len > 1); // So one is left besides the pinned
+    assert(slots.len > 1);
     var best: ?u32 = null;
     for (slots, 0..) |*slot, at| {
         const kept = &(slot.* orelse return @intCast(at));
@@ -228,8 +232,9 @@ test "fonts past the table's size give up the least used, never the pinned, and 
     defer t.release();
     const body = try t.face(.{ .family = 0, .which = 0, .size = 2, .scale = 1 }, 46, null);
     const body_id = body.id;
-    // Many more fonts than are kept, over many families and sizes
-    for (0..200) |i| {
+    const many_more_than_are_kept = 200;
+    comptime assert(many_more_than_are_kept > 4 * faces_kept);
+    for (0..many_more_than_are_kept) |i| {
         const key: FaceKey = .{
             .family = @intCast(i % 9),
             .which = @intCast(i % 4),
@@ -240,15 +245,13 @@ test "fonts past the table's size give up the least used, never the pinned, and 
         try std.testing.expect(font.line_height > 0);
         _ = t.sample(@intCast(i % 20));
     }
-    // The pinned font is where it was, the same font
     try std.testing.expectEqual(body_id, body.id);
     const again = try t.face(.{ .family = 0, .which = 0, .size = 2, .scale = 1 }, 46, null);
     try std.testing.expectEqual(body, again);
-    // Every file kept is used by as many fonts as count it
-    var counted: [files_kept]u32 = @splat(0);
-    for (t.faces) |slot| counted[slot.?.file] += 1;
-    for (t.samples) |slot| counted[slot.?.file] += 1;
-    for (t.files, counted) |slot, count| {
-        if (slot) |kept| try std.testing.expectEqual(count, kept.fonts);
+    var fonts_of_file: [files_kept]u32 = @splat(0);
+    for (t.faces) |slot| fonts_of_file[slot.?.file] += 1;
+    for (t.samples) |slot| fonts_of_file[slot.?.file] += 1;
+    for (t.files, fonts_of_file) |slot, fonts| {
+        if (slot) |kept| try std.testing.expectEqual(fonts, kept.fonts);
     }
 }

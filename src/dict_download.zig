@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
 const process = @import("sys/process.zig");
 const file = @import("sys/file.zig");
-const linux = @import("sys/calls.zig");
+const os = @import("sys/os.zig");
 const platform = @import("platform.zig");
 
 /// Where the release keeps them; NOFACE_DICT_URL replaces it, to test against a
@@ -77,10 +77,8 @@ pub const Download = struct {
     }
 };
 
-/// The steps, each stopping the script if it fails, after the family's `fetch` and
-/// `unpack`. The zip holds the dictionary and its license, both kept beside each other.
-/// The folder, the address and the file come as the shell's own arguments ($1 to $3),
-/// so nothing in them, a quote say, is ever read as part of the script.
+/// The steps, each stopping it if it fails. The folder, the address and the file are its own
+/// arguments, `$1` to `$3`: a quote in one is never read as script.
 const script = "set -e\n" ++ platform.downloads.tools ++
     \\cd "$1"
     \\rm -rf .dict-new "$3.zip.part"
@@ -93,7 +91,11 @@ const script = "set -e\n" ++ platform.downloads.tools ++
     \\rm -rf .dict-new "$3.zip.part"
 ;
 
-/// Starts fetching `lang` into `data_dir`. Null when it couldn't start.
+/// What the script is given as `$0`, its own name.
+const script_name = "dict";
+
+/// Starts fetching `lang`, and its license beside it, into `data_dir` from the address
+/// `base`. Null when it couldn't start.
 pub fn start(data_dir: []const u8, base: []const u8, lang: Language) ?Download {
     assert(lang.file.len > 0);
     assert(data_dir.len > 0);
@@ -102,18 +104,16 @@ pub fn start(data_dir: []const u8, base: []const u8, lang: Language) ?Download {
     const name = std.fmt.bufPrint(&name_buffer, "{s}.zip.part", .{lang.file}) catch return null;
     const part = path_in(&d.part, data_dir, name) catch return null;
     d.part_size = @intCast(part.len);
-    // Each its own argument, ended with a zero as a program's arguments are
     var dir_buf: [file.own_path_bytes_max]u8 = undefined;
     const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{data_dir}, 0) catch return null;
     var base_buf: [base_bytes_max]u8 = undefined;
     const base_z = std.fmt.bufPrintSentinel(&base_buf, "{s}", .{base}, 0) catch return null;
     var file_buf: [file_name_bytes_max]u8 = undefined;
     const file_z = std.fmt.bufPrintSentinel(&file_buf, "{s}", .{lang.file}, 0) catch return null;
-    // `sh -c script name $1 $2 $3`: the name is the script's $0
-    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "dict", dir_z, base_z, file_z };
+    const shell = [_]?[*:0]const u8{ "/bin/sh", "-c", script, script_name };
+    const argv = shell ++ [_:null]?[*:0]const u8{ dir_z, base_z, file_z };
     const child = process.spawn(&argv) orelse return null;
-    // Ignored: it prints nothing, so its output is closed unread.
-    _ = linux.close(child.out);
+    os.close(child.out);
     d.pid = child.pid;
     assert(d.pid > 0);
     assert(d.part_size > 0);

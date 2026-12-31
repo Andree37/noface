@@ -1,15 +1,10 @@
-//! Who may reach a device family's own code (src/kindle/, src/pretend/, and each
-//! family's folder to come), file by file, read by the boundary check and by build.zig:
-//! the selectors, which pick a family's code or stand in for the device in the tests,
-//! listed exactly in `family_importers`. A file reaching a family's folder that it
-//! doesn't list fails the check, and so does a listed file that no longer reaches one.
-//! Imports std alone, so the build can read it.
+//! Who may reach a device family's own code, file by file (docs/ARCHITECTURE.md, "Folders"),
+//! read by the boundary check and by build.zig, so it imports std alone.
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// Each device family's own folder inside src/, named as its model/families.zig
-/// `Family` tag (build.zig checks they're the same): each has one boundary rule
-/// (tools/check/boundaries.zig), and its own list of unit tests, `<folder>/tests.zig`.
+/// Each device family's own folder inside src/, named as its model/families.zig `Family` tag
+/// (build.zig checks they're the same), with its own list of tests, `<folder>/tests.zig`.
 pub const device_family_folders = [_][]const u8{ "kindle", "pretend" };
 
 /// The folders of a family's own code, and of the panel drivers, inside src/: reached
@@ -29,7 +24,6 @@ pub const family_importers = [_][]const u8{
 };
 
 comptime {
-    // None listed twice
     @setEvalBranchQuota(20_000);
     for (family_importers, 0..) |a, i| {
         assert(std.mem.endsWith(u8, a, ".zig"));
@@ -71,9 +65,8 @@ pub fn fake_family(path: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Whether `file` may reach `family`'s fake device's folder: the scenarios' family
-/// switch, and that family's own scenarios and fake, never the scenarios every family
-/// shares.
+/// Whether `file` may reach `family`'s fake device's folder: the scenarios' family switch, and
+/// that family's own scenarios and fake, never the scenarios every family shares.
 pub fn may_reach_fake(file: []const u8, family: []const u8) bool {
     assert(std.mem.endsWith(u8, file, ".zig"));
     assert(family.len > 0);
@@ -86,9 +79,10 @@ pub fn may_reach_fake(file: []const u8, family: []const u8) bool {
     return false;
 }
 
-/// Whether `folder` (a top-level folder of src/) is a family's own.
+/// Whether `folder` is a family's own: a top-level folder of src/, or "" for the files at the
+/// top, which are no family's.
 pub fn is_family_folder(folder: []const u8) bool {
-    if (folder.len == 0) return false; // The files at the top of src/
+    if (folder.len == 0) return false;
     return lists(&family_folders, folder);
 }
 

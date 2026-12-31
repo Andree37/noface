@@ -5,28 +5,52 @@ const assert = std.debug.assert;
 
 /// The files and folders held to these rules, a folder ending in `/`.
 pub const clean = [_][]const u8{
+    "build.zig",
+    "src/app.zig",
+    "src/article_download.zig",
     "src/base/",
+    "src/battery_log.zig",
+    "src/core.zig",
+    "src/dict_download.zig",
+    "src/display.zig",
+    "src/doctor.zig",
     "src/epd/",
     "src/epub/",
+    "src/font_files.zig",
+    "src/formats.zig",
     "src/gfx/",
     "src/input/",
     "src/kindle/",
+    "src/languages.zig",
+    "src/launch.zig",
     "src/launcher/",
     "src/layout/",
+    "src/layouts.zig",
     "src/library/",
+    "src/logging.zig",
+    "src/main.zig",
     "src/model/",
+    "src/opds_catalogs.zig",
     "src/panels/",
     "src/pdf/",
+    "src/platform.zig",
     "src/platform/",
     "src/pretend/",
+    "src/reading_lists.zig",
+    "src/regions.zig",
     "src/render/",
     "src/screens/",
+    "src/setup.zig",
+    "src/source_lines.zig",
     "src/sys/",
+    "src/tests.zig",
     "src/text/",
+    "src/typefaces.zig",
     "src/ui/",
+    "src/user_data.zig",
     "src/web/",
-    "tools/check/answers.zig",
-    "tools/check/comments.zig",
+    "src/wifi_saver.zig",
+    "tools/check/",
 };
 
 pub const Kind = enum { comment_in_code, description_long, description_excuse };
@@ -369,5 +393,5 @@ test "a folder is clean with all in it, a file alone" {
     try std.testing.expect(is_clean("src/text/css.zig"));
     try std.testing.expect(is_clean("tools/check/comments.zig"));
     try std.testing.expect(!is_clean("src/textual.zig"));
-    try std.testing.expect(!is_clean("tools/check/style.zig"));
+    try std.testing.expect(!is_clean("tools/checked.zig"));
 }

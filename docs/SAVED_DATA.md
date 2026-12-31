@@ -314,8 +314,9 @@ read again once.
   cross-reference stream's dictionary read with its `/Info` and `/Encrypt` (pdf/xref.zig
   `recover`), so its title, author and lock are its own. Every book is read again once.
 - **20:** an EPUB whose package has a `<` that starts no tag, in its title say, read
-  whole (base/xml.zig), where the text after it was lost, or the book refused: every
-  book read again once.
+  whole (base/xml.zig), where the text after it was lost, or the book refused; and a
+  cover whose file's name has a `%` without two hex digits after it found
+  (epub/paths.zig): every book read again once.
 
 ## Drawn covers
 

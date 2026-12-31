@@ -411,7 +411,7 @@ test "a < that starts no tag is text, and the tag after it still a tag (HTML 13.
     defer arena.deinit();
     const alloc = arena.allocator();
     const read = try test_tokens(alloc, "<p>a < b<></p><");
-    try std.testing.expectEqualStrings("<p>[a ][<][ b][<][>]</p>[<]", read);
+    try std.testing.expectEqualStrings("<p>[a < b<>]</p>[<]", read);
 }
 
 test "a </ with no letter after it is a bogus comment, one at the page's end text" {

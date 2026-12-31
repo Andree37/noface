@@ -197,11 +197,11 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 
 /// The kind and version of the index's files, raised with a change in how a record is written
 /// or anything in it worked out: what each version changed is in docs/SAVED_DATA.md.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 19 };
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 20 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds, recorded again whenever `file_format`'s version is raised.
-pub const made_by_print: u64 = 0xb9e770558522c3bd;
+pub const made_by_print: u64 = 0x9d0456853bc91e48;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 

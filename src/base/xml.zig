@@ -63,10 +63,9 @@ pub const Tokenizer = struct {
             const start = t.position;
             const rest = data[start..];
             t.token_start = start;
-            if (rest[0] != '<') {
-                const end = std.mem.indexOfScalarPos(u8, data, start, '<') orelse data.len;
-                t.position = @intCast(end);
-                return .{ .text = data[start..end] };
+            if (!starts_markup(data, start)) {
+                t.position = text_end(data, start);
+                return .{ .text = data[start..t.position] };
             }
             if (std.mem.startsWith(u8, rest, "<!--")) {
                 t.position = skip_past(data, start, "-->");
@@ -118,6 +117,44 @@ pub const Tokenizer = struct {
         } };
     }
 };
+
+/// Whether markup starts at `at`: a tag, a comment, a CDATA section, an instruction or a
+/// declaration, by what its `<` is followed by.
+fn starts_markup(data: []const u8, at: u32) bool {
+    // XML 1.0, 2.4 to 2.8, 3.1
+    assert(at < data.len);
+    if (data[at] != '<') return false;
+    const after = at + 1;
+    if (after == data.len) return false;
+    if (std.mem.indexOfScalar(u8, "/!?", data[after]) != null) return true;
+    const character = unicode.character_at(data, after) orelse return false;
+    return is_name_start(character.cp);
+}
+
+/// Where the text at `from` ends: at the next markup, or the end of the data.
+fn text_end(data: []const u8, from: u32) u32 {
+    assert(!starts_markup(data, from));
+    var at = from;
+    while (std.mem.indexOfScalarPos(u8, data, at, '<')) |open| {
+        if (starts_markup(data, @intCast(open))) return @intCast(open);
+        at = @intCast(open + 1);
+    }
+    assert(at <= data.len);
+    return @intCast(data.len);
+}
+
+/// Whether a name may start with `character`: XML's NameStartChar.
+fn is_name_start(character: u21) bool {
+    // XML 1.0, 2.3
+    return switch (character) {
+        ':', '_', 'A'...'Z', 'a'...'z' => true,
+        0xc0...0xd6, 0xd8...0xf6, 0xf8...0x2ff => true,
+        0x370...0x37d, 0x37f...0x1fff, 0x200c...0x200d => true,
+        0x2070...0x218f, 0x2c00...0x2fef, 0x3001...0xd7ff => true,
+        0xf900...0xfdcf, 0xfdf0...0xfffd, 0x10000...0xeffff => true,
+        else => false,
+    };
+}
 
 /// Where `marker` ends, from `from` on, or the end of the data without one.
 fn skip_past(data: []const u8, from: u32, marker: []const u8) u32 {
@@ -435,6 +472,26 @@ test "CDATA comes out as text, markup and all" {
     try std.testing.expectEqualStrings("a <b> c", t.next().?.text);
     try std.testing.expectEqualStrings("p", t.next().?.close);
     try std.testing.expect(t.next() == null);
+}
+
+test "a `<` no markup starts with is text, and the markup after it is read" {
+    // XML 1.0, 2.4
+    const stray = [_][]const u8{ "a < b", "<", "<3 <3", "1 <\u{d7}2", "<>", "<\xff", "\u{e9}<= x" };
+    for (stray) |text| {
+        const alloc = std.testing.allocator;
+        const data = try std.mem.concat(alloc, u8, &.{ "<p>", text, "</p>", text });
+        defer alloc.free(data);
+        var t: Tokenizer = .{ .data = data };
+        try std.testing.expectEqualStrings("p", t.next().?.open.name);
+        try std.testing.expectEqualStrings(text, t.next().?.text);
+        try std.testing.expectEqualStrings("p", t.next().?.close);
+        try std.testing.expectEqualStrings(text, t.next().?.text);
+        try std.testing.expect(t.next() == null);
+    }
+    var named: Tokenizer = .{ .data = "<\u{e9}t\u{e9}/><_a/><b:c/>" };
+    for ([_][]const u8{ "\u{e9}t\u{e9}", "_a", "c" }) |name| {
+        try std.testing.expectEqualStrings(name, named.next().?.open.name);
+    }
 }
 
 test "random markup never crashes the tokenizer" {

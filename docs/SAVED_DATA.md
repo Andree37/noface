@@ -109,7 +109,8 @@ a size or a typeface finds them, and the words counted once for all of them.
   otherwise.
 - **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
   from its `!`, and a rule for elements with several attributes (text/css.zig); an
-  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig).
+  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig); and
+  the text after a `<` that starts no tag (base/xml.zig).
 
 ## A PDF's text and measures
 
@@ -310,6 +311,9 @@ read again once.
   string's language escape (pdf/info.zig), and a damaged PDF whose trailer is its
   cross-reference stream's dictionary read with its `/Info` and `/Encrypt` (pdf/xref.zig
   `recover`), so its title, author and lock are its own. Every book is read again once.
+- **20:** an EPUB whose package has a `<` that starts no tag, in its title say, read
+  whole (base/xml.zig), where the text after it was lost, or the book refused: every
+  book read again once.
 
 ## Drawn covers
 
@@ -378,7 +382,8 @@ or fitted. A raise has each saved cover made again once.
   and the last of one in many `tspan`s, are drawn; and a style sheet of its own for
   print isn't read, and its rules for elements in others or children of them are.
 - **6:** an SVG's own style sheet read further: a declaration whose `important` stands
-  apart from its `!`, and a rule for elements with several attributes (text/css.zig).
+  apart from its `!`, and a rule for elements with several attributes (text/css.zig);
+  and the text after a `<` that starts no tag drawn (base/xml.zig).
 
 ## The page shown last
 

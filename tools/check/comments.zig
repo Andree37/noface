@@ -10,6 +10,7 @@ pub const clean = [_][]const u8{
     "src/input/",
     "src/kindle/",
     "src/launcher/",
+    "src/library/",
     "src/platform/",
     "src/pretend/",
     "src/sys/",

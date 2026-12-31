@@ -600,6 +600,35 @@ time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's 
 comes due only in a wait, so a screen that leaves the strip showing must not tick all the
 time.
 
+## The library's index
+
+`src/library/index.zig` keeps three files in the data folder's `library` folder, each with
+the head of its version and the build it's part of (`base/saved_file.zig`): `records`, a
+record of fixed size for each book, those listed and then those hidden, so nothing that
+looks through the books listed meets a hidden one; `text`, each book's texts; and
+`header`, written last, so a build cut short leaves the old index or none. The user drive's
+FUSE file system faults on a mapped file that's renamed over, so an index is closed before a
+build's files take its place. An index is checked whole as it's opened. After that only
+noface writes it, a record at a time.
+
+How many books it takes (`books_max`) comes from the 3 GB a 32-bit program can address: the
+index maps half, two thirds of it texts, and the rest is for noface's own memory and the open
+book. That is past what a Kindle can hold. A build that finds more says in the log how many
+it left out.
+
+An index is built again when what it was built from has changed (`index.Sources`): the size
+and time of the device's list and of the series and hidden books' files, and the paths of
+the books found on the drive. Looking at each book's own size and time at every load would
+take a second or more for a library of thousands. So a book copied over one of the same name
+is read again at the next build, which sees that its file changed and makes its cover again.
+A build that couldn't read all there is (`Build.incomplete`) keeps what it has, with sources
+that match nothing, so the next load builds again. A folder that can't be listed is no such
+case, or every load would build.
+
+What noface keeps of each book (its place, time read) is merged into the records at every
+load (`builder.sync_states`), from one listing of the data folder. A place that is there but
+can't be read leaves the record as it was, so the book isn't shown unread.
+
 ## Files on the drive
 
 A file noface keeps is written beside the old one, synced, and only then renamed over it

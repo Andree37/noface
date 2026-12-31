@@ -1,10 +1,7 @@
-//! The files the library keeps on the user drive, read through buffers of fixed size
-//! the caller owns: never a whole file in memory, however many books.
-//!
-//! The user drive is a slow FUSE file system, so a file is written once, start to end,
-//! beside the one it replaces, and renamed over it when whole (sys/file.zig `Beside`).
-//! A file in use is never cut short: it's replaced, so a reader holding the old one
-//! keeps reading the old one.
+//! The files the library keeps on the user drive, read through buffers of fixed size the
+//! caller owns, however many books. A file is written once beside the one it replaces and
+//! renamed over it when whole (sys/file.zig `Beside`), so a reader holding the old one keeps
+//! reading the old one.
 const std = @import("std");
 const assert = std.debug.assert;
 const calls = @import("../sys/calls.zig");
@@ -12,22 +9,25 @@ const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const test_paths = @import("../sys/test_paths.zig");
 const failed = os.failed;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.library);
 
 /// The longest path the library names: the one limit sys/ writes and maps paths by.
 pub const path_bytes_max = file.path_bytes_max;
 
-/// Reads a file through `buffer`: a range the buffer holds is served from it, and any
-/// other is read in, starting where it starts. Reading on through a file, each part is
-/// read from the drive once.
+/// Reads a file through `buffer`, the caller's: a range the buffer holds is served from it,
+/// and any other is read in, starting where it starts.
 pub const Reader = struct {
     fd: i32,
     buffer: []u8,
     size: u64,
-    start: u64 = 0, // Where in the file `buffer` begins
-    len: u32 = 0, // How much of `buffer` holds the file
+    /// Where in the file `buffer` begins.
+    start: u64 = 0,
+    /// How much of `buffer` holds the file.
+    len: u32 = 0,
 
-    /// The file at `path`: `NotFound` when nothing is there, which is all that may be
-    /// taken for "nothing saved yet"; `CantRead` when it's there but can't be read.
+    /// The file at `path`: `NotFound` when nothing is there, `CantRead` when it's there but
+    /// can't be read.
     pub fn open(path: [*:0]const u8, buffer: []u8) error{ NotFound, CantRead }!Reader {
         assert(path[0] != 0);
         assert(buffer.len > 0);
@@ -35,7 +35,7 @@ pub const Reader = struct {
         if (failed(rc)) return if (os.not_found(rc)) error.NotFound else error.CantRead;
         const fd: i32 = @intCast(rc);
         const facts = calls.facts(fd) orelse {
-            _ = calls.close(fd); // Ignored: only read
+            close_read(fd);
             return error.CantRead;
         };
         return .{ .fd = fd, .buffer = buffer, .size = facts.size };
@@ -43,13 +43,12 @@ pub const Reader = struct {
 
     pub fn close(r: *Reader) void {
         assert(r.fd >= 0);
-        _ = calls.close(r.fd); // Ignored: only read, so nothing is lost
+        close_read(r.fd);
         r.fd = -1;
     }
 
-    /// The `len` bytes at `offset`, valid until the next read. An error when they run
-    /// past the file's end (a file cut short, which the caller treats as damaged) or
-    /// can't be read.
+    /// The `len` bytes at `offset`, valid until the next read. `Truncated` when they run
+    /// past the file's end, as in a file cut short.
     pub fn read_at(r: *Reader, offset: u64, len: u32) ![]const u8 {
         assert(len <= r.buffer.len);
         assert(r.fd >= 0);
@@ -67,62 +66,53 @@ pub const Reader = struct {
         const want: u32 = @intCast(@min(r.buffer.len, r.size - offset));
         r.len = 0;
         r.start = offset;
-        // Each read moves at least a byte, or ends: a file shorter than it was is damaged
         while (r.len < want) {
             const position: i64 = @intCast(offset + r.len);
             const got = calls.pread(r.fd, r.buffer[r.len..want].ptr, want - r.len, position);
             if (failed(got) or got == 0) return error.CantRead;
+            assert(got <= want - r.len);
             r.len += @intCast(got);
         }
         assert(r.len == want);
     }
 };
 
-/// Reads a text file a line at a time through a `Reader`. A line longer than the
-/// buffer is passed over (and counted): none of noface's files has one.
+/// Reads a text file a line at a time through a `Reader`, passing over lines longer than
+/// its buffer.
 pub const Lines = struct {
     reader: Reader,
-    at: u64 = 0, // Where the next line starts
-    line_at: u64 = 0, // Where the line `next` gave last starts
-    skipped: u32 = 0, // Lines too long for the buffer, passed over
+    /// Where the next line starts.
+    at: u64 = 0,
+    /// Where the line `next` gave last starts.
+    line_at: u64 = 0,
+    /// How many lines too long for the buffer were passed over.
+    skipped: u32 = 0,
 
     /// The next line, without its line break, or null at the end. Valid until the next.
     pub fn next(l: *Lines) !?[]const u8 {
         assert(l.at <= l.reader.size);
-        // Each pass that doesn't return moves on by at least a byte (a buffer, or to past
-        // a line's break), so this many reach the end, where the last one returns
-        const passes_max: u64 = l.reader.size - l.at + 1;
-        var long = false;
-        var pass: u64 = 0;
-        while (pass < passes_max) : (pass += 1) {
-            if (l.at == l.reader.size) return null;
-            const want: u32 = @intCast(@min(l.reader.buffer.len, l.reader.size - l.at));
-            const chunk = try l.reader.read_at(l.at, want);
+        var too_long = false;
+        while (l.at < l.reader.size) {
             const start = l.at;
-            const end = std.mem.indexOfScalar(u8, chunk, '\n') orelse {
-                const last = l.at + chunk.len == l.reader.size;
-                l.at += chunk.len;
-                if (last and !long) { // The last line, without a break
-                    l.line_at = start;
-                    return chunk;
-                }
-                long = true; // Longer than the buffer: on to its end
-                continue;
-            };
-            l.at += end + 1;
-            if (!long) {
+            const want: u32 = @intCast(@min(l.reader.buffer.len, l.reader.size - start));
+            const chunk = try l.reader.read_at(start, want);
+            const line_break = std.mem.indexOfScalar(u8, chunk, '\n');
+            l.at += if (line_break) |end| end + 1 else chunk.len;
+            assert(l.at > start);
+            const ended = line_break != null or l.at == l.reader.size;
+            if (ended and !too_long) {
                 l.line_at = start;
-                return chunk[0..end];
+                return chunk[0 .. line_break orelse chunk.len];
             }
-            l.skipped += 1;
-            long = false;
+            if (line_break != null) l.skipped += 1;
+            too_long = line_break == null;
         }
-        unreachable; // Each pass moved on by a byte at least, so the end was reached
+        assert(l.at == l.reader.size);
+        return null;
     }
 
-    /// More than the lines left to read: one a byte, and one more for the end, as each
-    /// `next` moves on through the file, so a loop calling `next` this many times reaches
-    /// the end. Held to a u32, past any file noface reads.
+    /// More than the calls of `next` that reach the end: one for each byte left, and one
+    /// more, held to a u32.
     pub fn left_max(l: *const Lines) u32 {
         assert(l.at <= l.reader.size);
         const most: u32 = @intCast(@min(l.reader.size - l.at + 1, std.math.maxInt(u32)));
@@ -137,8 +127,14 @@ pub const Lines = struct {
     }
 };
 
-/// Writes `bytes` over the file at `path` at `offset`, in place: for a record that
-/// changed. False when it couldn't be written whole.
+/// Closes a file that was only read.
+fn close_read(fd: i32) void {
+    const rc = calls.close(fd);
+    if (failed(rc)) log.warn("library: a file read didn't close: {t}", .{os.errno_of(rc)});
+}
+
+/// Writes `bytes` over the file at `path` at `offset`, in place. False when it couldn't be
+/// written whole.
 pub fn write_at(path: [*:0]const u8, offset: u64, bytes: []const u8) bool {
     assert(path[0] != 0);
     assert(bytes.len > 0);
@@ -152,9 +148,10 @@ pub fn write_at(path: [*:0]const u8, offset: u64, bytes: []const u8) bool {
 
 /// Removes the file at `path`, if there is one.
 pub fn remove(path: [*:0]const u8) void {
-    assert(path[0] != 0);
-    assert(path[0] == '/'); // Never relative to wherever noface happens to run
-    _ = calls.unlink(path); // Ignored: one that isn't there is as good as removed
+    assert(path[0] == '/');
+    const rc = calls.unlink(path);
+    if (!failed(rc) or os.not_found(rc)) return;
+    log.warn("library: {s} couldn't be removed: {t}", .{ path, os.errno_of(rc) });
 }
 
 test "a file written through a small buffer reads back through another" {
@@ -169,8 +166,9 @@ test "a file written through a small buffer reads back through another" {
         std.mem.writeInt(u32, &bytes, @intCast(i), .little);
         out.writer.write(&bytes);
     }
-    const large: [20]u8 = @splat(0xaa);
-    out.writer.write(&large); // Larger than the buffer
+    const larger_than_buffer: [20]u8 = @splat(0xaa);
+    comptime assert(larger_than_buffer.len > write_buffer.len);
+    out.writer.write(&larger_than_buffer);
     try std.testing.expectEqual(@as(u64, 4020), try out.finish());
     try out.replace();
     var read_buffer: [64]u8 = undefined;
@@ -183,18 +181,26 @@ test "a file written through a small buffer reads back through another" {
     }
     try std.testing.expectEqual(@as(u8, 0xaa), (try r.read_at(4019, 1))[0]);
     try std.testing.expectError(error.Truncated, r.read_at(4019, 2));
-    try std.testing.expect(write_at(path, 0, &.{ 9, 0, 0, 0 }));
-    r.len = 0; // What's buffered is from before the write
-    try std.testing.expectEqual(@as(u8, 9), (try r.read_at(0, 1))[0]);
 }
 
-test "only a file that isn't there opens as not found" {
+test "bytes written in place are read by a reader opened after" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "files-in-place");
+    defer remove(path);
+    try std.testing.expect(file.write_small(path, "abcd"));
+    try std.testing.expect(write_at(path, 1, "XY"));
+    var read_buffer: [8]u8 = undefined;
+    var r = try Reader.open(path, &read_buffer);
+    defer r.close();
+    try std.testing.expectEqualStrings("aXYd", try r.read_at(0, 4));
+}
+
+test "only a file that isn't there opens as not found, a link to itself as unreadable" {
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "files-open");
     remove(path);
     var read_buffer: [8]u8 = undefined;
     try std.testing.expectError(error.NotFound, Reader.open(path, &read_buffer));
-    // A link to itself is there but can't be opened, as on a drive that fails a read
     try std.testing.expect(!failed(calls.symlink(path, path)));
     defer remove(path);
     try std.testing.expectError(error.CantRead, Reader.open(path, &read_buffer));
@@ -204,12 +210,26 @@ test "lines longer than the buffer, one after another, are passed over to the en
     var path_buffer: [64]u8 = undefined;
     const path = try test_paths.file_path(&path_buffer, "files-lines");
     defer remove(path);
-    // Each line exactly the buffer's size: its break is found a pass later, a byte on,
-    // so one call passes over all three in more passes than the file has buffers
     try std.testing.expect(file.write_small(path, "aaaa\nbbbb\ncccc\n"));
-    var read_buffer: [4]u8 = undefined;
+    var read_buffer: ["aaaa".len]u8 = undefined;
     var lines: Lines = .{ .reader = try Reader.open(path, &read_buffer) };
     defer lines.close();
     try std.testing.expectEqual(null, try lines.next());
     try std.testing.expectEqual(@as(u32, 3), lines.skipped);
+}
+
+test "a last line without a break is read, and one longer than the buffer passed over" {
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "files-last-line");
+    defer remove(path);
+    var read_buffer: [4]u8 = undefined;
+    for ([_][]const u8{ "a\nbb", "a\nbbbbbb" }, [_]?[]const u8{ "bb", null }) |text, last| {
+        try std.testing.expect(file.write_small(path, text));
+        var lines: Lines = .{ .reader = try Reader.open(path, &read_buffer) };
+        defer lines.close();
+        try std.testing.expectEqualStrings("a", (try lines.next()).?);
+        const read = try lines.next();
+        try std.testing.expectEqual(last == null, read == null);
+        if (last) |text_last| try std.testing.expectEqualStrings(text_last, read.?);
+    }
 }

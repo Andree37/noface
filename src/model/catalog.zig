@@ -106,6 +106,15 @@ pub const CoverState = enum(u2) {
     /// Its picture can't be made (one noface doesn't decode, a PDF whose first page
     /// won't draw): set in type, and not tried again until its file changes.
     failed,
+
+    /// Whether a book of `origin` may have it: the device's own covers aren't noface's to
+    /// make, and a PDF locked with a password shows none.
+    pub fn fits(cover: CoverState, origin: Origin) bool {
+        return switch (origin) {
+            .device => cover == .none or cover == .saved,
+            .walked => |format| format != .locked_pdf or cover == .none,
+        };
+    }
 };
 
 /// How far the reader is in a book: what reading or marking it changes, kept by the
@@ -229,8 +238,7 @@ pub const Entry = struct {
     /// own books have one it makes; one locked with a password has none.
     pub fn cover_invariants(e: Entry) void {
         if (e.cover != .none) assert(e.thumbnail != null);
-        if (e.origin == .device) assert(e.cover == .none or e.cover == .saved);
-        if (e.needs_password()) assert(e.cover == .none);
+        assert(e.cover.fits(e.origin));
     }
 
     /// Whether the library's build found it locked with a password (`Format.locked_pdf`):

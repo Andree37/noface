@@ -26,6 +26,7 @@ pub const Token = union(enum) {
 const data_size_max = std.math.maxInt(u32);
 /// White space (XML 1.0, 2.3): a vertical tab and a form feed aren't characters of XML at all.
 pub const whitespace = " \t\r\n";
+const comment_open = "<!--";
 const cdata_open = "<![CDATA[";
 const cdata_close = "]]>";
 /// Longer names between `&` and `;` aren't entities, the longest known being "hellip": the `;`
@@ -67,7 +68,7 @@ pub const Tokenizer = struct {
                 t.position = text_end(data, start);
                 return .{ .text = data[start..t.position] };
             }
-            if (std.mem.startsWith(u8, rest, "<!--")) {
+            if (std.mem.startsWith(u8, rest, comment_open)) {
                 t.position = skip_past(data, start, "-->");
             } else if (std.mem.startsWith(u8, rest, cdata_open)) {
                 return t.next_cdata();
@@ -118,16 +119,19 @@ pub const Tokenizer = struct {
     }
 };
 
-/// Whether markup starts at `at`: a tag, a comment, a CDATA section, an instruction or a
-/// declaration, by what its `<` is followed by.
+/// Whether markup starts at `at`: a comment, a CDATA section, or a tag, an instruction or a
+/// declaration, whose `<`, `</`, `<?` or `<!` a name follows.
 fn starts_markup(data: []const u8, at: u32) bool {
-    // XML 1.0, 2.4 to 2.8, 3.1
+    // XML 1.0, 2.5 to 2.8, 3.1
     assert(at < data.len);
-    if (data[at] != '<') return false;
-    const after = at + 1;
-    if (after == data.len) return false;
-    if (std.mem.indexOfScalar(u8, "/!?", data[after]) != null) return true;
-    const character = unicode.character_at(data, after) orelse return false;
+    const rest = data[at..];
+    if (rest[0] != '<') return false;
+    if (std.mem.startsWith(u8, rest, comment_open)) return true;
+    if (std.mem.startsWith(u8, rest, cdata_open)) return true;
+    const marked = rest.len > 1 and std.mem.indexOfScalar(u8, "/!?", rest[1]) != null;
+    const name_at: u32 = if (marked) 2 else 1;
+    if (name_at >= rest.len) return false;
+    const character = unicode.character_at(rest, name_at) orelse return false;
     return is_name_start(character.cp);
 }
 
@@ -476,7 +480,11 @@ test "CDATA comes out as text, markup and all" {
 
 test "a `<` no markup starts with is text, and the markup after it is read" {
     // XML 1.0, 2.4
-    const stray = [_][]const u8{ "a < b", "<", "<3 <3", "1 <\u{d7}2", "<>", "<\xff", "\u{e9}<= x" };
+    const stray = [_][]const u8{
+        "a < b",      "<",       "<3 <3",  "1 <\u{d7}2", "<>",       "<\xff",
+        "\u{e9}<= x", "I </3 u", "</",     "</>",        "a <! b",   "<!",
+        "<!-",        "<![x",    "a <? b", "<?",         "<!> <?> ",
+    };
     for (stray) |text| {
         const alloc = std.testing.allocator;
         const data = try std.mem.concat(alloc, u8, &.{ "<p>", text, "</p>", text });
@@ -488,7 +496,7 @@ test "a `<` no markup starts with is text, and the markup after it is read" {
         try std.testing.expectEqualStrings(text, t.next().?.text);
         try std.testing.expect(t.next() == null);
     }
-    var named: Tokenizer = .{ .data = "<\u{e9}t\u{e9}/><_a/><b:c/>" };
+    var named: Tokenizer = .{ .data = "<!DOCTYPE a><?b c?><!-- d --><\u{e9}t\u{e9}/><_a/><b:c/>" };
     for ([_][]const u8{ "\u{e9}t\u{e9}", "_a", "c" }) |name| {
         try std.testing.expectEqualStrings(name, named.next().?.open.name);
     }

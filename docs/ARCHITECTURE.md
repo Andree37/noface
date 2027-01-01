@@ -798,15 +798,18 @@ frame costs little.
 
 ### JPEG 2000
 
-`jpx.zig` decodes a row of tiles at a time (T.800, B.3). A tile's marker segments are taken
-over the main header's (`jpx_codestream.zig`), its packets read (`jpx_packets.zig`), its
-code-blocks decoded (`jpx_blocks.zig`) and dequantized (E.1), the wavelet undone
-(`jpx_wavelet.zig`), then the component transform (G.2, G.3) and the level shift, and its rows go
-to the `rows.Sink` every format's do. A smaller scale leaves out resolution levels, whose
-packets are read past. After an irreversible transform the gray is its luminance alone. A
-tile with no data is the placeholder's gray, and one cut short shows what came of it. Its
-work is priced by its coded bytes as well as its samples: by samples alone, a mostly blank
-picture would be charged three times its time.
+`jpx.zig` decodes a row of tiles at a time (T.800, B.3). A tile's marker segments are
+taken over the main header's (`jpx_codestream.zig`), its packets read
+(`jpx_packets.zig`), its code-blocks decoded (`jpx_blocks.zig`) and dequantized (E.1),
+the wavelet undone (`jpx_wavelet.zig`), then the component transform (G.2, G.3) and the
+level shift, and its rows go to the `rows.Sink` every format's do. A smaller scale
+leaves out resolution levels, whose packets are read past. After an irreversible
+transform the gray is its luminance alone. A tile with no data is the placeholder's
+gray, and one cut short shows what came of it. A tile-part's marker segments are read
+with its tile, so damage in them costs that tile alone: the next one starts where the
+damaged one's SOT says it ends. A tile's work is priced by its coded bytes as well as
+its samples: by samples alone, a mostly blank picture would be charged three times its
+time.
 
 Not read: components deeper than 16 bits, and colour other than gray, RGB, YCC, CMYK and
 palettes of them.
@@ -962,8 +965,13 @@ goes through the tree, for what draws it (`svg.zig`) and what finds its words
 - **Drawn more simply:** a gradient's `reflect` and `repeat` are padded, and a stop's opacity
   is its colour over white, as a shading paints each pixel whole. A pattern is clipped to
   its tile whatever its `overflow`, and its content lies from the tile's corner whatever
-  its units, as browsers lay it. An `objectBoundingBox` clip on a group isn't applied, nor
-  is an opacity past the groups `transparency.zig` holds inside each other.
+  its units, as browsers lay it. An opacity past the groups `transparency.zig` holds inside
+  each other isn't applied.
+- **A box to clip by:** a `clip-path` in units of an element's box needs the box before the
+  element is drawn, so what's in a group is walked once to measure it and once to draw it.
+  Groups clipped so inside each other each measure all that's in them, as each box is of its
+  own group's space: what's `n` deep is walked `n` times more. Each walk is charged to the
+  page's budget, so a great deal drawn dozens of such groups deep may end before its last.
 - **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
   patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
   gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's

@@ -20,9 +20,9 @@ pub const depth_max = 64;
 pub const chain_max = 8;
 /// The work visiting an element takes; looking past one of its attributes each time
 /// another is looked for, and past or through a byte of them.
-const visit_work = 2_000;
+pub const visit_work = 2_000;
 const attribute_work = 4_500;
-const attribute_byte_work = 180;
+pub const attribute_byte_work = 180;
 /// No node: an element without a parent, a child or a sibling after it.
 pub const none = std.math.maxInt(u32);
 
@@ -185,6 +185,18 @@ pub const Document = struct {
             at = doc.by_href(element_at) orelse return null;
         }
         return null;
+    }
+
+    /// Whether `budget` pays for paint server `node` and those along its chain of `href`s, whose
+    /// attributes it's read from.
+    pub fn chain_paid(doc: *const Document, node: u32, budget: *Budget) bool {
+        assert(node < doc.nodes.len);
+        var at = node;
+        for (0..chain_max) |_| {
+            if (!budget.spend(doc.element_work(at))) return false;
+            at = doc.by_href(&doc.nodes[at]) orelse return true;
+        }
+        return true;
     }
 
     /// The length paint server `node` says for `name`, or takes along its chain: null for

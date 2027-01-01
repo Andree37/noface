@@ -42,6 +42,8 @@ const Frame = struct {
     only: bool = false,
     /// What its children are placed from.
     placed: Placed,
+    /// From its children's space to its own: its own viewport's placing, when it has one.
+    inside: Matrix = .{},
     /// How many `use`s it's inside.
     uses: u32,
 };
@@ -89,6 +91,17 @@ pub const Walk = struct {
         const placed: Placed = .{ .style = style, .ctm = ctm, .viewport = viewport };
         walk.push(.{ .element = 0, .next = root.first_child, .placed = placed, .uses = 0 });
         return .{ .placed = placed };
+    }
+
+    /// What the innermost element `other` has entered holds, gone through from its start and
+    /// placed in that element's own space: `next` is null once it has ended.
+    pub fn start_inside(walk: *Walk, other: *const Walk) void {
+        assert(walk.count == 0);
+        assert(other.count > 0);
+        assert(walk.doc == other.doc);
+        var innermost = other.frames[other.count - 1];
+        innermost.placed.ctm = innermost.inside;
+        walk.push(innermost);
     }
 
     /// The next step: null once the root has ended. Past the budget, each element
@@ -235,24 +248,30 @@ pub const Walk = struct {
         // SVG 1.1, 5.1.2
         if (!(width > 0) or !(height > 0)) return null;
         const header = svg_header.root_of(node.attributes);
-        const at = (Matrix{ .e = x, .f = y }).then(placed.ctm);
-        var inner = at;
+        const moved: Matrix = .{ .e = x, .f = y };
+        var inside = moved;
         var viewport: Viewport = .{ .width = width, .height = height };
         if (header.view_box) |box| {
             const fitted = svg_header.placement(box, header.fit, width, height);
-            inner = svg_path.placement_matrix(fitted).then(at);
+            inside = svg_path.placement_matrix(fitted).then(moved);
             viewport = .{ .width = box.width, .height = box.height };
         }
         const uses = parent.uses;
         walk.push(.{
             .element = element,
             .next = node.first_child,
-            .placed = .{ .style = style.*, .ctm = inner, .viewport = viewport },
+            .placed = .{
+                .style = style.*,
+                .ctm = inside.then(placed.ctm),
+                .viewport = viewport,
+            },
+            .inside = inside,
             .uses = uses,
         });
         const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
         assert(box.x0 < box.x1);
-        return .{ .placed = placed.*, .clipped = .{ .box = box, .ctm = at } };
+        const clipped: Entered.Bounds = .{ .box = box, .ctm = moved.then(placed.ctm) };
+        return .{ .placed = placed.*, .clipped = clipped };
     }
 
     /// The style of `element` where it's written, inherited from each element it's in, their

@@ -784,7 +784,8 @@ fn jbig2_page(
     if (kept) |entry| {
         const decoded_whole_here = entry.pieces <= pieces_left;
         if (decoded_whole_here) {
-            spend_lent(painter.budget, entry.pieces * jbig2.Work.piece_work);
+            const done = entry.pieces * jbig2.Work.piece_work;
+            spend_lent(painter.budget, .{ .done = done, .overspent = false });
             return entry.page;
         }
     }
@@ -793,17 +794,24 @@ fn jbig2_page(
         return null;
     };
     var work: jbig2.Work = .{ .left = pieces_left };
-    const page = try jbig2.decode(memory, globals, unpacked.bytes, &work) orelse return null;
+    const decoded_page = try jbig2.decode(memory, globals, unpacked.bytes, &work);
+    const done = work.done * jbig2.Work.piece_work;
+    spend_lent(painter.budget, .{ .done = done, .overspent = work.spent });
+    const page = decoded_page orelse return null;
     if (!work.spent and kept == null) keeping.kept.put(keeping.data, &page, work.done);
-    spend_lent(painter.budget, work.done * jbig2.Work.piece_work);
     return page;
 }
 
-/// Takes from `budget` the `work` a decoder did, lent no more than was left.
-fn spend_lent(budget: *Budget, work: u64) void {
-    assert(work <= budget.left);
-    const paid = budget.spend(work);
+/// What a decoder did of the work lent to it, and whether it asked for more than that.
+const Lent = struct { done: u64, overspent: bool };
+
+/// Takes from `budget` what a decoder did, lent no more than was left: overspent once the
+/// decoder was.
+fn spend_lent(budget: *Budget, lent: Lent) void {
+    assert(lent.done <= budget.left);
+    const paid = budget.spend(lent.done);
     assert(paid);
+    if (lent.overspent) budget.overspend();
 }
 
 /// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
@@ -1061,7 +1069,7 @@ fn decoded(
         }, most),
     };
     assert(decoding.left <= lent);
-    spend_lent(painter.budget, lent - decoding.left);
+    spend_lent(painter.budget, .{ .done = lent - decoding.left, .overspent = decoding.spent });
     const made = made_or catch |err| switch (err) {
         error.Undecodable => return null,
         error.OutOfMemory => return error.OutOfMemory,
@@ -2474,6 +2482,16 @@ test "a JBIG2 picture is charged alike decoded or kept, and past the budget is p
         const from: Keeping = .{ .kept = kept_or_none, .data = keeping.data };
         try std.testing.expect(try jbig2_gray(&painter, doc, info, unpacked, asked, from) == null);
     }
+}
+
+test "a page whose picture's decoder asked for more than it was lent has no time left" {
+    var budget: Budget = .{ .left = 100 };
+    spend_lent(&budget, .{ .done = 40, .overspent = false });
+    try std.testing.expectEqual(@as(u64, 60), budget.left);
+    spend_lent(&budget, .{ .done = 40, .overspent = true });
+    try std.testing.expect(!budget.spend(1));
+    budget.give_back(1);
+    try std.testing.expectEqual(@as(u64, 0), budget.left);
 }
 
 test "a bilevel row's changing elements, found a byte or a change at a time" {

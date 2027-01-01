@@ -460,10 +460,10 @@ fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
 }
 
 /// A charset read a glyph at a time (5176, 13): each glyph past `.notdef` with its SID or
-/// CID, from runs of them. A predefined charset is read as ISOAdobe, glyph i SID i.
+/// CID, from runs of them, the font's own or a predefined charset's.
 const CharsetWalk = struct {
     buffer: Buffer,
-    glyphs: Glyphs,
+    glyphs_count: u32,
     format: u8,
     glyph: u32 = 1,
     /// The SID the next glyph of the run being read takes, and how many it has left.
@@ -474,10 +474,19 @@ const CharsetWalk = struct {
 
     fn init(font: *const Font, glyphs: Glyphs) CharsetWalk {
         assert(glyphs.count <= glyphs_max);
-        var buffer = font.cff;
-        if (glyphs.charset_at >= charsets_predefined) buffer.seek(glyphs.charset_at);
-        const format = if (glyphs.charset_at >= charsets_predefined) buffer.get8() else 0;
-        const walk: CharsetWalk = .{ .buffer = buffer, .glyphs = glyphs, .format = format };
+        const own = glyphs.charset_at >= charsets_predefined;
+        var buffer: Buffer = font.cff;
+        if (own) {
+            buffer.seek(glyphs.charset_at);
+        } else {
+            buffer = .{ .data = if (glyphs.cid) &every_cid else predefined[glyphs.charset_at] };
+        }
+        const format = buffer.get8();
+        const walk: CharsetWalk = .{
+            .buffer = buffer,
+            .glyphs_count = glyphs.count,
+            .format = format,
+        };
         assert(walk.buffer.cursor <= walk.buffer.data.len);
         return walk;
     }
@@ -485,12 +494,7 @@ const CharsetWalk = struct {
     /// The next glyph and its SID; null past the last glyph, or the charset's end.
     fn next(walk: *CharsetWalk) ?Named {
         assert(walk.glyph >= 1);
-        if (walk.glyph >= walk.glyphs.count) return null;
-        if (walk.glyphs.charset_at < charsets_predefined) {
-            if (walk.glyph >= standard_strings.len) return null;
-            walk.sid = walk.glyph;
-            walk.left = 1;
-        }
+        if (walk.glyph >= walk.glyphs_count) return null;
         if (walk.left == 0) {
             if (walk.buffer.cursor + 2 > walk.buffer.data.len) return null;
             walk.sid = walk.buffer.get(2);
@@ -505,10 +509,45 @@ const CharsetWalk = struct {
         walk.glyph += 1;
         walk.sid += 1;
         walk.left -= 1;
-        assert(walk.glyph <= walk.glyphs.count);
+        assert(walk.glyph <= walk.glyphs_count);
         return named;
     }
 };
+
+/// The predefined charsets by their number (5176, 13 and appendix C), each written as a
+/// font's own of format 1: the first SID of each run, and how many more follow it.
+const predefined = [charsets_predefined][]const u8{
+    predefined_charset(&.{.{ 1, 228 }}),
+    predefined_charset(&.{
+        .{ 1, 1 },     .{ 229, 238 }, .{ 13, 15 },   .{ 99, 99 },   .{ 239, 248 }, .{ 27, 28 },
+        .{ 249, 266 }, .{ 109, 110 }, .{ 267, 318 }, .{ 158, 158 }, .{ 155, 155 }, .{ 163, 163 },
+        .{ 319, 326 }, .{ 150, 150 }, .{ 164, 164 }, .{ 169, 169 }, .{ 327, 378 },
+    }),
+    predefined_charset(&.{
+        .{ 1, 1 },     .{ 231, 232 }, .{ 235, 238 }, .{ 13, 15 },   .{ 99, 99 },   .{ 239, 248 },
+        .{ 27, 28 },   .{ 249, 251 }, .{ 253, 266 }, .{ 109, 110 }, .{ 267, 270 }, .{ 272, 272 },
+        .{ 300, 302 }, .{ 305, 305 }, .{ 314, 315 }, .{ 158, 158 }, .{ 155, 155 }, .{ 163, 163 },
+        .{ 320, 326 }, .{ 150, 150 }, .{ 164, 164 }, .{ 169, 169 }, .{ 327, 346 },
+    }),
+};
+
+/// The charset of a complete CID-keyed font, each glyph's CID its own number (5176, 18),
+/// written as a font's own of format 2: what one that names a predefined charset has.
+const every_cid = [_]u8{ 2, 0, 1, 0xff, 0xfe };
+
+/// A charset of format 1 (5176, 13) of `runs`, each its first SID and its last.
+fn predefined_charset(comptime runs: []const [2]u16) []const u8 {
+    comptime {
+        var bytes: []const u8 = &.{1};
+        for (runs) |run_of| {
+            const first, const last = run_of;
+            assert(first <= last);
+            assert(last < standard_strings.len);
+            bytes = bytes ++ .{ first >> 8, first & 0xff, last - first };
+        }
+        return bytes;
+    }
+}
 
 /// CFF's Standard encoding (5176, appendix B): each code's SID, 0 for a code it leaves
 /// out. It runs through the standard strings in order, a run of codes at a time.
@@ -1254,6 +1293,51 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     const own_encoding = encoding(&font, glyphs);
     try std.testing.expect(own_encoding == null);
     try std.testing.expectEqual(&standard_encoding, predefined_encoding(glyphs).?);
+}
+
+test "each predefined charset names a font's glyphs in its own order, .notdef past its last" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
+    var glyphs = glyphs_of(&font);
+    const charsets = [charsets_predefined]struct { count: u32, last: []const u8, zero: u16 }{
+        .{ .count = 229, .last = "zcaron", .zero = 17 },
+        .{ .count = 166, .last = "Ydieresissmall", .zero = 0 },
+        .{ .count = 87, .last = "commainferior", .zero = 0 },
+    };
+    const names_past_any_charset = 2;
+    for (charsets, 0..) |expected, number| {
+        glyphs.charset_at = @intCast(number);
+        glyphs.count = standard_strings.len + names_past_any_charset;
+        const sids = try charset(std.testing.allocator, &font, glyphs);
+        defer std.testing.allocator.free(sids);
+        try std.testing.expectEqualStrings("space", glyph_name(&font, sids[1]));
+        const last = glyph_name(&font, sids[expected.count - 1]);
+        try std.testing.expectEqualStrings(expected.last, last);
+        for (sids[expected.count..]) |sid| try std.testing.expectEqual(@as(u16, 0), sid);
+        var seen: std.StaticBitSet(standard_strings.len) = .empty;
+        for (sids[1..expected.count]) |sid| {
+            try std.testing.expect(!seen.isSet(sid));
+            seen.set(sid);
+        }
+        const zero_sid = 17;
+        const zero_at = glyph_of_sid(&font, glyphs, zero_sid);
+        try std.testing.expectEqual(expected.zero, zero_at);
+        const zero_oldstyle_sid = 239;
+        const has_old_style = glyph_of_sid(&font, glyphs, zero_oldstyle_sid) != 0;
+        try std.testing.expectEqual(expected.zero == 0, has_old_style);
+    }
+}
+
+test "a CID-keyed font without a charset of its own has each glyph's CID its number" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
+    var glyphs = glyphs_of(&font);
+    glyphs.cid = true;
+    glyphs.count = glyphs_max;
+    for (0..charsets_predefined) |number| {
+        glyphs.charset_at = @intCast(number);
+        const cids = try charset(std.testing.allocator, &font, glyphs);
+        defer std.testing.allocator.free(cids);
+        for (cids, 0..) |cid, glyph| try std.testing.expectEqual(glyph, cid);
+    }
 }
 
 test "a glyph is found by its SID, and .notdef for one no glyph has" {

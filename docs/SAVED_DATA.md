@@ -114,9 +114,11 @@ a size or a typeface finds them, and the words counted once for all of them.
   (epub/lists.zig), where it had no numbers; the text after a `<` that starts no tag
   (base/xml.zig); and a word that ends with a hyphen or dashes, as a compound's first
   part does, hyphenated, and one that's part of an address, which a `/` or a `.` joins,
-  not (layout/hyphen.zig), so lines and the pages they make fall
-  otherwise. Places, bookmarks and highlights aren't moved: after such a `<` they may
-  stand a little off in their book.
+  not (layout/hyphen.zig), so lines and the pages they make fall otherwise. Places,
+  bookmarks and highlights aren't moved: after such a `<` they may stand a little off in
+  their book. Also a PNG with a palette is sized with as many pixels as a gray one may
+  have (gfx/png.zig), where each was counted as four, so one of more than 268 million is
+  laid out, not left out.
 
 ## A PDF's text and measures
 
@@ -271,8 +273,14 @@ saved as not measured, as that depends on what else the memory held, not on the 
   their text; and a colour of 32 components in a pattern no longer ending the page there
   (pdf/content.zig `operands_max`); and a halftone whose bitplanes end without an end of
   block (pdf/jbig2_generic.zig `decode_mmr`), and what follows pictures that fail
-  (base/memory.zig `bump_align`), inked otherwise. The test PDFs' print moves with the
-  header alone.
+  (base/memory.zig `bump_align`), inked otherwise.
+  Also a composite glyph's components are scaled once, where they were scaled twice, and
+  put by the points they name, where those stayed at the origin (gfx/truetype.zig); a
+  CFF font in the Expert or ExpertSubset charset is drawn by its own names, and a
+  CID-keyed one that names a predefined charset has all its glyphs (gfx/cff.zig); and a
+  JPEG 2000 picture's tiles after a tile-part whose header is damaged are decoded
+  (gfx/jpx_codestream.zig): so such a page inks otherwise. The test PDFs' print moves
+  with the header alone.
 
 ## The library index
 
@@ -401,14 +409,21 @@ or fitted. A raise has each saved cover made again once.
 - **6:** a PDF's halftone whose bitplanes end without an end of block drawn from each
   plane where it begins (pdf/jbig2_generic.zig `decode_mmr`); a name with a `#` that two
   hex digits don't follow read as it's written (pdf/object.zig `name`), so what it names
-  is drawn; what follows a colour of 32 components in a pattern drawn
-  (pdf/content.zig `operands_max`); and a page's pictures that fail giving back their
-  memory (base/memory.zig `bump_align`), so what's drawn after them has it; and an SVG's own style
-  sheet read further: a declaration whose `important` stands apart from its `!`, a rule for
-  elements with several attributes, and an address in an unquoted `url()` with a `!` or a
-  `;` in it (text/css.zig), its own attributes without a value read, one of a property given
-  none leaving what's inherited (base/xml.zig, render/svg_style.zig), and the text after a
-  `<` that starts no tag drawn (base/xml.zig).
+  is drawn; what follows a colour of 32 components in a pattern drawn (pdf/content.zig
+  `operands_max`); and a page's pictures that fail giving back their memory
+  (base/memory.zig `bump_align`), so what's drawn after them has it; and an SVG's own
+  style sheet read further: a declaration whose `important` stands apart from its `!`, a
+  rule for elements with several attributes, and an address in an unquoted `url()` with
+  a `!` or a `;` in it (text/css.zig), its own attributes without a value read, one of a
+  property given none leaving what's inherited (base/xml.zig, render/svg_style.zig), and
+  the text after a `<` that starts no tag drawn (base/xml.zig). Also a PDF's composite
+  glyphs, its fonts in CFF's Expert charsets or none of their own and its damaged JPEG
+  2000 pictures are drawn as in 17 of a PDF's measures; a PNG with a palette is decoded
+  with as many pixels as a gray one may have (gfx/png.zig); and in an SVG, a `transform`
+  is read however many functions it lists (render/svg_path.zig), a group or a text is
+  clipped by a `clip-path` in units of its box, which one of no width or height isn't
+  (render/svg.zig), and the box of a curved shape is what its curves reach, not their
+  control points, so a gradient, a pattern or a clip in units of it moves.
 
 ## The page shown last
 

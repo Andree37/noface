@@ -23,9 +23,7 @@ const header_chunk_size = @sizeOf(HeaderChunk);
 pub const header_chunk_end = signature.len + chunk_header_size + header_chunk_size;
 /// Limits stb_image had, kept so that the same files open.
 const idat_size_max = 1 << 30;
-const pixel_bytes_max = 1 << 30;
-/// The samples stb_image counted a palette's pixel as, which it made four bytes of each.
-const palette_samples_counted = 4;
+const pixel_samples_max = 1 << 30;
 /// The most bytes the picture data may inflate to.
 const raw_size_max = std.math.maxInt(u32);
 const palette_entries_max = 256;
@@ -75,7 +73,7 @@ comptime {
     assert(signature.len == 8);
     assert(chunk_header_size == 8);
     assert(header_chunk_size == 13);
-    assert(pixel_bytes_max <= decoded.pixels_max);
+    assert(pixel_samples_max <= decoded.pixels_max);
     assert(palette_entries_max * 3 == 768);
     for (0..pass_count) |pass| assert(pass_x_start[pass] < pass_x_step[pass]);
 }
@@ -319,8 +317,7 @@ fn read_header(header: *Header, body: []const u8) Error!void {
     if (chunk.compression != method_only or chunk.filter != method_only) return error.BadPng;
     if (chunk.interlace != interlace_none and !ihdr.interlaced) return error.BadPng;
     if (ihdr.width == 0 or ihdr.height == 0) return error.BadPng;
-    const samples: u32 = if (ihdr.paletted()) palette_samples_counted else ihdr.channels;
-    if (pixel_bytes_max / ihdr.width / samples < ihdr.height) return error.BadPng;
+    if (pixel_samples_max / ihdr.width / ihdr.channels < ihdr.height) return error.BadPng;
     assert(ihdr.channels >= 1);
     assert(ihdr.channels <= 4);
     header.ihdr = ihdr;
@@ -782,6 +779,32 @@ test "a picture is read without zlib's checksum, and whatever data follows its r
         if (after.len > 0) try test_chunk(&writer, "IDAT", after);
         try test_chunk(&writer, "IEND", &.{});
         try std.testing.expectEqual(@as(u8, 0), try test_decode_pixel(writer.buffered()));
+    }
+}
+
+test "a palette's picture may have as many pixels as a gray one: a sample each" {
+    const side: u32 = std.math.sqrt(@as(u32, pixel_samples_max));
+    for ([_]ColourType{ gray_type, test_palette }) |colour| {
+        for ([_]struct { width: u32, read: bool }{
+            .{ .width = side, .read = true },
+            .{ .width = side + 1, .read = false },
+        }) |case| {
+            const chunk: HeaderChunk = .{
+                .width = std.mem.nativeToBig(u32, case.width),
+                .height = std.mem.nativeToBig(u32, side),
+                .depth = 8,
+                .colour = colour,
+                .compression = method_only,
+                .filter = method_only,
+                .interlace = interlace_none,
+            };
+            var bytes: [header_chunk_end + chunk_checksum_size]u8 = undefined;
+            var writer: std.Io.Writer = .fixed(&bytes);
+            try writer.writeAll(signature);
+            try test_chunk(&writer, "IHDR", std.mem.asBytes(&chunk));
+            const size = header_size(writer.buffered());
+            try std.testing.expectEqual(case.read, size != null);
+        }
     }
 }
 

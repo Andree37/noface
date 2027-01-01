@@ -36,19 +36,6 @@ pub const Placed = struct {
     box: ?Box,
     ctm: Matrix,
     viewport: svg_style.Viewport,
-
-    /// The transform from its box's units, fractions of its sides, to user space (7.11):
-    /// null for no box, or one of no width or height.
-    fn box_units(placed: *const Placed) ?Matrix {
-        const box = placed.box orelse return null;
-        const width = box.x1 - box.x0;
-        const height = box.y1 - box.y0;
-        if (!(width > 0) or !(height > 0)) return null;
-        const units: Matrix = .{ .a = width, .d = height, .e = box.x0, .f = box.y0 };
-        assert(units.a > 0);
-        assert(units.d > 0);
-        return units;
-    }
 };
 
 /// A gradient's shading, in its own units: its element's box's, or user space's; and
@@ -115,7 +102,7 @@ pub const Servers = struct {
         assert(!(opacity > 1));
         if (!(opacity > 0)) return .nothing;
         const patterns = &servers.patterns;
-        const box = placed.box_units();
+        const box = svg_path.box_units(placed.box);
         const ready_in = try patterns.ready(painter, node, box, placed.ctm, placed.viewport);
         const ink: painter_mod.Ink = switch (ready_in) {
             .tiled => |tiled| .{ .tiled = tiled },
@@ -149,7 +136,7 @@ pub const Servers = struct {
             .gray => |gray| return .{ .ink = .{ .gray = gray }, .alpha = opacity },
             .shaded => |gradient| {
                 const units = if (gradient.in_box)
-                    placed.box_units() orelse return null
+                    svg_path.box_units(placed.box) orelse return null
                 else
                     Matrix{};
                 const to_device = gradient.transform.then(units).then(placed.ctm);
@@ -171,14 +158,15 @@ fn colour_ink(colour: svg_style.Color, opacity: f32) ?Inked {
     return .{ .ink = .{ .gray = colour.gray }, .alpha = alpha };
 }
 
-/// The gradient `node` made: its stops a ramp, its geometry the shading's, in its own
-/// units (13.2.2: a box's fractions, or user units).
+/// The gradient `node` made, what it's read from charged: its stops a ramp, its geometry the
+/// shading's, in its own units (13.2.2: a box's fractions, or user units).
 fn made_of(
     doc: *const svg_tree.Document,
     painter: *Painter,
     node: u32,
     viewport: svg_style.Viewport,
 ) error{OutOfMemory}!Made {
+    if (!doc.chain_paid(node, painter.budget)) return .none;
     var stops: Stops = .{};
     stops.read(doc, node, viewport, painter.budget);
     assert(stops.count <= stops_max);
@@ -301,8 +289,10 @@ const Stops = struct {
             var child = doc.nodes[gradient].first_child;
             for (0..svg_tree.elements_max) |_| {
                 if (child == svg_tree.none or stops.count == stops_max) break;
-                const element = &doc.nodes[child];
-                if (element.kind == .stop) stops.add(doc, child, viewport, budget);
+                const is_stop = doc.nodes[child].kind == .stop;
+                const work = if (is_stop) doc.element_work(child) else svg_tree.visit_work;
+                if (!budget.spend(work)) return;
+                if (is_stop) stops.add(doc, child, viewport, budget);
                 child = doc.nodes[child].next_sibling;
             }
             if (stops.count > 0) return;

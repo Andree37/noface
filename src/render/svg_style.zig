@@ -286,9 +286,11 @@ pub const Sheet = struct {
 };
 
 /// The declared value of each property an element sets: by its presentation attributes, the
-/// sheet's rules from the least specific, then its `style` attribute, each over the last.
+/// sheet's rules and its `style` attribute, in the order of CSS 2.1, 6.4.1.
 pub const Declared = struct {
     values: [property_count]?[]const u8 = @splat(null),
+    /// Those whose value is important.
+    important: std.EnumSet(Property) = .empty,
 
     /// `element`'s, in `ancestors`, the outermost first, the rules that match it charged to
     /// `budget` as they're read: none more once it's spent.
@@ -343,12 +345,18 @@ pub const Declared = struct {
         return false;
     }
 
-    /// `text`'s declarations (`name: value; ...`), each over what was declared before.
+    /// `text`'s declarations (`name: value; ...`), each over what was declared before, but
+    /// what's important only under what is too.
     fn from_text(declared: *Declared, text: []const u8) void {
         var declarations: css.Declarations = .{ .text = text };
         while (declarations.next()) |declaration| {
             const property = property_named(declaration.name) orelse continue;
+            if (declaration.value.len == 0) continue;
+            if (!declaration.important and declared.important.contains(property)) continue;
             declared.set(property, declaration.value);
+            declared.important.setPresent(property, declaration.important);
+            assert(declared.values[@backingInt(property)] != null);
+            assert(declared.important.contains(property) == declaration.important);
         }
     }
 
@@ -787,6 +795,21 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
     try std.testing.expectEqual(@as(f32, 5), style.stroke_width);
     try std.testing.expectEqual(@as(f32, 0.5), style.opacity);
     try std.testing.expectEqual(raster.Rule.even_odd, style.fill_rule);
+}
+
+test "an important value is over one that isn't, in a rule, a later one or the element's own" {
+    var budget: Budget = .unlimited;
+    var sheet: Sheet = .{};
+    sheet.source_begun();
+    sheet.add("path { stroke-width: 3 !important; stroke-width: 2; opacity: 0.5 !important } " ++
+        "#a { stroke-width: 4; opacity: 0.2; fill-opacity: 0.3 !important }", &any_names, &budget);
+    sheet.settle();
+    const element: css.Element = .of("path", " id='a' " ++
+        "style='stroke-width: 5; opacity: 0.7 !important; fill-opacity:; fill-opacity: 1'");
+    const declared = Declared.of(element, &.{}, &sheet, &budget);
+    try std.testing.expectEqualStrings("3", declared.get(.stroke_width).?);
+    try std.testing.expectEqualStrings("0.7", declared.get(.opacity).?);
+    try std.testing.expectEqualStrings("0.3", declared.get(.fill_opacity).?);
 }
 
 test "a child inherits its parent's style, though not how opaque it is" {

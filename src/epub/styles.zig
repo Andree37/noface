@@ -92,17 +92,10 @@ pub const Said = struct {
     /// Whether `<q>` shows its marks.
     quoted: ?Own(bool) = null,
 
-    /// `text`'s declarations, each over what was said before.
-    fn declare(said: *Said, text: []const u8) void {
-        var declarations: css.Declarations = .{ .text = text };
-        while (declarations.next()) |declaration| {
-            const property = property_named(declaration.name) orelse continue;
-            said.set(property, declaration.value);
-        }
-    }
-
     /// `property` said to be `value`; one that isn't a value of it says nothing (4.2).
     fn set(said: *Said, property: Property, value: []const u8) void {
+        assert(said.space_before == null);
+        assert(said.space_after == null);
         switch (property) {
             .font => if (font_of(value)) |font| {
                 said.italic = font.italic;
@@ -147,6 +140,53 @@ pub const Said = struct {
             if (@field(over, name)) |value| @field(all, name) = value;
         }
         return all;
+    }
+};
+
+/// What the sheets and an element's own `style` say of it, and which of it is important.
+const Ruled = struct {
+    said: Said = .{},
+    important: Fields = .empty,
+
+    const Field = std.meta.FieldEnum(Said);
+    const Fields = std.EnumSet(Field);
+
+    /// `text`'s declarations, each put over what was said before.
+    fn declare(ruled: *Ruled, text: []const u8) void {
+        var declarations: css.Declarations = .{ .text = text };
+        while (declarations.next()) |declaration| {
+            const property = property_named(declaration.name) orelse continue;
+            var one: Ruled = .{ .important = if (declaration.important) .full else .empty };
+            one.said.set(property, declaration.value);
+            ruled.put(&one);
+            assert(one.important.eql(.empty) or ruled.important.supersetOf(one.stated()));
+            assert(ruled.stated().supersetOf(ruled.important));
+        }
+    }
+
+    /// The fields anything is said of.
+    fn stated(ruled: *const Ruled) Fields {
+        var fields: Fields = .empty;
+        inline for (@typeInfo(Said).@"struct".field_names) |name| {
+            fields.setPresent(@field(Field, name), @field(ruled.said, name) != null);
+        }
+        return fields;
+    }
+
+    /// What `over` says, over this, but what's important only under what is too (6.4.1).
+    fn put(ruled: *Ruled, over: *const Ruled) void {
+        const important_before = ruled.important;
+        defer assert(ruled.important.supersetOf(important_before));
+        inline for (@typeInfo(Said).@"struct".field_names) |name| {
+            if (@field(over.said, name)) |value| {
+                const field = @field(Field, name);
+                const important = over.important.contains(field);
+                if (important or !ruled.important.contains(field)) {
+                    @field(ruled.said, name) = value;
+                    ruled.important.setPresent(field, important);
+                }
+            }
+        }
     }
 };
 
@@ -481,7 +521,7 @@ pub const Styles = struct {
     /// Each rule's.
     selectors: []css.Selector,
     /// What each rule says.
-    said: []Said,
+    ruled: []Ruled,
     /// The order they apply in, once a chapter's are all there (`settle`).
     order: []u32,
     count: u32 = 0,
@@ -504,7 +544,7 @@ pub const Styles = struct {
     picked: []u32,
     picked_count: u32 = 0,
     /// What the rules say of the element at each path.
-    known: std.AutoHashMapUnmanaged(u64, Said) = .empty,
+    known: std.AutoHashMapUnmanaged(u64, Ruled) = .empty,
     /// Which sheets the rules are of: a chapter with the same ones keeps them.
     key: u64 = 0,
     bytes_left: u32 = book_bytes_max,
@@ -516,7 +556,7 @@ pub const Styles = struct {
         var styles: Styles = .{
             .memory = .init(try alloc.alloc(u8, text_bytes_max)),
             .selectors = try alloc.alloc(css.Selector, rules_max),
-            .said = try alloc.alloc(Said, rules_max),
+            .ruled = try alloc.alloc(Ruled, rules_max),
             .order = try alloc.alloc(u32, rules_max),
             .picked = try alloc.alloc(u32, picked_max),
         };
@@ -614,15 +654,15 @@ pub const Styles = struct {
         styles.sheet_count += 1;
         var groups: css.Groups = .of(text);
         while (groups.next()) |group| {
-            var said: Said = .{};
-            said.declare(group.declarations);
-            if (std.meta.eql(said, Said{})) continue;
+            var ruled: Ruled = .{};
+            ruled.declare(group.declarations);
+            if (std.meta.eql(ruled.said, Said{})) continue;
             var selectors = group.each();
             while (selectors.next()) |selector| {
                 if (styles.count == rules_max) return;
                 if (!styles.take_names(&selector)) continue;
                 styles.selectors[styles.count] = selector;
-                styles.said[styles.count] = said;
+                styles.ruled[styles.count] = ruled;
                 styles.count += 1;
                 if (selector.nested()) styles.nested = true;
             }
@@ -731,19 +771,19 @@ pub const Styles = struct {
     }
 
     /// What's said of `opened`, in `ancestors`, the outermost first: by HTML of its tag,
-    /// `usual`, then the sheets, then its own `style` (6.4.1).
+    /// `usual`, then the sheets, then its own `style`, what's important over the rest (6.4.1).
     pub fn of(
         styles: *Styles,
         opened: *const Placed,
         ancestors: []const css.Element,
         usual: *const Said,
     ) Said {
-        const by_rules = styles.by_rules_of(opened, ancestors);
-        var said = usual.with(&by_rules);
+        var ruled = styles.by_rules_of(opened, ancestors);
         const attributes = opened.element.attributes;
-        if (xml.attribute(attributes, "style")) |own| said.declare(own);
+        if (xml.attribute(attributes, "style")) |own| ruled.declare(own);
         assert(styles.count <= rules_max);
-        return said;
+        assert(ruled.stated().supersetOf(ruled.important));
+        return usual.with(&ruled.said);
     }
 
     /// `element` to be matched with the rules at the places in `order`: charged for them.
@@ -796,19 +836,19 @@ pub const Styles = struct {
         styles: *Styles,
         opened: *const Placed,
         ancestors: []const css.Element,
-    ) Said {
+    ) Ruled {
         if (styles.count == 0) return .{};
-        if (styles.known.get(opened.path)) |said| return said;
+        if (styles.known.get(opened.path)) |ruled| return ruled;
         assert(styles.count <= rules_max);
         const picks = styles.picks_of(opened) orelse return .{};
-        var said: Said = .{};
+        var ruled: Ruled = .{};
         var trying = styles.matching(&opened.element, ancestors, picks) orelse return .{};
-        while (trying.next()) |index| said = said.with(&styles.said[index]);
+        while (trying.next()) |index| ruled.put(&styles.ruled[index]);
         assert(trying.work_left <= styles.tests_left);
         styles.tests_left = trying.work_left;
-        if (styles.known.count() < known_max) styles.known.putAssumeCapacity(opened.path, said);
+        if (styles.known.count() < known_max) styles.known.putAssumeCapacity(opened.path, ruled);
         assert(styles.known.count() <= known_max);
-        return said;
+        return ruled;
     }
 };
 
@@ -830,7 +870,9 @@ const Sheets = struct {
     const Sheet = union(enum) { file: []const u8, text: []const u8 };
 
     fn next(head: *Sheets) ?Sheet {
-        assert(head.t.position <= head.t.data.len);
+        const started = head.t.position;
+        assert(started <= head.t.data.len);
+        defer assert(head.t.position >= started);
         while (head.t.next()) |token| if (head.svg) |*open| {
             if (open.ends(token)) head.svg = null;
         } else switch (token) {
@@ -957,14 +999,39 @@ test "an element is styled by its tag, the sheets, then its own style, and its p
     try std.testing.expect(!test_said(&styles, &off, &.{}).quoted.?.value);
 }
 
+test "what's important is over what isn't, wherever either is said" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var styles = try test_styles(arena.allocator(), "p { font-style: italic !important; " ++
+        "font: bold 2em serif !important; font-size: 1em; text-align: center !important } " ++
+        "p.a { font-style: normal; text-align: right } " ++
+        ".b { font-style: normal !important; text-align: 3 !important }");
+    const style = " style='font-weight: normal; text-align: right !important; quotes: none'";
+    const cases = [_]struct { []const u8, bool, bool, book.Look.Alignment }{
+        .{ " class='a'", false, true, .center },
+        .{ " class='b'", false, true, .center },
+        .{ style, false, true, .right },
+    };
+    const usual: Said = .{ .quoted = .{ .value = true }, .italic = .{ .value = true } };
+    for (cases) |case| {
+        const tag: xml.Tag = .{ .name = "p", .attributes = case[0], .self_closing = false };
+        const said = test_said(&styles, &tag, &usual);
+        try std.testing.expectEqual(case[1], said.italic.?.value);
+        try std.testing.expectEqual(case[2], said.bold.?.value);
+        try std.testing.expectEqual(case[3], said.alignment.?.value);
+        try std.testing.expectEqual(Length{ .own = 2 }, said.size.?);
+    }
+}
+
 test "sizes, lengths and the shorthands are read as CSS gives them" {
-    var said: Said = .{};
-    said.declare("font: italic bold 12px/1.4 serif; padding: 1em; margin-left: 10%");
+    var ruled: Ruled = .{};
+    const said = &ruled.said;
+    ruled.declare("font: italic bold 12px/1.4 serif; padding: 1em; margin-left: 10%");
     try std.testing.expect(said.italic.?.value and said.bold.?.value);
     try std.testing.expectEqual(Length{ .root = 0.75 }, said.size.?);
     try std.testing.expectEqual(Length{ .own = 1 }, said.padding_left.?);
     try std.testing.expectApproxEqAbs(@as(f32, 3), said.margin_left.?.root, 0.001);
-    said.declare("font: normal 1.2em serif; margin: auto; font-size: 3; FONT-SIZE: Larger");
+    ruled.declare("font: normal 1.2em serif; margin: auto; font-size: 3; FONT-SIZE: Larger");
     try std.testing.expect(!said.italic.?.value and !said.bold.?.value);
     try std.testing.expectEqual(Length{ .own = 1.2 }, said.size.?);
     try std.testing.expectApproxEqAbs(@as(f32, 3), said.margin_left.?.root, 0.001);
@@ -1023,19 +1090,21 @@ test "a chapter's rules are bounded, and rules tried on its elements over a book
 
 test "a value asking for the parent's is its, and what's no value says nothing" {
     const parent: Style = .{ .italic = true, .bold = true, .alignment = .right, .rem = 1.2 };
-    var said: Said = .{ .italic = .{ .value = false }, .alignment = .{ .value = .center } };
-    said.declare("font-style: inherit; text-align: inherit; font-size: inherit");
-    const same: Style = .of(&parent, &said);
+    var ruled: Ruled = .{};
+    const said = &ruled.said;
+    said.* = .{ .italic = .{ .value = false }, .alignment = .{ .value = .center } };
+    ruled.declare("font-style: inherit; text-align: inherit; font-size: inherit");
+    const same: Style = .of(&parent, said);
     try std.testing.expect(same.italic and same.bold);
     try std.testing.expectEqual(book.Look.Alignment.right, same.alignment);
     try std.testing.expectEqual(parent.rem, same.rem);
-    said = .{ .bold = .{ .value = false }, .size = .{ .root = 2 } };
-    said.declare("font: inherit");
-    try std.testing.expectEqual(parent, Style.of(&parent, &said));
-    said.declare("font: caption; display: none; display: foo; quotes: none; quotes: 3");
-    try std.testing.expectEqual(parent.rem, Style.of(&parent, &said).rem);
+    said.* = .{ .bold = .{ .value = false }, .size = .{ .root = 2 } };
+    ruled.declare("font: inherit");
+    try std.testing.expectEqual(parent, Style.of(&parent, said));
+    ruled.declare("font: caption; display: none; display: foo; quotes: none; quotes: 3");
+    try std.testing.expectEqual(parent.rem, Style.of(&parent, said).rem);
     try std.testing.expect(said.hidden.? and !said.quoted.?.value);
-    said.declare("display: table-cell");
+    ruled.declare("display: table-cell");
     try std.testing.expect(!said.hidden.?);
 }
 

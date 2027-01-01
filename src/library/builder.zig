@@ -85,9 +85,9 @@ pub const Places = struct {
     state_dir: []const u8,
     /// The index's folder.
     dir: []const u8,
-    /// The heartbeat of the launcher's watchdog, beaten through a build that may outlast its
-    /// two minutes; null leaves it alone, as in the tests.
-    heartbeat: ?[*:0]const u8,
+    /// How the index is read. Its heartbeat, of the launcher's watchdog, is beaten too through a
+    /// build that may outlast its two minutes.
+    reading: index.Reading,
     /// The size covers are shown at, at most, in pixels, which a PDF's first page is drawn at.
     cover: CoverSize,
     /// Tells a book's kind from its bytes, the device's own formats among them (formats.zig
@@ -255,7 +255,7 @@ pub fn build(
 ) !index.Index {
     assert(scratch.region.?.kind == .bump);
     assert(places.dir.len > 0);
-    var beats: heartbeat.Beats = .start(places.heartbeat);
+    var beats: heartbeat.Beats = .start(places.reading.heartbeat);
     var b: Build = .{
         .buffers = buffers,
         .scratch = scratch,
@@ -276,7 +276,8 @@ pub fn build(
     const generation = std.hash.Wyhash.hash(os.now_us(), std.mem.asBytes(&sources)) | 1;
     const built = try write_data(&b, generation);
     const built_from = if (b.incomplete) never_matching(sources) else sources;
-    var ix = try index.Index.open_as(places.dir, .of_build(generation, built, built_from));
+    const header: index.Header = .of_build(generation, built, built_from);
+    var ix = try index.Index.open_as(places.dir, places.reading, header);
     errdefer ix.close();
     try ix.write_header();
     return ix;
@@ -410,7 +411,7 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
 
 /// Gathers the books of the last index, closed after: whole if noface walked to it, and by how
 /// far the reader was if the device listed it.
-fn gather_last(b: *Build, ix: *const index.Index) !void {
+fn gather_last(b: *Build, ix: *index.Index) !void {
     for (0..ix.header.records()) |i| {
         b.beats.when_due();
         const id: u32 = @intCast(i);
@@ -952,7 +953,7 @@ fn has_path(e: catalog.Entry) bool {
 /// Merges each book's place into its record, from one listing of the data folder, then moves
 /// the files an older noface named by file name. `complete`: every book here is in `ix`.
 pub fn sync_states(
-    ix: *const index.Index,
+    ix: *index.Index,
     arena: []align(@alignOf(u32)) u8,
     places: Places,
     scratch: *memory.Budget,
@@ -961,7 +962,7 @@ pub fn sync_states(
     assert(places.state_dir.len > 0);
     assert(scratch.region.?.kind == .bump);
     const state_dir = places.state_dir;
-    var beats: heartbeat.Beats = .start(places.heartbeat);
+    var beats: heartbeat.Beats = .start(places.reading.heartbeat);
     var kept: KeptFiles = .{ .alloc = scratch.allocator(), .beats = &beats };
     var folder_buffer: [files.path_bytes_max]u8 = undefined;
     const folder = try std.fmt.bufPrintSentinel(&folder_buffer, "{s}", .{state_dir}, 0);
@@ -1055,7 +1056,7 @@ const twin_bytes = element_bytes(@sizeOf(u64), @sizeOf(u32));
 /// Gives the files an older noface named by a book's file name to the books of that name, as
 /// `twins` has them, side by side. What can't be moved is logged, and the rest still is.
 fn move_named(
-    ix: *const index.Index,
+    ix: *index.Index,
     state_dir: []const u8,
     twins: *Sorter,
     complete: bool,
@@ -1098,7 +1099,7 @@ const Named = struct {
     failed: ?MoveError = null,
 
     /// Copies the files to book `id`, if it's on the device.
-    fn give(n: *Named, ix: *const index.Index, state_dir: []const u8, id: u32) void {
+    fn give(n: *Named, ix: *index.Index, state_dir: []const u8, id: u32) void {
         assert(n.here <= n.books);
         n.books += 1;
         const e = ix.entry(id);
@@ -1118,7 +1119,7 @@ const Named = struct {
     /// record as it lands.
     fn copy_to(
         n: *const Named,
-        ix: *const index.Index,
+        ix: *index.Index,
         state_dir: []const u8,
         id: u32,
         kind: state.Kind,
@@ -1178,7 +1179,7 @@ const Named = struct {
 };
 
 /// Merges the place at `path` into book `id`'s record, one there but unreadable left out.
-fn merge_at(ix: *const index.Index, id: u32, path: [:0]const u8) MoveError!void {
+fn merge_at(ix: *index.Index, id: u32, path: [:0]const u8) MoveError!void {
     assert(id < ix.header.records());
     assert(path.len > 0);
     var kept = file.Kept.at(path);
@@ -1414,7 +1415,7 @@ const test_books = [_][2][]const u8{
 fn test_print_into(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
-    ix: *const index.Index,
+    ix: *index.Index,
     root_len: u32,
 ) !void {
     assert(ix.header.hidden == 0);
@@ -1446,12 +1447,14 @@ fn test_print_into(
     header.text_size = 0;
     header.checksum = 0;
     try out.appendSlice(alloc, std.mem.asBytes(&header));
-    assert(ix.coming().len > 0);
-    try out.appendSlice(alloc, std.mem.sliceAsBytes(ix.coming()));
+    assert(ix.header.downloading > 0);
+    for (0..ix.header.downloading) |i| {
+        try out.appendSlice(alloc, std.mem.asBytes(&ix.coming(@intCast(i))));
+    }
 }
 
 /// The id of the test book whose file is named `name` in `ix`.
-fn test_id_of(ix: *const index.Index, name: []const u8) u32 {
+fn test_id_of(ix: *index.Index, name: []const u8) u32 {
     assert(name.len > 0);
     for (0..ix.header.count) |i| {
         const id: u32 = @intCast(i);
@@ -1516,7 +1519,7 @@ const TestBuild = struct {
             .skipped_folders = &.{},
             .state_dir = made[2],
             .dir = made[3],
-            .heartbeat = null,
+            .reading = .{ .heartbeat = null },
             .cover = .{ .width = test_cover_side, .height = test_cover_side },
             .kind_of = test_kind,
         };

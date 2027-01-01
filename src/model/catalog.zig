@@ -444,11 +444,13 @@ pub fn series_run(books: anytype, first: u32) SeriesRun {
     assert(first < books.count());
     const first_book = books.at(first);
     var run: SeriesRun = .{ .end = first + 1, .last = first_book.last_read() };
-    const mine = first_book.series orelse return run;
+    var mine: Key = .{};
+    mine.add_text(series_key(first_book.series orelse return run));
     for (first + 1..books.count()) |i| {
         const e = books.at(@intCast(i));
-        const theirs = e.series orelse break;
-        if (!same_series(theirs.name, mine.name)) break;
+        var theirs: Key = .{};
+        theirs.add_text(series_key(e.series orelse break));
+        if (!std.mem.eql(u8, theirs.bytes(), mine.bytes())) break;
         run.end += 1;
         run.last = @max(run.last, e.last_read());
     }

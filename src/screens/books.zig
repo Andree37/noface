@@ -78,8 +78,8 @@ pub const Sources = struct {
     documents: []const u8,
     /// Each book's place and cover, and the index's folder.
     state_dir: []const u8,
-    /// As `builder.Places.heartbeat`: null in the tests.
-    heartbeat: ?[*:0]const u8,
+    /// As `builder.Places.reading`.
+    reading: index.Reading,
 };
 
 /// What tells that the device's catalog changed without reading it: the size and change
@@ -375,7 +375,8 @@ pub const Library = struct {
         assert(l.shared.in_use);
         const ix = s.opened() orelse return .waiting;
         assert(ix.header.downloading <= ix.header.records());
-        for (ix.coming()) |id| {
+        for (0..ix.header.downloading) |i| {
+            const id = ix.coming(@intCast(i));
             if (l.sources.catalog.downloaded(ix.entry(id).path)) return .arrived;
         }
         if (!l.catalog_changed()) return .waiting;
@@ -455,7 +456,7 @@ pub const Library = struct {
 
     /// The record of the book to continue among those of `part`, if there's one. The hidden books,
     /// shown on their own, have none lead.
-    fn hero_among(ix: *const index.Index, part: index.Part) ?u32 {
+    fn hero_among(ix: *index.Index, part: index.Part) ?u32 {
         switch (part) {
             .listed => {
                 const listed: view.InPart = .{ .ix = ix, .part = .listed };
@@ -649,7 +650,7 @@ pub const Library = struct {
 
     /// The first book of page `page_view`, the hero first where the page draws it, whose
     /// cover is to be made now: by its record alone, no text read.
-    fn unmade_on(l: *const Library, ix: *const index.Index, page_view: library_ui.View) ?u32 {
+    fn unmade_on(l: *const Library, ix: *index.Index, page_view: library_ui.View) ?u32 {
         const page_index = page_view.index;
         assert(page_index < library_ui.page_count(l.count()));
         if (l.hero_on(page_view) != null) {
@@ -664,7 +665,7 @@ pub const Library = struct {
     }
 
     /// Whether book `id`'s cover is to be made now: unmade, and not put off lately.
-    fn to_make(l: *const Library, ix: *const index.Index, id: u32) bool {
+    fn to_make(l: *const Library, ix: *index.Index, id: u32) bool {
         assert(id < ix.header.records());
         const unmade = ix.record(id).flags.cover == .unmade;
         return unmade and !l.state.covers_later.has(id);
@@ -672,7 +673,7 @@ pub const Library = struct {
 
     /// Lends the worker the job of making book `id`'s cover, the paths it needs copied in,
     /// and the covers' scratch. Only noface's own books have covers it makes.
-    fn post_cover(l: *Library, ix: *const index.Index, id: u32) void {
+    fn post_cover(l: *Library, ix: *index.Index, id: u32) void {
         const e = ix.entry(id);
         assert(e.cover == .unmade);
         assert(e.origin == .walked);
@@ -736,7 +737,7 @@ pub const Library = struct {
 
     /// Every copy of book `id` read back, the hero, a search's, and the caller's in
     /// `read_back`, read again from its record, just written.
-    fn read_again(l: *Library, ix: *const index.Index, id: u32, read_back: ?*PageBooks) void {
+    fn read_again(l: *Library, ix: *index.Index, id: u32, read_back: ?*PageBooks) void {
         const s = l.state;
         assert(id < ix.header.records());
         assert(ix.record(id).flags.cover != .unmade);
@@ -898,7 +899,8 @@ fn index_folder(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) ![:0]c
 /// The library's index as last built, mapped apart, for a screen over the library to look
 /// through: the caller's to close before the library may build it anew. `buffer` outlives it.
 pub fn index_apart(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) !index.Index {
-    const ix = try index.Index.open(try index_folder(buffer, state_dir));
+    const folder = try index_folder(buffer, state_dir);
+    const ix = try index.Index.open(folder, .{ .heartbeat = heartbeat.path });
     assert(ix.header.count <= books_max);
     return ix;
 }
@@ -922,7 +924,7 @@ pub fn load_library(a: *app.App) !Library {
         },
         .documents = a.documents,
         .state_dir = a.state_dir,
-        .heartbeat = heartbeat.path,
+        .reading = .{ .heartbeat = heartbeat.path },
     });
 }
 
@@ -934,7 +936,7 @@ pub fn load(sources: Sources) !Library {
     assert(!sources.shared.in_use);
     const s = try sources.budget.allocator().create(State);
     errdefer sources.budget.allocator().destroy(s);
-    s.* = .{ .arranged = undefined, .beats = .start(sources.heartbeat) };
+    s.* = .{ .arranged = undefined, .beats = .start(sources.reading.heartbeat) };
     const folder = try index_folder(&s.dir_buffer, sources.state_dir);
     make_folder(folder);
     sorter.remove_left_behind(folder);
@@ -978,7 +980,7 @@ fn open_index(sources: Sources, s: *State) void {
         .skipped_folders = platform.storage.skipped_folders,
         .state_dir = sources.state_dir,
         .dir = s.dir(),
-        .heartbeat = sources.heartbeat,
+        .reading = sources.reading,
         .cover = cover_size,
         .kind_of = formats.kind,
     };
@@ -986,7 +988,7 @@ fn open_index(sources: Sources, s: *State) void {
     assert(s.arranged.pushed == 0);
     defer for (arenas) |arena| sources.budget.region.?.empty_block(arena);
     const wanted = builder.sources_now(scratch, places);
-    var last: ?index.Index = index.Index.open(places.dir) catch null;
+    var last: ?index.Index = index.Index.open(places.dir, places.reading) catch null;
     if (last) |*ix| {
         if (std.meta.eql(ix.header.sources, wanted) and !s.build_again) s.ix = ix.*;
     }
@@ -1000,7 +1002,7 @@ fn open_index(sources: Sources, s: *State) void {
             s.build_again = false;
         } else |err| {
             log.info("library: index not built ({s})", .{@errorName(err)});
-            s.ix = kept_index(places.dir, &wanted);
+            s.ix = kept_index(&places, &wanted);
         }
     }
     const ix = s.opened() orelse return;
@@ -1014,11 +1016,11 @@ fn open_index(sources: Sources, s: *State) void {
     assert(ix.header.count <= books_max);
 }
 
-/// The index in `dir` from before a build that failed, where it's whole still and hides the books
-/// `wanted` does: what it lists is shown until a build goes through.
-fn kept_index(dir: []const u8, wanted: *const index.Sources) ?index.Index {
-    assert(dir.len > 0);
-    var ix = index.Index.open(dir) catch return null;
+/// The index at `places` from before a build that failed, where it's whole still and hides the
+/// books `wanted` does: what it lists is shown until a build goes through.
+fn kept_index(places: *const builder.Places, wanted: *const index.Sources) ?index.Index {
+    assert(places.dir.len > 0);
+    var ix = index.Index.open(places.dir, places.reading) catch return null;
     const from = &ix.header.sources;
     const same_size = from.hidden_size == wanted.hidden_size;
     if (same_size and from.hidden_modified == wanted.hidden_modified) return ix;
@@ -1028,7 +1030,7 @@ fn kept_index(dir: []const u8, wanted: *const index.Sources) ?index.Index {
 
 /// Marks books read to 99%, which noface 0.5.9 counted as read, in a store that keeps the
 /// mark, once each: its state file, saved first, says it's done (docs/SAVED_DATA.md).
-fn mark_read_by_percent(ix: *const index.Index, state_dir: []const u8) void {
+fn mark_read_by_percent(ix: *index.Index, state_dir: []const u8) void {
     assert(state_dir.len > 0);
     var marked: u32 = 0;
     for (0..ix.header.records()) |i| {
@@ -1322,7 +1324,7 @@ const TestLibrary = struct {
             },
             .documents = try path_in(&t.paths[1], root, "documents"),
             .state_dir = try path_in(&t.paths[2], root, "state"),
-            .heartbeat = null,
+            .reading = test_least_windows,
         };
         const shared_buffers_stay = t.budget.live > 0;
         assert(shared_buffers_stay);
@@ -1397,21 +1399,27 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
         std.mem.eql(u8, title, "Extra"));
 }
 
-test "a build beats the watchdog only once a beat's interval has passed since it started" {
+test "the library beats the watchdog once a beat's interval has passed, however it's read" {
+    const books_past_a_window = 1000;
     var buffer: [64]u8 = undefined;
-    const root = try test_folder(&buffer, 20, 3, 1 << 10);
+    const root = try test_folder(&buffer, books_past_a_window, 3, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root, .in_turn);
     defer t.deinit();
     var beat_buffer: [file.own_path_bytes_max]u8 = undefined;
     const beat_path = try t.data_path(&beat_buffer, "alive");
-    t.sources.heartbeat = beat_path;
+    t.sources.reading.heartbeat = beat_path;
     var library = try load(t.sources);
     defer library.deinit();
     test_arrange(&library, .title, .all, "");
-    try std.testing.expectEqual(23, library.count() + @intFromBool(library.hero() != null));
+    const books = library.count() + @intFromBool(library.hero() != null);
+    try std.testing.expectEqual(books_past_a_window + 3, books);
     try std.testing.expect(!file.exists(beat_path));
+    const long_ago = 0;
+    library.state.ix.?.beats.last_us = long_ago;
+    test_arrange(&library, .title, .unread, "");
+    try std.testing.expect(file.exists(beat_path));
 }
 
 test "an EPUB whose cover can't be saved for now stays to be made, put off, then made" {
@@ -2649,6 +2657,13 @@ fn test_least_of(arenas: builder.Arenas) builder.Arenas {
     return .{ arenas[0][0..least], arenas[1][0..least] };
 }
 
+/// An index read through the smallest windows.
+const test_least_windows: index.Reading = .{
+    .records_window = index.records_window_min,
+    .text_window = index.text_window_min,
+    .heartbeat = null,
+};
+
 /// Every book of `library`'s index in `part`, in the order of their ids, copied into `alloc`.
 fn test_entries(
     library: *Library,
@@ -2737,6 +2752,8 @@ test "every order, filter and search lists the books as a list of them is sorted
     try test_varied_rows(&t, alloc, more_than_the_least_memory_holds);
     for ([_]builder.Arenas{ t.shared.arenas, test_least_of(t.shared.arenas) }, 0..) |lent, round| {
         t.shared.arenas = lent;
+        if (round == 0) t.sources.reading = .{ .heartbeat = null };
+        if (round == 1) t.sources.reading = test_least_windows;
         var library = try load(t.sources);
         defer library.deinit();
         const through_runs = library.state.arranged.ranked != null;

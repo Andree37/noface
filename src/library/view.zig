@@ -42,7 +42,7 @@ pub const Shared = struct {
 /// `leave_out`: each then found by its rank in `order`.
 pub fn arrange(
     s: *sorter.Sorter,
-    ix: *const index.Index,
+    ix: *index.Index,
     part: index.Part,
     order: catalog.Order,
     through: catalog.Through,
@@ -82,7 +82,7 @@ pub fn page(s: *sorter.Sorter, first: u32, end: u32, ids: []u32) []const u32 {
 /// The books of one part of an index, by their place in it, the first 0: for the catalog's
 /// rules that look through books, one part alone, and give back a place.
 pub const InPart = struct {
-    ix: *const index.Index,
+    ix: *index.Index,
     part: index.Part,
 
     pub fn count(b: InPart) u32 {
@@ -112,7 +112,7 @@ pub const Totals = struct {
 
 /// The library's totals; "this year" is from `year_start`, a day as `day_of` gives one.
 pub fn totals(
-    ix: *const index.Index,
+    ix: *index.Index,
     year_start: i32,
     utc_offset: i64,
     comptime day_of: fn (u64, i64) i32,

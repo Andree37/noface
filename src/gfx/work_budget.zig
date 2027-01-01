@@ -17,9 +17,14 @@ pub const Budget = struct {
     /// Whether `cost` more pieces fit: taken when they do, and all that's left when not.
     pub fn spend(budget: *Budget, cost: u64) bool {
         const fits = cost <= budget.left;
-        budget.left = if (fits) budget.left - cost else 0;
-        budget.spent = budget.spent or !fits;
+        if (fits) budget.left -= cost else budget.overspend();
         return fits;
+    }
+
+    /// Something asked more than it was given of what's left: nothing more fits.
+    pub fn overspend(budget: *Budget) void {
+        budget.left = 0;
+        budget.spent = true;
     }
 
     /// Gives back `cost` pieces set aside for work that didn't take them, to a budget not

@@ -22,8 +22,8 @@ const raw_text_tags = rcdata_tags ++ rawtext_tags ++ script_data_tags;
 /// inserts as foreign elements (13.2.6.4.7).
 const foreign_roots = [_][]const u8{ "svg", "math" };
 
-/// What a `<` starts, by what follows it (HTML 13.2.5.6, "tag open state", and 13.2.5.7, "end
-/// tag open state").
+/// What a page's next bytes start, by a `<` and what follows it (HTML 13.2.5.1, "data state",
+/// 13.2.5.6, "tag open state", and 13.2.5.7, "end tag open state").
 const Opening = enum {
     /// A start or an end tag: a letter follows, or `/` and a letter.
     tag,
@@ -38,7 +38,7 @@ const Opening = enum {
 
 fn opening_of(rest: []const u8) Opening {
     assert(rest.len > 0);
-    assert(rest[0] == '<');
+    if (rest[0] != '<') return .text;
     if (rest.len == 1) return .text;
     if (std.ascii.isAlphabetic(rest[1])) return .tag;
     if (std.mem.startsWith(u8, rest, "<!--")) return .comment;
@@ -75,14 +75,12 @@ pub const Tokens = struct {
                 if (t.raw_text(name)) |token| return token;
                 continue;
             }
-            const at_text = data[start] != '<';
-            if (at_text) return t.tokens.next();
             switch (opening_of(data[start..])) {
                 .tag => return t.tag(start),
                 .text => {
                     t.tokens.token_start = start;
-                    t.tokens.position = start + 1;
-                    return .{ .text = data[start..][0..1] };
+                    t.tokens.position = text_end(data, start);
+                    return .{ .text = data[start..t.tokens.position] };
                 },
                 .comment => t.tokens.position = comment_end(data, start),
                 .bogus => t.tokens.position = past(data, start, ">"),
@@ -137,6 +135,18 @@ pub const Tokens = struct {
         return .{ .text = data[start..end] };
     }
 };
+
+/// Where the text at `from` ends: at the next `<` that starts something else, or the page's end.
+fn text_end(data: []const u8, from: u32) u32 {
+    assert(opening_of(data[from..]) == .text);
+    var at = from;
+    while (std.mem.indexOfScalarPos(u8, data, at, '<')) |open| {
+        if (opening_of(data[open..]) != .text) return @intCast(open);
+        at = @intCast(open + 1);
+    }
+    assert(at <= data.len);
+    return @intCast(data.len);
+}
 
 /// Whether `name` is one of `list`'s, in any case, as HTML's tag names are matched (13.2.5.8,
 /// "tag name state", lowercases them).
@@ -411,14 +421,14 @@ test "a < that starts no tag is text, and the tag after it still a tag (HTML 13.
     defer arena.deinit();
     const alloc = arena.allocator();
     const read = try test_tokens(alloc, "<p>a < b<></p><");
-    try std.testing.expectEqualStrings("<p>[a ][<][ b][<][>]</p>[<]", read);
+    try std.testing.expectEqualStrings("<p>[a < b<>]</p>[<]", read);
 }
 
 test "a </ with no letter after it is a bogus comment, one at the page's end text" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const read = try test_tokens(arena.allocator(), "a</ x>b</");
-    try std.testing.expectEqualStrings("[a][b][<][/]", read);
+    try std.testing.expectEqualStrings("[a][b</]", read);
 }
 
 test "a script's, a style's and a title's content is text to its own end tag" {

@@ -1,5 +1,5 @@
 //! Style sheets (CSS 2.1): a sheet's rules, those that match an element in the order they
-//! apply, and their declarations. Selectors of a type, classes, an id and an attribute, in
+//! apply, and their declarations. Selectors of a type, classes, an id and attributes, in
 //! others or children of them (5.5, 5.6), are read, and `@media` for screens; all else is
 //! passed over (4.1.7). The text is borrowed from the book.
 const std = @import("std");
@@ -8,6 +8,8 @@ const xml = @import("../base/xml.zig");
 
 /// The most classes a selector names at once.
 const selector_classes_max = 4;
+/// The most attributes a selector asks for at once.
+const selector_attributes_max = 4;
 /// The most simple selectors one selector is of, each inside the one before.
 const selector_parts_max = 16;
 /// The most bytes of a selector before its last part, read again each time that matches.
@@ -20,7 +22,8 @@ const specificity_class = 1 << 8;
 const specificity_type = 1;
 
 comptime {
-    assert(selector_parts_max * (selector_classes_max + 1) * specificity_class < specificity_id);
+    const classes_and_attributes_max = selector_classes_max + selector_attributes_max;
+    assert(selector_parts_max * classes_and_attributes_max * specificity_class < specificity_id);
     assert(selector_parts_max * specificity_type < specificity_class);
 }
 
@@ -81,17 +84,16 @@ fn is_name(text: []const u8) bool {
     return true;
 }
 
-/// A simple selector (5.2): a type or `*`, an id, classes and an attribute, each when
-/// given.
+/// A simple selector (5.2): a type or `*`, an id, classes and attributes, each when given.
 pub const Simple = struct {
     name: ?[]const u8 = null,
     id: ?[]const u8 = null,
     classes: [selector_classes_max][]const u8 = undefined,
     class_count: u32 = 0,
-    attribute: ?Attribute = null,
+    attributes: [selector_attributes_max]Attribute = undefined,
+    attribute_count: u32 = 0,
 
-    /// One as written: null for a selector of any other kind (a pseudo-class, a second
-    /// attribute's).
+    /// One as written: null for a selector of any other kind (a pseudo-class's).
     fn of(text: []const u8) ?Simple {
         if (text.len == 0) return null;
         var selector: Simple = .{};
@@ -106,8 +108,10 @@ pub const Simple = struct {
                 end = at + 1;
             } else if (lead == '[') {
                 end = @intCast(std.mem.indexOfScalarPos(u8, text, at, ']') orelse return null);
-                if (selector.attribute != null) return null;
-                selector.attribute = Attribute.of(text[at + 1 .. end]) orelse return null;
+                if (selector.attribute_count == selector_attributes_max) return null;
+                const attribute = Attribute.of(text[at + 1 .. end]) orelse return null;
+                selector.attributes[selector.attribute_count] = attribute;
+                selector.attribute_count += 1;
                 end += 1;
             } else if (part.len == 0) {
                 return null;
@@ -144,9 +148,8 @@ pub const Simple = struct {
     }
 
     fn specificity(selector: *const Simple) u32 {
-        var sum = selector.class_count * specificity_class;
+        var sum = (selector.class_count + selector.attribute_count) * specificity_class;
         if (selector.id != null) sum += specificity_id;
-        if (selector.attribute != null) sum += specificity_class;
         if (selector.name != null) sum += specificity_type;
         assert(sum < 2 * specificity_id);
         return sum;
@@ -374,13 +377,23 @@ pub const Declarations = struct {
             const colon = find(written, 0, ":");
             if (colon == written.len) continue;
             const name = bare(written[0..colon]) orelse continue;
-            const said = bare(written[colon + 1 ..]) orelse continue;
-            const value = said[0 .. std.mem.indexOf(u8, said, "!important") orelse said.len];
-            return .{ .name = name, .value = std.mem.trim(u8, value, whitespace) };
+            const said = written[colon + 1 ..];
+            const value_end = find(said, 0, "!");
+            const value = bare(said[0..value_end]) orelse continue;
+            if (value_end < said.len and !is_important(said[value_end..])) continue;
+            return .{ .name = name, .value = value };
         }
         return null;
     }
 };
+
+/// Whether `priority`, a declaration's end from its `!` on, says it's important (6.4.2).
+fn is_important(priority: []const u8) bool {
+    assert(priority.len > 0);
+    assert(priority[0] == '!');
+    const word = bare(priority[1..]) orelse return false;
+    return std.ascii.eqlIgnoreCase(word, "important");
+}
 
 /// Puts in `order` the places of `selectors`, from the least specific, the later of two
 /// alike after the earlier (6.4.1).
@@ -434,12 +447,16 @@ pub const Matching = struct {
     /// Whether `element`, the one matched or one it's in, is one `simple` selects.
     fn is_one(matching: *Matching, simple: *const Simple, element: *const Element) bool {
         if (!simple.has_names(element)) return false;
-        const wanted = simple.attribute orelse return true;
-        assert(wanted.name.len > 0);
-        const work = 1 + element.attributes.len / names_bytes_usual;
-        if (!matching.spend(work)) return false;
-        const own = attribute_of(element.attributes, wanted.name) orelse return false;
-        return std.mem.eql(u8, own, wanted.value orelse return true);
+        assert(simple.attribute_count <= selector_attributes_max);
+        for (simple.attributes[0..simple.attribute_count]) |wanted| {
+            assert(wanted.name.len > 0);
+            const work = 1 + element.attributes.len / names_bytes_usual;
+            if (!matching.spend(work)) return false;
+            const own = attribute_of(element.attributes, wanted.name) orelse return false;
+            const value = wanted.value orelse continue;
+            if (!std.mem.eql(u8, own, value)) return false;
+        }
+        return true;
     }
 
     fn spend(matching: *Matching, work: u64) bool {
@@ -509,7 +526,7 @@ fn name_byte(byte: u8) bool {
 }
 
 /// Where the first byte of `text` from `from` on that's one of `wanted` is, outside its
-/// comments and strings: its end for none.
+/// comments, strings and addresses: its end for none.
 fn find(text: []const u8, from: u32, wanted: []const u8) u32 {
     assert(text.len <= std.math.maxInt(u32));
     assert(from <= text.len);
@@ -517,13 +534,51 @@ fn find(text: []const u8, from: u32, wanted: []const u8) u32 {
     while (at < text.len) {
         const byte = text[at];
         if (std.mem.indexOfScalar(u8, wanted, byte) != null) return at;
-        at = switch (byte) {
-            '/' => comment_end(text, at) orelse at + 1,
-            '"', '\'' => string_end(text, at),
-            else => at + 1,
-        };
+        at = comment_end(text, at) orelse token_end(text, at);
+        assert(at <= text.len);
     }
     return @intCast(text.len);
+}
+
+/// Past the string or the address that opens at `at`, or else the byte there.
+fn token_end(text: []const u8, at: u32) u32 {
+    assert(at < text.len);
+    return switch (text[at]) {
+        '"', '\'' => string_end(text, at),
+        'u', 'U' => address_end(text, at) orelse at + 1,
+        else => at + 1,
+    };
+}
+
+/// Past the unquoted `url()` that opens at `at`: null for none there, or one that holds what
+/// only a string may.
+fn address_end(text: []const u8, at: u32) ?u32 {
+    // CSS 2.1, 4.1.1, 4.3.4
+    assert(at < text.len);
+    const opening = "url(";
+    if (!std.ascii.startsWithIgnoreCase(text[at..], opening)) return null;
+    if (at > 0 and name_byte(text[at - 1])) return null;
+    const start = past_whitespace(text, @intCast(at + opening.len));
+    var end = start;
+    while (end < text.len) : (end += 1) switch (text[end]) {
+        '\\' => end += 1,
+        ')' => return end + 1,
+        '"', '\'', '(' => return null,
+        else => |byte| if (std.mem.indexOfScalar(u8, whitespace, byte) != null) {
+            const close = past_whitespace(text, end);
+            const closes = close < text.len and text[close] == ')';
+            return if (closes) close + 1 else null;
+        },
+    };
+    return null;
+}
+
+/// Where the white space from `from` on ends.
+fn past_whitespace(text: []const u8, from: u32) u32 {
+    assert(from <= text.len);
+    const past = std.mem.indexOfNonePos(u8, text, from, whitespace) orelse text.len;
+    assert(past >= from);
+    return @intCast(past);
 }
 
 /// Past the comment that opens at `at`, to the text's end if it never closes: null for
@@ -557,11 +612,8 @@ fn bare(text: []const u8) ?[]const u8 {
     const start = skip_space_and_comments(text, 0);
     var end = start;
     while (end < text.len) {
-        end = switch (text[end]) {
-            '/' => if (comment_end(text, end) != null) break else end + 1,
-            '"', '\'' => string_end(text, end),
-            else => end + 1,
-        };
+        if (comment_end(text, end) != null) break;
+        end = token_end(text, end);
     }
     assert(end >= start);
     if (skip_space_and_comments(text, end) < text.len) return null;
@@ -572,8 +624,7 @@ fn bare(text: []const u8) ?[]const u8 {
 fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     var at = from;
     while (at < text.len) {
-        const past = std.mem.indexOfNonePos(u8, text, at, whitespace) orelse text.len;
-        at = @intCast(past);
+        at = past_whitespace(text, at);
         if (at == text.len) break;
         at = comment_end(text, at) orelse break;
     }
@@ -675,6 +726,46 @@ test "declarations are read without their importance, one without a colon passed
         try std.testing.expectEqualStrings(expected.value, read.value);
     }
     try std.testing.expect(declarations.next() == null);
+}
+
+test "a declaration's importance may stand apart from its `!`, in any case; another word drops it" {
+    // CSS 2.1, 4.1.1
+    var declarations: Declarations = .{ .text = "a: b ! important; c: d !/* */IMPORTANT ;" ++
+        "e: f/**/!important; g: h !ie; i: j !; q: '!important'" };
+    const want = [_]Declaration{
+        .{ .name = "a", .value = "b" }, .{ .name = "c", .value = "d" },
+        .{ .name = "e", .value = "f" }, .{ .name = "q", .value = "'!important'" },
+    };
+    for (want) |expected| {
+        const read = declarations.next().?;
+        try std.testing.expectEqualStrings(expected.name, read.name);
+        try std.testing.expectEqualStrings(expected.value, read.value);
+    }
+    try std.testing.expect(declarations.next() == null);
+}
+
+test "an address in `url()` is one token, whatever it holds; a quoted one is a string's" {
+    // CSS 2.1, 4.3.4
+    var groups: Groups = .of("a{fill:url(#g!1); b: URL( data:x;y,{}/*z ) !important; " ++
+        "c: url( ');!}' ); d: url(\\);!); e: url(x y); f: curl(!); g: url(never;} h{i:j}");
+    const group = groups.next().?;
+    var declarations: Declarations = .{ .text = group.declarations };
+    const want = [_]Declaration{
+        .{ .name = "fill", .value = "url(#g!1)" },
+        .{ .name = "b", .value = "URL( data:x;y,{}/*z )" },
+        .{ .name = "c", .value = "url( ');!}' )" },
+        .{ .name = "d", .value = "url(\\);!)" },
+        .{ .name = "e", .value = "url(x y)" },
+        .{ .name = "g", .value = "url(never" },
+    };
+    for (want) |expected| {
+        const read = declarations.next().?;
+        try std.testing.expectEqualStrings(expected.name, read.name);
+        try std.testing.expectEqualStrings(expected.value, read.value);
+    }
+    try std.testing.expect(declarations.next() == null);
+    var selectors = groups.next().?.each();
+    try std.testing.expectEqualStrings("h", selectors.next().?.subject.name.?);
 }
 
 test "comments and strings may stand anywhere; what a comment is inside of is passed over" {
@@ -790,16 +881,17 @@ test "a @media for screens has its rules read, another passed over" {
 }
 
 test "an attribute is asked for by its name, and its value where one is written" {
-    const attributes = " epub:type='note' data-type='part one' hidden='' class='x'";
+    const attributes = " epub:type='note' data-type='part one' hidden class='x'";
     const element: Element = .of("div", attributes);
     const cases = [_]struct { []const u8, ?bool }{
         .{ "[hidden]", true },                       .{ "div.x[data-type=\"part one\"]", true },
         .{ "[data-type = 'part one'].x", true },     .{ "[data-type=part]", false },
         .{ "[data-type]", true },                    .{ "[type]", false },
-        .{ "section[data-type='part one']", false }, .{ "[hidden][data-type]", null },
+        .{ "section[data-type='part one']", false }, .{ "[hidden][data-type]", true },
         .{ "[data-type^='part']", null },            .{ "[data-type='a]']", null },
         .{ "[]", null },                             .{ "x]", null },
         .{ "[data-type='part one']", true },         .{ "[data-type=\"part one']", null },
+        .{ "[hidden].x[data-type=part]", false },    .{ "[hidden][lang]", false },
     };
     for (cases) |case| {
         const selector = Selector.of(case[0]) orelse {
@@ -815,6 +907,14 @@ test "an attribute is asked for by its name, and its value where one is written"
         };
         try std.testing.expectEqual(case[1].?, matching.next() != null);
     }
+    const both = Selector.of("div[hidden][data-type]").?;
+    const wanted = 2 * specificity_class + specificity_type;
+    try std.testing.expectEqual(@as(u32, wanted), both.specificity);
+    const attribute = "[a]";
+    const most: [selector_attributes_max + 1][attribute.len]u8 = @splat(attribute.*);
+    const many = std.mem.sliceAsBytes(&most);
+    try std.testing.expect(Selector.of(many[attribute.len..]) != null);
+    try std.testing.expect(Selector.of(many) == null);
     const inside = Selector.of("[data-type='a > b'] p").?;
     try std.testing.expectEqualStrings("[data-type='a > b']", inside.around.text);
 }

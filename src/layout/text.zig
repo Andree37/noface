@@ -1148,8 +1148,11 @@ fn hyphenated(
 ) !?struct { at: u32, hyphen: bool, width: f32, part_width: f32 } {
     assert(room > 0);
     var found: [hyphen.breaks_max]hyphen.Break = undefined;
-    const word = source.paragraph().text[start..end];
-    const breaks = hyphen.breaks(source.layout.hyphenator, word, &found);
+    const text = source.paragraph().text;
+    const word = text[start..end];
+    const is_word = !hyphen.in_address(text, start, end);
+    const hyphenator = if (is_word) source.layout.hyphenator else null;
+    const breaks = hyphen.breaks(hyphenator, word, &found);
     const hyphen_font = try source.text_font(start);
     var index = breaks.len;
     while (index > 0) {
@@ -1570,6 +1573,33 @@ test "a long address breaks after a slash, not inside a part" {
     var font = try test_font();
     const line = try first_line(&font, "example.org/some/where", "example.org/some/", 0.5);
     try std.testing.expectEqual(@as(u32, "example.org/some/".len), line.next);
+}
+
+test "a compound's first part is hyphenated at a line's end, an address's moves on whole" {
+    var font = try test_font();
+    var english = try hyphen.Hyphenator.init(std.testing.allocator, .english);
+    defer english.deinit();
+    const layout = test_layout_indented(&english);
+    const lead = "so ";
+    const cases = [_]struct { []const u8, bool }{
+        .{ "hyphenation-based", true },
+        .{ "a.org/hyphenation-based", false },
+        .{ "hyphenation/based", false },
+    };
+    for (cases) |case| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ lead, case[0] });
+        defer std.testing.allocator.free(text);
+        const paras = [_]Paragraph{.{ .text = text }};
+        const source: Source =
+            .{ .layout = &layout, .font = &font, .paras = &paras, .para_index = 0 };
+        const piece: u32 = @intCast(std.mem.indexOf(u8, text, "hyphenation").?);
+        const room = try font.measure(text[0 .. piece + "hyphenati".len]);
+        const space = try font.measure(" ");
+        const line = try fill_line(&source, 0, @intCast(text.len), room, true, space);
+        try std.testing.expectEqual(case[1], line.hyphen_at != null);
+        const next = if (case[1]) piece + "hyphen".len else piece;
+        try std.testing.expectEqual(@as(u32, @intCast(next)), line.next);
+    }
 }
 
 test "a word broken at its soft hyphen shows it, or moves on where there's no room for it" {

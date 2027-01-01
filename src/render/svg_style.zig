@@ -300,8 +300,9 @@ pub const Declared = struct {
     ) Declared {
         assert(sheet.count <= sheet.selectors.len);
         var declared: Declared = .{};
-        for (std.enums.values(Property), &declared.values) |property, *value| {
-            value.* = xml.attribute(element.attributes, property_names[@backingInt(property)]);
+        for (std.enums.values(Property)) |property| {
+            const name = property_names[@backingInt(property)];
+            declared.set(property, xml.attribute(element.attributes, name) orelse "");
         }
         declared.from_rules(element, ancestors, sheet, budget);
         if (xml.attribute(element.attributes, "style")) |style| declared.from_text(style);
@@ -347,8 +348,15 @@ pub const Declared = struct {
         var declarations: css.Declarations = .{ .text = text };
         while (declarations.next()) |declaration| {
             const property = property_named(declaration.name) orelse continue;
-            declared.values[@backingInt(property)] = declaration.value;
+            declared.set(property, declaration.value);
         }
+    }
+
+    /// Declares `property` to be `value`: an empty one is no value of any property.
+    fn set(declared: *Declared, property: Property, value: []const u8) void {
+        // CSS 2.1, 4.2
+        const written = std.mem.trim(u8, value, css.whitespace);
+        if (written.len > 0) declared.values[@backingInt(property)] = value;
     }
 
     /// The value declared for `property`: null for none, or for `inherit` (6.15), which
@@ -710,6 +718,33 @@ comptime {
     const svg_keywords = 147;
     const css_keywords_added = 1;
     assert(named_colors.len == svg_keywords + css_keywords_added);
+}
+
+test "a property given no value is as one not given: what's inherited stays" {
+    const parent: Style = .{
+        .fill_opacity = 0.5,
+        .stroke_opacity = 0.5,
+        .fill_rule = .even_odd,
+        .bold = true,
+        .italic = true,
+        .family = .serif,
+        .dash_count = 2,
+        .dashes = @splat(3),
+    };
+    var sheet: Sheet = .{};
+    sheet.settle();
+    const ways = [_][]const u8{ "{s} ", "{s}='' ", "{s}=' ' ", "style='{s}:' " };
+    inline for (ways) |way| {
+        for (property_names) |name| {
+            var buffer: [64]u8 = undefined;
+            const attributes = try std.fmt.bufPrint(&buffer, " " ++ way, .{name});
+            var budget: Budget = .{ .left = 1 << 20 };
+            const declared: Declared = .of(.of("rect", attributes), &.{}, &sheet, &budget);
+            try std.testing.expect(!declared.any());
+            const style = computed(&parent, &declared, .{ .width = 10, .height = 10 });
+            try std.testing.expect(std.meta.eql(parent, style));
+        }
+    }
 }
 
 test "colours are read in every way SVG writes them, made gray as RGB is" {

@@ -79,7 +79,7 @@ const Chapter = struct {
     lists: lists.Lists = .{},
     /// The marker for the first paragraph shown of the item just opened, and how many lists
     /// deep the item is.
-    marker: ?struct { marker: list_marker.Marker, depth: u32 } = null,
+    marker: ?struct { numbered: lists.Numbered, depth: u32 } = null,
 
     /// Its file's folder, which the paths in it are from.
     fn dir(c: *const Chapter) []const u8 {
@@ -107,24 +107,29 @@ const Chapter = struct {
     }
 
     /// The marker of the list item just opened, for its first paragraph alone.
-    fn take_marker(c: *Chapter) ?list_marker.Marker {
+    fn take_marker(c: *Chapter) ?lists.Numbered {
         const waiting = c.marker orelse return null;
         assert(waiting.depth > 0);
         assert(waiting.depth <= c.lists.depth);
         c.marker = null;
-        return waiting.marker;
+        return waiting.numbered;
     }
 
     /// Goes into the list `tag` opens, or marks the item it does. A hidden item isn't counted,
     /// having no place in the list (CSS Lists 3, 4.4).
-    fn start_list(c: *Chapter, tag: *const xml.Tag) void {
+    fn start_list(
+        c: *Chapter,
+        alloc: std.mem.Allocator,
+        counts: *lists.Counts,
+        tag: *const xml.Tag,
+    ) error{OutOfMemory}!void {
         assert(!tag.self_closing);
-        if (lists.is_list(tag.name)) return c.lists.open(tag);
+        if (lists.is_list(tag.name)) return c.lists.open(alloc, counts, tag);
         if (!std.mem.eql(u8, tag.name, "li")) return;
         if (c.hidden != null) return;
         c.marker = null;
-        const marker = c.lists.item(tag, c.elements.style().marks) orelse return;
-        c.marker = .{ .marker = marker, .depth = c.lists.depth };
+        const numbered = c.lists.item(counts, tag, c.elements.style().marks) orelse return;
+        c.marker = .{ .numbered = numbered, .depth = c.lists.depth };
         assert(c.lists.depth > 0);
     }
 
@@ -164,6 +169,8 @@ const Builder = struct {
     chapter: Chapter = .{},
 
     made: shelves.Shelves = .{},
+    /// Of the chapter's lists.
+    counts: lists.Counts = .{},
     links: links_mod.Links = .{},
     usual: styles_mod.Usual = .{},
     /// Which paragraphs start a page.
@@ -254,6 +261,7 @@ const Builder = struct {
         try b.end_link();
         try b.flush();
         if (b.chapter.hidden != null) try b.draft.show();
+        b.counts.settle(&b.made);
         b.chapter = .{};
         assert(b.draft.is_empty());
         assert(b.draft.hidden_start == null);
@@ -294,12 +302,13 @@ const Builder = struct {
         look.heading = in_heading;
         const shown = !settled.hidden;
         if (shown and !in_heading) b.usual.count(&look, @intCast(settled.text.len));
+        const numbered = if (shown) c.take_marker() else null;
         const index = try b.made.append(b.alloc, .{
             .text = try b.alloc.dupe(u8, settled.text),
             .look = look,
             .runs = try b.alloc.dupe(book.Run, settled.runs),
             .inserts = settled.inserts,
-            .marker = if (shown) c.take_marker() else null,
+            .marker = if (numbered) |n| n.marker else null,
             .list_depth = @intCast(@min(c.lists.depth, std.math.maxInt(u8))),
             .cuts = settled.cuts,
             .hidden = settled.hidden,
@@ -307,6 +316,9 @@ const Builder = struct {
             .page_start = shown and b.starts.take(b.made.count, settled.text, in_heading),
             .skipped_by_0_2 = c.skipped_by_0_2,
         });
+        if (numbered) |n| {
+            if (n.over) |list| try b.counts.wait(b.alloc, index, list);
+        }
         try b.links.add(b.alloc, index, settled.links);
         assert(b.made.count == index + 1);
     }
@@ -410,7 +422,7 @@ const Builder = struct {
             c.elements.enter(placed, said);
             try b.draft.set(c.setting());
         }
-        c.start_list(tag);
+        try c.start_list(b.alloc, &b.counts, tag);
         if (std.mem.eql(u8, tag.name, "pre")) c.preformatted += 1;
     }
 
@@ -1396,14 +1408,14 @@ test "a list's items are marked by its kind, its start, and their own numbers" {
         "<li hidden=\"\">not counted</li><li>ab<ul><li>in</li></ul></li></ol>" ++
         "<ol style=\"list-style: inside lower-greek\"><li>alpha</li></ol>" ++
         "<ul style=\"list-style-type:none\"><li>bare</li></ul>" ++
-        "<ol reversed=\"\"><li>uncounted</li></ol>" ++
+        "<ol reversed=\"\"><li>counted</li></ol>" ++
         "<ol reversed=\"\" start=\"2\"><li>two</li><li>one</li></ol><p>After</p></body></html>");
     const want = [_]struct { []const u8, u8, ?list_marker.Style, i32 }{
         .{ "Before", 0, null, 0 },      .{ "i", 1, .lower_alpha, 9 },
         .{ "still i", 1, null, 0 },     .{ "aa", 1, .lower_alpha, 27 },
         .{ "not counted", 1, null, 0 }, .{ "ab", 1, .lower_alpha, 28 },
         .{ "in", 2, .bullet, 1 },       .{ "alpha", 1, .lower_greek, 1 },
-        .{ "bare", 1, null, 0 },        .{ "uncounted", 1, null, 0 },
+        .{ "bare", 1, null, 0 },        .{ "counted", 1, .decimal, 1 },
         .{ "two", 1, .decimal, 2 },     .{ "one", 1, .decimal, 1 },
         .{ "After", 0, null, 0 },
     };
@@ -1415,6 +1427,34 @@ test "a list's items are marked by its kind, its start, and their own numbers" {
         const marker: ?list_marker.Marker =
             if (style) |s| .{ .style = s, .number = number } else null;
         try std.testing.expectEqual(marker, p.marker);
+    }
+}
+
+test "a reversed list without a start counts down from its own items, however it's written" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "<ol reversed><li>a</li><li>b</li><li>c</li></ol>", "a3 b2 c1 " },
+        .{ "<ol reversed><li>a<ol reversed><li>b</li><li>c</li></ol></li><li>d<ul><li>e</li>" ++
+            "</ul></li></ol><ol reversed><li>f</li></ol>", "a2 b2 c1 d1 e1 f1 " },
+        .{ "<ol reversed><li>a</li><li value='9'>b</li><li>c</li></ol>", "a3 b9 c8 " },
+        .{ "<ol reversed><li hidden>a</li><li style='display: none'>b</li><li>c</li><li></li>" ++
+            "<li style='list-style: none'>d</li><li>e</li></ol>", "a b c4 d e1 " },
+        .{ "<ol reversed></ol><ol reversed><li></li></ol><p>a</p>", "a " },
+        .{ "<ol reversed><li>a<li>b<ol reversed><li>c", "a2 b1 c1 " },
+        .{ "<ol reversed><li>a</ol></ol><li>b</li><ol><li>c", "a1 b c1 " },
+    };
+    for (cases) |case| {
+        var t: TestChapter = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+        const alloc = t.builder.alloc;
+        const body = try std.mem.concat(alloc, u8, &.{ "<html><body>", case[0] });
+        var shown: std.ArrayList(u8) = .empty;
+        for (try t.read(body)) |p| {
+            try shown.appendSlice(alloc, p.text);
+            if (p.marker) |marker| try shown.print(alloc, "{d}", .{marker.number});
+            try shown.append(alloc, ' ');
+        }
+        try std.testing.expectEqualStrings(case[1], shown.items);
     }
 }
 

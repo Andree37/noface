@@ -341,19 +341,29 @@ fn is_letter_start(word: []const u8, i: u32) bool {
 const en_dash = 0x2013;
 const em_dash = 0x2014;
 
-/// How many bytes the dash at `word[i]` takes: 0 for none there, or for a long dash with
-/// nothing after it to break before.
+/// How many bytes the dash at `word[i]` takes: 0 for none there.
 fn dash_bytes_at(word: []const u8, i: u32) u32 {
     assert(i < word.len);
     if (word[i] == '-') return 1;
     const c = unicode.character_at(word, i) orelse return 0;
-    const dash = c.cp == en_dash or c.cp == em_dash;
-    if (dash and i + c.len < word.len) return c.len;
-    return 0;
+    return if (c.cp == en_dash or c.cp == em_dash) c.len else 0;
+}
+
+/// Where the dashes `word` ends with start, nothing after them to break before: its end for
+/// none.
+fn end_dashes_start(word: []const u8) u32 {
+    var start: u32 = @intCast(word.len);
+    while (start > 0) {
+        const last = unicode.start_at_or_before(word, start - 1);
+        if (dash_bytes_at(word, last) != start - last) break;
+        start = last;
+    }
+    assert(start <= word.len);
+    return start;
 }
 
 /// Every place `word`, as it stands in the text, may break, shortest first: after a dash as
-/// it is, or inside the letters of a word without one, with a hyphen.
+/// it is, or inside the letters of a word with none but at its end, with a hyphen.
 pub fn breaks(h: ?*const Hyphenator, word: []const u8, out: *[breaks_max]Break) []Break {
     if (breaks_after_dashes(word, out)) |found| return found;
     const hyphenator = h orelse return out[0..0];
@@ -372,14 +382,47 @@ pub fn breaks(h: ?*const Hyphenator, word: []const u8, out: *[breaks_max]Break) 
     return out[0..points.len];
 }
 
+/// The most of a run of text either side of a piece that says whether it's an address's: the
+/// longest name in a path (POSIX.1, NAME_MAX), past which one is joined again.
+const address_name_max = 255;
+
+/// Whether the piece of `text` from `start` to `end` is part of an address, no word: a `/` or a
+/// `.` joins the names in the run between spaces it's in (RFC 3986, 3.2.2, 3.3).
+pub fn in_address(text: []const u8, start: u32, end: u32) bool {
+    assert(start < end);
+    assert(end <= text.len);
+    var from = start;
+    while (from > start -| address_name_max and !is_gap(text[from - 1])) from -= 1;
+    var to = end;
+    while (to < @min(text.len, end + address_name_max) and !is_gap(text[to])) to += 1;
+    var after_name = false;
+    var joins = false;
+    var at = unicode.start_at_or_before(text, from);
+    while (at < to) {
+        const c = unicode.character_or_replacement(text, at);
+        const in_name = unicode.is_letter_or_number(c.cp);
+        if (in_name and joins) return true;
+        joins = c.cp == '/' or (c.cp == '.' and after_name);
+        after_name = in_name;
+        at += c.len;
+    }
+    return false;
+}
+
+/// Whether `byte` ends a run of text: a space or a line's end.
+fn is_gap(byte: u8) bool {
+    return std.ascii.isWhitespace(byte);
+}
+
 /// The breaks after the dashes in `word`, with two bytes at least on either side of each:
-/// null when it has no dash.
+/// null when it has no dash but those it ends with.
 fn breaks_after_dashes(word: []const u8, out: *[breaks_max]Break) ?[]Break {
     const side_bytes_min = 2;
     var count: u32 = 0;
     var has_dash = false;
     var i: u32 = 0;
-    while (i < word.len) {
+    const end = end_dashes_start(word);
+    while (i < end) {
         const dash_bytes = dash_bytes_at(word, i);
         i += @max(dash_bytes, 1);
         if (dash_bytes == 0) continue;
@@ -389,7 +432,7 @@ fn breaks_after_dashes(word: []const u8, out: *[breaks_max]Break) ?[]Break {
         out[count] = .{ .at = i, .hyphen = false };
         count += 1;
     }
-    assert(i == word.len);
+    assert(i == end);
     return if (has_dash) out[0..count] else null;
 }
 
@@ -564,7 +607,40 @@ test "a word with a dash breaks there alone, and not with a letter by itself aft
     defer h.deinit();
     var buf: [96]u8 = undefined;
     try std.testing.expectEqualStrings("vitamin-c", joined(&h, "vitamin-c", &buf));
-    try std.testing.expectEqualStrings("hyphenation-", joined(&h, "hyphenation-", &buf));
+}
+
+test "a word that ends with dashes breaks inside its letters, as one without them" {
+    var h = try Hyphenator.init(std.testing.allocator, .english);
+    defer h.deinit();
+    var buf: [96]u8 = undefined;
+    for ([_][]const u8{ "-", "--", "\u{2013}", "\u{2014}", "\u{2014}\u{2014}" }) |dashes| {
+        var word: [32]u8 = undefined;
+        var want: [32]u8 = undefined;
+        const ended = try std.fmt.bufPrint(&word, "hyphenation{s}", .{dashes});
+        const broken = try std.fmt.bufPrint(&want, "hy-phen-ation{s}", .{dashes});
+        try std.testing.expectEqualStrings(broken, joined(&h, ended, &buf));
+        try std.testing.expectEqualStrings(dashes, joined(&h, dashes, &buf));
+    }
+}
+
+test "a piece of an address is told by what joins its run, and a word by its sentence isn't" {
+    const cases = [_]struct { []const u8, []const u8, bool }{
+        .{ "see https://a.org/hyphenation-of/", "hyphenation-", true },
+        .{ "at hyphenation/understanding here", "hyphenation/", true },
+        .{ "or hyphenation-understanding.org.", "hyphenation-", true },
+        .{ "a well-understood hyphenation. a.org", "hyphenation.", false },
+        .{ "a.org hyphenation-based.", "hyphenation-", false },
+        .{ "Wait...hyphenation-based", "hyphenation-", false },
+        .{ "(hyphenation\u{2014}understood.)\nb/c", "hyphenation", false },
+        .{ "\xff\u{e9}/hyphenation", "hyphenation", true },
+    };
+    for (cases) |case| {
+        const start: u32 = @intCast(std.mem.indexOf(u8, case[0], case[1]).?);
+        const end: u32 = @intCast(start + case[1].len);
+        try std.testing.expectEqual(case[2], in_address(case[0], start, end));
+    }
+    const far = "a/" ++ @as([2 * address_name_max]u8, @splat('b')) ++ "-";
+    try std.testing.expect(!in_address(far, far.len - 1, far.len));
 }
 
 test "Portuguese words break, accents and all" {

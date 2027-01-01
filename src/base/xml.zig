@@ -26,6 +26,7 @@ pub const Token = union(enum) {
 const data_size_max = std.math.maxInt(u32);
 /// White space (XML 1.0, 2.3): a vertical tab and a form feed aren't characters of XML at all.
 pub const whitespace = " \t\r\n";
+const comment_open = "<!--";
 const cdata_open = "<![CDATA[";
 const cdata_close = "]]>";
 /// Longer names between `&` and `;` aren't entities, the longest known being "hellip": the `;`
@@ -63,12 +64,11 @@ pub const Tokenizer = struct {
             const start = t.position;
             const rest = data[start..];
             t.token_start = start;
-            if (rest[0] != '<') {
-                const end = std.mem.indexOfScalarPos(u8, data, start, '<') orelse data.len;
-                t.position = @intCast(end);
-                return .{ .text = data[start..end] };
+            if (!starts_markup(data, start)) {
+                t.position = text_end(data, start);
+                return .{ .text = data[start..t.position] };
             }
-            if (std.mem.startsWith(u8, rest, "<!--")) {
+            if (std.mem.startsWith(u8, rest, comment_open)) {
                 t.position = skip_past(data, start, "-->");
             } else if (std.mem.startsWith(u8, rest, cdata_open)) {
                 return t.next_cdata();
@@ -119,6 +119,47 @@ pub const Tokenizer = struct {
     }
 };
 
+/// Whether markup starts at `at`: a comment, a CDATA section, or a tag, an instruction or a
+/// declaration, whose `<`, `</`, `<?` or `<!` a name follows.
+fn starts_markup(data: []const u8, at: u32) bool {
+    // XML 1.0, 2.5 to 2.8, 3.1
+    assert(at < data.len);
+    const rest = data[at..];
+    if (rest[0] != '<') return false;
+    if (std.mem.startsWith(u8, rest, comment_open)) return true;
+    if (std.mem.startsWith(u8, rest, cdata_open)) return true;
+    const marked = rest.len > 1 and std.mem.indexOfScalar(u8, "/!?", rest[1]) != null;
+    const name_at: u32 = if (marked) 2 else 1;
+    if (name_at >= rest.len) return false;
+    const character = unicode.character_at(rest, name_at) orelse return false;
+    return is_name_start(character.cp);
+}
+
+/// Where the text at `from` ends: at the next markup, or the end of the data.
+fn text_end(data: []const u8, from: u32) u32 {
+    assert(!starts_markup(data, from));
+    var at = from;
+    while (std.mem.indexOfScalarPos(u8, data, at, '<')) |open| {
+        if (starts_markup(data, @intCast(open))) return @intCast(open);
+        at = @intCast(open + 1);
+    }
+    assert(at <= data.len);
+    return @intCast(data.len);
+}
+
+/// Whether a name may start with `character`: XML's NameStartChar.
+fn is_name_start(character: u21) bool {
+    // XML 1.0, 2.3
+    return switch (character) {
+        ':', '_', 'A'...'Z', 'a'...'z' => true,
+        0xc0...0xd6, 0xd8...0xf6, 0xf8...0x2ff => true,
+        0x370...0x37d, 0x37f...0x1fff, 0x200c...0x200d => true,
+        0x2070...0x218f, 0x2c00...0x2fef, 0x3001...0xd7ff => true,
+        0xf900...0xfdcf, 0xfdf0...0xfffd, 0x10000...0xeffff => true,
+        else => false,
+    };
+}
+
 /// Where `marker` ends, from `from` on, or the end of the data without one.
 fn skip_past(data: []const u8, from: u32, marker: []const u8) u32 {
     assert(from < data.len);
@@ -150,7 +191,7 @@ fn skip_whitespace(text: []const u8, from: u32) u32 {
     return at;
 }
 
-/// A tag's attributes that have a value, read from its raw attribute text one at a time.
+/// A tag's attributes, read from its raw attribute text one at a time.
 pub const Attributes = struct {
     text: []const u8,
     at: u32 = 0,
@@ -169,37 +210,37 @@ pub const Attributes = struct {
         assert(a.text.len <= data_size_max);
         assert(a.at <= a.text.len);
         const text = a.text;
-        while (a.at < text.len) {
-            const start = a.at;
-            a.at = skip_whitespace(text, a.at);
-            const name_start = a.at;
-            while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
-            const written = text[name_start..a.at];
-            a.at = skip_whitespace(text, a.at);
-            if (a.at >= text.len or text[a.at] != '=') {
-                const is_stray_byte = a.at == name_start;
-                if (is_stray_byte) a.at += 1;
-                assert(a.at > start);
-                continue;
-            }
-            a.at = skip_whitespace(text, a.at + 1);
-            if (a.at >= text.len) return null;
-            const quote = text[a.at];
-            var value: []const u8 = undefined;
-            if (quote == '"' or quote == '\'') {
-                const end = std.mem.indexOfScalarPos(u8, text, a.at + 1, quote) orelse text.len;
-                value = text[a.at + 1 .. end];
-                a.at = @intCast(@min(text.len, end + 1));
-            } else {
-                const rest = text[a.at..];
-                const end = std.mem.indexOfAny(u8, rest, whitespace) orelse rest.len;
-                value = rest[0..end];
-                a.at += @intCast(end);
-            }
-            assert(a.at > start);
-            return .{ .name = local_name(written), .written = written, .value = value };
+        const start = skip_whitespace(text, a.at);
+        a.at = start;
+        if (start == text.len) return null;
+        while (a.at < text.len and text[a.at] != '=' and !is_space(text[a.at])) a.at += 1;
+        const written = text[start..a.at];
+        const value = a.next_value();
+        assert(a.at > start);
+        return .{ .name = local_name(written), .written = written, .value = value };
+    }
+
+    /// The value of the name just read: empty for a name alone.
+    fn next_value(a: *Attributes) []const u8 {
+        // HTML 13.1.2.3
+        const text = a.text;
+        const name_end = a.at;
+        a.at = skip_whitespace(text, name_end);
+        assert(a.at >= name_end);
+        if (a.at == text.len or text[a.at] != '=') return "";
+        a.at = skip_whitespace(text, a.at + 1);
+        if (a.at == text.len) return "";
+        const start = a.at;
+        const quote = text[start];
+        if (quote == '"' or quote == '\'') {
+            const end = std.mem.indexOfScalarPos(u8, text, start + 1, quote) orelse text.len;
+            a.at = @intCast(@min(text.len, end + 1));
+            return text[start + 1 .. end];
         }
-        return null;
+        const end = std.mem.indexOfAnyPos(u8, text, start, whitespace) orelse text.len;
+        a.at = @intCast(end);
+        assert(a.at > start);
+        return text[start..end];
     }
 };
 
@@ -319,6 +360,18 @@ test "attributes read with any quoting, and missing ones are null" {
     try std.testing.expect(attribute(a, "src") == null);
 }
 
+test "an attribute without a value is there, its value empty, and those after it are read" {
+    // HTML 13.1.2.3
+    const a = " hidden id = 'x' reversed\nstart=3 open=";
+    for ([_][]const u8{ "hidden", "reversed", "open" }) |name| {
+        try std.testing.expectEqualStrings("", attribute(a, name).?);
+    }
+    try std.testing.expectEqualStrings("x", attribute(a, "id").?);
+    try std.testing.expectEqualStrings("3", attribute(a, "start").?);
+    var none: Attributes = .{ .text = " \n" };
+    for (0..2) |_| try std.testing.expect(none.next() == null);
+}
+
 test "an XML declaration's encoding is read from it, past a byte order mark" {
     const latin = "<?xml version=\"1.0\" encoding='ISO-8859-1'?><rss/>";
     try std.testing.expectEqualStrings("ISO-8859-1", declared_encoding(latin).?);
@@ -423,6 +476,30 @@ test "CDATA comes out as text, markup and all" {
     try std.testing.expectEqualStrings("a <b> c", t.next().?.text);
     try std.testing.expectEqualStrings("p", t.next().?.close);
     try std.testing.expect(t.next() == null);
+}
+
+test "a `<` no markup starts with is text, and the markup after it is read" {
+    // XML 1.0, 2.4
+    const stray = [_][]const u8{
+        "a < b",      "<",       "<3 <3",  "1 <\u{d7}2", "<>",       "<\xff",
+        "\u{e9}<= x", "I </3 u", "</",     "</>",        "a <! b",   "<!",
+        "<!-",        "<![x",    "a <? b", "<?",         "<!> <?> ",
+    };
+    for (stray) |text| {
+        const alloc = std.testing.allocator;
+        const data = try std.mem.concat(alloc, u8, &.{ "<p>", text, "</p>", text });
+        defer alloc.free(data);
+        var t: Tokenizer = .{ .data = data };
+        try std.testing.expectEqualStrings("p", t.next().?.open.name);
+        try std.testing.expectEqualStrings(text, t.next().?.text);
+        try std.testing.expectEqualStrings("p", t.next().?.close);
+        try std.testing.expectEqualStrings(text, t.next().?.text);
+        try std.testing.expect(t.next() == null);
+    }
+    var named: Tokenizer = .{ .data = "<!DOCTYPE a><?b c?><!-- d --><\u{e9}t\u{e9}/><_a/><b:c/>" };
+    for ([_][]const u8{ "\u{e9}t\u{e9}", "_a", "c" }) |name| {
+        try std.testing.expectEqualStrings(name, named.next().?.open.name);
+    }
 }
 
 test "random markup never crashes the tokenizer" {

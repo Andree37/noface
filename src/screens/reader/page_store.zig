@@ -15,14 +15,14 @@ const Words = @import("words.zig").Words;
 const saved_file = @import("../../base/saved_file.zig");
 
 /// Raised when where the layout breaks pages, or how the file is written, changes.
-const layout_version: u32 = 21;
+const layout_version: u32 = 22;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).
 const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
 
 /// The print of what the test "a pages file is written as its version's recorded print"
 /// writes, recorded with `layout_version` and raised with it.
-const made_by_print: u64 = 0xdf0f7b61a4ecc117;
+const made_by_print: u64 = 0xbdfe2643bb9183a7;
 
 /// The sets of breaks a book's file keeps: for two settings a reader switches between, a
 /// third, and bold. The file is rewritten whole on each save.

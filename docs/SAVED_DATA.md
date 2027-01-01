@@ -107,6 +107,16 @@ a size or a typeface finds them, and the words counted once for all of them.
   SVG's text are placed as its `tspan`s and the text round them say, a link's and the
   last of them no longer lost (render/svg_text.zig), so its lines count their words
   otherwise.
+- **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
+  from its `!`, and a rule for elements with several attributes (text/css.zig); an
+  attribute without a value, as `hidden` and `reversed` are written (base/xml.zig); a
+  reversed list without a `start` numbered down from how many items it holds
+  (epub/lists.zig), where it had no numbers; the text after a `<` that starts no tag
+  (base/xml.zig); and a word that ends with a hyphen or dashes, as a compound's first
+  part does, hyphenated, and one that's part of an address, which a `/` or a `.` joins,
+  not (layout/hyphen.zig), so lines and the pages they make fall
+  otherwise. Places, bookmarks and highlights aren't moved: after such a `<` they may
+  stand a little off in their book.
 
 ## A PDF's text and measures
 
@@ -317,8 +327,10 @@ read again once.
 - **20:** a PDF the reader now opens where it was refused: one with a `#` in a name that
   two hex digits don't follow (pdf/object.zig `name`), one with its table lost and its
   catalog's type spelt in escapes (pdf/xref.zig `name_is`), and a locked one whose crypt
-  filter's length isn't a number (pdf/crypt.zig `length_given`). Every book is read again
-  once.
+  filter's length isn't a number (pdf/crypt.zig `length_given`); an EPUB whose package has
+  a `<` that starts no tag, in its title say, read whole (base/xml.zig), where the text
+  after it was lost, or the book refused; and a cover whose file's name has a `%` without
+  two hex digits after it found (epub/paths.zig). Every book is read again once.
 
 ## Drawn covers
 
@@ -391,7 +403,12 @@ or fitted. A raise has each saved cover made again once.
   hex digits don't follow read as it's written (pdf/object.zig `name`), so what it names
   is drawn; what follows a colour of 32 components in a pattern drawn
   (pdf/content.zig `operands_max`); and a page's pictures that fail giving back their
-  memory (base/memory.zig `bump_align`), so what's drawn after them has it.
+  memory (base/memory.zig `bump_align`), so what's drawn after them has it; and an SVG's own style
+  sheet read further: a declaration whose `important` stands apart from its `!`, a rule for
+  elements with several attributes, and an address in an unquoted `url()` with a `!` or a
+  `;` in it (text/css.zig), its own attributes without a value read, one of a property given
+  none leaving what's inherited (base/xml.zig, render/svg_style.zig), and the text after a
+  `<` that starts no tag drawn (base/xml.zig).
 
 ## The page shown last
 

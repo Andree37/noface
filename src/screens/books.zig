@@ -834,30 +834,13 @@ pub const Library = struct {
         return t;
     }
 
-    /// The books on this device beside `e`, their ids in `alloc`: those listed for one
-    /// listed, those hidden for one hidden, so neither shows in a series of the other.
-    pub fn local_books(
-        l: *Library,
-        alloc: std.mem.Allocator,
-        e: *const catalog.Entry,
-    ) !LocalBooks {
+    /// The books on this device beside `e`: those listed for one listed, those hidden for one
+    /// hidden, so neither shows in a series of the other.
+    pub fn local_books(l: *Library, e: *const catalog.Entry) LocalBooks {
         assert(e.is_local());
-        const s = l.state;
-        const ix = s.opened().?;
-        assert(ix.header.local <= ix.header.records());
-        const run = ix.header.ids(.of(e));
-        const ids = try alloc.alloc(u32, @min(run.len, ix.header.local));
-        var found: u32 = 0;
-        var beside = false;
-        for (run.first..run.first + run.len) |id| {
-            if (ix.numbers(@intCast(id)).availability != .local) continue;
-            ids[found] = @intCast(id);
-            found += 1;
-            if (!beside) beside = std.mem.eql(u8, ix.entry(@intCast(id)).path, e.path);
-        }
-        assert(found <= ix.header.local);
-        assert(beside);
-        return .{ .ix = ix, .ids = ids[0..found] };
+        assert(l.shared.in_use);
+        const ix = l.state.opened().?;
+        return .{ .library = l.state, .part = .of(e), .ix = ix, .arena = l.shared.arenas[1] };
     }
 
     /// Reads the library again, in place, arranged as it was: books read back before may have other
@@ -874,23 +857,33 @@ pub const Library = struct {
     }
 };
 
-/// The books on this device as ids in the library's open index, each read as it's asked
-/// for: good while the library stays open, as it does under the screens given them.
+/// The books on this device in one part of the library's open index, for a screen over the
+/// library to list, sorted where a search is: good while the library stays open under it.
 pub const LocalBooks = struct {
-    ix: *const index.Index,
-    ids: []const u32,
+    library: *State,
+    part: index.Part,
+    ix: *index.Index,
+    arena: []align(@alignOf(u32)) u8,
 
-    pub fn count(b: LocalBooks) u32 {
-        assert(b.ids.len <= b.ix.header.local);
-        return @intCast(b.ids.len);
+    /// The ids they're among.
+    pub fn ids(b: *const LocalBooks) index.Ids {
+        const among = b.ix.header.ids(b.part);
+        assert(among.len > 0);
+        return among;
     }
 
-    /// Book `i` of them, its texts in the index's mapped files.
-    pub fn get(b: LocalBooks, i: u32) catalog.Entry {
-        assert(i < b.ids.len);
-        const e = b.ix.entry(b.ids[i]);
-        assert(e.is_local());
-        return e;
+    /// Book `id`, if it's on this device, its texts in the index's mapped files.
+    pub fn get(b: *const LocalBooks, id: u32) ?catalog.Entry {
+        const among = b.ids();
+        assert(id >= among.first);
+        assert(id < among.first + among.len);
+        const e = b.ix.entry(id);
+        return if (e.is_local()) e else null;
+    }
+
+    /// Empty, for ids to be sorted in and found by rank: one at a time.
+    pub fn sorted(b: *const LocalBooks) sorter.Sorter {
+        return arrangement(b.arena, b.library, "picked");
     }
 };
 

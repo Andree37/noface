@@ -375,24 +375,6 @@ pub const Sheet = struct {
         }
     }
 
-    /// The books on this device beside the book's, listed or hidden as it is, their ids in the
-    /// library's scratch: null, the log saying so, when there's no room there for them all.
-    fn local_books(s: *Sheet) ?books.LocalBooks {
-        const scratch = &s.a.regions.library_scratch_budget;
-        assert(scratch.live == 0);
-        scratch.restart();
-        assert(s.a.regions.book.empty());
-        const lib = s.lib.?;
-        const listed = lib.local_books(scratch.allocator(), s.e) catch |err| {
-            log.info("series: books not listed ({s})", .{@errorName(err)});
-            scratch.reset(.give_back);
-            return null;
-        };
-        assert(listed.count() > 0);
-        assert(listed.count() <= lib.local_count());
-        return listed;
-    }
-
     /// Question `question` asked on the next round, in place of the book's actions.
     fn ask(s: *Sheet, question: book_actions.Question) screen.Step(Change) {
         assert(s.asking == null);
@@ -419,10 +401,13 @@ pub const Sheet = struct {
                 return .{ .done = .reload };
             },
             .series => {
-                const listed = s.local_books() orelse return .{ .done = .redraw };
+                const scratch = &a.regions.library_scratch_budget;
+                assert(scratch.live == 0);
+                assert(a.regions.book.empty());
+                scratch.restart();
                 s.phase = .series;
-                const scratch = a.regions.library_scratch_budget.allocator();
-                series_screen.begin(&s.series, a, listed, e, scratch);
+                const listed = s.lib.?.local_books(e);
+                series_screen.begin(&s.series, a, listed, e, scratch.allocator());
                 return .{ .push = screen.open(&s.series, &s.series_ending) };
             },
             .unhide => {

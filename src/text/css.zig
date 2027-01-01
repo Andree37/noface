@@ -358,7 +358,12 @@ fn lists_screens(media: []const u8) bool {
     return false;
 }
 
-pub const Declaration = struct { name: []const u8, value: []const u8 };
+pub const Declaration = struct {
+    name: []const u8,
+    value: []const u8,
+    /// Over any that isn't, wherever that is (6.4.1, 6.4.2).
+    important: bool = false,
+};
 
 /// The declarations of a rule, or of a `style` attribute: `name: value; ...`.
 pub const Declarations = struct {
@@ -380,8 +385,9 @@ pub const Declarations = struct {
             const said = written[colon + 1 ..];
             const value_end = find(said, 0, "!");
             const value = bare(said[0..value_end]) orelse continue;
-            if (value_end < said.len and !is_important(said[value_end..])) continue;
-            return .{ .name = name, .value = value };
+            const important = value_end < said.len;
+            if (important and !is_important(said[value_end..])) continue;
+            return .{ .name = name, .value = value, .important = important };
         }
         return null;
     }
@@ -714,16 +720,17 @@ test "rules apply from the least specific, the later of two alike last" {
     try std.testing.expect(matching.next() == null);
 }
 
-test "declarations are read without their importance, one without a colon passed over" {
+test "declarations are read with their importance, one without a colon passed over" {
     var declarations: Declarations = .{ .text = "color; a : b !important ;; c:;d:e" };
     const want = [_]Declaration{
-        .{ .name = "a", .value = "b" }, .{ .name = "c", .value = "" },
+        .{ .name = "a", .value = "b", .important = true }, .{ .name = "c", .value = "" },
         .{ .name = "d", .value = "e" },
     };
     for (want) |expected| {
         const read = declarations.next().?;
         try std.testing.expectEqualStrings(expected.name, read.name);
         try std.testing.expectEqualStrings(expected.value, read.value);
+        try std.testing.expectEqual(expected.important, read.important);
     }
     try std.testing.expect(declarations.next() == null);
 }
@@ -733,13 +740,16 @@ test "a declaration's importance may stand apart from its `!`, in any case; anot
     var declarations: Declarations = .{ .text = "a: b ! important; c: d !/* */IMPORTANT ;" ++
         "e: f/**/!important; g: h !ie; i: j !; q: '!important'" };
     const want = [_]Declaration{
-        .{ .name = "a", .value = "b" }, .{ .name = "c", .value = "d" },
-        .{ .name = "e", .value = "f" }, .{ .name = "q", .value = "'!important'" },
+        .{ .name = "a", .value = "b", .important = true },
+        .{ .name = "c", .value = "d", .important = true },
+        .{ .name = "e", .value = "f", .important = true },
+        .{ .name = "q", .value = "'!important'" },
     };
     for (want) |expected| {
         const read = declarations.next().?;
         try std.testing.expectEqualStrings(expected.name, read.name);
         try std.testing.expectEqualStrings(expected.value, read.value);
+        try std.testing.expectEqual(expected.important, read.important);
     }
     try std.testing.expect(declarations.next() == null);
 }
@@ -752,7 +762,7 @@ test "an address in `url()` is one token, whatever it holds; a quoted one is a s
     var declarations: Declarations = .{ .text = group.declarations };
     const want = [_]Declaration{
         .{ .name = "fill", .value = "url(#g!1)" },
-        .{ .name = "b", .value = "URL( data:x;y,{}/*z )" },
+        .{ .name = "b", .value = "URL( data:x;y,{}/*z )", .important = true },
         .{ .name = "c", .value = "url( ');!}' )" },
         .{ .name = "d", .value = "url(\\);!)" },
         .{ .name = "e", .value = "url(x y)" },
@@ -762,6 +772,7 @@ test "an address in `url()` is one token, whatever it holds; a quoted one is a s
         const read = declarations.next().?;
         try std.testing.expectEqualStrings(expected.name, read.name);
         try std.testing.expectEqualStrings(expected.value, read.value);
+        try std.testing.expectEqual(expected.important, read.important);
     }
     try std.testing.expect(declarations.next() == null);
     var selectors = groups.next().?.each();

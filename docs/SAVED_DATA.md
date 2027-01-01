@@ -108,7 +108,8 @@ a size or a typeface finds them, and the words counted once for all of them.
   last of them no longer lost (render/svg_text.zig), so its lines count their words
   otherwise.
 - **22:** more of an EPUB's markup read: a declaration whose `important` stands apart
-  from its `!`, and a rule for elements with several attributes (text/css.zig); an
+  from its `!`, and a rule for elements with several attributes (text/css.zig); what's
+  `important` put over what isn't (epub/styles.zig); an
   attribute without a value, as `hidden` and `reversed` are written (base/xml.zig); a
   reversed list without a `start` numbered down from how many items it holds
   (epub/lists.zig), where it had no numbers; the text after a `<` that starts no tag
@@ -416,8 +417,8 @@ or fitted. A raise has each saved cover made again once.
   (base/memory.zig `bump_align`), so what's drawn after them has it; and an SVG's own
   style sheet read further: a declaration whose `important` stands apart from its `!`, a
   rule for elements with several attributes, and an address in an unquoted `url()` with
-  a `!` or a `;` in it (text/css.zig), its own attributes without a value read, one of a
-  property given none leaving what's inherited (base/xml.zig, render/svg_style.zig), and
+  a `!` or a `;` in it (text/css.zig), what's `important` put over what isn't, its own
+  attributes without a value read, one of a property given none leaving what's inherited (base/xml.zig, render/svg_style.zig), and
   the text after a `<` that starts no tag drawn (base/xml.zig). Also a PDF's composite
   glyphs, its fonts in CFF's Expert charsets or none of their own and its damaged JPEG
   2000 pictures are drawn as in 17 of a PDF's measures; a PNG with a palette is decoded

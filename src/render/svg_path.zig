@@ -63,8 +63,8 @@ pub const Pen = struct {
     }
 };
 
-/// Takes an element's geometry as `Pen` does, keeping the box its points and its curves'
-/// control points reach through `ctm`: in its own user space, its bounding box (7.11).
+/// Takes an element's geometry as `Pen` does, keeping the box its lines and curves reach
+/// through `ctm`: in its own user space, its bounding box (7.11).
 pub const Bounds = struct {
     ctm: Matrix = .{},
     at: [2]f32 = .{ 0, 0 },
@@ -84,9 +84,24 @@ pub const Bounds = struct {
     }
 
     pub fn cubic_to(bounds: *Bounds, c1: [2]f32, c2: [2]f32, to: [2]f32) void {
-        bounds.reach(c1);
-        bounds.reach(c2);
+        const ctm = &bounds.ctm;
+        const from = bounds.at;
+        assert(!(bounds.low[0] > bounds.high[0]) or bounds.low[0] == std.math.inf(f32));
+        assert(!(bounds.low[1] > bounds.high[1]) or bounds.low[1] == std.math.inf(f32));
+        const ends = [2][2]f32{ ctm.apply(from[0], from[1]), ctm.apply(to[0], to[1]) };
+        const controls = [2][2]f32{ ctm.apply(c1[0], c1[1]), ctm.apply(c2[0], c2[1]) };
         bounds.reach(to);
+        for (&bounds.low, &bounds.high, 0..) |*low, *high, axis| {
+            const curve = [4]f64{
+                ends[0][axis], controls[0][axis], controls[1][axis], ends[1][axis],
+            };
+            for (turns_of(curve)) |t| {
+                if (!(t > 0) or !(t < 1)) continue;
+                const turned: f32 = @floatCast(cubic_at(curve, t));
+                low.* = @min(low.*, turned);
+                high.* = @max(high.*, turned);
+            }
+        }
         bounds.at = to;
     }
 
@@ -125,6 +140,42 @@ pub const Bounds = struct {
         bounds.high = .{ @max(bounds.high[0], point[0]), @max(bounds.high[1], point[1]) };
     }
 };
+
+/// Where along a cubic of one coordinate it may turn back, its derivative 0: numbers past its
+/// ends, or none at all, where it doesn't.
+fn turns_of(curve: [4]f64) [2]f64 {
+    const squared = curve[3] - 3 * curve[2] + 3 * curve[1] - curve[0];
+    const linear = 2 * (curve[2] - 2 * curve[1] + curve[0]);
+    const constant = curve[1] - curve[0];
+    const root = @sqrt(linear * linear - 4 * squared * constant);
+    const sum = -(linear + std.math.copysign(root, linear)) / 2;
+    return .{ sum / squared, constant / sum };
+}
+
+/// A cubic of one coordinate at `t` of its way.
+fn cubic_at(curve: [4]f64, t: f64) f64 {
+    assert(t > 0);
+    assert(t < 1);
+    const left = 1 - t;
+    return left * left * left * curve[0] + 3 * left * left * t * curve[1] +
+        3 * left * t * t * curve[2] + t * t * t * curve[3];
+}
+
+/// The transform from `objectBoundingBox` units, fractions of `box`'s sides, to user space
+/// (7.11): null for no box, or one of no width or height, as far as its numbers tell.
+pub fn box_units(box: ?Box) ?Matrix {
+    const reached = box orelse return null;
+    const width = reached.x1 - reached.x0;
+    const height = reached.y1 - reached.y0;
+    const across = @max(@abs(reached.x0), @abs(reached.x1));
+    const down = @max(@abs(reached.y0), @abs(reached.y1));
+    const least_told = std.math.floatEps(f32) * @max(across, down);
+    if (!(width > least_told) or !(height > least_told)) return null;
+    const units: Matrix = .{ .a = width, .d = height, .e = reached.x0, .f = reached.y0 };
+    assert(units.a > 0);
+    assert(units.d > 0);
+    return units;
+}
 
 /// What path data reads as it goes: the command, and the control point a smooth curve
 /// reflects (8.3.6, 8.3.7), with the kind of curve that left it.
@@ -553,6 +604,39 @@ test "path data reads every command, relative and repeated, as far as it's right
     const closed_at = pen.start[0];
     try std.testing.expectEqual(@as(f32, 15), closed_at);
     try std.testing.expectEqual(closed_at, pen.at[0]);
+}
+
+test "a curve's box is what it reaches, not what its control points do" {
+    var arch: Bounds = .{};
+    path_data(&arch, "M0,0 C0,40 100,40 100,0");
+    const control_height = 40.0;
+    const arch_height = control_height * 3.0 / 4.0;
+    const box = arch.box().?;
+    try std.testing.expectApproxEqAbs(@as(f32, arch_height), box.y1, 1e-4);
+    try std.testing.expectEqual(@as(f32, 0), box.y0);
+    try std.testing.expectEqual(@as(f32, 100), box.x1);
+    var swung: Bounds = .{ .ctm = transform_of("rotate(90)").? };
+    path_data(&swung, "M0,0 C40,0 -40,10 0,10");
+    const side_to_side = 40.0 * @sqrt(3.0) / 6.0;
+    try std.testing.expectApproxEqAbs(@as(f32, side_to_side), swung.box().?.y1, 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, -side_to_side), swung.box().?.y0, 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, -10), swung.box().?.x0, 1e-3);
+    var straight: Bounds = .{};
+    path_data(&straight, "M0,0 C0,0 30,30 30,30 Q15,45 0,30");
+    const top_of_the_quadratic = 37.5;
+    try std.testing.expectApproxEqAbs(@as(f32, top_of_the_quadratic), straight.box().?.y1, 1e-3);
+}
+
+test "a line has no box units, turned or not: a side of it is none, as far as a float tells" {
+    for ([_][]const u8{ "scale(1)", "rotate(90)", "rotate(-270)" }) |turned| {
+        var line: Bounds = .{ .ctm = transform_of(turned).? };
+        path_data(&line, "M5,0 L95,0");
+        try std.testing.expect(line.box() != null);
+        try std.testing.expectEqual(@as(?Matrix, null), box_units(line.box()));
+    }
+    const units = box_units(.{ .x0 = 10, .y0 = 20, .x1 = 12, .y1 = 60 }).?;
+    try std.testing.expectEqual([2]f32{ 11, 40 }, units.apply(0.5, 0.5));
+    try std.testing.expectEqual(@as(?Matrix, null), box_units(null));
 }
 
 test "path data is drawn up to its error, and not at all when that comes first" {

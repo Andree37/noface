@@ -967,7 +967,10 @@ goes through the tree, for what draws it (`svg.zig`) and what finds its words
   its units, as browsers lay it. An opacity past the groups `transparency.zig` holds inside
   each other isn't applied.
 - **A box to clip by:** a `clip-path` in units of an element's box needs the box before the
-  element is drawn, so what's in a group is walked twice: once to measure it, once to draw it.
+  element is drawn, so what's in a group is walked once to measure it and once to draw it.
+  Groups clipped so inside each other each measure all that's in them, as each box is of its
+  own group's space: what's `n` deep is walked `n` times more. Each walk is charged to the
+  page's budget, so a great deal drawn dozens of such groups deep may end before its last.
 - **What bounds it:** the elements and their depth, `use`s inside `use`s, patterns inside
   patterns (`cells_max`; one deeper, or whose tile doesn't fit, is painted in the pattern
   gray), the memory of a drawing (`work_bytes`) and a page's budget, which every element's

@@ -601,7 +601,6 @@ const Drawing = struct {
         switch (subject) {
             .leaf => |element| try drawing.take_in(&bounds, element, placed),
             .innermost => {
-                const to_its_space = placed.ctm.inverted() orelse return null;
                 const walk = drawing.walk;
                 const again = drawing.measuring orelse made: {
                     const made = try drawing.painter.work.create(svg_walk.Walk);
@@ -612,7 +611,7 @@ const Drawing = struct {
                 again.start_inside(walk);
                 while (again.next()) |step| switch (step) {
                     .leaf => |*leaf| {
-                        bounds.ctm = leaf.placed.ctm.then(to_its_space);
+                        bounds.ctm = leaf.placed.ctm;
                         try drawing.take_in(&bounds, leaf.element, &leaf.placed);
                     },
                     .entered, .ended => {},
@@ -645,7 +644,7 @@ const Drawing = struct {
     }
 
     /// The clip narrowed by the `clipPath` `id` names (14.3.5) for `subject`, placed as `placed`:
-    /// left as it is for one that names none, or of the box (`clipPathUnits`) of no geometry.
+    /// as it is for one that names none, or in units (7.11) of a box of no width or height.
     fn clip_path(
         drawing: *Drawing,
         opened: Opened,
@@ -661,13 +660,8 @@ const Drawing = struct {
         var units: Matrix = .{};
         const said = node.attribute("clipPathUnits") orelse "";
         if (std.mem.eql(u8, said, "objectBoundingBox")) {
-            const reach = try drawing.box_of(placed, subject) orelse return opened;
-            units = .{
-                .a = reach.x1 - reach.x0,
-                .d = reach.y1 - reach.y0,
-                .e = reach.x0,
-                .f = reach.y0,
-            };
+            const box = try drawing.box_of(placed, subject);
+            units = svg_path.box_units(box) orelse return opened;
         }
         const to_pixels = own_transform(node).then(units).then(placed.ctm);
         const rule = drawing.clip_shapes(clip_node, to_pixels, placed.viewport);
@@ -1018,6 +1012,31 @@ test "a clip path in units of a box clips a text by its characters' box" {
     }
     try std.testing.expect(inked[1] > 0);
     try std.testing.expect(inked[1] * 4 < inked[0] * 3);
+}
+
+test "a clip path in units of a box of no width or height is ignored, whatever it clips" {
+    const line = "<line x1='5' x2='35' y1='20' y2='20' stroke='black' stroke-width='12'/>";
+    const clipped = [_][]const u8{
+        "<line clip-path='url(#left)' x1='5' x2='35' y1='20' y2='20' stroke='black' " ++
+            "stroke-width='12'/>",
+        "<g clip-path='url(#left)'>" ++ line ++ "</g>",
+        "<g clip-path='url(#left)' transform='rotate(180 20 20) scale(.7)'>" ++
+            "<g transform='scale(1.42857)'>" ++ line ++ "</g></g>",
+        "<g clip-path='url(#left)'><g transform='rotate(90 20 20)'>" ++ line ++ "</g></g>",
+        "<defs><g id='ruled'>" ++ line ++ "</g></defs>" ++
+            "<use href='#ruled' clip-path='url(#left)'/>",
+        "<svg clip-path='url(#left)' viewBox='0 0 40 40'>" ++ line ++ "</svg>",
+    };
+    for (clipped) |drawing| {
+        const pixels = try test_half_clipped(drawing, &.{});
+        defer std.testing.allocator.free(pixels);
+        try std.testing.expectEqual(@as(u8, 0), test_gray(pixels, 40, 20, 20));
+        var inked: u32 = 0;
+        for (pixels) |pixel| inked += @intFromBool(pixel < 128);
+        const line_length = 30;
+        const line_width = 12;
+        try std.testing.expectEqual(line_length * line_width, inked);
+    }
 }
 
 /// `drawing`, in 40 by 40 pixels, where `left` clips to the left half of a box and `both` is a

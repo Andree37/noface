@@ -387,7 +387,10 @@ or fitted. A raise has each saved cover made again once.
   2000 pictures drawn as in 17 of a PDF's measures; a PNG with a palette decoded with as
   many pixels as a gray one may have (gfx/png.zig); and an SVG's `transform` read however
   many functions it lists (render/svg_path.zig), and a group or a text clipped by a
-  `clip-path` in units of its box (render/svg.zig), where both were drawn without.
+  `clip-path` in units of its box (render/svg.zig), where both were drawn without. The box
+  of a curved shape is what its curves reach, not their control points, so a gradient, a
+  pattern or a clip in units of it moves; and a clip in units of a box of no width or
+  height is ignored.
 
 ## The page shown last
 

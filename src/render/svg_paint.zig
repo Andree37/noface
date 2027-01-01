@@ -36,19 +36,6 @@ pub const Placed = struct {
     box: ?Box,
     ctm: Matrix,
     viewport: svg_style.Viewport,
-
-    /// The transform from its box's units, fractions of its sides, to user space (7.11):
-    /// null for no box, or one of no width or height.
-    fn box_units(placed: *const Placed) ?Matrix {
-        const box = placed.box orelse return null;
-        const width = box.x1 - box.x0;
-        const height = box.y1 - box.y0;
-        if (!(width > 0) or !(height > 0)) return null;
-        const units: Matrix = .{ .a = width, .d = height, .e = box.x0, .f = box.y0 };
-        assert(units.a > 0);
-        assert(units.d > 0);
-        return units;
-    }
 };
 
 /// A gradient's shading, in its own units: its element's box's, or user space's; and
@@ -115,7 +102,7 @@ pub const Servers = struct {
         assert(!(opacity > 1));
         if (!(opacity > 0)) return .nothing;
         const patterns = &servers.patterns;
-        const box = placed.box_units();
+        const box = svg_path.box_units(placed.box);
         const ready_in = try patterns.ready(painter, node, box, placed.ctm, placed.viewport);
         const ink: painter_mod.Ink = switch (ready_in) {
             .tiled => |tiled| .{ .tiled = tiled },
@@ -149,7 +136,7 @@ pub const Servers = struct {
             .gray => |gray| return .{ .ink = .{ .gray = gray }, .alpha = opacity },
             .shaded => |gradient| {
                 const units = if (gradient.in_box)
-                    placed.box_units() orelse return null
+                    svg_path.box_units(placed.box) orelse return null
                 else
                     Matrix{};
                 const to_device = gradient.transform.then(units).then(placed.ctm);

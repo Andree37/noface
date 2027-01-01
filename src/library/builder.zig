@@ -1,7 +1,7 @@
 //! Building the library's index (index.zig) from the device's own list of books, the EPUBs
-//! and PDFs under the documents folder, and what was set by hand, a book at a time through
-//! fixed buffers; and merging into it, at every load, what noface keeps of each book it has
-//! opened. docs/ARCHITECTURE.md, "The library's index".
+//! and PDFs under the documents folder, and what was set by hand, sorted by path and then by
+//! title through fixed memory; and merging into it, at every load, what noface keeps of each
+//! book it has opened. docs/ARCHITECTURE.md, "The library's index".
 const std = @import("std");
 
 const assert = std.debug.assert;
@@ -28,53 +28,44 @@ const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
 const Sorter = @import("sorter.zig").Sorter;
+const SortError = @import("sorter.zig").Error;
 const element_bytes = @import("sorter.zig").element_bytes;
 const saved_file = @import("../base/saved_file.zig");
-
-const Item = index.Item;
+const Key = @import("../model/sort_key.zig").Key;
 
 /// The files noface's walk of the documents folder lists, by their names' ends: what each is
 /// goes by its bytes (formats.zig `kind`).
 const walked_extensions = [_][]const u8{ ".epub", ".pdf" };
 
-/// The seeds of a build's hashes of a book's path, so that two paths sharing a number in one
-/// almost never share it in another. `walked`'s sums are in every index's header.
-const path_seeds = struct {
-    const walked: u64 = 'e';
-    const given: u64 = 'g';
-    const last_build: u64 = 'p';
-};
-
-comptime {
-    assert(path_seeds.walked != path_seeds.given);
-    assert(path_seeds.given != path_seeds.last_build);
-    assert(path_seeds.walked != path_seeds.last_build);
-}
+/// The seed of the hashes of walked paths, whose sum is in every index's header.
+const walked_seed: u64 = 'e';
 
 /// The buffers a build writes and reads its files through: taken once, at startup, and
 /// the same for any number of books.
 pub const Buffers = struct {
     records: []u8,
     text: []u8,
+    coming: []u8,
     /// The device's list and the series file, a line at a time.
     lines: []u8,
     /// One row's texts, as parsed.
     row: []u8,
-    /// One book's texts, as written.
-    blob: *[index.blob_bytes_max]u8,
+    /// One book, as sorted.
+    loose: *[index.Loose.bytes_max]u8,
 
     const stream_bytes: u32 = 64 << 10;
 
     /// What `init` takes, at most, its blocks rounded up to whole units of the region.
-    pub const bytes_max: u64 = 7 * stream_bytes + index.blob_bytes_max + 5 * memory.unit_bytes;
+    pub const bytes_max: u64 = 8 * stream_bytes + index.Loose.bytes_max + 6 * memory.unit_bytes;
 
     pub fn init(budget: *memory.Budget) !Buffers {
         const buffers: Buffers = .{
             .records = try budget.untouched(u8, stream_bytes),
             .text = try budget.untouched(u8, stream_bytes),
+            .coming = try budget.untouched(u8, stream_bytes),
             .lines = try budget.untouched(u8, stream_bytes),
             .row = try budget.untouched(u8, 4 * stream_bytes),
-            .blob = try budget.untouched_one([index.blob_bytes_max]u8),
+            .loose = try budget.untouched_one([index.Loose.bytes_max]u8),
         };
         assert(buffers.row.len > buffers.lines.len);
         return buffers;
@@ -156,7 +147,7 @@ const WalkedHash = struct {
     fn add(h: *WalkedHash, path: [:0]const u8) void {
         assert(path.len > 0);
         assert(h.count < std.math.maxInt(u32));
-        h.sum +%= std.hash.Wyhash.hash(path_seeds.walked, path);
+        h.sum +%= std.hash.Wyhash.hash(walked_seed, path);
         h.count += 1;
     }
 };
@@ -172,70 +163,83 @@ fn places_hash(places: Places) u64 {
     return hasher.final();
 }
 
-/// A build under way: its files, and what it has counted.
+/// What a build gathers at a path, in the order it's given back.
+const Gathered = enum(u8) {
+    /// The book as the last build had it.
+    last,
+    /// Its series set by hand.
+    series,
+    /// Its row of the device's list.
+    listed,
+    /// Its file, found by noface's walk.
+    walked,
+};
+
+/// What ends a path in the key of something gathered: a 0, and what it is.
+const gathered_end_bytes = 2;
+/// A series set by hand as gathered: its place, and its name, empty for none.
+const gathered_series_bytes_max = @sizeOf(f32) + index.text_bytes_max;
+
+const path_element_bytes = element_bytes(
+    files.path_bytes_max + gathered_end_bytes,
+    @max(index.Loose.bytes_max, gathered_series_bytes_max),
+);
+const title_element_bytes = element_bytes(Key.bytes_max, index.Loose.bytes_max);
+
+/// Memory for the books a build sorts by path, and for those it sorts by title.
+pub const Arenas = [2][]align(@alignOf(u32)) u8;
+
+/// The least each of `Arenas` may be: room to merge runs of the largest books.
+pub const arena_bytes_min: u32 = 2 * (@as(u32, @max(path_element_bytes, title_element_bytes)) + 4);
+
+/// A build under way.
 const Build = struct {
     buffers: *const Buffers,
     scratch: *memory.Budget,
     places: Places,
-    records: file.Beside,
-    text: file.Beside,
-    /// What the last build kept of each book.
-    last: ?LastBuild,
-    /// The paths the device's list gave that the walk finds too, sorted once it's read.
-    given: Given = .{},
-    /// The device's list, open while the walk looks a listed path up in it (`given_by`).
-    list: ?files.Reader = null,
-    /// The books hidden, read as the books are added (`add_books`).
-    hidden: ?*const Hidden = null,
-    /// The books a walk of the documents folder adds: those listed, or those hidden.
-    walking: index.Part = .listed,
-    /// When it last beat, or started.
-    beat_us: u64,
-    count: u32 = 0,
-    local: u32 = 0,
-    downloading: u32 = 0,
-    /// Books past `index.books_max`, and past the text file's most, left out.
-    past_books_max: u32 = 0,
-    past_text_max: u32 = 0,
+    beats: *heartbeat.Beats,
+    /// What's known at each path, and then the books, in the order of their ids.
+    by_path: Sorter,
+    by_title: Sorter,
+    /// The names of the books hidden, sorted.
+    hidden: []const []const u8 = &.{},
     /// Something there couldn't be read this time: the index is kept, and built again at
     /// the next load.
     incomplete: bool = false,
+    /// Why the walk's files couldn't all be gathered.
+    failed: ?SortError = null,
 
-    /// Adds book `e` to the index, as the next id. A book noface's walk found comes with
-    /// its file's facts, one of the device's list with none.
-    fn add(b: *Build, e: *const catalog.Entry) void {
-        assert(b.count <= index.books_max);
-        if (e.origin == .device) assert(e.file_size == 0);
-        if (e.origin == .device) assert(e.file_modified == 0);
-        if (b.count == index.books_max) {
-            b.past_books_max += 1;
-            return;
-        }
-        const len = index.write_blob(b.buffers.blob, e);
-        if (b.text.writer.size + len > index.text_file_bytes_max) {
-            b.past_text_max += 1;
-            return;
-        }
-        const r = index.record_of(e, b.text.writer.size, len);
-        b.text.writer.write(b.buffers.blob[0..len]);
-        b.records.writer.write(std.mem.asBytes(&r));
-        b.count += 1;
-        if (e.is_local()) b.local += 1;
-        if (e.availability == .downloading) b.downloading += 1;
-        assert(b.local <= b.count);
+    /// Gathers `body`, which says `what` of the book at `path`.
+    fn gather(b: *Build, path: []const u8, what: Gathered, body: []const u8) SortError!void {
+        assert(path.len > 0);
+        assert(path.len <= files.path_bytes_max);
+        var key: [files.path_bytes_max + gathered_end_bytes]u8 = undefined;
+        @memcpy(key[0..path.len], path);
+        key[path.len..][0..gathered_end_bytes].* = .{ 0, @backingInt(what) };
+        try b.by_path.push(key[0 .. path.len + gathered_end_bytes], body);
     }
 
-    /// Says in the log how many books were left out, and why.
-    fn log_left_out(b: *const Build) void {
-        if (b.past_books_max > 0) {
-            assert(b.count == index.books_max);
-            const format = "library: {d} books left out, past the {d} an index mapped " ++
-                "whole in a 32-bit address space holds";
-            log.info(format, .{ b.past_books_max, index.books_max });
-        }
-        if (b.past_text_max > 0) {
-            log.info("library: {d} books left out, the text file full", .{b.past_text_max});
-        }
+    /// Adds book `e` to the index, in `series_set` if its series was set by hand.
+    fn add(b: *Build, e: *const catalog.Entry, series_set: ?SeriesSet) SortError!void {
+        var book = e.*;
+        if (series_set) |set| book.series = set.series;
+        const loose: index.Loose = .of(b.buffers.loose, &book, series_set != null);
+        const part: index.Part = if (b.hides(&book)) .hidden else .listed;
+        var key: Key = .{};
+        key.add_number(u8, @backingInt(part));
+        const kept = loose.entry();
+        catalog.add_title(&key, &kept);
+        assert(has_path(kept) == has_path(e.*));
+        if (series_set) |set| assert((kept.series == null) == (set.series == null));
+        try b.by_title.push(key.bytes(), loose.bytes);
+    }
+
+    /// Whether book `e`, wherever it is, is hidden: its name is listed.
+    fn hides(b: *const Build, e: *const catalog.Entry) bool {
+        var buffer: [hidden_name_bytes_max]u8 = undefined;
+        const book = hidden.name_of(&buffer, e) orelse return false;
+        assert(book.len > 0);
+        return std.sort.binarySearch([]const u8, b.hidden, book, name_order) != null;
     }
 };
 
@@ -243,7 +247,7 @@ const Build = struct {
 /// place last. Closes `last`, the index built before, whose books it reads first.
 pub fn build(
     buffers: *const Buffers,
-    items: []Item,
+    arenas: *const Arenas,
     scratch: *memory.Budget,
     places: Places,
     sources: index.Sources,
@@ -251,48 +255,93 @@ pub fn build(
 ) !index.Index {
     assert(scratch.region.?.kind == .bump);
     assert(places.dir.len > 0);
-    const generation = std.hash.Wyhash.hash(os.now_us(), std.mem.asBytes(&sources)) | 1;
+    var beats: heartbeat.Beats = .start(places.heartbeat);
     var b: Build = .{
         .buffers = buffers,
         .scratch = scratch,
         .places = places,
-        .records = undefined,
-        .text = undefined,
-        .last = if (last) |ix| LastBuild.sort(ix, items) else null,
-        .beat_us = os.now_us(),
+        .beats = &beats,
+        .by_path = .start(arenas[0], places.dir, "paths", path_element_bytes, &beats),
+        .by_title = .start(arenas[1], places.dir, "titles", title_element_bytes, &beats),
     };
-    var last_open = last;
-    defer if (last_open) |ix| ix.close();
-    try create_data(&b.records, places.dir, "records", generation, buffers.records);
-    defer b.records.abandon();
-    try create_data(&b.text, places.dir, "text", generation, buffers.text);
-    defer b.text.abandon();
-    const listed = try add_books(&b);
-    assert(b.count >= listed);
-    b.log_left_out();
-    _ = try b.records.finish();
-    const text_size = try b.text.finish();
-    if (last_open) |ix| ix.close();
-    last_open = null;
-    try b.records.replace();
-    try b.text.replace();
-    const built: index.Header.Built = .{
-        .count = listed,
-        .local = b.local,
-        .downloading = b.downloading,
-        .hidden = b.count - listed,
-        .text_size = text_size,
-    };
+    defer b.by_path.reset();
+    defer b.by_title.reset();
+    const start = scratch.mark();
+    defer scratch.rewind(start);
+    try gather_books(&b, last);
+    try b.by_path.finish();
+    try add_books(&b);
+    b.by_path.reset();
+    try b.by_title.finish();
+    const generation = std.hash.Wyhash.hash(os.now_us(), std.mem.asBytes(&sources)) | 1;
+    const built = try write_data(&b, generation);
     const built_from = if (b.incomplete) never_matching(sources) else sources;
-    const header: index.Header = .of_build(generation, built, built_from);
-    var ix = try index.Index.open_as(places.dir, header);
+    var ix = try index.Index.open_as(places.dir, .of_build(generation, built, built_from));
     errdefer ix.close();
-    apply_overrides(&ix, buffers, items, places) catch |err| {
-        log.info("library: series set by hand not applied ({s})", .{@errorName(err)});
-        ix.header.sources = never_matching(sources);
-    };
     try ix.write_header();
     return ix;
+}
+
+/// Gathers all that's known of each book, by path, and closes `last`. A book in the cloud has
+/// no path, and is added at once. Fails when the hidden books can't be read.
+fn gather_books(b: *Build, last: ?*index.Index) !void {
+    defer if (last) |ix| ix.close();
+    assert(b.by_path.pushed == 0);
+    b.hidden = try read_hidden(b);
+    if (last) |ix| try gather_last(b, ix);
+    try gather_series(b);
+    try gather_listed(b);
+    try gather_walked(b);
+    assert(b.failed == null);
+}
+
+/// Writes the index's files from the books in order, and puts them in place.
+fn write_data(b: *Build, generation: u64) !index.Header.Built {
+    var records: file.Beside = undefined;
+    var text: file.Beside = undefined;
+    var coming: file.Beside = undefined;
+    assert(b.by_title.step == .giving);
+    const folder = b.places.dir;
+    try create_data(&records, folder, "records", generation, b.buffers.records);
+    defer records.abandon();
+    try create_data(&text, folder, "text", generation, b.buffers.text);
+    defer text.abandon();
+    try create_data(&coming, folder, "coming", generation, b.buffers.coming);
+    defer coming.abandon();
+    var built: index.Header.Built = .{ .count = 0, .local = 0, .downloading = 0, .text_size = 0 };
+    for (0..b.by_title.pushed) |i| {
+        const element = (try b.by_title.next()).?;
+        b.beats.when_due();
+        const loose = try index.Loose.read(element.body);
+        var r = loose.record();
+        r.text_offset = text.writer.size;
+        r.seal();
+        records.writer.write(std.mem.asBytes(&r));
+        text.writer.write(loose.blob());
+        switch (std.enums.fromInt(index.Part, element.key[0]) orelse return error.Damaged) {
+            .listed => built.count += 1,
+            .hidden => built.hidden += 1,
+        }
+        switch (loose.entry().availability) {
+            .local => built.local += 1,
+            .cloud => {},
+            .downloading => {
+                built.downloading += 1;
+                coming.writer.write(std.mem.asBytes(&@as(u32, @intCast(i))));
+            },
+        }
+    }
+    assert(built.count + built.hidden == b.by_title.pushed);
+    assert(built.local + built.downloading <= b.by_title.pushed);
+    _ = try records.finish();
+    built.text_size = try text.finish();
+    _ = try coming.finish();
+    if (b.by_title.pushed > index.books_max) return error.TooManyBooks;
+    if (built.text_size > index.text_file_bytes_max) return error.TooManyBooks;
+    try records.replace();
+    try text.replace();
+    try coming.replace();
+    return built;
 }
 
 /// `sources` changed so no index built from what's there matches it, and the next load
@@ -320,116 +369,16 @@ fn create_data(
     assert(out.writer.size == index.file_head_bytes);
 }
 
-/// Adds every book, listed ones first and then the hidden, each part's of the device before
-/// those walked to: how many are listed. Fails when the hidden books can't be read.
-fn add_books(b: *Build) !u32 {
-    assert(b.count == 0);
-    assert(b.places.state_dir.len > 0);
-    const start = b.scratch.mark();
-    defer b.scratch.rewind(start);
-    const books_hidden = try read_hidden(b);
-    b.hidden = &books_hidden;
-    defer b.hidden = null;
-    add_catalog(b, .listed);
-    b.given.sort();
-    add_walked_books(b, .listed);
-    const listed = b.count;
-    if (books_hidden.names.len > 0) add_catalog(b, .hidden);
-    if (books_hidden.paths > 0) add_walked_books(b, .hidden);
-    assert(b.count >= listed);
-    return listed;
-}
-
-/// `Given`'s key of a path, for tests that make two paths share one.
-pub const test_given_key = Given.key;
-
-/// The paths of the device's list that noface's own walk finds too, each as a 32-bit key
-/// beside where its line starts: 8 bytes a book, sorted once the list is read.
-const Given = struct {
-    listed: std.ArrayList(Listed) = .empty,
-    /// Null till the list is read and sorted.
-    keys: ?PathKeys(Listed) = null,
-
-    /// A listed path's key, and where its line in the device's list starts.
-    const Listed = extern struct { key: u32, line_at: u32 };
-
-    comptime {
-        const bytes_a_book_in_setup = 8;
-        assert(@sizeOf(Listed) == bytes_a_book_in_setup);
-    }
-
-    /// Notes `e`'s path, read from the list's line at `line_at`, if the walk finds it too.
-    fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry, line_at: u64) !void {
-        assert(g.keys == null);
-        if (!walk_finds(e.path)) return;
-        const at = std.math.cast(u32, line_at) orelse return error.ListTooLong;
-        try g.listed.append(alloc, .{ .key = key(e.path), .line_at = at });
-        assert(g.listed.items.len > 0);
-    }
-
-    fn sort(g: *Given) void {
-        assert(g.keys == null);
-        g.keys = .sort(g.listed.items);
-    }
-
-    /// The listed lines whose paths have `path`'s key, `path`'s own or not.
-    fn with_key(g: *const Given, path: []const u8) []const Listed {
-        assert(path.len > 0);
-        return g.keys.?.with(key(path));
-    }
-
-    fn key(path: []const u8) u32 {
-        return path_key(path_seeds.given, path);
-    }
-
-    /// Whether noface's walk of the documents folder finds a book at `path`.
-    fn walk_finds(path: []const u8) bool {
-        for (walked_extensions) |extension| {
-            if (std.ascii.endsWithIgnoreCase(path, extension)) return true;
-        }
-        return false;
-    }
-};
-
-/// The books hidden, by name (`hidden.name_of`), sorted, in the build's scratch, and how
-/// many of them are named by a path, which the walk finds.
-const Hidden = struct {
-    names: []const []const u8,
-    paths: u32,
-
-    /// Whether book `e`, wherever it is, is hidden: its name is listed.
-    fn hides(h: *const Hidden, e: *const catalog.Entry) bool {
-        assert(h.paths <= h.names.len);
-        var buffer: [hidden_name_bytes_max]u8 = undefined;
-        const book = hidden.name_of(&buffer, e) orelse return false;
-        return h.names_book(book);
-    }
-
-    /// Whether the walked book at `path` is hidden, told before the book is read.
-    fn hides_path(h: *const Hidden, path: []const u8) bool {
-        assert(path.len > 0);
-        const book = catalog.line_path(path) orelse return false;
-        return h.names_book(book);
-    }
-
-    fn names_book(h: *const Hidden, book: []const u8) bool {
-        assert(book.len > 0);
-        const at = std.sort.binarySearch([]const u8, h.names, book, name_order) orelse
-            return false;
-        assert(std.mem.eql(u8, h.names[at], book));
-        return true;
-    }
-};
-
 const hidden_name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
-/// The books hidden, as `Hidden` keeps them: none without a file.
-fn read_hidden(b: *Build) !Hidden {
+/// The names of the books hidden (`hidden.name_of`), sorted, in the build's scratch: none
+/// without a file.
+fn read_hidden(b: *Build) ![]const []const u8 {
     var path_buffer: [files.path_bytes_max]u8 = undefined;
     const path = try hidden.file_path(&path_buffer, b.places.state_dir);
     var lines: files.Lines = .{
         .reader = files.Reader.open(path, b.buffers.lines) catch |err| switch (err) {
-            error.NotFound => return .{ .names = &.{}, .paths = 0 },
+            error.NotFound => return &.{},
             else => return err,
         },
     };
@@ -437,17 +386,14 @@ fn read_hidden(b: *Build) !Hidden {
     assert(lines.at == 0);
     const alloc = b.scratch.allocator();
     var names: std.ArrayList([]const u8) = .empty;
-    var paths: u32 = 0;
     for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
         const book = hidden.named(line) orelse continue;
         try names.append(alloc, try alloc.dupe(u8, book));
-        if (catalog.line_path(book) != null) paths += 1;
     }
     std.mem.sort([]const u8, names.items, {}, name_less);
     assert(lines.at <= lines.reader.size);
-    assert(paths <= names.items.len);
-    return .{ .names = names.items, .paths = paths };
+    return names.items;
 }
 
 fn name_less(_: void, a: []const u8, b: []const u8) bool {
@@ -462,10 +408,64 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
     return std.mem.order(u8, book, item);
 }
 
-/// Adds the device's books in `part`, a line of its list each, and, as those listed are read,
-/// notes which of all of them the walk finds too.
-fn add_catalog(b: *Build, part: index.Part) void {
-    const books_hidden = b.hidden.?;
+/// Gathers the books of the last index, closed after: whole if noface walked to it, and by how
+/// far the reader was if the device listed it.
+fn gather_last(b: *Build, ix: *const index.Index) !void {
+    for (0..ix.header.records()) |i| {
+        b.beats.when_due();
+        const id: u32 = @intCast(i);
+        const e = ix.entry(id);
+        if (!has_path(e)) continue;
+        var kept = switch (e.origin) {
+            .device => ix.numbers(id),
+            .walked => e,
+        };
+        if (e.origin == .device) kept.cover = .none;
+        const by_hand = ix.record(id).flags.series_by_hand;
+        const loose: index.Loose = .of(b.buffers.loose, &kept, by_hand);
+        assert(kept.last == e.last);
+        assert(kept.origin == .device or kept.title.len == e.title.len);
+        try b.gather(e.path, .last, loose.bytes);
+    }
+}
+
+/// Gathers each series set by hand. One that can't be read is set at the next load.
+fn gather_series(b: *Build) !void {
+    var path_buffer: [files.path_bytes_max]u8 = undefined;
+    const series_path = try overrides.file_path(&path_buffer, b.places.state_dir);
+    var lines: files.Lines = .{
+        .reader = files.Reader.open(series_path, b.buffers.lines) catch |err| switch (err) {
+            error.NotFound => return,
+            error.CantRead => return series_unread(b),
+        },
+    };
+    defer lines.close();
+    assert(lines.at == 0);
+    for (0..lines.left_max()) |_| {
+        const line = (lines.next() catch return series_unread(b)) orelse break;
+        var one = std.heap.FixedBufferAllocator.init(b.buffers.row);
+        const list = overrides.parse(one.allocator(), line) catch continue;
+        if (list.len != 1) continue;
+        const path = list[0].path;
+        if (path.len > files.path_bytes_max) continue;
+        const series = list[0].series orelse catalog.Series{ .name = "", .index = 0 };
+        const name = index.clip(series.name);
+        var body: [gathered_series_bytes_max]u8 = undefined;
+        body[0..@sizeOf(f32)].* = std.mem.toBytes(series.index);
+        @memcpy(body[@sizeOf(f32)..][0..name.len], name);
+        assert(path.len > 0);
+        try b.gather(path, .series, body[0 .. @sizeOf(f32) + name.len]);
+    }
+}
+
+fn series_unread(b: *Build) void {
+    assert(b.places.state_dir.len > 0);
+    log.info("library: series set by hand not all read", .{});
+    b.incomplete = true;
+}
+
+/// Gathers the device's own books, a line of its list each, and adds those in the cloud.
+fn gather_listed(b: *Build) !void {
     const source = b.places.source;
     const reader = files.Reader.open(source.path, b.buffers.lines) catch |err| {
         if (err != error.NotFound) b.incomplete = true;
@@ -474,7 +474,7 @@ fn add_catalog(b: *Build, part: index.Part) void {
     var lines: files.Lines = .{ .reader = reader };
     defer lines.close();
     for (0..lines.left_max()) |_| {
-        if (b.places.heartbeat) |beat| heartbeat.beat_when_due(beat, &b.beat_us);
+        b.beats.when_due();
         const line = lines.next() catch {
             b.incomplete = true;
             break;
@@ -484,65 +484,132 @@ fn add_catalog(b: *Build, part: index.Part) void {
         var e = (source.parse_row(row_memory.allocator(), line) catch continue) orelse
             continue;
         assert(e.title.len > 0);
+        assert(e.file_size == 0);
+        assert(e.file_modified == 0);
         e.origin = .device;
-        if (part == .listed) {
-            b.given.note(b.scratch.allocator(), &e, lines.line_at) catch {
-                b.incomplete = true;
-            };
-        }
-        const e_part: index.Part = if (books_hidden.hides(&e)) .hidden else .listed;
-        if (e_part != part) continue;
         if (e.availability == .downloading and source.downloaded(e.path)) {
             e.availability = .local;
         }
-        if (b.last) |*last| {
-            if (has_path(e)) {
-                if (last.find(e.path)) |id| kept_reading(&e, last.reading(id));
-            }
+        if (has_path(e)) {
+            const loose: index.Loose = .of(b.buffers.loose, &e, false);
+            try b.gather(loose.entry().path, .listed, loose.bytes);
+        } else {
+            try b.add(&e, null);
         }
-        b.add(&e);
     }
     if (lines.skipped > 0) log.info("library: {d} catalog lines too long", .{lines.skipped});
     assert(lines.at <= lines.reader.size);
 }
 
-/// Adds the books in `part` found under the documents folder that the device's list didn't
-/// give, each read, or as the last build read it.
-fn add_walked_books(b: *Build, part: index.Part) void {
+/// Gathers the paths of the books found under the documents folder.
+fn gather_walked(b: *Build) !void {
     assert(b.places.documents.len > 0);
-    assert(b.given.keys != null);
-    b.walking = part;
-    const start = b.scratch.mark();
-    defer b.scratch.rewind(start);
+    assert(b.failed == null);
     const documents = b.places.documents;
     const alloc = b.scratch.allocator();
-    assert(b.list == null);
-    if (b.given.listed.items.len > 0) {
-        b.list = files.Reader.open(b.places.source.path, b.buffers.lines) catch null;
-    }
-    defer if (b.list) |*list| {
-        list.close();
-        b.list = null;
-    };
     const skipped = b.places.skipped_folders;
-    const walked = dir.walk(alloc, documents, &walked_extensions, skipped, b, add_walked) catch
+    const walked = dir.walk(alloc, documents, &walked_extensions, skipped, b, gather_found) catch
         dir.Walked{ .cut_short = true };
+    if (b.failed) |err| return err;
     if (walked.cut_short) {
-        log.info("library: {s} only partly listed", .{b.places.documents});
+        log.info("library: {s} only partly listed", .{documents});
         b.incomplete = true;
     }
-    assert(b.count <= index.books_max);
+}
+
+fn gather_found(b: *Build, path: [:0]const u8) void {
+    assert(path.len > 0);
+    if (b.failed != null) return;
+    b.beats.when_due();
+    b.gather(path, .walked, "") catch |err| {
+        b.failed = err;
+    };
+}
+
+/// A series set by hand: null for none, the book being in no series.
+const SeriesSet = struct { series: ?catalog.Series };
+
+/// What's gathered of one path's book ahead of its row or file, copied in.
+const AtPath = struct {
+    path_buffer: [files.path_bytes_max]u8 = undefined,
+    path_len: u32 = 0,
+    last_buffer: [index.Loose.bytes_max]u8 = undefined,
+    last: ?index.Loose = null,
+    series_buffer: [gathered_series_bytes_max]u8 = undefined,
+    series_len: ?u32 = null,
+    /// The device's list gave it.
+    listed: bool = false,
+
+    /// Forgets another path's book, if what was gathered so far is of one.
+    fn turn_to(at: *AtPath, path: []const u8) void {
+        assert(path.len > 0);
+        assert(path.len <= at.path_buffer.len);
+        if (std.mem.eql(u8, at.path_buffer[0..at.path_len], path)) return;
+        @memcpy(at.path_buffer[0..path.len], path);
+        at.path_len = @intCast(path.len);
+        at.last = null;
+        at.series_len = null;
+        at.listed = false;
+    }
+
+    fn set_last(at: *AtPath, body: []const u8) error{Damaged}!void {
+        if (body.len > at.last_buffer.len) return error.Damaged;
+        @memcpy(at.last_buffer[0..body.len], body);
+        at.last = try .read(at.last_buffer[0..body.len]);
+    }
+
+    fn set_series(at: *AtPath, body: []const u8) error{Damaged}!void {
+        if (body.len < @sizeOf(f32)) return error.Damaged;
+        if (body.len > at.series_buffer.len) return error.Damaged;
+        @memcpy(at.series_buffer[0..body.len], body);
+        at.series_len = @intCast(body.len);
+    }
+
+    fn series_set(at: *const AtPath) ?SeriesSet {
+        const len = at.series_len orelse return null;
+        assert(len >= @sizeOf(f32));
+        if (len == @sizeOf(f32)) return .{ .series = null };
+        const place = std.mem.bytesToValue(f32, at.series_buffer[0..@sizeOf(f32)]);
+        const name = at.series_buffer[@sizeOf(f32)..len];
+        return .{ .series = .{ .name = name, .index = place } };
+    }
+};
+
+/// Adds each book gathered, by what was gathered at its path: the device's row, or its file
+/// where the device's list has none.
+fn add_books(b: *Build) !void {
+    assert(b.by_path.step == .giving);
+    var at: AtPath = .{};
+    for (0..b.by_path.pushed) |_| {
+        const element = (try b.by_path.next()).?;
+        b.beats.when_due();
+        if (element.key.len <= gathered_end_bytes) return error.Damaged;
+        const path_len = element.key.len - gathered_end_bytes;
+        if (path_len > files.path_bytes_max or element.key[path_len] != 0) return error.Damaged;
+        const path = element.key[0..path_len :0];
+        at.turn_to(path);
+        assert(at.path_len == path_len);
+        const what = element.key[path_len + 1];
+        switch (std.enums.fromInt(Gathered, what) orelse return error.Damaged) {
+            .last => try at.set_last(element.body),
+            .series => try at.set_series(element.body),
+            .listed => {
+                at.listed = true;
+                const row = try index.Loose.read(element.body);
+                var e = row.entry();
+                if (at.last) |*last| kept_reading(&e, &last.entry());
+                try b.add(&e, at.series_set());
+            },
+            .walked => if (!at.listed) try add_walked(b, path, &at),
+        }
+    }
 }
 
 /// Adds the book at `path`, found by the walk, whatever of it can be read: one whose
 /// bytes say it's no book is left out, and one unreadable now tried again at the next load.
-fn add_walked(b: *Build, path: [:0]const u8) void {
-    assert(b.count <= index.books_max);
+fn add_walked(b: *Build, path: [:0]const u8, at: *const AtPath) !void {
     assert(path.len > 0);
-    if (given_by(b, path)) return;
-    const path_part: index.Part = if (b.hidden.?.hides_path(path)) .hidden else .listed;
-    if (path_part != b.walking) return;
-    if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
+    assert(!at.listed);
     const facts = file.facts_of(path) orelse {
         b.incomplete = true;
         return;
@@ -559,55 +626,15 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     defer b.scratch.rewind(each);
     var known: ?Known = null;
     var reading: catalog.Progress = .none;
-    if (b.last) |*last| {
-        if (last.find(path)) |id| {
-            if (last.file_changed(id, facts)) files.remove(cover_path);
-            known = last.known_if(id, facts, b.places.cover);
-            reading = last.reading(id).progress;
-        }
+    if (at.last) |*last| {
+        if (file_changed(last, facts)) files.remove(cover_path);
+        known = known_if(last, facts, b.places.cover);
+        reading = .of(last.entry());
     }
     var title_buffer: [files.path_bytes_max]u8 = undefined;
     const about = walked_about(b, path, cover_path, known, &title_buffer) orelse return;
     const e = walked_entry(path, &about, cover_path, reading, facts);
-    b.add(&e);
-}
-
-/// Whether the device's list gave `path`: a line of its key names it, or can't be read back
-/// now, which the next load tries again.
-fn given_by(b: *Build, path: []const u8) bool {
-    assert(path.len > 0);
-    const listed = b.given.with_key(path);
-    if (listed.len == 0) return false;
-    const list = if (b.list) |*list| list else {
-        b.incomplete = true;
-        return true;
-    };
-    for (listed) |line| {
-        const listed_path = path_in_line(b, list, line.line_at) orelse {
-            b.incomplete = true;
-            return true;
-        };
-        if (std.mem.eql(u8, listed_path, path)) return true;
-    }
-    log.info("library: {s} shares its key with a path the device lists, and is walked", .{path});
-    return false;
-}
-
-/// The path in the device's list's line at `line_at`, in the build's row buffer until the
-/// next; null when it can't be read back.
-fn path_in_line(b: *Build, list: *files.Reader, line_at: u64) ?[]const u8 {
-    assert(list.fd >= 0);
-    assert(line_at <= std.math.maxInt(u32));
-    const shorter_since = line_at >= list.size;
-    if (shorter_since) return null;
-    const want: u32 = @intCast(@min(list.buffer.len, list.size - line_at));
-    const chunk = list.read_at(line_at, want) catch return null;
-    const end = std.mem.indexOfScalar(u8, chunk, '\n') orelse chunk.len;
-    if (end == 0) return null;
-    var row_memory = std.heap.FixedBufferAllocator.init(b.buffers.row);
-    const parsed = b.places.source.parse_row(row_memory.allocator(), chunk[0..end]);
-    const e = (parsed catch return null) orelse return null;
-    return e.path;
+    try b.add(&e, at.series_set());
 }
 
 /// Where the cover of the book at `path` is kept, beside its state in `state_dir`.
@@ -632,7 +659,7 @@ const About = struct {
     cover: catalog.CoverState,
 };
 
-/// What the last build kept of a book whose file is as it was then (`LastBuild.known_if`).
+/// What the last build kept of a book whose file is as it was then (`known_if`).
 const Known = struct {
     about: About,
     /// Whether its texts are all what the book says of itself: not its file's name alone
@@ -841,22 +868,18 @@ fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
 
 /// Gives a device book's row how far noface had it, as the last build kept it: its time read,
 /// and its place where that was noface's and the stock reader hasn't read it since.
-fn kept_reading(e: *catalog.Entry, last: Kept) void {
+fn kept_reading(e: *catalog.Entry, last: *const catalog.Entry) void {
     assert(e.origin == .device);
-    assert(last.progress.percent <= 100);
-    e.seconds_read = last.progress.seconds_read;
-    e.wpm = last.progress.wpm;
-    const place_was_noface = state.outside_newer(last.progress.last, last.device_last);
-    const stock_read_since = state.outside_newer(e.device_last, last.progress.last);
+    assert(last.percent <= 100);
+    e.seconds_read = last.seconds_read;
+    e.wpm = last.wpm;
+    const place_was_noface = state.outside_newer(last.last, last.device_last);
+    const stock_read_since = state.outside_newer(e.device_last, last.last);
     if (!place_was_noface or stock_read_since) return;
-    e.percent = last.progress.percent;
-    e.last = last.progress.last;
-    e.words_left = last.progress.words_left;
+    e.percent = last.percent;
+    e.last = last.last;
+    e.words_left = last.words_left;
 }
-
-/// What the last build's record kept of a book: how far the reader was, and the
-/// device's own date then, to tell whose that was.
-const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
 /// A found book's entry, as `about` says it, its file as `facts` say.
 fn walked_entry(
@@ -892,226 +915,38 @@ fn walked_entry(
     return e;
 }
 
-/// The books of the last build, their ids sorted by their path's key: what was read of a
-/// walked book, and how far the reader is in every one.
-const LastBuild = struct {
-    ix: *const index.Index,
-    keys: PathKeys(Item),
+/// Whether `last`'s book, walked to then, has had its file changed since, now `facts`.
+fn file_changed(last: *const index.Loose, facts: calls.Facts) bool {
+    const r = last.record();
+    if (r.flags.origin == .device) return false;
+    if (r.file_size != facts.size) return true;
+    return r.file_modified != facts.modified_s;
+}
 
-    fn sort(ix: *const index.Index, items: []Item) LastBuild {
-        const keys = by_path_key(ix, items, key);
-        assert(keys.sorted.len <= ix.header.records());
-        return .{ .ix = ix, .keys = keys };
-    }
-
-    /// The last build's record of the book at `path`, if it had one.
-    fn find(read: *const LastBuild, path: []const u8) ?u32 {
-        assert(path.len > 0);
-        assert(read.keys.sorted.len <= read.ix.header.records());
-        for (read.keys.with(key(path))) |item| {
-            if (std.mem.eql(u8, read.ix.entry(item.id).path, path)) return item.id;
-        }
-        return null;
-    }
-
-    /// Whether record `id`'s book, walked to then, has had its file changed since, now
-    /// `facts`.
-    fn file_changed(read: *const LastBuild, id: u32, facts: calls.Facts) bool {
-        assert(id < read.ix.header.records());
-        const r = read.ix.record(id);
-        if (r.flags.origin == .device) return false;
-        if (r.file_size != facts.size) return true;
-        return r.file_modified != facts.modified_s;
-    }
-
-    /// What record `id` kept of its book, if it was walked to and its file is as it was then,
-    /// a saved cover looked at again for `size`.
-    fn known_if(read: *const LastBuild, id: u32, facts: calls.Facts, size: CoverSize) ?Known {
-        assert(id < read.ix.header.records());
-        const r = read.ix.record(id);
-        if (r.flags.origin == .device) return null;
-        if (read.file_changed(id, facts)) return null;
-        const e = read.ix.entry(id);
-        const format = e.origin.walked;
-        const cover = if (e.cover == .saved) cover_state(e.thumbnail.?, size) else e.cover;
-        return .{
-            .about = .{
-                .title = e.title,
-                .author = e.author,
-                .series = e.series,
-                .format = format,
-                .cover = cover,
-            },
-            .whole = format != .by_name and !r.flags.series_by_hand,
-        };
-    }
-
-    /// What record `id` kept of its book's reading.
-    fn reading(read: *const LastBuild, id: u32) Kept {
-        assert(id < read.ix.header.records());
-        const e = read.ix.entry(id);
-        assert(e.percent <= 100);
-        return .{ .progress = .of(e), .device_last = e.device_last };
-    }
-
-    fn key(path: []const u8) u32 {
-        return path_key(path_seeds.last_build, path);
-    }
-};
-
-/// Books' paths held as 32-bit keys, each in an `Entry` beside what it's for, sorted to look
-/// up by halves. Two paths may share a key, so each found is compared whole.
-fn PathKeys(comptime Entry: type) type {
-    comptime assert(@FieldType(Entry, "key") == u32);
-    comptime assert(@sizeOf(Entry) == 8);
-    return struct {
-        sorted: []const Entry,
-
-        const Keys = @This();
-
-        /// `entries`, sorted by key in place, to look up.
-        fn sort(entries: []Entry) Keys {
-            assert(entries.len <= std.math.maxInt(u32));
-            std.mem.sort(Entry, entries, {}, less);
-            assert(std.sort.isSorted(Entry, entries, {}, less));
-            return .{ .sorted = entries };
-        }
-
-        /// The entries with `key`: none, one, or the few sharing it.
-        fn with(keys: Keys, key: u32) []const Entry {
-            const range = std.sort.equalRange(Entry, keys.sorted, key, order);
-            assert(range[0] <= range[1]);
-            const found = keys.sorted[range[0]..range[1]];
-            if (found.len > 0) assert(found[0].key == key);
-            if (found.len > 0) assert(found[found.len - 1].key == key);
-            return found;
-        }
-
-        fn less(_: void, a: Entry, b: Entry) bool {
-            return a.key < b.key;
-        }
-
-        fn order(key: u32, entry: Entry) std.math.Order {
-            return std.math.order(key, entry.key);
-        }
+/// What the last build kept of `last`, if it was walked to and its file is as it was then, a
+/// saved cover looked at again for `size`.
+fn known_if(last: *const index.Loose, facts: calls.Facts, size: CoverSize) ?Known {
+    const r = last.record();
+    if (r.flags.origin == .device) return null;
+    if (file_changed(last, facts)) return null;
+    const e = last.entry();
+    const format = e.origin.walked;
+    const cover = if (e.cover == .saved) cover_state(e.thumbnail.?, size) else e.cover;
+    return .{
+        .about = .{
+            .title = e.title,
+            .author = e.author,
+            .series = e.series,
+            .format = format,
+            .cover = cover,
+        },
+        .whole = format != .by_name and !r.flags.series_by_hand,
     };
-}
-
-/// `path`'s key under `seed` (`path_seeds`), as `PathKeys` holds it.
-fn path_key(seed: u64, path: []const u8) u32 {
-    assert(path.len > 0);
-    return @truncate(std.hash.Wyhash.hash(seed, path));
-}
-
-/// A state file's key (`state.key_for`, `state.key_by_name`) as `PathKeys` holds it.
-fn high_half(key: u64) u32 {
-    return @truncate(key >> 32);
-}
-
-/// The books on this device, which alone have a place to merge, their ids sorted by their
-/// state file's key, at `items`' start.
-fn by_state_key(ix: *const index.Index, items: []Item) PathKeys(Item) {
-    assert(items.len >= ix.header.records());
-    var count: u32 = 0;
-    for (0..ix.header.records()) |i| {
-        const id: u32 = @intCast(i);
-        const e = ix.entry(id);
-        if (!e.is_local() or !has_path(e)) continue;
-        items[count] = .{ .id = id, .key = high_half(state.key_for(e.path)) };
-        count += 1;
-    }
-    assert(count <= ix.header.local);
-    return .sort(items[0..count]);
-}
-
-/// The books with a path, on the device or downloading, their ids sorted by `key_of`
-/// their path, at `items`' start.
-fn by_path_key(
-    ix: *const index.Index,
-    items: []Item,
-    comptime key_of: fn ([]const u8) u32,
-) PathKeys(Item) {
-    assert(items.len >= ix.header.records());
-    var count: u32 = 0;
-    for (0..ix.header.records()) |i| {
-        const id: u32 = @intCast(i);
-        const e = ix.entry(id);
-        if (!has_path(e)) continue;
-        items[count] = .{ .id = id, .key = key_of(e.path) };
-        count += 1;
-    }
-    assert(count <= ix.header.records());
-    return .sort(items[0..count]);
 }
 
 /// Whether book `e` has a path to be found by: a book in the cloud has none.
 fn has_path(e: catalog.Entry) bool {
     return e.path.len > 0;
-}
-
-/// Sets each series set by hand over the book it names.
-fn apply_overrides(
-    ix: *index.Index,
-    buffers: *const Buffers,
-    items: []Item,
-    places: Places,
-) !void {
-    var series_buffer: [files.path_bytes_max]u8 = undefined;
-    const series_path = try overrides.file_path(&series_buffer, places.state_dir);
-    var lines: files.Lines = .{
-        .reader = files.Reader.open(series_path, buffers.lines) catch |err| switch (err) {
-            error.NotFound => return,
-            error.CantRead => return err,
-        },
-    };
-    defer lines.close();
-    const sorted = by_state_key(ix, items);
-    assert(sorted.sorted.len <= ix.header.local);
-    for (0..lines.left_max()) |_| {
-        const line = (try lines.next()) orelse break;
-        var one = std.heap.FixedBufferAllocator.init(buffers.row);
-        const list = overrides.parse(one.allocator(), line) catch continue;
-        if (list.len != 1) continue;
-        try set_series(ix, buffers, sorted, list[0]);
-    }
-    assert(ix.text_file.len == ix.header.text_size);
-}
-
-/// Sets the series of the book at the override's path, if it's here: its texts written again
-/// at the text file's end, mapped, and then its record pointed at them.
-fn set_series(
-    ix: *index.Index,
-    buffers: *const Buffers,
-    sorted: PathKeys(Item),
-    o: overrides.Override,
-) !void {
-    assert(o.path.len > 0);
-    for (sorted.with(high_half(state.key_for(o.path)))) |item| {
-        var e = ix.entry(item.id);
-        if (!std.mem.eql(u8, e.path, o.path)) continue;
-        e.series = o.series;
-        const len = index.write_blob(buffers.blob, &e);
-        if (ix.header.text_size + len > index.text_file_bytes_max) {
-            log.info("library: series of {s} not set, the index is full", .{o.path});
-            return;
-        }
-        var path_buffer: [files.path_bytes_max]u8 = undefined;
-        var text = try file.Writer.append(
-            try path_in(&path_buffer, ix.dir, "text"),
-            buffers.text,
-        );
-        const offset = text.size;
-        text.write(buffers.blob[0..len]);
-        try ix.grow_text(try text.finish());
-        var r = ix.record(item.id);
-        r.text_offset = offset;
-        r.text_len = len;
-        r.series_index = if (o.series) |s| s.index else 0;
-        r.flags.series_by_hand = true;
-        try ix.write_record(item.id, &r);
-        const in_series = ix.entry(item.id).series != null;
-        assert(in_series == (o.series != null));
-    }
 }
 
 /// Merges each book's place into its record, from one listing of the data folder, then moves
@@ -1505,9 +1340,10 @@ test "an index is written as its version's recorded print" {
     var t: TestBuild = undefined;
     try t.init(root);
     defer t.deinit();
-    var ix = try build(&t.buffers, &t.items, &t.scratch_budget, t.places, .{}, null);
+    var ix = try build(&t.buffers, &t.arenas, &t.scratch_budget, t.places, .{}, null);
     defer ix.close();
-    try std.testing.expectEqual(@as(u32, test_books.len), ix.header.count);
+    try std.testing.expectEqual(@as(u32, test_books.len + 1), ix.header.count);
+    try std.testing.expectEqual(1, ix.header.downloading);
     const torn = ix.entry(test_id_of(&ix, test_books[2][0]));
     try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, torn.origin);
     const series_of_name = torn.series.?.name;
@@ -1581,16 +1417,17 @@ fn test_print_into(
     ix: *const index.Index,
     root_len: u32,
 ) !void {
-    assert(ix.header.count == test_books.len);
+    assert(ix.header.hidden == 0);
     try out.appendSlice(alloc, std.mem.asBytes(&index.file_format.head(1)));
-    for (test_books) |book| {
-        const id = test_id_of(ix, book[0]);
+    for (0..ix.header.count) |i| {
+        const id: u32 = @intCast(i);
         var e = ix.entry(id);
         e.path = e.path[root_len..];
-        const cover = e.thumbnail.?;
-        const cover_unkeyed = cover[root_len..std.mem.lastIndexOfScalar(u8, cover, '-').?];
         var cover_buffer: [files.path_bytes_max]u8 = undefined;
-        e.thumbnail = try std.fmt.bufPrintSentinel(&cover_buffer, "{s}", .{cover_unkeyed}, 0);
+        if (e.thumbnail) |cover| {
+            const unkeyed = cover[root_len..std.mem.lastIndexOfScalar(u8, cover, '-').?];
+            e.thumbnail = try std.fmt.bufPrintSentinel(&cover_buffer, "{s}", .{unkeyed}, 0);
+        }
         var blob: [index.blob_bytes_max]u8 = undefined;
         const len = index.write_blob(&blob, &e);
         var r = ix.record(id);
@@ -1609,6 +1446,8 @@ fn test_print_into(
     header.text_size = 0;
     header.checksum = 0;
     try out.appendSlice(alloc, std.mem.asBytes(&header));
+    assert(ix.coming().len > 0);
+    try out.appendSlice(alloc, std.mem.sliceAsBytes(ix.coming()));
 }
 
 /// The id of the test book whose file is named `name` in `ix`.
@@ -1628,8 +1467,10 @@ const TestBuild = struct {
     scratch: memory.Region,
     scratch_budget: memory.Budget,
     buffers: Buffers,
-    items: [test_books.len]Item,
+    arena_bytes: [2][arena_bytes_min]u8 align(@alignOf(u32)),
+    arenas: Arenas,
     paths: [folders.len][files.path_bytes_max]u8,
+    list_path: [files.path_bytes_max]u8,
     places: Places,
 
     /// Its folders, under its root (`test_paths.folder_path`), its root first, each made
@@ -1643,6 +1484,7 @@ const TestBuild = struct {
         t.region = try .reserve("test build", .heap, bytes);
         t.budget = .{ .name = "test build", .region = &t.region, .limit = t.region.bytes.len };
         t.buffers = try .init(&t.budget);
+        t.arenas = .{ &t.arena_bytes[0], @alignCast(&t.arena_bytes[1]) };
         t.scratch = try .reserve("test build scratch", .bump, test_scratch_bytes);
         t.scratch_budget = .{
             .name = "test build scratch",
@@ -1660,9 +1502,12 @@ const TestBuild = struct {
             const at = try path_in(&path, made[1], book[0]);
             if (!file.write_small(at, book[1])) return error.CantWrite;
         }
+        const list = try path_in(&t.list_path, root, "list");
+        var row: [files.path_bytes_max]u8 = undefined;
+        if (!file.write_small(list, try path_in(&row, root, "Coming.kfx"))) return error.CantWrite;
         const source: catalog.Source = .{
-            .path = test_catalog,
-            .parse_row = test_no_row,
+            .path = list,
+            .parse_row = test_row,
             .downloaded = test_never,
         };
         t.places = .{
@@ -1688,13 +1533,21 @@ const TestBuild = struct {
 
 /// A build's scratch in the tests: one small book read at a time.
 const test_scratch_bytes = 4 << 20;
-/// No device list: its path is never there.
-const test_catalog = "/nonexistent/noface-test-catalog";
 /// No cover is saved by a build: any size is the library's.
 const test_cover_side = 1;
 
-fn test_no_row(_: std.mem.Allocator, _: []const u8) error{OutOfMemory}!?catalog.Entry {
-    return null;
+/// A book coming down to the path that is a line of the test's device list.
+fn test_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!?catalog.Entry {
+    assert(line.len > 0);
+    assert(line[0] == '/');
+    return .{
+        .path = try alloc.dupeSentinel(u8, line, 0),
+        .title = "Coming",
+        .author = "A Writer",
+        .percent = 0,
+        .last = 0,
+        .availability = .downloading,
+    };
 }
 
 fn test_never(_: [:0]const u8) bool {

@@ -147,6 +147,7 @@ test {
     _ = @import("base/memory.zig");
     _ = @import("gfx/decoder_memory.zig");
     _ = @import("model/settings.zig");
+    _ = @import("model/sort_key.zig");
     _ = @import("model/running.zig");
     _ = @import("model/device.zig");
     _ = @import("model/processor.zig");

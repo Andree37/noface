@@ -248,20 +248,6 @@ pub const Writer = struct {
         return .{ .fd = @intCast(rc), .buffer = buffer };
     }
 
-    /// The file at `path`, kept as it is, to write on at its end.
-    pub fn append(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
-        assert(path[0] != 0);
-        assert(buffer.len > 0);
-        const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
-        if (failed(rc)) return error.CantWrite;
-        const fd: i32 = @intCast(rc);
-        const facts = linux.facts(fd) orelse {
-            os.close(fd);
-            return error.CantWrite;
-        };
-        return .{ .fd = fd, .buffer = buffer, .size = facts.size };
-    }
-
     pub fn write(w: *Writer, bytes: []const u8) void {
         assert(w.fd != null);
         assert(w.used <= w.buffer.len);

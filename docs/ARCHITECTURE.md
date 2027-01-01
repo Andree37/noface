@@ -821,11 +821,12 @@ macroblocks at a time, its luma alone, its chroma read past.
 
 ## The library's index
 
-`src/library/index.zig` keeps three files in the data folder's `library` folder, each with
+`src/library/index.zig` keeps four files in the data folder's `library` folder, each with
 the head of its version and the build it's part of (`base/saved_file.zig`): `records`, a
-record of fixed size for each book, those listed and then those hidden, so nothing that
-looks through the books listed meets a hidden one; `text`, each book's texts; and
-`header`, written last, so a build cut short leaves the old index or none. The user drive's
+record of fixed size for each book, those listed and then those hidden, each part in order
+by title, so nothing that looks through the books listed meets a hidden one; `text`, each
+book's texts; `coming`, the ids of the books coming down; and `header`, written last, so a
+build cut short leaves the old index or none. The user drive's
 FUSE file system faults on a mapped file that's renamed over, so an index is closed before a
 build's files take its place. An index is checked whole as it's opened. After that only
 noface writes it, a record at a time.
@@ -834,6 +835,14 @@ How many books it takes (`books_max`) comes from the 3 GB a 32-bit program can a
 index maps half, two thirds of it texts, and the rest is for noface's own memory and the open
 book. That is past what a Kindle can hold. A build that finds more says in the log how many
 it left out.
+
+A build (`builder.zig`) sorts twice, each time by keys that compare as bytes
+(`model/sort_key.zig`), in memory of fixed size (`sorter.zig`): what doesn't fit is written
+beside the index as run files and merged, and a library that fits writes none. First
+everything known of a book is brought together by its path: what the last build kept of it,
+its series set by hand, its row of the device's list, and its file as the walk found it.
+Then each book is sorted by title, and its place in that order is its id. A build that
+fails leaves the last index shown, unless the books hidden have changed since.
 
 An index is built again when what it was built from has changed (`index.Sources`): the size
 and time of the device's list and of the series and hidden books' files, and the paths of

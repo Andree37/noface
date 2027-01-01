@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const search = @import("search.zig");
 const unicode = @import("../text/unicode.zig");
 const stats = @import("stats.zig");
+const Key = @import("sort_key.zig").Key;
 const saved_name = @import("saved_name.zig");
 
 pub const Availability = enum { local, cloud, downloading };
@@ -503,6 +504,14 @@ fn by_title(a: Entry, b: Entry) bool {
         if (series_place(x) != series_place(y)) return series_place(x) < series_place(y);
     } else if (b.series != null) return true;
     return unicode.less_ignoring_case(a.title, b.title);
+}
+
+/// Adds to `key` what puts book `e` in order by title, as `by_title` does.
+pub fn add_title(key: *Key, e: *const Entry) void {
+    key.add_text(title_key(e.*));
+    key.add_number(u8, @intFromBool(e.series != null));
+    if (e.series) |s| key.add_place(series_place(s));
+    key.add_text(e.title);
 }
 
 /// A book's series: its name, never empty, and the book's place in it, 2 for "#2". `last`,
@@ -1563,6 +1572,34 @@ test "sorting by title is the same from any order, one series named with and wit
         const each_before_the_other = by_title(rows[i], rows[j]) and by_title(rows[j], rows[i]);
         try std.testing.expect(!each_before_the_other);
     };
+}
+
+test "books sort by their titles' keys as they do by title" {
+    const names = [_][]const u8{ "", "The Saga", "saga", "Élan", "élan", "a", "the", "\xc3b" };
+    const places = [_]f32{ std.math.nan(f32), -1, 0, -0.0, 1, 1.5, std.math.inf(f32) };
+    var prng = std.Random.DefaultPrng.init(5);
+    const random = prng.random();
+    for (0..4000) |_| {
+        var books: [2]Entry = undefined;
+        var keys: [2]Key = @splat(.{});
+        for (&books, &keys) |*e, *key| {
+            const series = names[random.uintLessThan(u32, names.len)];
+            e.* = .{
+                .path = "/b",
+                .title = names[random.uintLessThan(u32, names.len)],
+                .author = "",
+                .percent = 0,
+                .last = 0,
+                .series = if (series.len == 0) null else .{
+                    .name = series,
+                    .index = places[random.uintLessThan(u32, places.len)],
+                },
+            };
+            add_title(key, e);
+        }
+        const by_keys = std.mem.lessThan(u8, keys[0].bytes(), keys[1].bytes());
+        try std.testing.expectEqual(by_title(books[0], books[1]), by_keys);
+    }
 }
 
 /// The `n`th order of four things, by a Fisher-Yates shuffle whose choices are the digits of

@@ -286,9 +286,11 @@ pub const Sheet = struct {
 };
 
 /// The declared value of each property an element sets: by its presentation attributes, the
-/// sheet's rules from the least specific, then its `style` attribute, each over the last.
+/// sheet's rules and its `style` attribute, in the order of CSS 2.1, 6.4.1.
 pub const Declared = struct {
     values: [property_count]?[]const u8 = @splat(null),
+    /// Those whose value is important.
+    important: std.EnumSet(Property) = .empty,
 
     /// `element`'s, in `ancestors`, the outermost first, the rules that match it charged to
     /// `budget` as they're read: none more once it's spent.
@@ -302,7 +304,7 @@ pub const Declared = struct {
         var declared: Declared = .{};
         for (std.enums.values(Property)) |property| {
             const name = property_names[@backingInt(property)];
-            declared.set(property, xml.attribute(element.attributes, name) orelse "");
+            declared.set(property, xml.attribute(element.attributes, name) orelse "", false);
         }
         declared.from_rules(element, ancestors, sheet, budget);
         if (xml.attribute(element.attributes, "style")) |style| declared.from_text(style);
@@ -343,20 +345,26 @@ pub const Declared = struct {
         return false;
     }
 
-    /// `text`'s declarations (`name: value; ...`), each over what was declared before.
+    /// `text`'s declarations (`name: value; ...`), each over what was declared before, but
+    /// what's important only under what is too.
     fn from_text(declared: *Declared, text: []const u8) void {
         var declarations: css.Declarations = .{ .text = text };
         while (declarations.next()) |declaration| {
             const property = property_named(declaration.name) orelse continue;
-            declared.set(property, declaration.value);
+            declared.set(property, declaration.value, declaration.important);
         }
     }
 
-    /// Declares `property` to be `value`: an empty one is no value of any property.
-    fn set(declared: *Declared, property: Property, value: []const u8) void {
-        // CSS 2.1, 4.2
+    /// Declares `property` to be `value`, when it's a value of it (CSS 2.1, 4.2): over an
+    /// important one only when `important` too.
+    fn set(declared: *Declared, property: Property, value: []const u8, important: bool) void {
         const written = std.mem.trim(u8, value, css.whitespace);
-        if (written.len > 0) declared.values[@backingInt(property)] = value;
+        if (!is_value(property, written)) return;
+        if (!important and declared.important.contains(property)) return;
+        declared.values[@backingInt(property)] = written;
+        declared.important.setPresent(property, important);
+        assert(written.len > 0);
+        assert(declared.important.contains(property) == important);
     }
 
     /// The value declared for `property`: null for none, or for `inherit` (6.15), which
@@ -379,38 +387,73 @@ fn property_named(name: []const u8) ?Property {
     return null;
 }
 
+/// Whether `value` is one `property` has, as the readers below take it, or `inherit`.
+fn is_value(property: Property, value: []const u8) bool {
+    if (value.len == 0) return false;
+    if (std.mem.eql(u8, value, "inherit")) return true;
+    return switch (property) {
+        .fill, .stroke => painting_of(value, black) != null,
+        .color, .stop_color => color_of(value, black) != null,
+        .fill_opacity, .stroke_opacity, .opacity, .stop_opacity => unit_of(value) != null,
+        .fill_rule, .clip_rule => rule_of(value) != null,
+        .stroke_width, .stroke_dashoffset => numbers.length_of(value) != null,
+        .stroke_linecap => cap_of(value) != null,
+        .stroke_linejoin => join_of(value) != null,
+        .stroke_miterlimit => miter_limit_of(value) != null,
+        .stroke_dasharray => is_dash_array(value),
+        .visibility => is_word(value, &.{ "visible", "hidden", "collapse" }),
+        .font_size => numbers.length_of(value) != null or is_word(value, &font_size_words),
+        .font_weight => numbers.number_of(value) != null or is_word(value, &font_weight_words),
+        .font_style => is_word(value, &.{ "normal", "italic", "oblique" }),
+        .text_anchor => anchor_of(value) != null,
+        .clip_path => url_id(value) != null or is_word(value, &.{"none"}),
+        .display, .font_family => true,
+    };
+}
+
+const font_weight_words = [_][]const u8{ "normal", "bold", "bolder", "lighter" };
+const font_size_words = [_][]const u8{
+    "xx-small", "x-small",  "small",   "medium", "large",
+    "x-large",  "xx-large", "smaller", "larger",
+};
+
+fn is_word(value: []const u8, words: []const []const u8) bool {
+    for (words) |word| if (std.mem.eql(u8, value, word)) return true;
+    return false;
+}
+
 /// The style of an element whose parent is styled `parent`, as `declared` says, its
 /// lengths' percentages of `viewport`.
 pub fn computed(parent: *const Style, declared: *const Declared, viewport: Viewport) Style {
     var style = Style.inherit(parent, declared);
     if (declared.get(.color)) |value| {
-        style.color = color_of(value, parent.color) orelse style.color;
+        style.color = color_of(value, parent.color).?;
     }
     fonts_of(&style, parent, declared);
     paints_of(&style, declared);
     lines_of(&style, declared, viewport);
-    if (declared.get(.opacity)) |value| style.opacity = unit_of(value) orelse 1;
+    if (declared.get(.opacity)) |value| style.opacity = unit_of(value).?;
     if (declared.get(.display)) |value| style.displayed = !std.mem.eql(u8, value, "none");
     if (declared.get(.visibility)) |value| style.visible = std.mem.eql(u8, value, "visible");
     if (declared.get(.clip_path)) |value| style.clip_path = url_id(value);
-    if (declared.get(.clip_rule)) |value| style.clip_rule = rule_of(value) orelse style.clip_rule;
+    if (declared.get(.clip_rule)) |value| style.clip_rule = rule_of(value).?;
     if (declared.get(.stop_color)) |value| {
-        style.stop_color = color_of(value, style.color) orelse style.stop_color;
+        style.stop_color = color_of(value, style.color).?;
     }
-    if (declared.get(.stop_opacity)) |value| style.stop_opacity = unit_of(value) orelse 1;
+    if (declared.get(.stop_opacity)) |value| style.stop_opacity = unit_of(value).?;
     assert(style.opacity >= 0);
     assert(style.opacity <= 1);
     return style;
 }
 
 fn paints_of(style: *Style, declared: *const Declared) void {
-    if (declared.get(.fill)) |value| style.fill = painting_of(value, style.color) orelse style.fill;
+    if (declared.get(.fill)) |value| style.fill = painting_of(value, style.color).?;
     if (declared.get(.stroke)) |value| {
-        style.stroke = painting_of(value, style.color) orelse style.stroke;
+        style.stroke = painting_of(value, style.color).?;
     }
-    if (declared.get(.fill_opacity)) |value| style.fill_opacity = unit_of(value) orelse 1;
-    if (declared.get(.stroke_opacity)) |value| style.stroke_opacity = unit_of(value) orelse 1;
-    if (declared.get(.fill_rule)) |value| style.fill_rule = rule_of(value) orelse style.fill_rule;
+    if (declared.get(.fill_opacity)) |value| style.fill_opacity = unit_of(value).?;
+    if (declared.get(.stroke_opacity)) |value| style.stroke_opacity = unit_of(value).?;
+    if (declared.get(.fill_rule)) |value| style.fill_rule = rule_of(value).?;
     assert(style.fill_opacity >= 0);
     assert(style.stroke_opacity <= 1);
 }
@@ -419,23 +462,16 @@ fn lines_of(style: *Style, declared: *const Declared, viewport: Viewport) void {
     const font = style.font_size;
     const diagonal = viewport.diagonal();
     if (declared.get(.stroke_width)) |value| {
-        if (numbers.length_of(value)) |width| {
-            style.stroke_width = width.px(font, diagonal) orelse style.stroke_width;
-        }
+        const width = numbers.length_of(value).?;
+        style.stroke_width = width.px(font, diagonal) orelse style.stroke_width;
     }
-    if (declared.get(.stroke_linecap)) |value| style.cap = cap_of(value) orelse style.cap;
-    if (declared.get(.stroke_linejoin)) |value| style.join = join_of(value) orelse style.join;
-    if (declared.get(.stroke_miterlimit)) |value| {
-        // SVG 1.1, 11.4
-        if (numbers.number_of(value)) |limit| {
-            if (limit >= 1) style.miter_limit = limit;
-        }
-    }
+    if (declared.get(.stroke_linecap)) |value| style.cap = cap_of(value).?;
+    if (declared.get(.stroke_linejoin)) |value| style.join = join_of(value).?;
+    if (declared.get(.stroke_miterlimit)) |value| style.miter_limit = miter_limit_of(value).?;
     if (declared.get(.stroke_dasharray)) |value| dashes_of(style, value, font, diagonal);
     if (declared.get(.stroke_dashoffset)) |value| {
-        if (numbers.length_of(value)) |offset| {
-            style.dash_offset = offset.px(font, diagonal) orelse style.dash_offset;
-        }
+        const offset = numbers.length_of(value).?;
+        style.dash_offset = offset.px(font, diagonal) orelse style.dash_offset;
     }
     assert(style.dash_count <= path_mod.dash_max);
     assert(style.miter_limit >= 1);
@@ -453,9 +489,21 @@ fn fonts_of(style: *Style, parent: *const Style, declared: *const Declared) void
     if (declared.get(.font_style)) |value| {
         style.italic = std.mem.eql(u8, value, "italic") or std.mem.eql(u8, value, "oblique");
     }
-    if (declared.get(.text_anchor)) |value| style.anchor = anchor_of(value) orelse style.anchor;
+    if (declared.get(.text_anchor)) |value| style.anchor = anchor_of(value).?;
     assert(style.font_size >= 0);
     assert(std.math.isFinite(style.font_size));
+}
+
+/// A limit of 1 or more (SVG 1.1, 11.4).
+fn miter_limit_of(value: []const u8) ?f32 {
+    const limit = numbers.number_of(value) orelse return null;
+    return if (limit >= 1) limit else null;
+}
+
+/// Whether `value` is `none`, or starts with a length as a dash array does (11.4).
+fn is_dash_array(value: []const u8) bool {
+    var s: numbers.Scanner = .{ .text = value };
+    return is_word(value, &.{"none"}) or s.length() != null;
 }
 
 /// A dash array (11.4): lengths, an odd count of them given twice over. Solid for `none`, a
@@ -787,6 +835,24 @@ test "a style comes from its style attribute, the sheet's rules, its attributes,
     try std.testing.expectEqual(@as(f32, 5), style.stroke_width);
     try std.testing.expectEqual(@as(f32, 0.5), style.opacity);
     try std.testing.expectEqual(raster.Rule.even_odd, style.fill_rule);
+}
+
+test "an important value is over one that isn't, in a rule, a later one or the element's own" {
+    var budget: Budget = .unlimited;
+    var sheet: Sheet = .{};
+    sheet.source_begun();
+    sheet.add("path { stroke-width: 3 !important; stroke-width: 2; opacity: 0.5 !important } " ++
+        "#a { stroke-width: 4; opacity: 0.2; fill-opacity: 0.3 !important }", &any_names, &budget);
+    sheet.settle();
+    const element: css.Element = .of("path", " id='a' " ++
+        "style='stroke-width: 5; opacity: 0.7 !important; fill-opacity:; fill-opacity: 1; " ++
+        "stroke: red !x; stroke: white; stroke: foo !important; stroke-linecap: 3 !important'");
+    const declared = Declared.of(element, &.{}, &sheet, &budget);
+    try std.testing.expectEqualStrings("3", declared.get(.stroke_width).?);
+    try std.testing.expectEqualStrings("0.7", declared.get(.opacity).?);
+    try std.testing.expectEqualStrings("0.3", declared.get(.fill_opacity).?);
+    try std.testing.expectEqualStrings("white", declared.get(.stroke).?);
+    try std.testing.expect(declared.get(.stroke_linecap) == null);
 }
 
 test "a child inherits its parent's style, though not how opaque it is" {

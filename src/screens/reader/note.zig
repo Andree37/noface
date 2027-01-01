@@ -37,6 +37,7 @@ pub const Footnote = struct {
             part.page_start = false;
             part.links = &.{};
         }
+        f.parts[0].look.rule_before = false;
         try f.show(a, s, .{}, null);
     }
 

@@ -643,16 +643,16 @@ fn space_lines(tenths: u8, base: *Font) i32 {
 /// The share of the line a rule between paragraphs is wide.
 const rule_parts = 3;
 
-/// What's above a paragraph or a picture: the book's space, none as a page starts, or a line
-/// for its rule.
+/// What's above a paragraph or a picture: the book's space, none above a page's first ink,
+/// or a line for its rule.
 const Above = struct {
     height: i32,
     rule: bool,
 
     const none: Above = .{ .height = 0, .rule = false };
 
-    fn of(look: *const book_model.Look, font: *Font, below_something: bool) Above {
-        const space = if (below_something) space_lines(look.space_before, font) else 0;
+    fn of(look: *const book_model.Look, font: *Font, below_ink: bool) Above {
+        const space = if (below_ink) space_lines(look.space_before, font) else 0;
         const rule_space = if (look.rule_before) font.line_height else 0;
         return .{ .height = @max(space, rule_space), .rule = look.rule_before };
     }
@@ -724,13 +724,12 @@ fn layout_page_paragraphs(
         const carried_over = blank and !inked and !opened_by_book and !para.look.rule_before;
         if (carried_over) continue;
         if (para.image) |picture| {
-            const above: Above = .of(&para.look, font, top > layout.margin_top);
-            top += above.height;
-            const room = bottom - layout.margin_top - Above.of(&para.look, font, false).height;
-            const size = image_size(picture, line_width, @floatFromInt(room));
-            if (top + size.height > bottom + font.ascent and inked) {
-                return .{ .para = pos.para, .byte = 0 };
-            }
+            const above: Above = .of(&para.look, font, inked);
+            const page_top = layout.margin_top + Above.of(&para.look, font, false).height;
+            const size = image_size(picture, line_width, @floatFromInt(bottom - page_top));
+            const fits = top + above.height + size.height <= bottom + font.ascent;
+            if (inked and !fits) return .{ .para = pos.para, .byte = 0 };
+            top = if (fits) top + above.height else page_top;
             if (target) |page| {
                 const index: u32 = @intCast(pos.para);
                 if (above.rule) above.draw(page, layout, line_width, top);
@@ -752,9 +751,10 @@ fn layout_page_paragraphs(
             .hits = hits,
             .line_width = line_width,
             .bottom = bottom,
+            .below_ink = inked,
         }, &top);
         if (placed) |byte| return .{ .para = pos.para, .byte = byte };
-        if (!blank) inked = true;
+        if (!blank or para.look.rule_before) inked = true;
     }
     return pos;
 }
@@ -768,6 +768,8 @@ const Lines = struct {
     hits: ?*Hits,
     line_width: f32,
     bottom: i32,
+    /// The page has something drawn above them.
+    below_ink: bool,
 };
 
 /// Sets the lines of one paragraph from `lines.byte`, moving `top` down past them: the byte
@@ -791,8 +793,7 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     var indent: f32 = if (marker) |m|
         m.text_start - inset.text
     else if (at == 0 and style.indented) layout.indent else 0;
-    const below_something = top.* > layout.margin_top;
-    var above: Above = if (at == 0) .of(&look, font, below_something) else .none;
+    var above: Above = if (at == 0) .of(&look, font, lines.below_ink) else .none;
     top.* += above.height;
 
     while (at < text.len) {
@@ -1912,6 +1913,25 @@ test "a picture that doesn't fit under text starts the next page, never splittin
     const picture: Paragraph = .{ .text = "", .image = test_tall };
     const ended = try measured_page(&font, &.{ .{ .text = "Text." }, picture });
     try std.testing.expectEqual(book_model.Pos{ .para = 1, .byte = 0 }, ended);
+}
+
+test "blank lines that open a page leave a picture all it needs, and no page without ink" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var opening = test_spacer;
+    opening.page_start = true;
+    const far_below: book_model.Look = .{ .space_before = std.math.maxInt(u8) };
+    const picture: Paragraph = .{ .text = "", .image = test_tall, .look = far_below };
+    try out.draw(&font, &.{ opening, picture }, .{}, test_layout);
+    const drawn = out.hits.pictures[0];
+    try std.testing.expectEqual(test_layout.margin_top, drawn.y);
+    const bottom: i32 = test_page_size.height - test_layout.margin_bottom;
+    try std.testing.expectEqual(bottom, drawn.y + drawn.h);
+
+    try out.draw(&font, &.{ opening, .{ .text = "Two", .look = far_below } }, .{}, test_layout);
+    const text_top = out.hits.words[out.hits.word_count - 1].y;
+    try std.testing.expectEqual(test_layout.margin_top + font.line_height, text_top);
 }
 
 test "a picture after a rule is as tall as the page leaves it" {

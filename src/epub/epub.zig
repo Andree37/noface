@@ -13,7 +13,6 @@ const quotes = @import("../text/quotes.zig");
 const contents = @import("contents.zig");
 const draft_mod = @import("draft.zig");
 const elements_mod = @import("elements.zig");
-const Gap = @import("gap.zig").Gap;
 const inline_svg = @import("inline_svg.zig");
 const links_mod = @import("links.zig");
 const lists = @import("lists.zig");
@@ -74,7 +73,7 @@ const Chapter = struct {
     formula: math.Math = .{},
     /// The element whose contents the book hides: its name, how many of that name are open
     /// from it on, the blocks open inside it, and the gap it's in.
-    hidden: ?struct { name: []const u8, open: u32, blocks: u32, gap: Gap } = null,
+    hidden: ?struct { name: []const u8, open: u32, blocks: u32 } = null,
     /// What the link open goes to, as it's written.
     link_target: ?[]const u8 = null,
     lists: lists.Lists = .{},
@@ -385,7 +384,7 @@ const Builder = struct {
         if (!c.in_body) {
             const rules_may_name = std.mem.eql(u8, tag.name, "html") and !tag.self_closing;
             if (rules_may_name) {
-                c.elements.enter(&b.styles.placed(tag, c.elements.path()), &.{});
+                c.elements.enter(&b.styles.placed(tag, c.elements.path()), &.{}, true);
             }
             return;
         }
@@ -405,7 +404,8 @@ const Builder = struct {
         const holds_text = !tag.self_closing;
         if (holds_text) try b.enter(tag, &placed, &said);
         const empty = tag.self_closing or tags.eql_any(tag.name, &tags.void_names);
-        if (empty and tags.is_block(tag.name)) b.pass_empty_block(tag.name, &said);
+        const leaves_space = empty and tags.is_block(tag.name) and c.hidden == null;
+        if (leaves_space) b.pass_empty_block(tag.name, &said);
         if (c.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
@@ -433,7 +433,7 @@ const Builder = struct {
         const c = &b.chapter;
         assert(c.in_body);
         if (!tags.eql_any(tag.name, &tags.void_names)) {
-            c.elements.enter(placed, said);
+            c.elements.enter(placed, said, c.hidden == null);
             try b.draft.set(c.setting());
         }
         try c.start_list(b.alloc, &b.counts, tag);
@@ -503,6 +503,8 @@ const Builder = struct {
             said.padding_left = null;
             assert(tags.is_block(name));
         }
+        // CSS 2.1, 8.3, 8.4
+        if (std.mem.eql(u8, name, "tr")) said.leave_no_edges();
         return said;
     }
 
@@ -518,7 +520,7 @@ const Builder = struct {
             return;
         }
         if (!unshown and !tags.hides(tag)) return;
-        c.hidden = .{ .name = tag.name, .open = 1, .blocks = 0, .gap = c.elements.gap };
+        c.hidden = .{ .name = tag.name, .open = 1, .blocks = 0 };
         b.draft.hide();
     }
 
@@ -533,7 +535,6 @@ const Builder = struct {
         if (tags.is_block(name)) hidden.blocks -|= 1;
         if (!closed) return;
         try b.draft.show();
-        b.chapter.elements.gap = hidden.gap;
         b.chapter.hidden = null;
     }
 
@@ -895,6 +896,30 @@ test "the blocks between two paragraphs leave their space, empty lines and rules
         try std.testing.expectEqual(expected[1], p.look.space_before);
         try std.testing.expectEqual(expected[2], p.look.rule_before);
     }
+}
+
+test "a paragraph broken by hidden text has its space once, and a table's row none" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.n{display:none} hr{margin:0}" ++
+        " .b{margin-bottom:2.4em} tr{margin:6em;padding:6em}</style></head><body><p>zero</p>" ++
+        "<hr/><p class='b'>one <span class='n'>a<br/>b</span> more</p><hr/><p class='b'>two " ++
+        "<span class='n'>c</p><p>three</p><table><tr><td>four</td></tr></table></body></html>");
+    const one_line = 10;
+    const want = [_]struct { []const u8, u8, bool }{
+        .{ "zero", 0, false },          .{ "one", one_line, true },        .{ "more", 0, false },
+        .{ "two", 3 * one_line, true }, .{ "three", 2 * one_line, false }, .{ "four", 0, false },
+    };
+    var shown: u32 = 0;
+    for (paragraphs) |p| {
+        if (p.hidden) continue;
+        try std.testing.expectEqualStrings(want[shown][0], p.text);
+        try std.testing.expectEqual(want[shown][1], p.look.space_before);
+        try std.testing.expectEqual(want[shown][2], p.look.rule_before);
+        shown += 1;
+    }
+    try std.testing.expectEqual(want.len, shown);
 }
 
 test "a chapter's file and an <h1> start a page; a title's next lines don't" {

@@ -101,6 +101,20 @@ pub const Said = struct {
     /// Whether `<q>` shows its marks.
     quoted: ?Own(bool) = null,
 
+    /// Takes away the margins and padding said.
+    pub fn leave_no_edges(said: *Said) void {
+        said.margin_top = null;
+        said.margin_right = null;
+        said.margin_bottom = null;
+        said.margin_left = null;
+        said.padding_top = null;
+        said.padding_right = null;
+        said.padding_bottom = null;
+        said.padding_left = null;
+        assert(said.margin_top == null);
+        assert(said.padding_left == null);
+    }
+
     /// `property` said to be `value`, and nothing else: nothing when it isn't a value of it
     /// (4.2).
     fn of(property: Property, value: []const u8) Said {
@@ -992,7 +1006,6 @@ pub const Usual = struct {
     sizes: [book.size_scales.len]u64 = @splat(0),
     lefts: [insets]u64 = @splat(0),
     rights: [insets]u64 = @splat(0),
-    spaces: [std.math.maxInt(u8) + 1]u64 = @splat(0),
 
     /// The insets there may be, in tenths of an em, none among them.
     const insets = line_ems * tenths_per_em + 1;
@@ -1006,16 +1019,25 @@ pub const Usual = struct {
         usual.rights[look.right] += characters;
     }
 
-    /// The space before each of `paragraphs` that follows another, neither a heading: what
-    /// most have is the reader's own, and only what's past it stays.
-    fn settle_spaces(usual: *Usual, paragraphs: []book.Paragraph) void {
+    /// Takes the usual space off each of `paragraphs` that follows another, neither a heading:
+    /// the least that has a good part of the text the commonest has.
+    fn settle_spaces(paragraphs: []book.Paragraph) void {
+        var spaces: [std.math.maxInt(u8) + 1]u64 = @splat(0);
         var between: Between = .{ .paragraphs = paragraphs };
-        while (between.next()) |p| usual.spaces[p.look.space_before] += p.text.len;
-        const space: u8 = @intCast(std.mem.indexOfMax(u64, &usual.spaces));
+        while (between.next()) |p| spaces[p.look.space_before] += p.text.len;
+        const most = std.mem.max(u64, &spaces);
+        const space: u8 = for (spaces, 0..) |characters, space| {
+            if (characters * grouped_share >= most) break @intCast(space);
+        } else unreachable;
         between = .{ .paragraphs = paragraphs };
         while (between.next()) |p| p.look.space_before -|= space;
+        assert(spaces[space] <= most);
         assert(between.at == paragraphs.len);
     }
+
+    /// A good part is one in this many, as a couplet's second lines have against its first,
+    /// however uneven the two are.
+    const grouped_share = 2;
 
     /// Those of a book's paragraphs shown after another, neither a heading.
     const Between = struct {
@@ -1039,9 +1061,9 @@ pub const Usual = struct {
     };
 
     /// `paragraphs`, the book's, set against the usual.
-    pub fn settle(usual: *Usual, paragraphs: []book.Paragraph) void {
+    pub fn settle(usual: *const Usual, paragraphs: []book.Paragraph) void {
         assert(paragraphs.len > 0);
-        usual.settle_spaces(paragraphs);
+        settle_spaces(paragraphs);
         const size: i32 = @intCast(std.mem.indexOfMax(u64, &usual.sizes));
         const left: u16 = @intCast(std.mem.indexOfMax(u64, &usual.lefts));
         const right: u16 = @intCast(std.mem.indexOfMax(u64, &usual.rights));
@@ -1170,7 +1192,7 @@ test "the size and margins most of a book is set at are the reader's own" {
 }
 
 test "the space most paragraphs leave is the reader's own, what's past it and a heading's kept" {
-    var usual: Usual = .{};
+    const usual: Usual = .{};
     const space = 8;
     var paragraphs = [_]book.Paragraph{
         .{ .text = "Title", .look = .{ .heading = true } },
@@ -1184,6 +1206,22 @@ test "the space most paragraphs leave is the reader's own, what's past it and a 
     usual.settle(&paragraphs);
     const want = [_]u8{ 0, space, 0, 0, 2 * space, 0, 0 };
     for (want, paragraphs) |expected, p| {
+        try std.testing.expectEqual(expected, p.look.space_before);
+    }
+}
+
+test "couplets stay apart, however much of the text their first lines hold" {
+    const usual: Usual = .{};
+    const space = 8;
+    var paragraphs: [6]book.Paragraph = undefined;
+    for (&paragraphs, 0..) |*p, index| {
+        const first = index % 2 == 0;
+        p.* = .{ .text = if (first) "a first line, long" else "one shorter" };
+        if (first) p.look.space_before = space;
+    }
+    usual.settle(&paragraphs);
+    for (&paragraphs, 0..) |*p, index| {
+        const expected: u8 = if (index % 2 == 0) space else 0;
         try std.testing.expectEqual(expected, p.look.space_before);
     }
 }

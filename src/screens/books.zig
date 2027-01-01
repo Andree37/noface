@@ -43,9 +43,6 @@ const formats = @import("../formats.zig");
 const app = @import("../app.zig");
 const setup = @import("../setup.zig");
 
-/// The most books the library takes: past any device's storage (library/index.zig).
-pub const books_max = index.books_max;
-
 /// What the library takes of its region beside the shared buffers: its books read back, a
 /// page and a few more, each with its texts.
 pub const library_bytes = @sizeOf(State);
@@ -343,9 +340,7 @@ pub const Library = struct {
     }
 
     pub fn count(l: *const Library) u32 {
-        const books = l.state.arranged.pushed;
-        assert(books <= books_max);
-        return books;
+        return l.state.arranged.pushed;
     }
 
     pub fn local_count(l: *const Library) u32 {
@@ -900,9 +895,7 @@ fn index_folder(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) ![:0]c
 /// through: the caller's to close before the library may build it anew. `buffer` outlives it.
 pub fn index_apart(buffer: *[files.path_bytes_max]u8, state_dir: []const u8) !index.Index {
     const folder = try index_folder(buffer, state_dir);
-    const ix = try index.Index.open(folder, .{ .heartbeat = heartbeat.path });
-    assert(ix.header.count <= books_max);
-    return ix;
+    return index.Index.open(folder, .{ .heartbeat = heartbeat.path });
 }
 
 /// The library in the app's regions: never beside an open book's (setup.zig).
@@ -1013,7 +1006,7 @@ fn open_index(sources: Sources, s: *State) void {
         });
     };
     mark_read_by_percent(ix, sources.state_dir);
-    assert(ix.header.count <= books_max);
+    assert(s.arranged.pushed == 0);
 }
 
 /// The index at `places` from before a build that failed, where it's whole still and hides the
@@ -1042,6 +1035,7 @@ fn mark_read_by_percent(ix: *index.Index, state_dir: []const u8) void {
         const path = state.path_for(&path_buffer, state_dir, e.path) catch continue;
         var kept = file.Kept.at(path);
         const saved = state.load(&kept);
+        ix.beats.when_due();
         if (!kept.known or !state.read_by_percent(saved)) continue;
         if (!state.save(&kept, saved)) continue;
         platform.store.mark_read(&e, true);
@@ -2781,6 +2775,7 @@ test "a large library takes the same memory as a small one" {
         var t: TestLibrary = undefined;
         try t.init(root, .in_turn);
         defer t.deinit();
+        t.shared.arenas = test_least_of(t.shared.arenas);
         const t0 = os.now_us();
         var library = try load(t.sources);
         defer library.deinit();

@@ -19,7 +19,7 @@ const portable = @import("calls_portable.zig");
 
 const chosen = if (is_linux) linux else portable;
 
-pub const open = chosen.open;
+pub const open = if (is_linux) open_any_size else portable.open;
 pub const close = chosen.close;
 pub const read = chosen.read;
 pub const write = chosen.write;
@@ -314,6 +314,15 @@ fn each_entry_linux(
         if (!each_entry_linux_records(buffer[0..got], context, each)) return .cut_short;
     }
     return .unreadable;
+}
+
+/// Linux's own call, for a file of any size: a 32-bit program must ask to open one past 2 GiB.
+fn open_any_size(path: [*:0]const u8, flags: linux.O, mode: linux.mode_t) usize {
+    assert(path[0] != 0);
+    var any_size = flags;
+    if (@hasField(linux.O, "LARGEFILE")) any_size.LARGEFILE = true;
+    assert(any_size.ACCMODE == flags.ACCMODE);
+    return linux.open(path, any_size, mode);
 }
 
 /// Passes on each name in what getdents64 read. False when a record is damaged.

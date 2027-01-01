@@ -67,7 +67,7 @@ pub const region_bytes = struct {
     pub const glyph_scratch: u32 = glyph_cache.scratch_bytes;
     /// Pictures being decoded.
     pub const decoders: u32 = stb_decoders;
-    /// The library: an item for every book it can hold, the buffers its index is built
+    /// The library: what its books are sorted in, however many, the buffers its index is built
     /// with, its books read back, and the pool the covers shown are kept in.
     pub const library: u32 = std.mem.alignForward(
         u32,
@@ -125,7 +125,7 @@ const library_screen: u32 = library_screens.pages_kept * screen_bytes +
 const book_bytes_per_page_min = 128;
 
 /// What one EPUB is read for while the library is found, emptied after each, over what's
-/// kept for the whole build (library/builder.zig `add_books`).
+/// kept for the whole build (library/builder.zig `read_hidden`).
 const library_finding: u32 = 32 << 20;
 
 /// Room in the library's region for the cover pool, and for each of its two blocks

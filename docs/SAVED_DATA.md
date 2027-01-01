@@ -340,7 +340,7 @@ read again once.
   after it was lost, or the book refused; and a cover whose file's name has a `%` without
   two hex digits after it found (epub/paths.zig). Every book is read again once. Also in
   20, as one raise a release: the books in order by title, and the ids of those coming
-  down in a file of their own.
+  down in a file of their own, and no limit on how many there are.
 
 ## Drawn covers
 

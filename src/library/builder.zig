@@ -107,7 +107,7 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     const series_facts = facts_if_named(overrides.file_path(&series_buffer, places.state_dir));
     var hidden_buffer: [files.path_bytes_max]u8 = undefined;
     const hidden_facts = facts_if_named(hidden.file_path(&hidden_buffer, places.state_dir));
-    var hash: WalkedHash = .{};
+    var hash: WalkedHash = .{ .beats = .start(places.reading.heartbeat) };
     const documents = places.documents;
     const add = WalkedHash.add;
     const skipped = places.skipped_folders;
@@ -143,10 +143,12 @@ const WalkedHash = struct {
     sum: u64 = 0,
     /// Paths summed: every one the walk found (`dir.Walked.files`).
     count: u32 = 0,
+    beats: heartbeat.Beats,
 
     fn add(h: *WalkedHash, path: [:0]const u8) void {
         assert(path.len > 0);
         assert(h.count < std.math.maxInt(u32));
+        h.beats.when_due();
         h.sum +%= std.hash.Wyhash.hash(walked_seed, path);
         h.count += 1;
     }
@@ -337,8 +339,6 @@ fn write_data(b: *Build, generation: u64) !index.Header.Built {
     _ = try records.finish();
     built.text_size = try text.finish();
     _ = try coming.finish();
-    if (b.by_title.pushed > index.books_max) return error.TooManyBooks;
-    if (built.text_size > index.text_file_bytes_max) return error.TooManyBooks;
     try records.replace();
     try text.replace();
     try coming.replace();
@@ -973,6 +973,7 @@ pub fn sync_states(
     defer twins.reset();
     var merge_failed = false;
     for (0..ix.header.records()) |i| {
+        beats.when_due();
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!has_path(e)) continue;
@@ -1067,6 +1068,7 @@ fn move_named(
     var named: ?Named = null;
     for (0..twins.pushed) |_| {
         const element = (try twins.next()).?;
+        ix.beats.when_due();
         const key = std.mem.readInt(u64, element.key[0..@sizeOf(u64)], .big);
         const id = std.mem.bytesToValue(u32, element.body[0..@sizeOf(u32)]);
         if (named) |*n| {

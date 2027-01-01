@@ -831,14 +831,19 @@ FUSE file system faults on a mapped file that's renamed over, so an index is clo
 build's files take its place. An index is checked whole as it's opened. After that only
 noface writes it, a record at a time.
 
-How many books it takes (`books_max`) comes from the 3 GB a 32-bit program can address: the
-index maps half, two thirds of it texts, and the rest is for noface's own memory and the open
-book. That is past what a Kindle can hold. A build that finds more says in the log how many
-it left out.
+It takes any number of books. The files are read through windows, each a range of the file
+mapped at a time (`sys/file.zig` `Window`), so a file longer than its window costs no more
+address space, and one that fits is mapped once. Texts read through one are good until the
+next book's are read: what's kept longer is copied (`index.Slot`). A window about to move
+beats the watchdog's heartbeat, as every pass over a large library moves them. What bounds
+a library is the drive: a build needs room for the new index beside the old, and for its
+run files, and one that can't be written whole fails.
 
 A build (`builder.zig`) sorts twice, each time by keys that compare as bytes
 (`model/sort_key.zig`), in memory of fixed size (`sorter.zig`): what doesn't fit is written
-beside the index as run files and merged, and a library that fits writes none. First
+beside the index as run files and merged, and a library that fits writes none. The library's
+screens sort what they show the same way (`view.zig`), by numbers alone in most orders, as
+ids already go by title, and find a page's books by their rank. In a build, first
 everything known of a book is brought together by its path: what the last build kept of it,
 its series set by hand, its row of the device's list, and its file as the walk found it.
 Then each book is sorted by title, and its place in that order is its id. A build that

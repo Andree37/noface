@@ -14,25 +14,10 @@ const files = @import("files.zig");
 const saved_file = @import("../base/saved_file.zig");
 const test_paths = @import("../sys/test_paths.zig");
 
-/// The most books the library takes: as many records as fit, beside the texts, in the
-/// address space the index may map, rounded down to a power of two.
-pub const books_max: u32 = @intCast(std.math.floorPowerOfTwo(
-    u64,
-    (index_map_bytes_max - text_file_bytes_max) / @sizeOf(Record),
-));
-
-/// What a 32-bit program can address on Linux: 3 GB of the 4 GB, the kernel the rest.
-const address_space_bytes: u64 = 3 << 30;
-/// The index's share of the address space, mapped whole: its records and text files.
-const index_map_bytes_max: u64 = address_space_bytes / 2;
-
 /// A text field kept: a title, author or series is cut to this, at a whole character.
 pub const text_bytes_max: u32 = sort_key.text_bytes_max;
 /// The texts of a book: two paths, six other texts, their lengths, and a 0 after each.
 pub const blob_bytes_max: u32 = 8 * 2 + 2 * (files.path_bytes_max + 1) + 6 * (text_bytes_max + 1);
-/// How long the text file may grow, mapped whole beside the records: `text_bytes_max` for
-/// each of `books_max` books.
-pub const text_file_bytes_max: u64 = index_map_bytes_max / 3 * 2;
 
 pub const Record = extern struct {
     last: u64,
@@ -187,10 +172,6 @@ comptime {
     assert(@offsetOf(Record, "flags") == 82);
     assert(@sizeOf(Record.Flags) == 2);
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
-    assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= index_map_bytes_max);
-    assert(text_file_bytes_max / books_max == text_bytes_max);
-    const books_max_promised = 1 << 22;
-    assert(books_max == books_max_promised);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }
 
@@ -258,9 +239,9 @@ pub const Header = extern struct {
 
     /// Every book's record, listed and hidden alike.
     pub fn records(h: *const Header) u32 {
-        assert(h.count <= books_max);
-        assert(@as(u64, h.count) + h.hidden <= books_max);
-        return h.count + h.hidden;
+        const books = @as(u64, h.count) + h.hidden;
+        assert(books <= std.math.maxInt(u32));
+        return @intCast(books);
     }
 
     /// The ids of the books listed, or of those hidden.
@@ -270,7 +251,7 @@ pub const Header = extern struct {
             .hidden => .{ .first = h.count, .len = h.hidden },
         };
         assert(result.first + result.len <= h.records());
-        assert(result.len <= books_max);
+        assert(result.len <= h.records());
         return result;
     }
 
@@ -285,8 +266,7 @@ pub const Header = extern struct {
         const key = file_format.key_of(std.mem.asBytes(&h.head)) orelse return false;
         if (key == 0) return false;
         if (h.checksum != checksum_of(h)) return false;
-        if (h.count > books_max or h.text_size > text_file_bytes_max) return false;
-        if (@as(u64, h.count) + h.hidden > books_max) return false;
+        if (@as(u64, h.count) + h.hidden > std.math.maxInt(u32)) return false;
         return h.local <= h.records() and h.downloading <= h.records();
     }
 
@@ -338,9 +318,8 @@ pub const Slot = struct {
     text: [blob_bytes_max]u8 = undefined,
 
     pub fn holds(s: *const Slot) bool {
-        const id = s.id orelse return false;
-        assert(id < books_max);
-        return true;
+        if (s.id != null) assert(s.entry.percent <= 100);
+        return s.id != null;
     }
 };
 
@@ -373,7 +352,7 @@ pub const Index = struct {
 
     /// The index in `dir` as `header` says it is: for a build, before its header is written.
     pub fn open_as(dir: []const u8, reading: Reading, header: Header) !Index {
-        assert(header.records() <= books_max);
+        assert(header.downloading <= header.records());
         const generation = header.generation();
         var ix: Index = .{
             .dir = dir,

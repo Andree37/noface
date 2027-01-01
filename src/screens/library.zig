@@ -95,7 +95,6 @@ const touches = input_modes.Modes.held;
 
 fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     assert(shown.len <= library.page_books_max);
-    assert(page_index < books.books_max);
     for (shown, 0..) |e, i| log.info("cell {d} {d} {s}", .{ page_index, i, e.title });
 }
 
@@ -489,7 +488,6 @@ fn log_turn(
     ready_us: u64,
     shown: Shown,
 ) void {
-    assert(page_index < books.books_max);
     assert(started_us <= ready_us);
     assert(ready_us <= shown.copied_us);
     const refresh = shown.refresh;

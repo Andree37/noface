@@ -6,8 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../../sys/process.zig");
 const world = @import("../world.zig");
-/// What a pretend fetch's script gives when nothing was fetched: its `test -s` failing.
-const nothing_fetched: u32 = 1;
+const fetched_model = @import("../../model/fetched.zig");
 const control = @import("../../pretend/control.zig");
 
 pub const FakePretend = struct {
@@ -185,7 +184,7 @@ pub const FakePretend = struct {
         const p: *FakePretend = @ptrCast(@alignCast(ctx));
         assert(argv.len > 0);
         p.record(argv);
-        return p.web.ran(argv, nothing_fetched);
+        return p.web.ran(argv, fetched_model.nothing_fetched_code);
     }
 };
 

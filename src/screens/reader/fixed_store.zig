@@ -27,14 +27,14 @@ const workspace = @import("../../gfx/workspace.zig");
 
 /// Raised when reading a PDF's text or measuring its pages finds anything else, or the way
 /// the file is written changes.
-const version: u32 = 16;
+const version: u32 = 17;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files, recorded with `version` and raised with it.
-const made_by_print: u64 = 0xbb39d93f157001f4;
+const made_by_print: u64 = 0x5f79e5fb4f514f81;
 
 /// Where a book's saved file is and what it's saved under.
 pub const Store = struct {

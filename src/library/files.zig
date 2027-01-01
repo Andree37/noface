@@ -104,8 +104,8 @@ pub const Lines = struct {
                 l.line_at = start;
                 return chunk[0 .. line_break orelse chunk.len];
             }
-            if (line_break != null) l.skipped += 1;
-            too_long = line_break == null;
+            if (ended) l.skipped += 1;
+            too_long = !ended;
         }
         assert(l.at == l.reader.size);
         return null;
@@ -231,5 +231,6 @@ test "a last line without a break is read, and one longer than the buffer passed
         const read = try lines.next();
         try std.testing.expectEqual(last == null, read == null);
         if (last) |text_last| try std.testing.expectEqualStrings(text_last, read.?);
+        try std.testing.expectEqual(@intFromBool(last == null), lines.skipped);
     }
 }

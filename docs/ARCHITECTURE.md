@@ -662,8 +662,9 @@ ends the sum. If a finger made it, and the page did change, it's dropped, as it 
 at the page before.
 
 When a tick of the front screen and the event loop's own work (`Wakes.loop_at_us`) are both
-due, the loop's work goes first, so ticks that are always due can't hold off work set for a
-time, such as the look at Wi-Fi. Work timed anew from each turn, as the strip's step is,
+due, whichever was due first goes first, the loop's work on a tie. So ticks that are always
+due can't hold off work set for a time, such as the look at Wi-Fi, nor work that is due again
+as soon as it's done, such as a slow look at a restart, hold off the ticks. Work timed anew from each turn, as the strip's step is,
 comes due only in a wait, so a screen that leaves the strip showing must not tick all the
 time.
 
@@ -1032,8 +1033,13 @@ are, not whether it would wait.) Two things follow:
   collects once as many updates have finished as a collect takes (`collect_done`): one made
   sooner could find none queued and wait out the two seconds. An update is counted once it's
   been waited for, never as it's sent, as the driver queues its marker before it wakes who
-  waits. The count can still be more than what's queued, by updates that changed nothing or
-  were made in the night and fast modes; a collect that so finds none waits the two seconds.
+  waits, and only if the driver keeps markers then: it queues none in the night and fast
+  modes. It goes down only by what a collect takes, or to none when one shows the queue is
+  empty, so what's queued as such a mode begins is still counted when it ends. That a change of
+  mode leaves the queue as it is hasn't been measured: if it empties it, one collect may wait
+  the two seconds. The count can still be more than what's queued, by updates that changed nothing,
+  which the driver doesn't tell of. A collect otherwise waits the two seconds only when every
+  update since the last, as many as a collect takes, changed nothing.
 - To wait for another program's update, `wait_idle` empties the queue, timing each collect.
   In the night and fast modes, which queue none, it only waits as long as the longest full
   refresh.

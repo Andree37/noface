@@ -317,24 +317,47 @@ pub const Decoder = struct {
     fn begun(decoder: *Decoder) ?Kind {
         assert(!decoder.ended);
         const bits = &decoder.bits;
-        var eols: u32 = 0;
-        var tag: ?u1 = null;
-        for (0..block_end_eols) |_| {
-            const zeros = bits.zeros(bits.total());
-            if (zeros < eol_zeros or bits.at + zeros >= bits.total()) break;
-            bits.at += zeros + eol_end_bits;
-            assert(bits.at <= bits.total());
-            eols += 1;
-            if (decoder.params.coding == .mixed) tag = bits.read_bit();
-        }
-        if (eols == block_end_eols) return null;
-        if (eols == 0 and decoder.params.encoded_byte_align) bits.align_byte();
+        const eols = decoder.eols_read();
+        if (eols.count == block_end_eols) return null;
+        if (eols.count == 0 and decoder.params.encoded_byte_align) bits.align_byte();
         if (bits.at >= bits.total()) return null;
+        const tag = eols.tag;
         return switch (decoder.params.coding) {
             .group_4 => .two_dimensional,
             .one_dimensional => .one_dimensional,
             .mixed => if ((tag orelse bits.read_bit()) == 1) .one_dimensional else .two_dimensional,
         };
+    }
+
+    /// The EOLs read before a row, and the tag bit after the last of a mixed row's.
+    const Eols = struct { count: u32 = 0, tag: ?u1 = null };
+
+    /// The EOLs next in the data, the fill before each with it, read up to a block's end.
+    fn eols_read(decoder: *Decoder) Eols {
+        const bits = &decoder.bits;
+        const start = bits.at;
+        var eols: Eols = .{};
+        for (0..block_end_eols) |_| {
+            const zeros = bits.zeros(bits.total());
+            if (zeros < eol_zeros or bits.at + zeros >= bits.total()) break;
+            bits.at += zeros + eol_end_bits;
+            assert(bits.at <= bits.total());
+            eols.count += 1;
+            if (decoder.params.coding == .mixed) eols.tag = bits.read_bit();
+        }
+        assert(eols.count > 0 or bits.at == start);
+        return eols;
+    }
+
+    /// Ends the rows where they are, an end of block read when it's next in the data, which
+    /// is left at the last row's end when it isn't.
+    pub fn end_rows(decoder: *Decoder) void {
+        assert(decoder.params.end_of_block);
+        const rows_end = decoder.bits.at;
+        const block_ends = !decoder.ended and decoder.eols_read().count == block_end_eols;
+        if (!block_ends) decoder.bits.at = rows_end;
+        decoder.ended = true;
+        assert(decoder.bits.at >= rows_end);
     }
 
     /// A row coded by its runs, white first, each of make-up codes and a terminating code

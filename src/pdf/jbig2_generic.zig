@@ -365,7 +365,7 @@ fn put_bits(row: []u8, x: u32, bits: u32, count: u32) void {
 }
 
 /// `region` decoded by MMR coding (6.2.6, T.6) from `data`, black 1, as many rows as it
-/// has: the bytes read, its end of block's among them.
+/// has: the bytes read, an end of block's after them among them.
 pub fn decode_mmr(memory: *Memory, data: []const u8, region: *Bitmap, work: *Work) Error!u64 {
     if (region.width == 0 or region.height == 0) return 0;
     if (region.width > ccitt.columns_max) return error.Damaged;
@@ -383,9 +383,8 @@ pub fn decode_mmr(memory: *Memory, data: []const u8, region: *Bitmap, work: *Wor
         try work.spend((decoder.codes - codes_before) * bitmap.mmr_code_pieces);
         try work.made(region.width, 1);
         set_runs(region.row(@intCast(y)), changes orelse break, region.width);
-    } else {
-        _ = decoder.next();
     }
+    decoder.end_rows();
     const read = decoder.bytes_read();
     assert(read <= data.len);
     return read;
@@ -634,6 +633,21 @@ test "MMR data is read through its end of block, where a next bitplane's begins"
     var region: Bitmap = try .init(&memory, 16, 1, 0);
     try std.testing.expectEqual(4, try decode_mmr(&memory, &data, &region, &work));
     try std.testing.expectEqualSlices(u8, &.{ 0, 0 }, region.bytes);
+}
+
+// T.88, 6.2.6
+test "MMR data with no end of block is read through its region's rows, not a row past them" {
+    var memory: Memory = .init(std.testing.allocator, 1 << 16);
+    defer memory.deinit();
+    var work: Work = .{ .left = 1 << 16 };
+    const eight_white_rows = 0xff;
+    const data: [3]u8 = @splat(eight_white_rows);
+    var region: Bitmap = try .init(&memory, 16, 8, 0);
+    try std.testing.expectEqual(1, try decode_mmr(&memory, &data, &region, &work));
+    const pieces_spent = (1 << 16) - work.left;
+    var one_row_less: Bitmap = try .init(&memory, 16, 7, 0);
+    try std.testing.expectEqual(1, try decode_mmr(&memory, &data, &one_row_less, &work));
+    try std.testing.expect((1 << 16) - work.left < 2 * pieces_spent);
 }
 
 test "a region of more rows than its MMR data has keeps the rest white" {

@@ -469,10 +469,16 @@ fn md5_key_length(encrypt: Dict, version: u8, revision: Md5Revision) Error!u8 {
 /// else the document's, else 128; a number too small for bits is a count of bytes.
 fn crypt_filter_key_bits(encrypt: Dict) Error!u32 {
     const named = filter_named(encrypt, "StmF") orelse filter_named(encrypt, "StrF");
-    const own = if (named) |filter| filter.get("Length") else null;
+    const own = if (named) |filter| length_given(filter) else null;
     const length = try length_or(own orelse encrypt.get("Length"), md5_key_bits_max);
     const in_bytes = length < md5_key_bits_min;
     return if (in_bytes) length * bits_per_byte else length;
+}
+
+/// The `/Length` a crypt filter gives: null for none, or for one not given as an integer.
+fn length_given(filter: Dict) ?Object {
+    const entry = filter.get("Length") orelse return null;
+    return if (entry == .integer) entry else null;
 }
 
 /// A key's `/Length` as `given`, or `otherwise` for one not given as an integer: held to
@@ -776,6 +782,8 @@ test "a V4 key's length is its filter's or the document's, in bits or bytes, 128
         .{ "/Length 40 /StmF /A /CF << /A << /Length 16 >> >>", 16 },
         .{ "/Length 40 /StrF /A /CF << /A << /Length 128 >> >>", 16 },
         .{ "/Length 3 0 R", 16 },
+        .{ "/Length 64 /StmF /A /CF << /A << /Length null >> >>", 8 },
+        .{ "/Length 9999 /StmF /A /CF << /A << /Length 16 >> >>", 16 },
         .{ "", 16 },
     };
     inline for (cases) |case| {

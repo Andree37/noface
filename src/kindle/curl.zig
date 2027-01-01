@@ -1,0 +1,30 @@
+//! The exit codes of the curl a Kindle's own software carries (curl's manual, "EXIT CODES"),
+//! by name: those noface answers, whether it ran curl itself or reads of it in the log.
+
+/// How a run of curl ended.
+pub const Exit = enum(u32) {
+    proxy_not_found = 5,
+    host_not_found = 6,
+    not_connected = 7,
+    cut_short = 18,
+    http_error = 22,
+    timed_out = 28,
+    tls_handshake = 35,
+    peer_not_verified_before_7_62 = 51,
+    nothing_sent_back = 52,
+    crypto_engine_missing = 53,
+    crypto_engine_not_set = 54,
+    send_failed = 55,
+    receive_failed = 56,
+    own_certificate = 58,
+    cipher = 59,
+    peer_not_verified = 60,
+    larger_than_allowed = 63,
+    crypto_engine_not_started = 66,
+    authorities_unreadable = 77,
+    revocations_unreadable = 82,
+    issuer = 83,
+    pinned_key = 90,
+    certificate_status = 91,
+    _,
+};

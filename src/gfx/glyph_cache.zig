@@ -61,31 +61,23 @@ pub const Config = struct {
         };
     }
 
-    /// The bytes a cache of this size takes from its region, alignment included.
+    /// The bytes a cache of this size takes from its region.
     pub fn bytes(config: Config) u32 {
         var total: u32 = 0;
-        for (config.arrays()) |array| total += array.bytes() + array.alignment - 1;
+        for (config.arrays()) |array| total += @intCast(memory.bump_room(array.bytes()));
         assert(total >= config.segments * segment_bytes);
-        return total;
-    }
-
-    /// The bytes the arrays themselves take, without what aligning them skips.
-    fn bytes_unaligned(config: Config) u32 {
-        var total: u32 = 0;
-        for (config.arrays()) |array| total += array.bytes();
-        assert(total <= config.bytes());
         return total;
     }
 };
 
-/// One of a cache's arrays: its element's size and alignment, and how many it has.
+/// One of a cache's arrays: its element's size, and how many it has.
 const Array = struct {
     size: u32,
-    alignment: u32,
     count: u32,
 
     fn of(comptime T: type, count: u32) Array {
-        return .{ .size = @sizeOf(T), .alignment = @alignOf(T), .count = count };
+        comptime assert(@alignOf(T) <= memory.bump_align);
+        return .{ .size = @sizeOf(T), .count = count };
     }
 
     fn bytes(array: Array) u32 {
@@ -217,7 +209,7 @@ pub const Cache = struct {
             .kern_units = try store.alloc(i32, config.kern_pairs),
         };
         assert(std.math.isPowerOfTwo(config.kern_pairs));
-        assert(store_budget.live - live_before == config.bytes_unaligned());
+        assert(store_budget.live - live_before == config.bytes());
         @memset(cache.kern_keys, 0);
         @memset(cache.keys, 0);
         @memset(cache.hands, 0);

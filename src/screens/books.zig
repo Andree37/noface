@@ -1644,6 +1644,29 @@ fn test_set_series(t: *const TestLibrary, path: []const u8, series: catalog.Seri
     try std.testing.expect(file.write_small(written, line));
 }
 
+test "series set by hand that can't be read at one load are shown at the next that can" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_paths.remove_folder(root);
+    var t: TestLibrary = undefined;
+    try t.init(root, .in_turn);
+    defer t.deinit();
+    var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const book = try path_in(&book_buffer, root, "documents/Book 0.epub");
+    try test_set_series(&t, book, .{ .name = "Saga", .index = 1 });
+    var series_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const set = try overrides.file_path(&series_buffer, t.sources.state_dir);
+    try std.testing.expectEqual(0, std.c.chmod(set, 0));
+    var unread = try load(t.sources);
+    unread.deinit();
+    try std.testing.expectEqual(0, std.c.chmod(set, 0o644));
+    var library = try load(t.sources);
+    defer library.deinit();
+    test_arrange(&library, .title, .all, "");
+    const series = test_book_titled(&library, "Book 0").series orelse return error.SeriesLost;
+    try std.testing.expectEqualStrings("Saga", series.name);
+}
+
 test "a book replaced under the same name shows its own cover, made again, not the old one" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);

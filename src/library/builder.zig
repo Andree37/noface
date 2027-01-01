@@ -1059,10 +1059,7 @@ fn apply_overrides(
     var lines: files.Lines = .{
         .reader = files.Reader.open(series_path, buffers.lines) catch |err| switch (err) {
             error.NotFound => return,
-            error.CantRead => {
-                log.warn("library: the series set by hand can't be read", .{});
-                return;
-            },
+            error.CantRead => return err,
         },
     };
     defer lines.close();

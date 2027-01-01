@@ -657,6 +657,7 @@ const Drawing = struct {
         const clip_node = doc.by_id(id) orelse return opened;
         const node = &doc.nodes[clip_node];
         if (node.kind != .clip_path) return opened;
+        if (!drawing.painter.budget.spend(doc.element_work(clip_node))) return opened;
         var units: Matrix = .{};
         const said = node.attribute("clipPathUnits") orelse "";
         if (std.mem.eql(u8, said, "objectBoundingBox")) {
@@ -670,8 +671,8 @@ const Drawing = struct {
         return made;
     }
 
-    /// The clip path's shapes made one path, each through its own transform and
-    /// `placed`, their lengths of `viewport`: the clip rule of its first, or nonzero.
+    /// The clip path's shapes made one path, each charged as it's read, through its own transform
+    /// and `placed`, its lengths of `viewport`: the clip rule of its first, or nonzero.
     fn clip_shapes(
         drawing: *Drawing,
         clip_node: u32,
@@ -687,7 +688,10 @@ const Drawing = struct {
             const element = child;
             const node = &doc.nodes[element];
             child = node.next_sibling;
-            if (!is_shape(node.kind)) continue;
+            const is_read = is_shape(node.kind);
+            const work = if (is_read) doc.element_work(element) else svg_tree.visit_work;
+            if (!drawing.painter.budget.spend(work)) break;
+            if (!is_read) continue;
             const style = doc.style_of(element, &.{}, viewport, drawing.painter.budget);
             if (!style.displayed) continue;
             var pen: svg_path.Pen = .{
@@ -1036,6 +1040,38 @@ test "a clip path in units of a box of no width or height is ignored, whatever i
         const line_length = 30;
         const line_width = 12;
         try std.testing.expectEqual(line_length * line_width, inked);
+    }
+}
+
+test "a transform list is charged each time it's read: a clip path's, its shapes', a gradient's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const list: [10_000]["scale(1)".len]u8 = @splat("scale(1)".*);
+    const transform = std.mem.sliceAsBytes(&list);
+    const list_work = transform.len * svg_tree.attribute_byte_work;
+    const readings = page_work.page_work_max / list_work + 1;
+    const servers = [_][2][]const u8{
+        .{ "<clipPath id='c' transform='", "'><rect width='1' height='1'/></clipPath>" },
+        .{ "<clipPath id='c'><rect width='1' height='1' transform='", "'/></clipPath>" },
+        .{ "<linearGradient id='c' gradientTransform='", "'><stop/></linearGradient>" },
+    };
+    for (servers, 0..) |server, index| {
+        var svg: std.ArrayList(u8) = .empty;
+        try svg.print(alloc, "<svg width='10' height='10'>{s}{s}{s}", .{
+            server[0], transform, server[1],
+        });
+        const is_gradient = index == 2;
+        for (0..@intCast(readings)) |reading| {
+            if (is_gradient) try svg.print(alloc, "<linearGradient id='g{d}' href='#c'/>" ++
+                "<path fill='url(#g{d})' d='M0 0h1v1'/>", .{ reading, reading }) else {
+                try svg.appendSlice(alloc, "<g clip-path='url(#c)'/>");
+            }
+        }
+        try svg.appendSlice(alloc, "<rect width='10' height='10'/></svg>");
+        const pixels = try test_drawn(svg.items, 10, 10, &.{});
+        defer std.testing.allocator.free(pixels);
+        try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 10, 8, 2));
     }
 }
 

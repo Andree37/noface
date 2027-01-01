@@ -158,14 +158,15 @@ fn colour_ink(colour: svg_style.Color, opacity: f32) ?Inked {
     return .{ .ink = .{ .gray = colour.gray }, .alpha = alpha };
 }
 
-/// The gradient `node` made: its stops a ramp, its geometry the shading's, in its own
-/// units (13.2.2: a box's fractions, or user units).
+/// The gradient `node` made, what it's read from charged: its stops a ramp, its geometry the
+/// shading's, in its own units (13.2.2: a box's fractions, or user units).
 fn made_of(
     doc: *const svg_tree.Document,
     painter: *Painter,
     node: u32,
     viewport: svg_style.Viewport,
 ) error{OutOfMemory}!Made {
+    if (!doc.chain_paid(node, painter.budget)) return .none;
     var stops: Stops = .{};
     stops.read(doc, node, viewport, painter.budget);
     assert(stops.count <= stops_max);
@@ -288,8 +289,10 @@ const Stops = struct {
             var child = doc.nodes[gradient].first_child;
             for (0..svg_tree.elements_max) |_| {
                 if (child == svg_tree.none or stops.count == stops_max) break;
-                const element = &doc.nodes[child];
-                if (element.kind == .stop) stops.add(doc, child, viewport, budget);
+                const is_stop = doc.nodes[child].kind == .stop;
+                const work = if (is_stop) doc.element_work(child) else svg_tree.visit_work;
+                if (!budget.spend(work)) return;
+                if (is_stop) stops.add(doc, child, viewport, budget);
                 child = doc.nodes[child].next_sibling;
             }
             if (stops.count > 0) return;

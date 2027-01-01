@@ -235,11 +235,7 @@ pub const Patterns = struct {
         const found = try patterns.read.getOrPut(painter.work, node);
         if (found.found_existing) return found.value_ptr.*;
         found.value_ptr.* = null;
-        var at = node;
-        for (0..svg_tree.chain_max) |_| {
-            if (!painter.budget.spend(doc.element_work(at))) return null;
-            at = doc.by_href(&doc.nodes[at]) orelse break;
-        }
+        if (!doc.chain_paid(node, painter.budget)) return null;
         found.value_ptr.* = Pattern.read(doc, node);
         assert(patterns.read.count() > 0);
         return found.value_ptr.*;

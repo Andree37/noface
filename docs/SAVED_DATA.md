@@ -415,8 +415,8 @@ or fitted. A raise has each saved cover made again once.
   (base/memory.zig `bump_align`), so what's drawn after them has it; and an SVG's own
   style sheet read further: a declaration whose `important` stands apart from its `!`, a
   rule for elements with several attributes, and an address in an unquoted `url()` with
-  a `!` or a `;` in it (text/css.zig), what's `important` put over what isn't, its own attributes without a value read, one of a
-  property given none leaving what's inherited (base/xml.zig, render/svg_style.zig), and
+  a `!` or a `;` in it (text/css.zig), what's `important` put over what isn't, its own
+  attributes without a value read, one of a property given none leaving what's inherited (base/xml.zig, render/svg_style.zig), and
   the text after a `<` that starts no tag drawn (base/xml.zig). Also a PDF's composite
   glyphs, its fonts in CFF's Expert charsets or none of their own and its damaged JPEG
   2000 pictures are drawn as in 17 of a PDF's measures; a PNG with a palette is decoded

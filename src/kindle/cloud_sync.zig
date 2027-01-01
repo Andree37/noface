@@ -11,17 +11,18 @@ const log = std.log.scoped(.cloud_sync);
 /// The service behind the stock panel's buttons.
 const quickactions = "com.lab126.quickactions";
 
-/// Same as the Sync button in the stock panel. Device tests ask none, as Amazon's own sync
-/// would bring the reader's books into a test (sys/dry_run.zig).
-pub fn sync_now() void {
+/// Same as the Sync button in the stock panel: whether it was asked. Device tests ask none, as
+/// Amazon's own sync would bring the reader's books into a test (sys/dry_run.zig).
+pub fn sync_now() bool {
     if (dry_run.on()) {
         log.info("sync: not asked, device tests' switch on", .{});
-        return;
+        return false;
     }
     comptime assert(lipc.set_program[0] == '/');
     comptime assert(std.mem.startsWith(u8, quickactions, lipc.service_prefix));
     archive.ensure_running();
     lipc.tell(&.{ lipc.set_program, "-s", quickactions, "syncAndCheck", "1" });
+    return true;
 }
 
 /// Whether a sync asked for is still under way, as the Kindle's own Sync button shows

@@ -290,8 +290,7 @@ pub fn Downloads(comptime M: type) type {
         pub const tools = []const u8;
         /// The longest one fetch may take.
         pub const fetch_s_max = u32;
-        /// What a script that failed with an exit code came to, by its tool's own codes: 1, its
-        /// last `test -s`, is nothing fetched.
+        /// What a fetch came to that ended with its tool's own exit code, never 0.
         pub const failure_of = fn (u32) fetched.Failure;
     };
 }
@@ -492,7 +491,8 @@ pub fn store_invariants(comptime M: type) void {
 pub fn CloudSync(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct");
     return struct {
-        pub const sync_now = fn () void;
+        /// Whether it was asked: never in a device test (sys/dry_run.zig).
+        pub const sync_now = fn () bool;
         /// Whether one asked for is still under way, null when it can't be asked.
         pub const syncing = fn () ?bool;
     };
@@ -656,7 +656,8 @@ pub fn Panel(comptime M: type) type {
         pub const prepare = fn (i32) bool;
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
         pub const wait = fn (i32, u32) epd.Waited;
-        pub const wait_idle = fn (i32) void;
+        /// Waits for what it's refreshing, whoever sent it, and says what it collected.
+        pub const wait_idle = fn (i32) epd.Collected;
         /// The most markers of updates done the driver keeps for whoever reads them collected.
         pub const done_kept_max = u32;
         pub const CollectError = type;

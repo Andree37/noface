@@ -13,6 +13,7 @@ const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
 const zone = @import("../sys/zone.zig");
 const paths = @import("paths.zig");
+const CurlExit = @import("curl.zig").Exit;
 const safe = @import("safe.zig");
 const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
@@ -291,17 +292,22 @@ const tmd_taken_back = 10;
 /// Why a transfer failed: by curl's code for it (curl's manual, "EXIT CODES"), else the
 /// server's answer (RFC 9110, 15), else tmd's own error.
 fn reason_of(fields: []const u8) Reason {
-    const code = number_of(field(fields, "curl") orelse "") orelse 0;
+    const carried = 0;
+    const code = number_of(field(fields, "curl") orelse "") orelse carried;
     const no_answer = 0;
     const status = number_of(field(fields, "srv") orelse "") orelse no_answer;
     const refused_by_server = status >= 400;
     const own = number_of(field(fields, "err") orelse "") orelse 0;
-    return switch (code) {
-        0 => if (refused_by_server) .refused else if (own == tmd_taken_back) .given_up else .other,
-        5, 6 => .no_address,
-        7 => .no_connection,
-        22 => .refused,
-        28 => .timed_out,
+    if (code == carried) {
+        if (refused_by_server) return .refused;
+        return if (own == tmd_taken_back) .given_up else .other;
+    }
+    const exit: CurlExit = @fromBackingInt(code);
+    return switch (exit) {
+        .proxy_not_found, .host_not_found => .no_address,
+        .not_connected => .no_connection,
+        .http_error => .refused,
+        .timed_out => .timed_out,
         else => .other,
     };
 }

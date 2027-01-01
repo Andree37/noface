@@ -41,6 +41,10 @@ pub const Area = geometry.Rect;
 /// short with the update perhaps still running, or the driver said it failed.
 pub const Waited = enum { done, interrupted, failed };
 
+/// What reading a driver's queue of updates done took: how many, and whether the driver showed
+/// that none were left.
+pub const Collected = struct { count: u32 = 0, emptied: bool = false };
+
 /// The most times a wait for one update is made again after a signal (TERM, INT, HUP) cut
 /// it short: past this it's said to have failed.
 pub const interrupts_max: u32 = 64;
@@ -330,7 +334,8 @@ pub fn Screen(comptime P: type) type {
         memory_refresh_us: u64 = 0,
         /// How long a wait for the driver takes, on a screen in memory.
         memory_driver_us: u64 = 0,
-        /// The updates finished since the driver's markers of them were collected.
+        /// The updates finished whose markers the driver kept, not collected yet
+        /// (`count_collected`).
         done_unread: u32 = 0,
         /// Started, its thread holds its address: the screen never moves from then on.
         waiter: Waiter = .{},
@@ -638,20 +643,25 @@ fn collect_done(comptime P: type, comptime S: type, s: *S, fd: i32) void {
     assert(fd >= 0);
     assert(s.in_flight == null);
     if (s.done_unread < P.done_kept_max) return;
-    if (!P.keeps_done(fd)) {
-        s.done_unread = 0;
-        return;
-    }
-    const collected = P.collect(fd) catch |err| {
+    if (!P.keeps_done(fd)) return;
+    const count = P.collect(fd) catch |err| {
         log.info("screen: updates done not collected: {s}", .{@errorName(err)});
         return;
     };
-    assert(collected <= P.done_kept_max);
-    const emptied = collected < P.done_kept_max;
-    s.done_unread = if (emptied) 0 else s.done_unread -| collected;
+    assert(count <= P.done_kept_max);
+    count_collected(S, s, .{ .count = count, .emptied = count < P.done_kept_max });
 }
 
-/// Waits for `marker`, the update in flight, which it no longer is whatever the wait says.
+/// Lowers the count of updates done by what was collected, or to none with the queue empty:
+/// nothing else lowers it, as what isn't collected stays queued.
+fn count_collected(comptime S: type, s: *S, collected: Collected) void {
+    const before = s.done_unread;
+    s.done_unread = if (collected.emptied) 0 else before -| collected.count;
+    assert(s.done_unread <= before);
+}
+
+/// Waits for `marker`, the update in flight, which it no longer is whatever the wait says. It's
+/// counted to collect only if the driver, asked with nothing in flight, keeps markers.
 fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError!void {
     assert(marker >= P.marker_first);
     assert(marker < s.next_marker);
@@ -661,16 +671,15 @@ fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError
     const waiter = s.waiter.thread != null;
     const ok = if (waiter) s.waiter.wait_for(marker) else wait_driver(P, fd, marker);
     if (!ok) return error.WaitComplete;
-    s.done_unread += 1;
+    if (P.keeps_done(fd)) s.done_unread += 1;
 }
 
 /// Waits, a bounded time, for what the driver is refreshing, whoever sent it, with nothing
-/// of the screen's own in flight. Its collect takes every marker the driver kept.
+/// of the screen's own in flight, and counts what it collected.
 fn wait_driver_idle(comptime P: type, comptime S: type, s: *S) void {
     assert(s.in_flight == null);
     const fd = s.fd orelse return os.sleep_ms(s.memory_driver_us / std.time.us_per_ms);
-    P.wait_idle(fd);
-    s.done_unread = 0;
+    count_collected(S, s, P.wait_idle(fd));
 }
 
 /// Waits out the time of a screen in memory's update, on noface's clock.
@@ -868,10 +877,12 @@ const NoPanel = struct {
         if (keeps) kept += 1;
         return .done;
     }
-    pub fn wait_idle(fd: i32) void {
+    pub fn wait_idle(fd: i32) Collected {
         assert(fd >= 0);
         idle_waits += 1;
-        kept = 0;
+        if (!keeps) return .{};
+        defer kept = 0;
+        return .{ .count = kept, .emptied = true };
     }
     pub fn keeps_done(fd: i32) bool {
         assert(fd >= 0);
@@ -1224,8 +1235,39 @@ test "a driver keeping no markers is never collected from, and is once it keeps 
     for (0..2 * NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
     try std.testing.expectEqual(@as(u32, 0), NoPanel.collects);
     NoPanel.keeps = true;
-    for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
+    const updates_to_collect_before = NoPanel.done_kept_max;
+    for (0..updates_to_collect_before + 1) |_| try show_settled(&screen, .page);
     try std.testing.expectEqual(@as(u32, 1), NoPanel.collects);
+}
+
+test "updates finished while the driver kept no markers are never collected once it does" {
+    var screen = try panel_screen();
+    defer end_test_screen(&screen);
+    NoPanel.keeps = false;
+    for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
+    try std.testing.expectEqual(@as(u32, 0), NoPanel.kept);
+    NoPanel.keeps = true;
+    try show_settled(&screen, .page);
+    try std.testing.expectEqual(@as(u32, 0), NoPanel.collects);
+}
+
+test "markers queued as the driver's mode turns are collected once it keeps them again" {
+    for ([_]bool{ false, true }) |idle_waited| {
+        var screen = try panel_screen();
+        defer end_test_screen(&screen);
+        var queued_after_first: ?u32 = null;
+        const rounds = 100;
+        for (0..rounds) |_| {
+            NoPanel.keeps = true;
+            for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
+            NoPanel.keeps = false;
+            if (idle_waited) try screen.settle_driver();
+            try show_settled(&screen, .page);
+            try std.testing.expectEqual(NoPanel.kept, screen.done_unread);
+            queued_after_first = queued_after_first orelse NoPanel.kept;
+            try std.testing.expect(NoPanel.kept <= queued_after_first.?);
+        }
+    }
 }
 
 test "refreshes asked while one runs are kept, joined, and sent as one once it's done" {

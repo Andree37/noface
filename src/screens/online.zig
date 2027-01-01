@@ -12,6 +12,8 @@ const catalog = @import("../model/catalog.zig");
 const sync_health = @import("../model/sync_health.zig");
 const sync_repair = @import("../model/sync_repair.zig");
 const sync_notice = @import("../model/sync_notice.zig");
+const dry_run = @import("../sys/dry_run.zig");
+const test_paths = @import("../sys/test_paths.zig");
 
 const wifi_saver = platform.wifi_saver;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -99,7 +101,7 @@ pub fn ask_sync(a: *app.App) void {
         log.info("sync: to be asked once its services are restarted", .{});
         return;
     }
-    platform.cloud_sync.sync_now();
+    if (!platform.cloud_sync.sync_now()) return;
     log.info("sync: asked", .{});
     const asked_s = os.boot_s();
     watch_downloads(a, os.now_us());
@@ -402,3 +404,22 @@ pub const Going = struct {
         assert(g.held == null);
     }
 };
+
+test "a sync a device test leaves unasked is neither watched nor waited for" {
+    if (!syncs) return error.SkipZigTest;
+    var path_buffer: [64]u8 = undefined;
+    const switch_before = dry_run.at;
+    defer dry_run.at = switch_before;
+    dry_run.at = try test_paths.file_path(&path_buffer, "sync-unasked");
+    try std.testing.expect(dry_run.set(true));
+    defer os.remove(dry_run.at);
+    var a: app.App = undefined;
+    a.restart_look_us = null;
+    a.wifi_pause = .{};
+    a.health = .{};
+    a.health_watch = .{};
+    a.downloads = .{};
+    ask_sync(&a);
+    try std.testing.expect(!a.health.sync_open());
+    try std.testing.expectEqual(null, a.health_watch.next_look_us());
+}

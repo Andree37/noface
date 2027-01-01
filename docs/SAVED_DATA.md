@@ -119,7 +119,10 @@ a size or a typeface finds them, and the words counted once for all of them.
   bookmarks and highlights aren't moved: after such a `<` they may stand a little off in
   their book. Also a PNG with a palette is sized with as many pixels as a gray one may
   have (gfx/png.zig), where each was counted as four, so one of more than 268 million is
-  laid out, not left out.
+  laid out, not left out. And the space a book leaves between its paragraphs, by the
+  margins and padding of its blocks, its empty lines and its rules, is left before the
+  next (epub/gap.zig), past what most of its paragraphs have, which is the reader's own;
+  a heading of several lines keeps them together.
 
 ## A PDF's text and measures
 

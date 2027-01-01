@@ -19,6 +19,7 @@ test {
     _ = @import("epub/data_url.zig");
     _ = @import("epub/draft.zig");
     _ = @import("epub/elements.zig");
+    _ = @import("epub/gap.zig");
     _ = @import("epub/inline_svg.zig");
     _ = @import("epub/links.zig");
     _ = @import("epub/package.zig");

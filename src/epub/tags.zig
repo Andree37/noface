@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 const xml = @import("../base/xml.zig");
 const styles = @import("styles.zig");
+const gap = @import("gap.zig");
 const lists = @import("lists.zig");
 
 const Said = styles.Said;
@@ -17,22 +18,26 @@ const heading_styles = [_]Said{
         .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[4] },
         .alignment = .{ .value = .center },
-        .space_before = 10,
-        .space_after = 6,
+        .margin_top = .{ .root = 1.0 * gap.line_ems },
+        .margin_bottom = .{ .root = 0.6 * gap.line_ems },
     },
     .{
         .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[3] },
-        .space_before = 8,
-        .space_after = 4,
+        .margin_top = .{ .root = 0.8 * gap.line_ems },
+        .margin_bottom = .{ .root = 0.4 * gap.line_ems },
     },
     .{
         .bold = .{ .value = true },
         .size = .{ .root = book.size_scales[2] },
-        .space_before = 6,
-        .space_after = 3,
+        .margin_top = .{ .root = 0.6 * gap.line_ems },
+        .margin_bottom = .{ .root = 0.3 * gap.line_ems },
     },
-    .{ .bold = .{ .value = true }, .space_before = 4, .space_after = 2 },
+    .{
+        .bold = .{ .value = true },
+        .margin_top = .{ .root = 0.4 * gap.line_ems },
+        .margin_bottom = .{ .root = 0.2 * gap.line_ems },
+    },
 };
 
 const heading_levels = 6;
@@ -64,8 +69,8 @@ pub const picture_names = [_][]const u8{ "img", "image" };
 const preformatted_style: Said = .{
     .size = .{ .root = book.size_scales[book.normal_size - 1] },
     .alignment = .{ .value = .left },
-    .space_before = 4,
-    .space_after = 4,
+    .margin_top = .{ .root = 0.4 * gap.line_ems },
+    .margin_bottom = .{ .root = 0.4 * gap.line_ems },
 };
 
 /// A quotation set apart, in from both margins (HTML, 15.3.3).

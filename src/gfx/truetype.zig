@@ -852,6 +852,8 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
 /// The most vertices a glyph is read with when its reader has no limit of its own: a simple
 /// glyph's most, one for each point and two for each contour.
 const glyph_vertices_most: u32 = 3 * glyph_points_max;
+/// The most points a vertex is made from: a curve's, off it and on it.
+const points_a_vertex_most: u64 = 2;
 
 /// A glyph's outline, allocated from `alloc` for the caller. Empty for a glyph with none, a
 /// damaged one, or one of more than `vertices_max` vertices, refused before its points.
@@ -893,6 +895,8 @@ pub fn glyph_shape(
 const Drawn = struct {
     vertices: std.ArrayList(Vertex) = .empty,
     points: std.ArrayList([2]i16) = .empty,
+    /// How many points were read, those let go of since among them.
+    points_read: u64 = 0,
 
     /// How many vertices and points were read before a place in it.
     const Mark = struct { vertices: u32, points: u32 };
@@ -956,10 +960,10 @@ const Frame = struct {
                     return drawn.rewind(from);
                 const own = drawn.point(from.points, end.points, numbers.own) orelse
                     return drawn.rewind(from);
-                const scaled = placed_at(scale, .{ 0, 0 }, own);
+                const scaled = transformed(scale, own);
                 break :offset .{
-                    @as(f32, @floatFromInt(to[0])) - @as(f32, @floatFromInt(scaled[0])),
-                    @as(f32, @floatFromInt(to[1])) - @as(f32, @floatFromInt(scaled[1])),
+                    @as(f32, @floatFromInt(to[0])) - scaled[0],
+                    @as(f32, @floatFromInt(to[1])) - scaled[1],
                 };
             },
         };
@@ -973,18 +977,22 @@ const Frame = struct {
     }
 };
 
-/// Where a component's `scale` and `offset` take `point` (OpenType, 'glyf').
+/// Where a component's `scale` and `offset` take `point` (OpenType, 'glyf'), to the nearest
+/// unit.
 fn placed_at(scale: [4]f32, offset: [2]f32, point: [2]i16) [2]i16 {
-    const x: f32 = @floatFromInt(point[0]);
-    const y: f32 = @floatFromInt(point[1]);
-    return .{
-        to_short(scale[0] * x + scale[2] * y + offset[0]),
-        to_short(scale[1] * x + scale[3] * y + offset[1]),
-    };
+    const x, const y = transformed(scale, point);
+    return .{ to_short(@round(x + offset[0])), to_short(@round(y + offset[1])) };
 }
 
-/// A TrueType glyph's outline, simple or composite, or none past `vertices_max` vertices.
-/// Components come depth first, each placed once all that's in it is.
+/// Where a component's `scale` takes `point` (OpenType, 'glyf').
+fn transformed(scale: [4]f32, point: [2]i16) [2]f32 {
+    const x: f32 = @floatFromInt(point[0]);
+    const y: f32 = @floatFromInt(point[1]);
+    return .{ scale[0] * x + scale[2] * y, scale[1] * x + scale[3] * y };
+}
+
+/// A TrueType glyph's outline, simple or composite, or none past `vertices_max` vertices or the
+/// points those take.
 fn glyph_shape_truetype(
     info: *const Info,
     tables: *const Glyf,
@@ -1047,6 +1055,7 @@ const component_more = 1 << 5;
 const component_scale_x_y = 1 << 6;
 const component_two_by_two = 1 << 7;
 const component_offset_scaled = 1 << 11;
+const component_offset_unscaled = 1 << 12;
 
 /// The component whose record is at `frame.at`, which goes to the next one's.
 fn read_component(data: []const u8, frame: *Frame) Component {
@@ -1079,13 +1088,10 @@ fn read_placing(data: []const u8, flags: u16, at: i64, scale: [4]f32) Component.
     } };
     const right: i16 = if (words) short(data, at) else @as(i8, @bitCast(byte_at(data, at)));
     const up: i16 = if (words) short(data, at + 2) else @as(i8, @bitCast(byte_at(data, at + 1)));
-    const own_units = flags & component_offset_scaled != 0;
-    const across = if (own_units) std.math.hypot(scale[0], scale[1]) else 1;
-    const along = if (own_units) std.math.hypot(scale[2], scale[3]) else 1;
-    return .{ .offset = .{
-        @as(f32, @floatFromInt(right)) * across,
-        @as(f32, @floatFromInt(up)) * along,
-    } };
+    const units_said = flags & (component_offset_scaled | component_offset_unscaled);
+    const own_units = units_said == component_offset_scaled;
+    const no_scale = [4]f32{ 1, 0, 0, 1 };
+    return .{ .offset = transformed(if (own_units) scale else no_scale, .{ right, up }) };
 }
 
 fn read_component_scale(data: []const u8, flags: u16, start: i64, scale: *[4]f32) i64 {
@@ -1127,7 +1133,7 @@ const Points = struct { flags: []const u8, xs: []const i16, ys: []const i16 };
 const Simple = enum { read, too_many };
 
 /// A simple glyph's points, on and off the curve, made moves, lines and quadratic curves at
-/// the end of `drawn`; none are read when the most they could make would pass `vertices_max`.
+/// the end of `drawn`: none once those could pass `vertices_max`, or the points read all it takes.
 fn simple_glyph(
     data: []const u8,
     alloc: std.mem.Allocator,
@@ -1145,6 +1151,8 @@ fn simple_glyph(
     const vertices_most = point_count + 2 * contours;
     const list = &drawn.vertices;
     if (@as(u64, list.items.len) + vertices_most > vertices_max) return .too_many;
+    drawn.points_read += point_count;
+    if (drawn.points_read > points_a_vertex_most * vertices_max) return .too_many;
     const flags = try alloc.alloc(u8, point_count);
     defer alloc.free(flags);
     const coordinates = try alloc.alloc(i16, point_count * 2);
@@ -1593,6 +1601,35 @@ test "a composite is read up to the vertices asked for, and past them is none" {
     try std.testing.expectEqual(0, none.len);
 }
 
+test "a glyph's components are read up to the points its vertices take, those left out too" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const more = component_more;
+    const first = test_component(component_offsets | more, 1, .{ 0, 0 });
+    const on_a_point_there_is_not = test_component(more, 1, .{ 99, 0 });
+    const left_out: [1000][first.len]u8 = @splat(on_a_point_there_is_not);
+    const last = test_component(component_offsets, 1, .{ 0, 0 });
+    const info = init(try test_font(alloc, &.{
+        "",
+        try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0),
+        try std.mem.concat(alloc, u8, &.{
+            &test_composite_head, &first, std.mem.sliceAsBytes(&left_out), &last,
+        }),
+    })).?;
+    const triangle_points = 3;
+    const triangle_vertices = 4;
+    const all_read = (left_out.len + 2) * triangle_points;
+    const both = try glyph_shape(&info, alloc, 2, all_read / points_a_vertex_most);
+    try std.testing.expectEqual(2 * triangle_vertices, both.len);
+    const none = try glyph_shape(&info, alloc, 2, all_read / points_a_vertex_most - 1);
+    try std.testing.expectEqual(0, none.len);
+    var drawn: Drawn = .{};
+    const asked = 100;
+    try glyph_shape_truetype(&info, &info.outlines.truetype, alloc, 2, asked, &drawn);
+    try std.testing.expect(drawn.points_read <= asked * points_a_vertex_most + triangle_points);
+}
+
 /// A test's component record of glyph `glyph`, half its size, `arguments` a byte each.
 fn test_component(flags: u16, glyph: u8, arguments: [2]u8) [8]u8 {
     const half = [_]u8{ 0x20, 0x00 };
@@ -1611,16 +1648,51 @@ test "a component is scaled once, its offset in the composite's units or, asked,
     const placed = test_component(component_offsets, 1, right_40_up_20);
     const in_its_own = component_offsets | component_offset_scaled;
     const placed_scaled = test_component(in_its_own, 1, right_40_up_20);
+    const in_both = in_its_own | component_offset_unscaled;
+    const placed_in_both = test_component(in_both, 1, right_40_up_20);
     const info = init(try test_font(alloc, &.{
         "",
         try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0),
         &(test_composite_head ++ placed),
         &(test_composite_head ++ placed_scaled),
+        &(test_composite_head ++ placed_in_both),
     })).?;
-    for ([_]Glyph{ 2, 3 }, [_][2]i16{ .{ 40, 20 }, .{ 20, 10 } }) |glyph, corner| {
+    const corners = [_][2]i16{ .{ 40, 20 }, .{ 20, 10 }, .{ 40, 20 } };
+    for ([_]Glyph{ 2, 3, 4 }, corners) |glyph, corner| {
         const half = try glyph_shape(&info, alloc, glyph, glyph_vertices_most);
         try expect_half_triangle(corner, half);
     }
+}
+
+test "an offset in a turned component's units is turned with it" {
+    const quarter_turn_left = [4]f32{ 0, 1, -1, 0 };
+    const right_40_up_20 = [_]u8{ 40, 20 };
+    const in_its_own = component_offsets | component_offset_scaled;
+    const data = [_]u8{0} ++ right_40_up_20;
+    const turned = read_placing(&data, in_its_own, 1, quarter_turn_left);
+    try std.testing.expectEqual([2]f32{ -20, 40 }, turned.offset);
+    const in_the_composites = read_placing(&data, component_offsets, 1, quarter_turn_left);
+    try std.testing.expectEqual([2]f32{ 40, 20 }, in_the_composites.offset);
+}
+
+test "a component's point is put on the composite's exactly, wherever its scale takes it" {
+    const half = [4]f32{ 0.5, 0, 0, 0.5 };
+    var points = [_][2]i16{ .{ 100, 0 }, .{ -101, -101 } };
+    var drawn: Drawn = .{ .points = .initBuffer(&points) };
+    drawn.points.items.len = points.len;
+    const frame: Frame = .{
+        .at = 0,
+        .more = false,
+        .before = .{ .vertices = 0, .points = 0 },
+        .component = .{
+            .glyph = 1,
+            .scale = half,
+            .placing = .{ .matched = .{ .composite = 0, .own = 0 } },
+        },
+        .before_component = .{ .vertices = 0, .points = 1 },
+    };
+    frame.place(&drawn);
+    try std.testing.expectEqual([2]i16{ 100, 0 }, points[1]);
 }
 
 /// `vertices` are a test's triangle at half its size, its first corner at `corner`.

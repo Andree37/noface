@@ -41,6 +41,7 @@ const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
+const sorter = @import("../library/sorter.zig");
 const index = @import("../library/index.zig");
 const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
@@ -2485,8 +2486,10 @@ fn sorted_notice(order: catalog.Order) []const u8 {
 /// clocks alone make a chore due. The wall clock itself stands far from the moments tests pass.
 const TestLibrary = struct {
     const State = @typeInfo(@FieldType(books.Library, "state")).pointer.child;
+    const element_bytes_max = sorter.element_bytes(@sizeOf(u32), @sizeOf(u32));
 
     state: State,
+    arena: [2 * (element_bytes_max + @sizeOf(u32))]u8 align(@alignOf(u32)),
     read: [pages_read]books.PageBooks,
     a: app.App,
     work: worker.Worker,
@@ -2495,7 +2498,8 @@ const TestLibrary = struct {
     fn create() !*TestLibrary {
         const alloc = std.testing.allocator;
         const t = try alloc.create(TestLibrary);
-        t.state = .{};
+        t.state = .{ .arranged = undefined, .beats = .start(null) };
+        t.state.arranged = .start(&t.arena, "/tmp", "none", element_bytes_max, &t.state.beats);
         t.read = @splat(.{});
         t.a = undefined;
         t.a.quick = .{};

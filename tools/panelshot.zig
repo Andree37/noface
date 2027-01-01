@@ -14,7 +14,6 @@ const linux = std.os.linux;
 const cover = core.cover;
 const file = core.file;
 const library = core.library;
-const library_view = core.library_view;
 const menu = core.menu;
 const notes = core.notes;
 const sheet = core.book_actions;
@@ -257,14 +256,13 @@ fn shown(
     through: catalog.Through,
     lead: ?u32,
 ) ![]u32 {
-    const items = try alloc.alloc(library_view.Item, entries.len);
-    for (items, 0..) |*item, i| item.* = .{ .id = @intCast(i), .key = 0 };
-    const books: catalog.InList = .{ .entries = entries };
-    const count = library_view.count_through(books, items, through, lead);
-    const visible = try alloc.alloc(u32, count);
-    const filled = library_view.page(items, 0, count, visible);
-    assert(filled == count);
-    return visible;
+    var visible: std.ArrayList(u32) = .empty;
+    for (entries, 0..) |e, i| {
+        if (i == lead or !catalog.lets_through(e, through)) continue;
+        try visible.append(alloc, @intCast(i));
+    }
+    assert(visible.items.len <= entries.len);
+    return visible.items;
 }
 
 /// The library, at page `index` when given, of the books read when a third argument is.

@@ -286,11 +286,9 @@ const State = struct {
     /// to list it as here, though nothing it's built from changed.
     build_again: bool = false,
     look: Look = .{},
-    /// The shared items hold every book of the look's part in its order: false once they're
-    /// sorted another way, or a book saved may have moved.
-    sorted: bool = false,
-    /// The books let through.
-    count: u32 = 0,
+    /// The ids of the books the look lets through, by rank in its order.
+    arranged: sorter.Sorter,
+    beats: heartbeat.Beats,
     hero_slot: index.Slot = .{},
     /// The book after the one just read.
     next_slot: index.Slot = .{},
@@ -338,14 +336,16 @@ pub const Library = struct {
         assert(l.sources.budget.live >= @sizeOf(State));
         assert(l.shared.in_use);
         l.settle_cover();
+        l.state.arranged.reset();
         if (l.state.opened()) |ix| ix.close();
         l.sources.budget.allocator().destroy(l.state);
         l.shared.in_use = false;
     }
 
     pub fn count(l: *const Library) u32 {
-        assert(l.state.count <= books_max);
-        return l.state.count;
+        const books = l.state.arranged.pushed;
+        assert(books <= books_max);
+        return books;
     }
 
     pub fn local_count(l: *const Library) u32 {
@@ -428,32 +428,29 @@ pub const Library = struct {
         look_new.invariants();
         assert(l.shared.in_use);
         const s = l.state;
-        const same_order = look_new.order == s.look.order and look_new.part() == s.look.part();
-        if (!same_order) s.sorted = false;
         s.look = look_new;
         l.lay_out();
     }
 
-    /// Sorts the books, when they aren't already, and counts those the look lets through:
-    /// none without an index, which the next reload tries to build again.
+    /// Sorts the books the look lets through: none without an index, which the next reload tries
+    /// to build again, nor when they can't be sorted.
     fn lay_out(l: *Library) void {
         const s = l.state;
         s.look.invariants();
-        s.count = 0;
+        s.arranged.reset();
         s.hero_slot.id = null;
         const ix = s.opened() orelse return;
         const part = s.look.part();
-        const all = l.shared.items[0..ix.header.ids(part).len];
-        const in_order = if (s.sorted) all else view.sort(ix, l.shared.items, s.look.order, part);
         const hero_id = hero_among(ix, part);
         if (hero_id) |h| ix.read(h, &s.hero_slot);
         const a_heading_takes_its_place = library_ui.heads(s.look.filter, s.look.words.words());
         const leave_out = if (a_heading_takes_its_place) null else hero_id;
-        const by_id: view.ById = .{ .ix = ix };
-        s.count = view.count_through(by_id, in_order, s.through(l.sources.documents), leave_out);
-        s.sorted = true;
-        assert(s.count <= in_order.len);
-        if (leave_out != null) assert(s.count < in_order.len);
+        const through = s.through(l.sources.documents);
+        view.arrange(&s.arranged, ix, part, s.look.order, through, leave_out) catch |err| {
+            log.info("library: books not sorted ({s}), so none shown", .{@errorName(err)});
+            s.arranged.reset();
+        };
+        assert(l.count() <= ix.header.ids(part).len);
     }
 
     /// The record of the book to continue among those of `part`, if there's one. The hidden books,
@@ -467,15 +464,6 @@ pub const Library = struct {
             },
             .hidden => return null,
         }
-    }
-
-    /// The shared items sorted and counted for this library's arrangement, as each change
-    /// to it leaves them (`lay_out`).
-    fn sorted(l: *const Library, ix: *const index.Index) []const index.Item {
-        const s = l.state;
-        assert(&s.ix.? == ix);
-        assert(s.sorted);
-        return l.shared.items[0..ix.header.ids(s.look.part()).len];
     }
 
     /// The hero, picked to read or act on.
@@ -505,7 +493,7 @@ pub const Library = struct {
 
     /// The book to continue where page `page_view` draws it (`View.draws_hero`), or null.
     fn hero_on(l: *const Library, page_view: library_ui.View) ?*catalog.Entry {
-        assert(page_view.index < library_ui.page_count(l.state.count));
+        assert(page_view.index < library_ui.page_count(l.count()));
         if (!page_view.draws_hero()) return null;
         return l.hero();
     }
@@ -519,7 +507,7 @@ pub const Library = struct {
         today: library_ui.Day,
     ) library_ui.View {
         const look_now = l.look();
-        assert(page_index < library_ui.page_count(l.state.count));
+        assert(page_index < library_ui.page_count(l.count()));
         return .{
             .index = page_index,
             .filter = look_now.filter,
@@ -542,19 +530,17 @@ pub const Library = struct {
     ) library_ui.Books {
         const s = l.state;
         const page_index = page_view.index;
-        assert(page_index < library_ui.page_count(s.count));
+        assert(page_index < library_ui.page_count(l.count()));
         into.filled = 0;
         into.page = page_index;
         const ix = s.opened() orelse return l.books_of(page_view, into);
-        const range = library_ui.page_range(page_index, s.count);
-        var ids: [library_ui.page_books_max]u32 = undefined;
-        const filled = view.page(l.sorted(ix), range.first, range.end, &ids);
-        for (ids[0..filled], into.slots[0..filled], into.entries[0..filled]) |id, *slot, *e| {
+        var ids_buffer: [library_ui.page_books_max]u32 = undefined;
+        const ids = l.page_ids(page_index, &ids_buffer);
+        for (ids, into.slots[0..ids.len], into.entries[0..ids.len]) |id, *slot, *e| {
             ix.read(id, slot);
             e.* = slot.entry;
         }
-        into.filled = filled;
-        assert(filled == range.end - range.first);
+        into.filled = @intCast(ids.len);
         return l.books_of(page_view, into);
     }
 
@@ -585,12 +571,12 @@ pub const Library = struct {
     ) bool {
         const s = l.state;
         const page_index = page_view.index;
-        assert(page_index < library_ui.page_count(s.count));
+        assert(page_index < library_ui.page_count(l.count()));
         const ix = s.opened() orelse return false;
         if (l.make_cover(page_view, null)) return true;
         if (l.sources.work.busy()) return false;
         var ids: [library_ui.page_books_max]u32 = undefined;
-        for (l.page_ids(ix, page_index, &ids)) |id| {
+        for (l.page_ids(page_index, &ids)) |id| {
             const e = ix.entry(id);
             const put_off = s.covers_later.has(id);
             if (e.cover == .unmade) assert(put_off);
@@ -600,27 +586,26 @@ pub const Library = struct {
         return false;
     }
 
-    /// The ids of the books on library page `page_index`, into `ids`.
+    /// The ids of the books on library page `page_index`, into `ids`: fewer when they can't be
+    /// read back.
     fn page_ids(
         l: *const Library,
-        ix: *const index.Index,
         page_index: u32,
         ids: *[library_ui.page_books_max]u32,
     ) []const u32 {
-        const s = l.state;
-        assert(page_index < library_ui.page_count(s.count));
-        const range = library_ui.page_range(page_index, s.count);
-        const filled = view.page(l.sorted(ix), range.first, range.end, ids);
-        assert(filled == range.end - range.first);
-        assert(range.end <= s.count);
-        return ids[0..filled];
+        assert(page_index < library_ui.page_count(l.count()));
+        const range = library_ui.page_range(page_index, l.count());
+        const found = view.page(&l.state.arranged, range.first, range.end, ids);
+        const missing = range.end - range.first - found.len;
+        if (missing > 0) log.info("library: {d} books of a page not read back", .{missing});
+        return found;
     }
 
     /// Makes the first cover of page `page_view` not saved yet, one a call, as each decodes a
     /// picture. Beside, a later call writes its record. False with none begun or taken back.
     pub fn make_cover(l: *Library, page_view: library_ui.View, read_back: ?*PageBooks) bool {
         const s = l.state;
-        assert(page_view.index < library_ui.page_count(s.count));
+        assert(page_view.index < library_ui.page_count(l.count()));
         if (read_back) |r| assert(r.page.? == page_view.index);
         if (l.take_cover(read_back)) return true;
         const still_made_beside = l.sources.work.busy();
@@ -657,7 +642,7 @@ pub const Library = struct {
 
     /// Whether a cover of library page `page_view` is still to be made (`make_cover`).
     pub fn covers_unmade(l: *const Library, page_view: library_ui.View) bool {
-        assert(page_view.index < library_ui.page_count(l.state.count));
+        assert(page_view.index < library_ui.page_count(l.count()));
         const ix = l.state.opened() orelse return false;
         return l.unmade_on(ix, page_view) != null;
     }
@@ -666,13 +651,13 @@ pub const Library = struct {
     /// cover is to be made now: by its record alone, no text read.
     fn unmade_on(l: *const Library, ix: *const index.Index, page_view: library_ui.View) ?u32 {
         const page_index = page_view.index;
-        assert(page_index < library_ui.page_count(l.state.count));
+        assert(page_index < library_ui.page_count(l.count()));
         if (l.hero_on(page_view) != null) {
             const id = l.state.hero_slot.id.?;
             if (l.to_make(ix, id)) return id;
         }
         var ids: [library_ui.page_books_max]u32 = undefined;
-        for (l.page_ids(ix, page_index, &ids)) |id| {
+        for (l.page_ids(page_index, &ids)) |id| {
             if (l.to_make(ix, id)) return id;
         }
         return null;
@@ -789,7 +774,6 @@ pub const Library = struct {
             log.info("library: place not saved ({s}), merged at the next load", .{@errorName(err)});
             return;
         };
-        s.sorted = false;
         l.lay_out();
     }
 
@@ -819,16 +803,26 @@ pub const Library = struct {
         assert(among_the_books_listed);
         s.search_filled = 0;
         const ix = s.opened() orelse return .{ .entries = &.{}, .more = false };
-        var ids: [search_sheet.max_rows]u32 = undefined;
-        const found = view.first_matches(ix, l.sorted(ix), words, &ids);
-        const shown = @min(found, ids.len);
-        for (ids[0..shown], s.search_slots[0..shown], s.search_entries[0..shown]) |id, *slot, *e| {
+        const through: catalog.Through = .{
+            .filter = .all,
+            .words = words,
+            .documents = l.sources.documents,
+            .lists = &.every,
+        };
+        var found = arrangement(l.shared.arenas[1], s, "found");
+        defer found.reset();
+        view.arrange(&found, ix, .listed, s.look.order, through, null) catch |err| {
+            log.info("library: not searched ({s})", .{@errorName(err)});
+            return .{ .entries = &.{}, .more = false };
+        };
+        var ids_buffer: [search_sheet.max_rows]u32 = undefined;
+        const ids = view.page(&found, 0, @min(found.pushed, ids_buffer.len), &ids_buffer);
+        for (ids, s.search_slots[0..ids.len], s.search_entries[0..ids.len]) |id, *slot, *e| {
             ix.read(id, slot);
             e.* = slot.entry;
         }
-        s.search_filled = shown;
-        assert(shown <= search_sheet.max_rows);
-        return .{ .entries = s.search_entries[0..shown], .more = found > shown };
+        s.search_filled = @intCast(ids.len);
+        return .{ .entries = s.search_entries[0..ids.len], .more = found.pushed > ids.len };
     }
 
     /// What the stats screen counts of the library, this year being from `year_start`.
@@ -872,12 +866,11 @@ pub const Library = struct {
         if (exported_from) |before| l.saw_catalog(before);
         const s = l.state;
         assert(l.shared.in_use);
+        s.arranged.reset();
         if (s.opened()) |ix| ix.close();
         s.ix = null;
-        s.sorted = false;
         open_index(l.sources, s);
         l.lay_out();
-        assert(s.sorted == (s.ix != null));
     }
 };
 
@@ -948,16 +941,23 @@ pub fn load(sources: Sources) !Library {
     assert(!sources.shared.in_use);
     const s = try sources.budget.allocator().create(State);
     errdefer sources.budget.allocator().destroy(s);
-    s.* = .{};
+    s.* = .{ .arranged = undefined, .beats = .start(sources.heartbeat) };
     const folder = try index_folder(&s.dir_buffer, sources.state_dir);
     make_folder(folder);
     sorter.remove_left_behind(folder);
     s.dir_len = @intCast(folder.len);
+    s.arranged = arrangement(sources.shared.arenas[0], s, "arranged");
     sources.shared.in_use = true;
     open_index(sources, s);
     var result: Library = .{ .shared = sources.shared, .sources = sources, .state = s };
     result.lay_out();
     return result;
+}
+
+/// Books to be sorted in `arena`, their run files in `s`'s folder named `name`.
+fn arrangement(arena: []align(@alignOf(u32)) u8, s: *State, name: []const u8) sorter.Sorter {
+    assert(arena.len > view.element_bytes_max);
+    return .start(arena, s.dir(), name, view.element_bytes_max, &s.beats);
 }
 
 /// Makes the index's folder, if it isn't there. Without one the build fails, and the library is
@@ -989,7 +989,9 @@ fn open_index(sources: Sources, s: *State) void {
         .cover = cover_size,
         .kind_of = formats.kind,
     };
-    const arenas = view.arenas_in(sources.shared.items);
+    const arenas = &sources.shared.arenas;
+    assert(s.arranged.pushed == 0);
+    defer for (arenas) |arena| sources.budget.region.?.empty_block(arena);
     const wanted = builder.sources_now(scratch, places);
     var last: ?index.Index = index.Index.open(places.dir) catch null;
     if (last) |*ix| {
@@ -998,7 +1000,7 @@ fn open_index(sources: Sources, s: *State) void {
     if (s.ix == null) {
         const was = if (last) |*ix| ix else null;
         const t0 = os.now_us();
-        if (builder.build(&sources.shared.buffers, &arenas, scratch, places, wanted, was)) |ix| {
+        if (builder.build(&sources.shared.buffers, arenas, scratch, places, wanted, was)) |ix| {
             const ms = (os.now_us() - t0) / std.time.us_per_ms;
             log.info("library: index built, {d} books in {d} ms", .{ ix.header.count, ms });
             s.ix = ix;
@@ -1016,7 +1018,6 @@ fn open_index(sources: Sources, s: *State) void {
         });
     };
     mark_read_by_percent(ix, sources.state_dir);
-    s.sorted = false;
     assert(ix.header.count <= books_max);
 }
 
@@ -2621,15 +2622,13 @@ test "a build through the least memory writes the same index as through all of i
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
     const book = try path_in(&book_buffer, root, "documents/Book 2.epub");
     try test_set_series(&t, book, .{ .name = "Kindle 15", .index = 1 });
-    const items = t.shared.items;
-    defer t.shared.items = items;
-    const least_items = 2 * std.mem.alignForward(u32, builder.arena_bytes_min, 8) / 8;
+    const whole = t.shared.arenas;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const names = [_][]const u8{ "records", "text", "coming" };
     var written: [names.len][2][]const u8 = undefined;
-    for ([_][]index.Item{ items, items[0..least_items] }, 0..) |lent, round| {
-        t.shared.items = lent;
+    for ([_]builder.Arenas{ whole, test_least_of(whole) }, 0..) |lent, round| {
+        t.shared.arenas = lent;
         var library = try load(t.sources);
         defer library.deinit();
         library.arrived();
@@ -2651,7 +2650,88 @@ test "a build through the least memory writes the same index as through all of i
     for (written) |rounds| try std.testing.expectEqualSlices(u8, rounds[0], rounds[1]);
 }
 
-test "every order lists the books as the catalog sorts the same books in a list" {
+/// The start of each of `arenas`, as small as one may be.
+fn test_least_of(arenas: builder.Arenas) builder.Arenas {
+    const least = std.mem.alignForward(u32, builder.arena_bytes_min, @sizeOf(u32));
+    return .{ arenas[0][0..least], arenas[1][0..least] };
+}
+
+/// Every book of `library`'s index in `part`, in the order of their ids, copied into `alloc`.
+fn test_entries(
+    library: *Library,
+    alloc: std.mem.Allocator,
+    part: index.Part,
+) ![]const catalog.Entry {
+    var all: std.ArrayList(catalog.Entry) = .empty;
+    const ix = library.state.opened().?;
+    const ids = ix.header.ids(part);
+    for (ids.first..ids.first + ids.len) |id| {
+        const slot = try alloc.create(index.Slot);
+        ix.read(@intCast(id), slot);
+        try all.append(alloc, slot.entry);
+    }
+    assert(all.items.len == ids.len);
+    return all.items;
+}
+
+/// `library`'s books in `order` through `filter` and `words` are those of a list, `entries`,
+/// sorted and let through one by one.
+fn test_expect_as_listed(
+    library: *Library,
+    alloc: std.mem.Allocator,
+    entries: []const catalog.Entry,
+    order: catalog.Order,
+    filter: catalog.Filter,
+    words: []const u8,
+) !void {
+    test_arrange(library, order, filter, words);
+    const shown = try test_titles(library, alloc);
+    const sorted = try alloc.dupe(catalog.Entry, entries);
+    catalog.sort(sorted, order);
+    const through = library.state.through(library.sources.documents);
+    const hero = if (library_ui.heads(filter, words)) null else library.hero();
+    var at: u32 = 0;
+    for (sorted) |e| {
+        const leads = if (hero) |h| std.mem.eql(u8, h.path, e.path) else false;
+        if (leads or !catalog.lets_through(e, through)) continue;
+        try std.testing.expectEqualStrings(e.title, shown[at]);
+        at += 1;
+    }
+    try std.testing.expectEqual(shown.len, at);
+    if (filter != .all or words.len == 0) return;
+    const found = library.matches(words);
+    try std.testing.expectEqual(at > found.entries.len, found.more);
+    for (found.entries, shown[0..found.entries.len]) |e, title| {
+        try std.testing.expectEqualStrings(title, e.title);
+    }
+}
+
+/// The device's list of a library of `books`, some hidden, their dates, series and authors often
+/// alike.
+fn test_varied_rows(t: *const TestLibrary, alloc: std.mem.Allocator, books: u32) !void {
+    assert(books > 0);
+    var rows: std.ArrayList(u8) = .empty;
+    var names: std.ArrayList(u8) = .empty;
+    for (0..books) |i| {
+        const path = "/d/T{d} -- A -- Saga {d} #{d} -- Z.kfx";
+        const in_path = .{ i, i % 7, i % 5 + 1 };
+        const past_2106 = (1 << 32) + @as(u64, i);
+        const last: u64 = if (i % 13 == 0) past_2106 else i * 997 % 50;
+        const row = path ++ "\tTitle {d}\tAuthor{d}, Some\t{d}\t{d}\t0\t\t{d}\t{d}\n";
+        const cloud = @intFromBool(i % 9 == 0);
+        try rows.print(alloc, row, in_path ++ .{
+            i, i % 11, (i * 37) % 120, last, i * 31 % 40, cloud,
+        });
+        if (i % 17 == 0) try names.print(alloc, path ++ "\n", in_path);
+    }
+    try std.testing.expect(file.write_small(t.sources.catalog.path, rows.items));
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const hidden_path = try hidden.file_path(&path_buffer, t.sources.state_dir);
+    try std.testing.expect(file.write_small(hidden_path, names.items));
+}
+
+test "every order, filter and search lists the books as a list of them is sorted and let through" {
+    const more_than_the_least_memory_holds = 1500;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -2661,52 +2741,24 @@ test "every order lists the books as the catalog sorts the same books in a list"
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    var rows: std.ArrayList(u8) = .empty;
-    for (0..120) |i| {
-        const row = "{s}/documents/T{d} -- A -- Saga {d} #{d} -- Z.kfx\tTitle {d}\t" ++
-            "Author{d}, Some\t{d}\t{d}\t0\t\t{d}\t{d}\n";
-        const percent = (i * 37) % 120;
-        const series = .{ i % 7, i % 5 + 1 };
-        const cloud = @intFromBool(i % 9 == 0);
-        const past_2106 = (1 << 32) + @as(u64, i);
-        const last: u64 = if (i % 13 == 0) past_2106 else i * 997 % 5000;
-        try rows.print(alloc, row, .{
-            root, i, series[0], series[1], i, i % 11, percent, last, i * 31, cloud,
-        });
-    }
-    try std.testing.expect(file.write_small(t.sources.catalog.path, rows.items));
-    var library = try load(t.sources);
-    defer library.deinit();
-    const entries = blk: {
-        test_arrange(&library, .recent, .all, "");
-        var all: std.ArrayList(catalog.Entry) = .empty;
-        const ix = library.state.ix.?;
-        for (0..ix.header.count) |id| {
-            const e = ix.entry(@intCast(id));
-            var copy = e;
-            copy.title = try alloc.dupe(u8, e.title);
-            copy.path = try alloc.dupeSentinel(u8, e.path, 0);
-            copy.author = try alloc.dupe(u8, e.author);
-            if (e.series) |series| {
-                copy.series = .{ .name = try alloc.dupe(u8, series.name), .index = series.index };
+    try test_varied_rows(&t, alloc, more_than_the_least_memory_holds);
+    for ([_]builder.Arenas{ t.shared.arenas, test_least_of(t.shared.arenas) }, 0..) |lent, round| {
+        t.shared.arenas = lent;
+        var library = try load(t.sources);
+        defer library.deinit();
+        const through_runs = library.state.arranged.ranked != null;
+        try std.testing.expectEqual(round == 1, through_runs);
+        const listed = try test_entries(&library, alloc, .listed);
+        const hidden_books = try test_entries(&library, alloc, .hidden);
+        for (std.enums.values(catalog.Order)) |order| {
+            for ([_]catalog.Filter{ .all, .unread, .read, .downloaded, .articles }) |filter| {
+                try test_expect_as_listed(&library, alloc, listed, order, filter, "");
             }
-            try all.append(alloc, copy);
+            for ([_][]const u8{ "title 1", "SAGA 3", "author5", "nowhere" }) |words| {
+                try test_expect_as_listed(&library, alloc, listed, order, .all, words);
+            }
+            try test_expect_as_listed(&library, alloc, hidden_books, order, .hidden, "");
         }
-        break :blk all.items;
-    };
-    for (std.enums.values(catalog.Order)) |order| {
-        test_arrange(&library, order, .all, "");
-        const listed = try test_titles(&library, alloc);
-        catalog.sort(entries, order);
-        const hero_title = library.hero().?.title;
-        var at: u32 = 0;
-        for (entries) |e| {
-            const ahead_of_them = std.mem.eql(u8, e.title, hero_title);
-            if (ahead_of_them) continue;
-            try std.testing.expectEqualStrings(e.title, listed[at]);
-            at += 1;
-        }
-        try std.testing.expectEqual(listed.len, at);
     }
 }
 

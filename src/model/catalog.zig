@@ -205,8 +205,6 @@ pub const Entry = struct {
     /// Hidden from the library (model/hidden.zig): shown only among the hidden books,
     /// and offered to be shown again.
     hidden: bool = false,
-    /// The name its author sorts under (`surname`), found once a book, for sorting by author.
-    surname: []const u8 = "",
 
     pub fn is_read(e: Entry) bool {
         return Progress.of(e).is_read();
@@ -247,6 +245,14 @@ pub const Entry = struct {
     /// device dates a book as it downloads it too.
     pub fn last_read(e: Entry) u64 {
         return if (e.was_opened()) e.last else 0;
+    }
+
+    /// How lately it came to the reader's hand: when it was last read, or added, if that's
+    /// later. Coming down to the device doesn't change when a book of the account's was added.
+    pub fn latest(e: Entry) u64 {
+        const result = @max(e.last_read(), e.added);
+        assert(result >= e.added);
+        return result;
     }
 
     /// Started but not finished, which is what the hero leads with: opened, on any
@@ -319,15 +325,6 @@ pub const Order = enum {
     added,
     series,
 
-    /// Whether books sort in it by their numbers first (`before_by_numbers`), their
-    /// texts read only for a tie, or by their texts alone.
-    pub fn numbers_first(o: Order) bool {
-        return switch (o) {
-            .added, .recent, .progress => true,
-            .title, .author, .series => false,
-        };
-    }
-
     pub fn label(o: Order) []const u8 {
         const text = switch (o) {
             .recent => "Recent",
@@ -342,89 +339,32 @@ pub const Order = enum {
     }
 };
 
-/// Whether `a` goes before `b` in `order`: by their numbers where those tell, else by their
-/// texts. A book in the cloud, coming down or here is ordered alike, so it stays in its place.
-fn before(order: Order, a: Entry, b: Entry) bool {
-    if (before_by_numbers(order, .of(a), .of(b))) |by_numbers| return by_numbers;
-    return switch (order) {
-        .recent, .progress => by_title(a, b),
-        .title => by_title(a, b),
-        .author => by_author(a, b),
-        .series => by_series(a, b),
-        .added => @panic("when they were added always tells one book from another"),
-    };
-}
-
-/// What a book is ordered by before its texts, in the orders that go by numbers first
-/// (`Order.numbers_first`): when it was last read, when added, and how far through.
-pub const Numbers = struct {
-    last_read: u64,
-    added: u64,
-    stage: u2,
-    percent: u32,
-
-    pub fn of(e: Entry) Numbers {
-        const numbers: Numbers = .{
-            .last_read = e.last_read(),
-            .added = e.added,
-            .stage = stage(e),
-            .percent = e.percent,
-        };
-        assert(numbers.last_read <= e.last);
-        return numbers;
+/// Adds to `key` what puts book `e` in `order`, ahead of its title, which orders books alike in
+/// it. A series' `last` is set first (`series_run`).
+pub fn add_order(key: *Key, order: Order, e: *const Entry) void {
+    assert(key.len == 0);
+    switch (order) {
+        .title => {},
+        .added => key.add_number_falling(u64, e.added),
+        .recent => key.add_number_falling(u64, e.latest()),
+        .progress => {
+            const standing = stage(e.*);
+            key.add_number(u8, standing);
+            const under_way = standing == 0;
+            if (under_way) key.add_number_falling(u32, e.percent);
+            key.add_number_falling(u64, e.latest());
+        },
+        .series => {
+            key.add_number(u8, @intFromBool(e.series == null));
+            key.add_number_falling(u64, if (e.series) |s| s.last else e.latest());
+        },
+        .author => {
+            const name = surname(e.author);
+            key.add_number(u8, @intFromBool(name.len == 0));
+            key.add_text(name);
+            key.add_text(e.author);
+        },
     }
-
-    /// How lately the book came to the reader's hand: when it was last read, or added, if that's
-    /// later. Coming down to the device doesn't change when a book of the account's was added.
-    pub fn latest(n: Numbers) u64 {
-        const result = @max(n.last_read, n.added);
-        assert(result >= n.last_read);
-        assert(result >= n.added);
-        return result;
-    }
-};
-
-/// Whether `a` goes before `b` in `order` by their numbers alone, asked first as it reads no
-/// texts: null when only their texts can tell, a tie or an order by texts.
-pub fn before_by_numbers(order: Order, a: Numbers, b: Numbers) ?bool {
-    return switch (order) {
-        .added => a.added > b.added,
-        .recent => by_recent_numbers(a, b),
-        .progress => by_progress_numbers(a, b),
-        .title, .author, .series => null,
-    };
-}
-
-/// The book read or added most lately first (`Numbers.latest`); null for two at once,
-/// which go by title.
-fn by_recent_numbers(a: Numbers, b: Numbers) ?bool {
-    if (a.latest() != b.latest()) return a.latest() > b.latest();
-    return null;
-}
-
-/// The book read or added most lately first (`Numbers.latest`); a tie by title.
-fn by_recent(a: Entry, b: Entry) bool {
-    if (by_recent_numbers(.of(a), .of(b))) |by_numbers| return by_numbers;
-    return by_title(a, b);
-}
-
-/// Series first, the one read most lately at the top, each in its order; then the
-/// books outside any series, most recent first.
-fn by_series(a: Entry, b: Entry) bool {
-    const sa = a.series orelse {
-        const series_come_first = b.series != null;
-        if (series_come_first) return false;
-        return by_recent(a, b);
-    };
-    const sb = b.series orelse return true;
-    const key_a = series_key(sa);
-    const key_b = series_key(sb);
-    if (!unicode.eql_ignoring_case(key_a, key_b)) {
-        if (sa.last != sb.last) return sa.last > sb.last;
-        return unicode.less_ignoring_case(key_a, key_b);
-    }
-    const in_the_series_order = by_title(a, b);
-    return in_the_series_order;
 }
 
 /// A book's place in its series, for comparing: one that isn't a number (an EPUB can
@@ -478,14 +418,6 @@ fn stage(e: Entry) u2 {
     return if (e.was_opened()) 0 else 1;
 }
 
-/// Books under way first, furthest along at the top; within the rest, most recent;
-/// null for a tie, which goes by title.
-fn by_progress_numbers(a: Numbers, b: Numbers) ?bool {
-    if (a.stage != b.stage) return a.stage < b.stage;
-    if (a.stage == 0 and a.percent != b.percent) return a.percent > b.percent;
-    return by_recent_numbers(a, b);
-}
-
 /// What a book sorts under alphabetically: its series, so a series stays together,
 /// or else its title.
 fn title_key(e: Entry) []const u8 {
@@ -493,29 +425,39 @@ fn title_key(e: Entry) []const u8 {
     return series_key(s);
 }
 
-/// Alphabetical by series or title; within one, the books outside a series, then the series in
-/// its order, then by title. One key decides: a comparison at odds with itself crashes a sort.
-fn by_title(a: Entry, b: Entry) bool {
-    const ka = title_key(a);
-    const kb = title_key(b);
-    if (!unicode.eql_ignoring_case(ka, kb)) return unicode.less_ignoring_case(ka, kb);
-    if (a.series) |x| {
-        const y = b.series orelse return false;
-        if (series_place(x) != series_place(y)) return series_place(x) < series_place(y);
-    } else if (b.series != null) return true;
-    return unicode.less_ignoring_case(a.title, b.title);
-}
-
-/// Adds to `key` what puts book `e` in order by title, as `by_title` does.
+/// Adds to `key` what puts book `e` in order by title: by series or title; within one, the
+/// books outside a series, then the series in its order, then by title.
 pub fn add_title(key: *Key, e: *const Entry) void {
     key.add_text(title_key(e.*));
     key.add_number(u8, @intFromBool(e.series != null));
     if (e.series) |s| key.add_place(series_place(s));
     key.add_text(e.title);
+    assert(key.len > 0);
+}
+
+/// Books side by side in order by title, all of one series or one outside any: where they end,
+/// and when any of them was last read.
+pub const SeriesRun = struct { end: u32, last: u64 };
+
+/// The run of `books`, in order by title, that starts at the `first`th.
+pub fn series_run(books: anytype, first: u32) SeriesRun {
+    assert(first < books.count());
+    const first_book = books.at(first);
+    var run: SeriesRun = .{ .end = first + 1, .last = first_book.last_read() };
+    const mine = first_book.series orelse return run;
+    for (first + 1..books.count()) |i| {
+        const e = books.at(@intCast(i));
+        const theirs = e.series orelse break;
+        if (!same_series(theirs.name, mine.name)) break;
+        run.end += 1;
+        run.last = @max(run.last, e.last_read());
+    }
+    assert(run.end <= books.count());
+    return run;
 }
 
 /// A book's series: its name, never empty, and the book's place in it, 2 for "#2". `last`,
-/// when any book of it was last read, is set only by a sort by series (`series_last_max`).
+/// when any book of it was last read, is set only for an order by series (`series_run`).
 pub const Series = struct { name: []const u8, index: f32, last: u64 = 0 };
 
 /// What a book's file name says of it, for a book that gives no title of its own. A shared
@@ -775,121 +717,36 @@ pub fn surname(author: []const u8) []const u8 {
     return name[space + 1 ..];
 }
 
-/// By surname, then the rest of the name, then title, an author's series in order among their
-/// other books. Books with no author go last.
-fn by_author(a: Entry, b: Entry) bool {
-    const same_author = unicode.eql_ignoring_case(a.author, b.author);
-    if (same_author) return by_title(a, b);
-    const sa = a.surname;
-    const sb = b.surname;
-    if ((sa.len == 0) != (sb.len == 0)) return sb.len == 0;
-    if (!unicode.eql_ignoring_case(sa, sb)) return unicode.less_ignoring_case(sa, sb);
-    return unicode.less_ignoring_case(a.author, b.author);
-}
-
+/// Sorts `entries` as the library lists the same books: by title, and then, those alike kept in
+/// that order, by `order`.
 pub fn sort(entries: []Entry, order: Order) void {
-    sort_by(Entry, entries, order, Listed{});
+    assert(entries.len <= std.math.maxInt(u32));
+    std.mem.sort(Entry, entries, {}, by_title);
+    const books: InList = .{ .entries = entries };
+    var at: u32 = 0;
+    while (at < books.count()) {
+        const run = series_run(books, at);
+        for (entries[at..run.end]) |*e| {
+            if (e.series) |*series| series.last = run.last;
+        }
+        assert(run.end > at);
+        at = run.end;
+    }
+    std.mem.sort(Entry, entries, order, by_order);
 }
 
-/// A list of entries, for `sort_by`: each item is its own book.
-const Listed = struct {
-    /// An item's book, its series' `last` and its surname as last set.
-    pub fn entry(_: Listed, e: Entry) Entry {
-        return e;
-    }
-
-    /// What the book is ordered by before its texts: only what the order compares by need be
-    /// right, and it should be quicker to find than the entry.
-    pub fn numbers(_: Listed, e: Entry) Numbers {
-        return .of(e);
-    }
-
-    /// Readies an item for `numbers`, before a sort that goes by them first.
-    pub fn set_numbers(_: Listed, _: *Entry) void {}
-
-    /// Sets when any book of the item's series was last read, never past `series_last_max`:
-    /// only for a book in a series.
-    pub fn set_series_last(_: Listed, e: *Entry, last: u64) void {
-        assert(last <= series_last_max);
-        e.series.?.last = last;
-    }
-
-    /// Readies an item for a sort by author.
-    pub fn set_surname(_: Listed, e: *Entry) void {
-        e.surname = surname(e.author);
-    }
-};
-
-/// The latest `Series.last`, in seconds since 1970: 2106, which the library keeps in 4 bytes.
-/// A later time can only come from a broken file, and sorts as this one.
-pub const series_last_max: u64 = std.math.maxInt(u32);
-
-/// Sorts `items`, each standing for a book, as `order` has the books: entries, or ids of books
-/// kept elsewhere. `books` finds an item's book and readies items as `Listed` does.
-pub fn sort_by(comptime T: type, items: []T, order: Order, books: anytype) void {
-    assert(items.len <= std.math.maxInt(u32));
-    if (order.numbers_first()) {
-        for (items) |*item| books.set_numbers(item);
-    }
-    if (order == .series) series_last_set(T, items, books);
-    if (order == .author) {
-        for (items) |*item| books.set_surname(item);
-    }
-    const Books = @TypeOf(books);
-    const by = struct {
-        books: Books,
-        order: Order,
-
-        fn less(c: @This(), a: T, b: T) bool {
-            if (c.order.numbers_first()) {
-                const numbers_a = c.books.numbers(a);
-                const numbers_b = c.books.numbers(b);
-                const by_numbers = before_by_numbers(c.order, numbers_a, numbers_b);
-                if (by_numbers) |decided| return decided;
-            }
-            return before(c.order, c.books.entry(a), c.books.entry(b));
-        }
-    }{ .books = books, .order = order };
-    std.mem.sort(T, items, by, @TypeOf(by).less);
-    assert(std.sort.isSorted(T, items, by, @TypeOf(by).less));
+fn by_title(_: void, a: Entry, b: Entry) bool {
+    var keys: [2]Key = @splat(.{});
+    add_title(&keys[0], &a);
+    add_title(&keys[1], &b);
+    return std.mem.lessThan(u8, keys[0].bytes(), keys[1].bytes());
 }
 
-/// Gives each book of a series when any book of it was last read, for `by_series`. Sorted by
-/// series name first, so each series is one run of books, read in one pass.
-fn series_last_set(comptime T: type, items: []T, books: anytype) void {
-    const Books = @TypeOf(books);
-    const by_name = struct {
-        fn less(b: Books, x: T, y: T) bool {
-            return unicode.less_ignoring_case(group_key(b.entry(x)), group_key(b.entry(y)));
-        }
-    }.less;
-    std.mem.sort(T, items, books, by_name);
-    var run_first: u32 = 0;
-    for (1..items.len + 1) |i| {
-        const first = books.entry(items[run_first]);
-        const ends = i == items.len or
-            !unicode.eql_ignoring_case(group_key(books.entry(items[i])), group_key(first));
-        if (!ends) continue;
-        defer run_first = @intCast(i);
-        const outside_any_series = first.series == null;
-        if (outside_any_series) continue;
-        var latest: u64 = 0;
-        for (items[run_first..i]) |item| {
-            latest = @max(latest, @min(books.entry(item).last_read(), series_last_max));
-        }
-        for (items[run_first..i]) |*item| books.set_series_last(item, latest);
-    }
-    assert(run_first == items.len);
-}
-
-/// What `series_last_set` groups a book under: its series' key, or nothing (sorting
-/// first) for one outside any.
-fn group_key(e: Entry) []const u8 {
-    const s = e.series orelse return "";
-    const key = series_key(s);
-    const apart_from_those_outside_any = key.len > 0;
-    assert(apart_from_those_outside_any);
-    return key;
+fn by_order(order: Order, a: Entry, b: Entry) bool {
+    var keys: [2]Key = @splat(.{});
+    add_order(&keys[0], order, &a);
+    add_order(&keys[1], order, &b);
+    return std.mem.lessThan(u8, keys[0].bytes(), keys[1].bytes());
 }
 
 /// The name a series is grouped under: without its "The", ignoring case.
@@ -1347,6 +1204,22 @@ test "with nothing in progress the hero is the latest opened, or the first when 
     try std.testing.expectEqual(@as(u32, 0), pick_hero(InList{ .entries = &rows }).?);
 }
 
+test "a search lets through the books whose title, author or series has its words" {
+    const e: Entry = .{
+        .path = "/b",
+        .title = "Skeleton Crew",
+        .author = "King, Stephen",
+        .percent = 0,
+        .last = 1,
+        .series = .{ .name = "Saga", .index = 1 },
+    };
+    for ([_][]const u8{ "SKELETON", "king", "saga", "" }) |words| {
+        try std.testing.expect(lets_through(e, look(.all, words)));
+        try std.testing.expect(!lets_through(e, look(.read, words)));
+    }
+    try std.testing.expect(!lets_through(e, look(.all, "tolkien")));
+}
+
 test "a book sorts in the same place in the cloud, coming down and here, until it's read" {
     const read = Entry{
         .path = "/r",
@@ -1568,38 +1441,6 @@ test "sorting by title is the same from any order, one series named with and wit
     }
     const each_order_once = seen.count() == orders;
     try std.testing.expect(each_order_once);
-    for (0..rows.len) |i| for (0..rows.len) |j| {
-        const each_before_the_other = by_title(rows[i], rows[j]) and by_title(rows[j], rows[i]);
-        try std.testing.expect(!each_before_the_other);
-    };
-}
-
-test "books sort by their titles' keys as they do by title" {
-    const names = [_][]const u8{ "", "The Saga", "saga", "Élan", "élan", "a", "the", "\xc3b" };
-    const places = [_]f32{ std.math.nan(f32), -1, 0, -0.0, 1, 1.5, std.math.inf(f32) };
-    var prng = std.Random.DefaultPrng.init(5);
-    const random = prng.random();
-    for (0..4000) |_| {
-        var books: [2]Entry = undefined;
-        var keys: [2]Key = @splat(.{});
-        for (&books, &keys) |*e, *key| {
-            const series = names[random.uintLessThan(u32, names.len)];
-            e.* = .{
-                .path = "/b",
-                .title = names[random.uintLessThan(u32, names.len)],
-                .author = "",
-                .percent = 0,
-                .last = 0,
-                .series = if (series.len == 0) null else .{
-                    .name = series,
-                    .index = places[random.uintLessThan(u32, places.len)],
-                },
-            };
-            add_title(key, e);
-        }
-        const by_keys = std.mem.lessThan(u8, keys[0].bytes(), keys[1].bytes());
-        try std.testing.expectEqual(by_title(books[0], books[1]), by_keys);
-    }
 }
 
 /// The `n`th order of four things, by a Fisher-Yates shuffle whose choices are the digits of

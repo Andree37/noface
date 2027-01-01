@@ -172,6 +172,18 @@ pub const Region = struct {
         region.give_back(@alignCast(region.bytes[from..to]));
     }
 
+    /// Hands the pages wholly inside `block`, held still, back to the system, nothing in the block
+    /// kept.
+    pub fn empty_block(region: *Region, block: []u8) void {
+        assert(region.offset_of(block.ptr) + block.len <= region.bytes.len);
+        const page = std.heap.page_size_min;
+        const from = std.mem.alignForward(u32, region.offset_of(block.ptr), page);
+        const end: u32 = @intCast(region.offset_of(block.ptr) + block.len);
+        const to = std.mem.alignBackward(u32, end, page);
+        if (to <= from) return;
+        region.give_back(@alignCast(region.bytes[from..to]));
+    }
+
     /// Whether nothing is handed out: a bump region's end at its start.
     pub fn empty(region: *const Region) bool {
         assert(region.bytes.len > 0);

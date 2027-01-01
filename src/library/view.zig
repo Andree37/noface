@@ -1,197 +1,83 @@
-//! Looking through the library's index (index.zig): every book's id sorted in memory, 8
-//! bytes a book, as `model/catalog.zig` sorts a list; then, beside each, how many of the
-//! books up to it the filter and search let through, so a page is found by halves. The rest
-//! are each one pass over the records.
+//! Looking through the library's index (index.zig): the ids of the books a filter and a search
+//! let through, sorted by `model/catalog.zig`'s keys (sorter.zig) and found by rank. Ids are in
+//! order by title, which every other order goes by between books alike in it.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
+const Key = @import("../model/sort_key.zig").Key;
 const memory = @import("../base/memory.zig");
 const index = @import("index.zig");
 const builder = @import("builder.zig");
+const sorter = @import("sorter.zig");
 
-/// A book's id, and a number to go by: what `sort`, `count_through` and `page` work on.
-pub const Item = index.Item;
+/// A book in an arrangement, at most: its order's key, and its id.
+pub const element_bytes_max = sorter.element_bytes(Key.bytes_max, @sizeOf(u32));
 
 /// What the library uses beside its books read back, taken once at startup and used by one
-/// library at a time: an item for every book it can hold, and a build's buffers.
+/// library at a time: memory to sort books in, however many, and a build's buffers.
 pub const Shared = struct {
-    items: []Item,
+    /// A build's two. Between builds, the first is the library's arrangement's, and the second
+    /// a search's.
+    arenas: builder.Arenas,
     buffers: builder.Buffers,
     in_use: bool = false,
 
+    const arena_bytes: u32 = 16 << 20;
+
     /// What `init` takes, at most, its blocks rounded up to whole units of the region.
-    pub const bytes_max: u64 = @as(u64, index.books_max) * @sizeOf(Item) +
-        builder.Buffers.bytes_max + memory.unit_bytes;
+    pub const bytes_max: u64 = 2 * (arena_bytes + memory.unit_bytes) + builder.Buffers.bytes_max;
 
     pub fn init(s: *Shared, budget: *memory.Budget) !void {
-        s.* = .{
-            .items = try budget.untouched(Item, index.books_max),
-            .buffers = try builder.Buffers.init(budget),
-        };
-        assert(s.items.len == index.books_max);
+        s.* = .{ .arenas = undefined, .buffers = try builder.Buffers.init(budget) };
+        for (&s.arenas) |*arena| {
+            const words = try budget.untouched(u32, arena_bytes / @sizeOf(u32));
+            arena.* = std.mem.sliceAsBytes(words);
+            assert(arena.len == arena_bytes);
+        }
         assert(!s.in_use);
     }
 };
 
-/// Shared's items as a build's memory, and the merging of places', whose books are sorted after.
-pub fn arenas_in(items: []Item) builder.Arenas {
-    const bytes = std.mem.sliceAsBytes(items);
-    const half = bytes.len / 2;
-    return .{ bytes[0..half], @alignCast(bytes[half..]) };
-}
-
-/// The books of `ix` in `part` in `items`, sorted by `order`: as many of them as there are.
-pub fn sort(
+/// Sorts into `s`, empty, the ids of the books of `ix` in `part` that `through` lets through, but
+/// `leave_out`: each then found by its rank in `order`.
+pub fn arrange(
+    s: *sorter.Sorter,
     ix: *const index.Index,
-    items: []Item,
-    order: catalog.Order,
     part: index.Part,
-) []Item {
-    const ids = ix.header.ids(part);
-    assert(items.len >= ids.len);
-    const sorted = items[0..ids.len];
-    for (sorted, 0..) |*item, i| {
-        item.* = .{ .id = ids.first + @as(u32, @intCast(i)), .key = 0 };
-    }
-    catalog.sort_by(Item, sorted, order, Books{ .ix = ix, .order = order });
-    assert(sorted.len == ids.len);
-    return sorted;
-}
-
-/// The books of an index, for `catalog.sort_by`: by an item's key first, set to a number of
-/// the book's its order goes by, so that comparing two need read no record.
-const Books = struct {
-    ix: *const index.Index,
     order: catalog.Order,
-
-    pub fn entry(b: Books, item: Item) catalog.Entry {
-        assert(item.id < b.ix.header.records());
-        var e = b.ix.entry(item.id);
-        switch (b.order) {
-            .series => if (e.series) |*s| {
-                s.last = item.key;
-            },
-            .author => {
-                const surname: SurnameAt = @bitCast(item.key);
-                e.surname = e.author[surname.start..][0..surname.len];
-            },
-            .recent, .progress, .title, .added => {},
-        }
-        if (b.order == .author) assert(e.surname.len <= e.author.len);
-        return e;
-    }
-
-    /// What book `item` is compared by first, only what the order compares filled: from
-    /// its key (`set_numbers`), or its record.
-    pub fn numbers(b: Books, item: Item) catalog.Numbers {
-        assert(b.order.numbers_first());
-        assert(item.id < b.ix.header.records());
-        return switch (b.order) {
-            .recent => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
-            .added => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
-            .progress => .of(b.ix.numbers(item.id)),
-            .title, .author, .series => @panic("an order of texts compares no numbers first"),
-        };
-    }
-
-    /// Book `item`'s key set to the time its order compares first, in seconds since 1970, or
-    /// 0 in an order that goes by more than a key holds.
-    pub fn set_numbers(b: Books, item: *Item) void {
-        assert(b.order.numbers_first());
-        const max = catalog.series_last_max;
-        const of_book: catalog.Numbers = .of(b.ix.numbers(item.id));
-        item.key = switch (b.order) {
-            .recent => @intCast(@min(of_book.latest(), max)),
-            .added => @intCast(@min(of_book.added, max)),
-            .progress => 0,
-            .title, .author, .series => @panic("an order of texts sets no numbers"),
-        };
-        if (b.order == .recent) assert(item.key <= of_book.latest());
-    }
-
-    /// Where in its author's name a book's surname is, as an item's key.
-    const SurnameAt = packed struct(u32) { len: u16, start: u16 };
-
-    pub fn set_surname(b: Books, item: *Item) void {
-        assert(b.order == .author);
-        const author = b.ix.entry(item.id).author;
-        const surname = catalog.surname(author);
-        const start = @intFromPtr(surname.ptr) - @intFromPtr(author.ptr);
-        comptime assert(index.text_bytes_max <= std.math.maxInt(u16));
-        assert(start + surname.len <= author.len);
-        const at: SurnameAt = .{ .start = @intCast(start), .len = @intCast(surname.len) };
-        item.key = @bitCast(at);
-    }
-
-    /// Book `item`'s key set to when its series was last read, as `sort_by` gives it.
-    pub fn set_series_last(_: Books, item: *Item, last: u64) void {
-        comptime assert(catalog.series_last_max == std.math.maxInt(u32));
-        assert(last <= catalog.series_last_max);
-        item.key = @intCast(last);
-    }
-};
-
-/// Sets each item's key to how many of the books up to it `view` lets through, but
-/// `leave_out`: how many in all. `sorted` names books of `books` by id (`at`).
-pub fn count_through(
-    books: anytype,
-    sorted: []Item,
-    view: catalog.Through,
+    through: catalog.Through,
     leave_out: ?u32,
-) u32 {
-    assert(sorted.len <= books.count());
-    var through: u32 = 0;
-    for (sorted) |*item| {
-        const e = books.at(item.id);
-        if (item.id != leave_out and catalog.lets_through(e, view)) {
-            through += 1;
-        }
-        item.key = through;
+) sorter.Error!void {
+    assert(s.pushed == 0);
+    const books: InPart = .{ .ix = ix, .part = part };
+    var run: catalog.SeriesRun = .{ .end = 0, .last = 0 };
+    for (0..books.count()) |i| {
+        const place: u32 = @intCast(i);
+        if (order == .series and place == run.end) run = catalog.series_run(books, place);
+        const id = books.id(place);
+        var e = books.at(place);
+        if (id == leave_out or !catalog.lets_through(e, through)) continue;
+        if (e.series) |*series| series.last = run.last;
+        var key: Key = .{};
+        catalog.add_order(&key, order, &e);
+        try s.push(key.bytes(), std.mem.asBytes(&id));
     }
-    assert(through <= sorted.len);
-    return through;
+    try s.finish();
+    try s.rank();
+    assert(s.pushed <= books.count());
 }
 
-/// The ids of the books let through from the `first`th to before the `end`th, in order,
-/// into `ids`: how many. `sorted` holds their counts, as `count_through` set them.
-pub fn page(sorted: []const Item, first: u32, end: u32, ids: []u32) u32 {
+/// The ids of the books ranked from `first` to before `end` in `s`, as `arrange` left it, into
+/// `ids`: fewer when a run file can't be read.
+pub fn page(s: *sorter.Sorter, first: u32, end: u32, ids: []u32) []const u32 {
     assert(first <= end);
+    assert(end <= s.pushed);
     assert(end - first <= ids.len);
-    const count_of_first = first + 1;
-    var at = std.sort.lowerBound(Item, sorted, count_of_first, struct {
-        fn order(through: u32, item: Item) std.math.Order {
-            return std.math.order(through, item.key);
-        }
-    }.order);
-    var filled: u32 = 0;
-    var before: u32 = first;
-    for (sorted[at..]) |item| {
-        if (filled == end - first) break;
-        at += 1;
-        const let_through = item.key > before;
-        if (!let_through) continue;
-        assert(item.key == before + 1);
-        ids[filled] = item.id;
-        filled += 1;
-        before = item.key;
+    for (ids[0 .. end - first], first..) |*id, rank| {
+        id.* = s.at(u32, @intCast(rank)) catch return ids[0 .. rank - first];
     }
-    assert(filled <= end - first);
-    return filled;
+    return ids[0 .. end - first];
 }
-
-/// Every book of an index, listed and hidden alike, by id: for `count_through`.
-pub const ById = struct {
-    ix: *const index.Index,
-
-    pub fn count(b: ById) u32 {
-        return b.ix.header.records();
-    }
-
-    pub fn at(b: ById, id: u32) catalog.Entry {
-        assert(id < b.count());
-        return b.ix.entry(id);
-    }
-};
 
 /// The books of one part of an index, by their place in it, the first 0: for the catalog's
 /// rules that look through books, one part alone, and give back a place.
@@ -214,28 +100,6 @@ pub const InPart = struct {
         return ids.first + place;
     }
 };
-
-/// The ids of the first `ids.len` books of `sorted` whose title, author or series has
-/// `words`: how many there are, up to one more than fit.
-pub fn first_matches(
-    ix: *const index.Index,
-    sorted: []const Item,
-    words: []const u8,
-    ids: []u32,
-) u32 {
-    assert(words.len > 0);
-    assert(ids.len > 0);
-    var found: u32 = 0;
-    for (sorted) |item| {
-        if (!catalog.matches_query(ix.entry(item.id), words)) continue;
-        const fits = found < ids.len;
-        if (!fits) return found + 1;
-        ids[found] = item.id;
-        found += 1;
-    }
-    assert(found <= ids.len);
-    return found;
-}
 
 /// What the stats screen counts of the library, in one pass over the records.
 pub const Totals = struct {
@@ -266,77 +130,4 @@ pub fn totals(
     assert(t.books == ix.header.count);
     assert(t.finished + t.in_progress <= t.books);
     return t;
-}
-
-/// A view of the tests' books, in documents folder `/d`.
-fn test_through(filter: catalog.Filter, words: []const u8) catalog.Through {
-    return .{ .filter = filter, .words = words, .documents = "/d", .lists = &.every };
-}
-
-/// The indexes of `entries` `through` lets through, but `leave_out`, in order, as the
-/// library finds a page's books.
-fn test_shown(
-    entries: []const catalog.Entry,
-    through: catalog.Through,
-    leave_out: ?u32,
-    out: []u32,
-) u32 {
-    var items: [8]Item = undefined;
-    assert(entries.len <= items.len);
-    for (items[0..entries.len], 0..) |*item, i| item.* = .{ .id = @intCast(i), .key = 0 };
-    const books: catalog.InList = .{ .entries = entries };
-    const count = count_through(books, items[0..entries.len], through, leave_out);
-    return page(items[0..entries.len], 0, @min(count, @as(u32, @intCast(out.len))), out);
-}
-
-test "the books a view shows leave out the hero, and keep those the filter lets through" {
-    const rows = [_]catalog.Entry{
-        .{
-            .path = "/a",
-            .title = "Done",
-            .author = "",
-            .percent = 99,
-            .last = 3,
-            .finished = true,
-        },
-        .{ .path = "/b", .title = "Fresh", .author = "", .percent = 0, .last = 2 },
-        .{ .path = "/c", .title = "Now", .author = "", .percent = 34, .last = 1 },
-    };
-    const hero = catalog.pick_hero(catalog.InList{ .entries = &rows });
-    try std.testing.expectEqual(@as(u32, 2), hero.?);
-    var out: [3]u32 = undefined;
-    try std.testing.expectEqual(2, test_shown(&rows, test_through(.all, ""), hero, &out));
-    try std.testing.expectEqual(1, test_shown(&rows, test_through(.unread, ""), hero, &out));
-    try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(1, test_shown(&rows, test_through(.read, ""), hero, &out));
-    try std.testing.expectEqual(@as(u32, 0), out[0]);
-}
-
-test "the books a search shows are those whose title or author match" {
-    const rows = [_]catalog.Entry{
-        .{ .path = "/a", .title = "Artemis", .author = "Andy Weir", .percent = 0, .last = 1 },
-        .{
-            .path = "/b",
-            .title = "Skeleton Crew",
-            .author = "King, Stephen",
-            .percent = 0,
-            .last = 1,
-        },
-        .{
-            .path = "/c",
-            .title = "Project Hail Mary",
-            .author = "Andy Weir",
-            .percent = 100,
-            .last = 1,
-            .finished = true,
-        },
-    };
-    var out: [3]u32 = undefined;
-    try std.testing.expectEqual(2, test_shown(&rows, test_through(.all, "weir"), null, &out));
-    try std.testing.expectEqual(1, test_shown(&rows, test_through(.all, "SKELETON"), null, &out));
-    try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(1, test_shown(&rows, test_through(.read, "weir"), null, &out));
-    try std.testing.expectEqual(0, test_shown(&rows, test_through(.all, "tolkien"), null, &out));
-    var one: [1]u32 = undefined;
-    try std.testing.expectEqual(1, test_shown(&rows, test_through(.all, "weir"), null, &one));
 }

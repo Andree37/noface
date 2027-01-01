@@ -328,10 +328,6 @@ pub const Sources = extern struct {
     places: u64 = 0,
 };
 
-/// A book of the index, by id, with a number to sort it by: what the library sorts in
-/// memory, 8 bytes a book.
-pub const Item = struct { id: u32, key: u32 };
-
 /// A book read back: its entry, with its texts in `text`, and which record it is.
 pub const Slot = struct {
     entry: catalog.Entry = undefined,

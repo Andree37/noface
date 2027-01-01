@@ -328,10 +328,13 @@ pub const Touch = struct {
         return result;
     }
 
-    /// The front's tick, if it's due and the event loop's own work isn't, which goes first.
+    /// The front's tick, if it's due and was due before the event loop's own work: whichever
+    /// was due first goes first, so neither holds off the other.
     fn take_due(in: *Touch, loop_at_us: ?u64) ?Action {
-        const loop_due = if (loop_at_us) |at| now_us() >= at else false;
-        if (loop_due or !in.tick_due()) return null;
+        if (!in.tick_due()) return null;
+        const tick_at = in.last_tick + in.tick_us.?;
+        assert(tick_at <= now_us());
+        if (loop_at_us) |loop_at| if (loop_at <= tick_at) return null;
         return in.take_tick();
     }
 
@@ -934,7 +937,7 @@ test "the event loop's own work due ends the wait, and the front's ticks keep th
     try std.testing.expectEqual(counted_from, in.panel.last_tick);
 }
 
-test "the event loop's own work goes before a tick due as well, which is due still" {
+test "the event loop's own work goes before a tick due no sooner, which is due still" {
     var told: TestEvents.Heard = .{};
     var pipes: [2][2]i32 = undefined;
     var in = try test_input(&told, &pipes);
@@ -942,11 +945,34 @@ test "the event loop's own work goes before a tick due as well, which is due sti
     in.panel.last_tick = 0;
     in.panel.tick_us = 1;
     var wakes: Wakes = .none;
-    wakes.loop_at_us = now_us();
+    wakes.loop_at_us = in.panel.last_tick + in.panel.tick_us.?;
     try std.testing.expectEqual(null, next_action(TestEvents, TestInput, &in, wakes));
     wakes.loop_at_us = null;
     const ticked = next_action(TestEvents, TestInput, &in, wakes);
     try std.testing.expectEqual(Action.tick, ticked.?);
+}
+
+test "work always due and ticks always due are each done every other turn" {
+    const saved_us = os.fake_us;
+    defer os.fake_us = saved_us;
+    os.fake_us = std.time.us_per_s;
+    const every_us = 1;
+    const turn_takes_us = 10 * every_us;
+    var panel = gestures.test_input();
+    panel.last_tick = now_us();
+    panel.tick_us = every_us;
+    var loop_at_us = now_us() + every_us;
+    var ticks: u32 = 0;
+    const turns = 10;
+    for (0..turns) |_| {
+        os.fake_us = now_us() + turn_takes_us;
+        if (panel.take_due(loop_at_us) == null) {
+            loop_at_us = now_us() + every_us;
+        } else {
+            ticks += 1;
+        }
+    }
+    try std.testing.expectEqual(turns / 2, ticks);
 }
 
 test "a wait lasts no longer than until the event loop's own work is due" {

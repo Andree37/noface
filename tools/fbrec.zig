@@ -46,11 +46,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const seconds = try std.fmt.parseInt(u32, std.mem.sliceTo(argv[1], 0), 10);
     const frames_per_second = try std.fmt.parseInt(u32, std.mem.sliceTo(argv[2], 0), 10);
     const scale = try std.fmt.parseInt(u32, std.mem.sliceTo(argv[3], 0), 10);
-    if (frames_per_second == 0 or scale == 0) return error.Usage;
+    const step_us = try frame_step_us(frames_per_second);
 
     const screen = try Screen.open();
-    const width_out = screen.width / scale;
-    const height_out = screen.height / scale;
+    const width_out = try scaled_down(screen.width, scale);
+    const height_out = try scaled_down(screen.height, scale);
 
     const rc = linux.open(argv[4], .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
     if (core.os.failed(rc)) return error.CantWrite;
@@ -90,28 +90,53 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const pixels = width_out * height_out;
     const frame = try std.heap.page_allocator.alloc(u8, frame_header_size + pixels);
     const written = try std.heap.page_allocator.alloc(u8, pixels);
-    const frames = record(&recording, frame, written, seconds, frames_per_second);
+    const frames = record(&recording, frame, written, seconds, step_us);
     const said = .{ frames.taken, frames.written, width_out, height_out };
     std.debug.print("fbrec: {d} frames taken, {d} written, of {d}x{d}\n", said);
+}
+
+/// How long after a frame the next is taken, for `frames_per_second`: more than one a
+/// microsecond is refused.
+fn frame_step_us(frames_per_second: u32) error{Usage}!u64 {
+    if (frames_per_second == 0) return error.Usage;
+    if (frames_per_second > std.time.us_per_s) return error.Usage;
+    return std.time.us_per_s / frames_per_second;
+}
+
+/// How many of a side's `pixels` are kept, one of every `scale`: a scale that keeps none is
+/// refused.
+fn scaled_down(pixels: u32, scale: u32) error{Usage}!u32 {
+    if (scale == 0) return error.Usage;
+    if (scale > pixels) return error.Usage;
+    return pixels / scale;
+}
+
+test "a scale past the screen's side, or frames faster than the clock, are refused" {
+    const side = core.style.screen.width_px;
+    try std.testing.expectEqual(1, try scaled_down(side, side));
+    try std.testing.expectError(error.Usage, scaled_down(side, side + 1));
+    try std.testing.expectError(error.Usage, scaled_down(side, 0));
+    try std.testing.expectEqual(1, try frame_step_us(std.time.us_per_s));
+    try std.testing.expectError(error.Usage, frame_step_us(std.time.us_per_s + 1));
+    try std.testing.expectError(error.Usage, frame_step_us(0));
 }
 
 /// How many frames a recording took, and how many of them it wrote: the others were the
 /// same as the one written before them.
 const Frames = struct { taken: u32 = 0, written: u32 = 0 };
 
-/// Takes frames for `seconds`, `frames_per_second` of them a second, and writes each that
-/// differs from the one written before it, kept in `written`, and the last.
+/// Takes frames for `seconds`, one every `step_us`, and writes each that differs from the one
+/// written before it, kept in `written`, and the last.
 fn record(
     recording: *const Recording,
     frame: []u8,
     written: []u8,
     seconds: u32,
-    frames_per_second: u32,
+    step_us: u64,
 ) Frames {
-    assert(frames_per_second > 0);
+    assert(step_us > 0);
     assert(frame.len == frame_header_size + written.len);
     var row: [row_size_max]u8 = undefined;
-    const step_us: u64 = 1_000_000 / frames_per_second;
     const end_us = now_us() + @as(u64, seconds) * 1_000_000;
     var next_us = now_us();
     var frames: Frames = .{};

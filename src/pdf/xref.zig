@@ -667,15 +667,11 @@ fn dict_type(tokens: *Lexer) ?[]const u8 {
     return null;
 }
 
-/// The longest spelling, its escapes counted, of a name a scan asks about (`name_is`).
-const spelling_max = 16;
-
 /// Whether the name `raw`, as the file spells it, is `want` once its `#xx` escapes are
-/// undone.
-fn name_is(raw: []const u8, want: []const u8) bool {
-    assert(want.len > 0);
-    var buffer: [spelling_max]u8 = undefined;
-    assert(want.len <= buffer.len);
+/// undone: at its longest, every byte of it is one.
+fn name_is(raw: []const u8, comptime want: []const u8) bool {
+    comptime assert(want.len > 0);
+    var buffer: [want.len * object.name_escape_bytes]u8 = undefined;
     if (raw.len > buffer.len) return false;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
     const unescaped = object.name(fixed.allocator(), raw) catch return false;
@@ -739,6 +735,8 @@ test "a file with no trailer has its last catalog for its root, however its type
     try std.testing.expectEqual(1, try test_root(alloc, test_lost_table("")));
     const later = "2 0 obj\n<< /Kids [<< /Type /Page >>] /Type /C#61talog >>\nendobj\n";
     try std.testing.expectEqual(2, try test_root(alloc, test_lost_table(later)));
+    const all_escapes = "2 0 obj\n<< /#54#79#70#65 /#43#61#74#61#6c#6F#67 >>\nendobj\n";
+    try std.testing.expectEqual(2, try test_root(alloc, test_lost_table(all_escapes)));
     const of_no_catalog = "%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\n";
     try std.testing.expectError(error.Malformed, read(alloc, of_no_catalog));
 }

@@ -83,15 +83,18 @@ const escape_bytes = "%20".len;
 /// The byte escaped at `at`, or null: a '%' without two hex digits after it is itself.
 fn escaped_byte(text: []const u8, at: u32) ?u8 {
     if (text[at] != '%' or text.len - at < escape_bytes) return null;
-    return std.fmt.parseInt(u8, text[at + 1 ..][0 .. escape_bytes - 1], 16) catch null;
+    const high = std.fmt.charToDigit(text[at + 1], 16) catch return null;
+    const low = std.fmt.charToDigit(text[at + 2], 16) catch return null;
+    return high * 16 + low;
 }
 
 test "a '%' without two hex digits after it stays as it is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const cases = [_][2][]const u8{
-        .{ "a%20b", "a b" }, .{ "%41", "A" },       .{ "100%", "100%" },
-        .{ "5%2", "5%2" },   .{ "%zz%20", "%zz " },
+        .{ "a%20b", "a b" }, .{ "%41", "A" },         .{ "100%", "100%" },
+        .{ "5%2", "5%2" },   .{ "%zz%20", "%zz " },   .{ "%+f", "%+f" },
+        .{ "%-0", "%-0" },   .{ "%C3%a9", "\u{e9}" },
     };
     for (cases) |case| {
         try std.testing.expectEqualStrings(case[1], try unescape(arena.allocator(), case[0]));

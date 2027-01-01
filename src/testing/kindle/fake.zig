@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("../../base/path.zig").path_in;
 const paths = @import("../../kindle/paths.zig");
+const CurlExit = @import("../../kindle/curl.zig").Exit;
 const process = @import("../../sys/process.zig");
 const annotation_db = @import("../../kindle/annotation_db.zig");
 const status = @import("../../kindle/status.zig");
@@ -36,9 +37,6 @@ const sync_call = "com.lab126.quickactions syncAndCheck 1";
 /// What it says of a sync's state, always: one asked for shows as under way in noface till
 /// the panel gives it up.
 const sync_state_idle = "0";
-/// The code curl gives for an HTTP error, as for an address with no page (curl's manual,
-/// "EXIT CODES").
-const curl_http_error: u32 = 22;
 const lights_service = "com.lab126.powerd";
 const download_action = "com.lab126.readnow kppDownloadAction";
 const mark_action = "com.lab126.readnow kppMarkAsReadAction";
@@ -685,7 +683,7 @@ pub const FakeKindle = struct {
         assert(argv.len > 0);
         k.record_bytes("spawn ");
         k.record(argv);
-        return k.web.ran(argv, curl_http_error);
+        return k.web.ran(argv, @backingInt(CurlExit.http_error));
     }
 
     /// A command that writes to the annotation database, from the SQL file.

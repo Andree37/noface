@@ -546,8 +546,9 @@ pub const Style = struct {
 
     /// The body's, as `said`, its size and margins the page's, which are the reader's.
     pub fn of_body(said: *const Said) Style {
-        var style: Style = .of(&.{}, said);
-        style.rem = 1;
+        var of_page = said.*;
+        of_page.size = null;
+        var style: Style = .of(&.{}, &of_page);
         style.left = 0;
         style.right = 0;
         assert(style.look(style.rem).size == book.normal_size);
@@ -1021,7 +1022,7 @@ pub const Usual = struct {
     sizes: [book.size_scales.len]u64 = @splat(0),
     /// By where the line furthest left starts.
     lefts: [insets]u64 = @splat(0),
-    /// The first lines', of paragraphs where none starts out to the left.
+    /// The first lines', of blocks where none hangs out to the left.
     first_lines: [insets]u64 = @splat(0),
     rights: [insets]u64 = @splat(0),
 
@@ -1034,8 +1035,7 @@ pub const Usual = struct {
         assert(look.right < insets);
         usual.sizes[look.size] += characters;
         usual.lefts[edge_of(look)] += characters;
-        const first_line = look.first_line orelse 0;
-        if (first_line >= 0) usual.first_lines[@intCast(first_line)] += characters;
+        if (!look.hangs) usual.first_lines[@intCast(look.first_line orelse 0)] += characters;
         usual.rights[look.right] += characters;
     }
 
@@ -1104,9 +1104,11 @@ pub const Usual = struct {
             const largest: i32 = book.size_scales.len - 1;
             p.look.size = @intCast(std.math.clamp(p.look.size + up, 0, largest));
             assert(p.look.size < book.size_scales.len);
-            p.look.left -|= left;
+            const edge = edge_of(&p.look);
+            const in_from_edge = p.look.left - edge;
+            p.look.left = (edge -| left) + in_from_edge;
             p.look.right -|= right;
-            if (p.look.first_line == first_line) p.look.first_line = null;
+            if (!p.look.hangs and p.look.first_line == first_line) p.look.first_line = null;
         }
     }
 };
@@ -1221,17 +1223,44 @@ test "the size and margins most of a book is set at are the reader's own" {
     try std.testing.expectEqual(@as(u16, 0), paragraphs[2].look.left);
 }
 
+test "a body's indent in ems is of the reader's size, whatever size the book gives the body" {
+    const said: Said = .{ .size = .{ .own = 0.75 }, .first_line = .{ .value = .{ .own = 1.5 } } };
+    const body: Style = .of_body(&said);
+    try std.testing.expectEqual(@as(i16, 15), body.first_line());
+    try std.testing.expectEqual(@as(f32, 1), body.rem);
+}
+
+test "a hanging block's later lines start where it does, though others' have no indent" {
+    var paragraphs = [_]book.Paragraph{
+        .{ .text = "prose", .look = .{ .first_line = 0 } },
+        .{ .text = "after a break", .look = .{ .left = 20, .first_line = 0, .hangs = true } },
+    };
+    var usual: Usual = .{};
+    for (&paragraphs) |*p| usual.count(&p.look, @intCast(p.text.len));
+    usual.settle(&paragraphs);
+    try std.testing.expectEqual(null, paragraphs[0].look.first_line);
+    try std.testing.expectEqual(@as(?i16, 0), paragraphs[1].look.first_line);
+}
+
 test "most paragraphs' first line is the reader's own, a hanging one's place its book's" {
     const Case = struct { u16, i16, u32, u16, ?i16 };
     const novel = [_]Case{ .{ 0, 15, 100, 0, null }, .{ 0, 0, 10, 0, 0 }, .{ 0, 30, 5, 0, 30 } };
     const poem = [_]Case{
-        .{ 50, -30, 90, 30, -30 }, .{ 20, 0, 9, 0, null }, .{ 10, -20, 1, 0, -20 },
+        .{ 50, -30, 90, 30, -30 }, .{ 20, 0, 9, 0, null }, .{ 10, -20, 1, 10, -20 },
     };
-    for ([_][]const Case{ &novel, &poem }) |cases| {
+    const with_entries = [_]Case{
+        .{ 20, 0, 90, 0, null }, .{ 25, -15, 9, 15, -15 }, .{ 20, -20, 1, 20, -20 },
+    };
+    for ([_][]const Case{ &novel, &poem, &with_entries }) |cases| {
         var usual: Usual = .{};
         var paragraphs: [novel.len]book.Paragraph = undefined;
         for (cases, &paragraphs) |case, *p| {
-            p.* = .{ .text = "a line", .look = .{ .left = case[0], .first_line = case[1] } };
+            const hangs = case[1] < 0;
+            p.* = .{ .text = "a line", .look = .{
+                .left = case[0],
+                .first_line = case[1],
+                .hangs = hangs,
+            } };
             usual.count(&p.look, case[2]);
         }
         usual.settle(&paragraphs);

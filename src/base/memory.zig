@@ -73,13 +73,30 @@ comptime {
     assert(unit_bytes % std.heap.page_size_max == 0);
 }
 
+/// Where a bump region's blocks end, a multiple of this: blocks at alignments up to it, freed
+/// last first, leave nothing between them.
+pub const bump_align: u32 = @alignOf(u64);
+
+comptime {
+    assert(unit_bytes % bump_align == 0);
+}
+
+/// The bytes a block of `len` takes of a bump region, which its budget counts: up to where
+/// the next may start.
+pub fn bump_room(len: u64) u64 {
+    assert(len > 0);
+    const room = std.mem.alignForward(u64, len, bump_align);
+    assert(room - len < bump_align);
+    return room;
+}
+
 /// Address space taken from the system once, at startup, its pages coming in as they're
 /// first touched, handed out in blocks as its kind says.
 pub const Region = struct {
     name: []const u8,
     kind: Kind,
     bytes: []align(unit_bytes) u8,
-    /// A bump region's: where the next block goes.
+    /// A bump region's: where the next block goes, a multiple of `bump_align`.
     end: u32 = 0,
     /// The furthest `end` has been, ever.
     end_peak: u32 = 0,
@@ -199,16 +216,29 @@ pub const Region = struct {
         };
     }
 
-    /// Takes back a block `take` handed out, at its current length: the bytes it took back,
-    /// on a bump region its last block's alone.
+    /// The bytes its budget counts for a block of `len`: on a bump region, all the room the
+    /// block takes.
+    fn counted(region: *const Region, len: u64) u64 {
+        assert(len > 0);
+        assert(region.bytes.len > 0);
+        return switch (region.kind) {
+            .bump => bump_room(len),
+            .heap => len,
+        };
+    }
+
+    /// Takes back a block `take` handed out, at its current length: the bytes it took back, as
+    /// `counted`, on a bump region its last block's alone.
     fn give(region: *Region, block: []u8, alignment: Alignment) u64 {
         const at = region.offset_of(block.ptr);
         assert(at + block.len <= region.bytes.len);
         switch (region.kind) {
             .bump => {
-                if (at + block.len != region.end) return 0;
+                if (!region.is_last(block)) return 0;
+                const room = region.end - at;
+                assert(room == region.counted(block.len));
                 region.end = at;
-                return block.len;
+                return room;
             },
             .heap => {
                 const size = slot_size(block.len, alignment.toByteUnits()).?;
@@ -233,7 +263,7 @@ pub const Region = struct {
             .bump => {
                 if (!region.is_last(block)) return new_len <= block.len;
                 if (at + new_len > region.bytes.len) return false;
-                region.bump_to(at + @as(u32, @intCast(new_len)));
+                region.bump_past(at, @intCast(new_len));
                 return true;
             },
             .heap => {
@@ -248,10 +278,12 @@ pub const Region = struct {
         }
     }
 
-    /// Whether `block` ends where the bump region does: the one block it takes back.
+    /// Whether `block` is the last the bump region handed out: the one block it takes back.
     fn is_last(region: *const Region, block: []u8) bool {
         assert(region.kind == .bump);
-        return region.offset_of(block.ptr) + block.len == region.end;
+        const at = region.offset_of(block.ptr);
+        assert(at % bump_align == 0);
+        return at + bump_room(block.len) == region.end;
     }
 
     /// Starts the region's peak again from what it holds now: a book's own, as it opens.
@@ -266,12 +298,15 @@ pub const Region = struct {
         assert(std.math.isPowerOfTwo(align_bytes));
         const start = std.mem.alignForward(u32, region.end, align_bytes);
         if (@as(u64, start) + len > region.bytes.len) return null;
-        region.bump_to(start + len);
+        region.bump_past(start, len);
         return region.bytes.ptr + start;
     }
 
-    fn bump_to(region: *Region, end: u32) void {
+    /// The region's end put past its last block, `len` bytes at `start`.
+    fn bump_past(region: *Region, start: u32, len: u32) void {
         assert(region.kind == .bump);
+        assert(start % bump_align == 0);
+        const end: u32 = @intCast(start + bump_room(len));
         assert(end <= region.bytes.len);
         region.end = end;
         region.end_peak = @max(region.end_peak, end);
@@ -539,7 +574,7 @@ pub const Budget = struct {
     pub fn mark(budget: *const Budget) Mark {
         const region = budget.region.?;
         assert(region.kind == .bump);
-        assert(budget.live <= region.end);
+        budget.assert_held();
         return .{ .end = region.end, .live = budget.live, .stranded = budget.stranded };
     }
 
@@ -610,17 +645,41 @@ pub const Budget = struct {
         assert(budget.live <= budget.peak);
     }
 
-    /// Counts a block that went from `old_len` bytes to `new_len`, of which `taken_back`
-    /// the region took back when it shrank.
-    fn resized(budget: *Budget, old_len: u64, new_len: u64, taken_back: u64) void {
-        assert(old_len <= budget.live);
-        if (new_len > old_len) {
+    /// The bytes counted for a block of `len`: what its region takes for it, as its region
+    /// says.
+    fn counted(budget: *const Budget, len: u64) u64 {
+        const bytes = if (budget.region) |region| region.counted(len) else len;
+        assert(bytes >= len);
+        return bytes;
+    }
+
+    /// What a budget on a bump region counts is within what the region has handed out.
+    fn assert_held(budget: *const Budget) void {
+        assert(budget.live <= budget.limit);
+        assert(budget.stranded <= budget.live);
+        const region = budget.region orelse return;
+        if (region.kind == .bump) assert(budget.live <= region.end);
+    }
+
+    /// Whether a block counted as `old` bytes may be counted as `new`.
+    fn may_resize(budget: *const Budget, old: u64, new: u64) bool {
+        assert(old <= budget.live);
+        assert(new > 0);
+        return new <= old or budget.has_room(new - old);
+    }
+
+    /// Counts a block that went from `old` counted bytes to `new`, of which `taken_back` the
+    /// region took back when it shrank.
+    fn resized(budget: *Budget, old: u64, new: u64, taken_back: u64) void {
+        assert(old <= budget.live);
+        if (new > old) {
             assert(taken_back == 0);
-            budget.grew(new_len - old_len);
+            budget.grew(new - old);
         } else {
-            budget.let_go(old_len - new_len, taken_back);
+            budget.let_go(old - new, taken_back);
         }
-        assert(new_len <= budget.live);
+        assert(new <= budget.live);
+        budget.assert_held();
     }
 
     /// `freed` bytes this budget handed out are free again, `taken_back` of them taken back by
@@ -635,7 +694,8 @@ pub const Budget = struct {
     fn alloc(context: *anyopaque, len: usize, alignment: Alignment, return_address: usize) ?[*]u8 {
         const budget: *Budget = @ptrCast(@alignCast(context));
         assert(budget.live <= budget.limit);
-        if (!budget.fits(len)) return null;
+        const bytes = budget.counted(len);
+        if (!budget.fits(bytes)) return null;
         const taken = if (budget.region) |region|
             region.take(len, alignment)
         else
@@ -644,9 +704,9 @@ pub const Budget = struct {
             budget.refuse("out of room in its region");
             return null;
         };
-        budget.grew(len);
+        budget.grew(bytes);
         budget.allocations += 1;
-        assert(budget.live <= budget.limit);
+        budget.assert_held();
         return pointer;
     }
 
@@ -658,16 +718,16 @@ pub const Budget = struct {
         return_address: usize,
     ) bool {
         const budget: *Budget = @ptrCast(@alignCast(context));
-        assert(memory.len <= budget.live);
-        if (new_len > memory.len and !budget.has_room(new_len - memory.len)) return false;
+        const old = budget.counted(memory.len);
+        const new = budget.counted(new_len);
+        if (!budget.may_resize(old, new)) return false;
         const taken_back = budget.taken_back_by_resize(memory, new_len);
         const done = if (budget.region) |region|
             region.resize(memory, alignment, new_len)
         else
             budget.system().rawResize(memory, alignment, new_len, return_address);
         if (!done) return false;
-        budget.resized(memory.len, new_len, taken_back);
-        assert(budget.live <= budget.limit);
+        budget.resized(old, new, taken_back);
         return true;
     }
 
@@ -679,16 +739,16 @@ pub const Budget = struct {
         return_address: usize,
     ) ?[*]u8 {
         const budget: *Budget = @ptrCast(@alignCast(context));
-        assert(memory.len <= budget.live);
-        if (new_len > memory.len and !budget.has_room(new_len - memory.len)) return null;
+        const old = budget.counted(memory.len);
+        const new = budget.counted(new_len);
+        if (!budget.may_resize(old, new)) return null;
         const taken_back = budget.taken_back_by_resize(memory, new_len);
         const moved = if (budget.region) |region|
             (if (region.resize(memory, alignment, new_len)) memory.ptr else null)
         else
             budget.system().rawRemap(memory, alignment, new_len, return_address);
         const pointer = moved orelse return null;
-        budget.resized(memory.len, new_len, taken_back);
-        assert(budget.live <= budget.limit);
+        budget.resized(old, new, taken_back);
         return pointer;
     }
 
@@ -696,7 +756,8 @@ pub const Budget = struct {
     /// which `system` would refuse.
     fn free(context: *anyopaque, memory: []u8, alignment: Alignment, return_address: usize) void {
         const budget: *Budget = @ptrCast(@alignCast(context));
-        assert(memory.len <= budget.live);
+        const bytes = budget.counted(memory.len);
+        assert(bytes <= budget.live);
         assert(budget.allocations > 0);
         const taken_back = if (budget.region) |region|
             region.give(memory, alignment)
@@ -704,17 +765,19 @@ pub const Budget = struct {
             budget.child.?.rawFree(memory, alignment, return_address);
             break :taken_back memory.len;
         };
-        budget.let_go(memory.len, taken_back);
+        budget.let_go(bytes, taken_back);
+        budget.assert_held();
     }
 
     /// The bytes a region takes back should `memory` shrink to `new_len`: none from a bump
     /// region's block before its last.
     fn taken_back_by_resize(budget: *const Budget, memory: []u8, new_len: u64) u64 {
         if (new_len >= memory.len) return 0;
-        const region = budget.region orelse return memory.len - new_len;
+        const less = budget.counted(memory.len) - budget.counted(new_len);
+        const region = budget.region orelse return less;
         return switch (region.kind) {
-            .heap => memory.len - new_len,
-            .bump => if (region.is_last(memory)) memory.len - new_len else 0,
+            .heap => less,
+            .bump => if (region.is_last(memory)) less else 0,
         };
     }
 };
@@ -857,6 +920,126 @@ test "a bump region's last block grows where it is, and comes back when freed" {
     try std.testing.expectEqual(@as(u64, 0), b.live);
 }
 
+test "blocks a bump region frees last first are all taken back, at alignments up to 8" {
+    var region = try Region.reserve("test", .bump, unit_bytes);
+    defer region.release();
+    var b = Budget{ .name = "test", .region = &region, .limit = unit_bytes };
+    const a = b.allocator();
+    const kept = try a.alloc(u8, 3);
+    const end = region.end;
+    const odd = try a.alloc(u8, 5);
+    const wide = try a.alloc(u64, 2);
+    const one = try a.alloc(u8, 1);
+    const half = try a.alloc(u32, 3);
+    a.free(half);
+    a.free(one);
+    a.free(wide);
+    a.free(odd);
+    try std.testing.expectEqual(end, region.end);
+    try std.testing.expectEqual(bump_room(kept.len), b.live);
+    try std.testing.expectEqual(0, b.stranded);
+}
+
+test "a block shrunk under another is counted by its room, all of it taken back when freed" {
+    var region = try Region.reserve("test", .bump, unit_bytes);
+    defer region.release();
+    var b = Budget{ .name = "test", .region = &region, .limit = unit_bytes };
+    const a = b.allocator();
+    var block = try a.alloc(u8, 2 * bump_align);
+    const above = try a.alloc(u8, bump_align);
+    const within_its_room = bump_align + 1;
+    try std.testing.expect(a.resize(block, within_its_room));
+    block.len = within_its_room;
+    try std.testing.expectEqual(0, b.stranded);
+    a.free(above);
+    a.free(block);
+    try std.testing.expectEqual(0, b.mark().live);
+    try std.testing.expect(region.empty());
+    b.restart();
+}
+
+test "a budget alone on a bump region counts to its end, whatever's resized and freed" {
+    var region = try Region.reserve("test", .bump, unit_bytes);
+    defer region.release();
+    var b = Budget{ .name = "test", .region = &region, .limit = unit_bytes / 2 };
+    var prng = std.Random.DefaultPrng.init(58);
+    const random = prng.random();
+    var blocks: RandomBlocks = .{ .budget = &b };
+    for (0..100) |_| {
+        for (0..200) |_| {
+            try blocks.step(random);
+            try std.testing.expectEqual(region.end, b.mark().live);
+        }
+        while (blocks.count > 0) {
+            blocks.free(blocks.count - 1);
+            try std.testing.expectEqual(region.end, b.mark().live);
+        }
+        b.reset(.keep);
+        b.restart();
+    }
+}
+
+/// Blocks of a test's budget, in the order they were handed out, at every alignment up to
+/// `bump_align`.
+const RandomBlocks = struct {
+    budget: *Budget,
+    blocks: [32]Block = undefined,
+    count: u32 = 0,
+
+    const Block = struct { memory: []u8, alignment: Alignment };
+    const len_max = 5 * bump_align;
+
+    /// One block handed out, resized or freed, or one handed out and rewound.
+    fn step(blocks: *RandomBlocks, random: std.Random) !void {
+        assert(blocks.count <= blocks.blocks.len);
+        const len = random.intRangeAtMost(u32, 1, len_max);
+        if (blocks.count == 0) return blocks.add(random, len);
+        const last = blocks.count - 1;
+        const at = if (random.boolean()) last else random.uintAtMost(u32, last);
+        switch (random.uintLessThan(u32, 4)) {
+            0 => if (blocks.count < blocks.blocks.len) try blocks.add(random, len),
+            1 => blocks.resize(at, len),
+            2 => blocks.free(at),
+            3 => {
+                const start = blocks.budget.mark();
+                _ = try blocks.budget.allocator().alloc(u8, len);
+                blocks.budget.rewind(start);
+            },
+            else => unreachable,
+        }
+        assert(blocks.count <= blocks.blocks.len);
+    }
+
+    fn add(blocks: *RandomBlocks, random: std.Random, len: u32) !void {
+        assert(blocks.count < blocks.blocks.len);
+        const alignment: Alignment = .fromByteUnits(@as(u32, 1) << random.uintAtMost(u2, 3));
+        assert(alignment.toByteUnits() <= bump_align);
+        const pointer = blocks.budget.allocator().rawAlloc(len, alignment, @returnAddress()) orelse
+            return error.OutOfMemory;
+        blocks.blocks[blocks.count] = .{ .memory = pointer[0..len], .alignment = alignment };
+        blocks.count += 1;
+    }
+
+    fn resize(blocks: *RandomBlocks, at: u32, len: u32) void {
+        assert(at < blocks.count);
+        assert(len > 0);
+        const block = &blocks.blocks[at];
+        const a = blocks.budget.allocator();
+        if (a.rawResize(block.memory, block.alignment, len, @returnAddress())) {
+            block.memory.len = len;
+        }
+    }
+
+    fn free(blocks: *RandomBlocks, at: u32) void {
+        assert(at < blocks.count);
+        const block = blocks.blocks[at];
+        blocks.budget.allocator().rawFree(block.memory, block.alignment, @returnAddress());
+        blocks.count -= 1;
+        const after = blocks.blocks[at + 1 .. blocks.count + 1];
+        std.mem.copyForwards(Block, blocks.blocks[at..blocks.count], after);
+    }
+};
+
 test "a loop's memory for each turn is rewound to what it keeps throughout" {
     var region = try Region.reserve("test", .bump, 2 << 20);
     defer region.release();
@@ -961,11 +1144,11 @@ test "a bump region's budget counts the copies a list grown between other blocks
     defer region.release();
     var b = Budget{ .name = "test", .region = &region, .limit = region.bytes.len };
     const a = b.allocator();
-    var list: std.ArrayList(u8) = .empty;
+    var list: std.ArrayList(u64) = .empty;
     for (0..8) |i| {
-        try list.appendNTimes(a, 'x', 1000);
-        const after_the_list = 10 + i;
-        _ = try a.alloc(u8, after_the_list);
+        try list.appendNTimes(a, 'x', 125);
+        const after_the_list = 2 + i;
+        _ = try a.alloc(u64, after_the_list);
     }
     try std.testing.expect(b.stranded > 0);
     try std.testing.expectEqual(@as(u64, region.end), b.live);
@@ -991,8 +1174,8 @@ test "a block that can't grow in place, moved instead, isn't counted as refused"
     defer region.release();
     var b = Budget{ .name = "test", .region = &region, .limit = region.bytes.len };
     const a = b.allocator();
-    const block = try a.alloc(u8, 100);
-    const after_block = try a.alloc(u8, 16);
+    const block = try a.alloc(u8, 13 * bump_align);
+    const after_block = try a.alloc(u8, 2 * bump_align);
     try std.testing.expect(!a.resize(block, 200));
     try std.testing.expect(after_block.ptr == block.ptr + block.len);
     const moved = try a.realloc(block, 200);

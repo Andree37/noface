@@ -256,6 +256,13 @@ saved as not measured, as that depends on what else the memory held, not on the 
   doesn't carry the font; and what blends on bare paper laid as itself
   (render/transparency.zig `paper_told`), so such a page's ink differs. The test PDFs'
   print moves with the header alone.
+- **17:** a name with a `#` that two hex digits don't follow read as it's written
+  (pdf/object.zig `name`), where what held it was lost, so such a page has its fonts and
+  their text; and a colour of 32 components in a pattern no longer ending the page there
+  (pdf/content.zig `operands_max`); and a halftone whose bitplanes end without an end of
+  block (pdf/jbig2_generic.zig `decode_mmr`), and what follows pictures that fail
+  (base/memory.zig `bump_align`), inked otherwise. The test PDFs' print moves with the
+  header alone.
 
 ## The library index
 
@@ -307,6 +314,11 @@ read again once.
   string's language escape (pdf/info.zig), and a damaged PDF whose trailer is its
   cross-reference stream's dictionary read with its `/Info` and `/Encrypt` (pdf/xref.zig
   `recover`), so its title, author and lock are its own. Every book is read again once.
+- **20:** a PDF the reader now opens where it was refused: one with a `#` in a name that
+  two hex digits don't follow (pdf/object.zig `name`), one with its table lost and its
+  catalog's type spelt in escapes (pdf/xref.zig `name_is`), and a locked one whose crypt
+  filter's length isn't a number (pdf/crypt.zig `length_given`). Every book is read again
+  once.
 
 ## Drawn covers
 
@@ -374,6 +386,12 @@ or fitted. A raise has each saved cover made again once.
   (render/svg_text.zig), where they stood at the corner; the words of a link in a text,
   and the last of one in many `tspan`s, are drawn; and a style sheet of its own for
   print isn't read, and its rules for elements in others or children of them are.
+- **6:** a PDF's halftone whose bitplanes end without an end of block drawn from each
+  plane where it begins (pdf/jbig2_generic.zig `decode_mmr`); a name with a `#` that two
+  hex digits don't follow read as it's written (pdf/object.zig `name`), so what it names
+  is drawn; what follows a colour of 32 components in a pattern drawn
+  (pdf/content.zig `operands_max`); and a page's pictures that fail giving back their
+  memory (base/memory.zig `bump_align`), so what's drawn after them has it.
 
 ## The page shown last
 

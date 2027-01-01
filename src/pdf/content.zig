@@ -8,14 +8,15 @@ const lexer = @import("lexer.zig");
 const postscript = @import("../base/postscript.zig");
 const object = @import("object.zig");
 const inline_keys = @import("inline_keys.zig");
+const components_max = @import("function.zig").values_max;
 const sample_bits_max = @import("filters.zig").sample_bits_max;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 
-/// The most operands read for an operator: a DeviceN's most colour components (annex C,
-/// table C.1). A stream ends at more, as at a pattern's name after that many.
-pub const operands_max = 32;
+/// The most operands read for an operator: `scn`'s, a colour's components and the name of
+/// the pattern painted in it (8.7.3.3). A stream ends at more.
+pub const operands_max = components_max + 1;
 
 /// A content stream's operators (annex A), each by its own name; `unknown` for any other
 /// word, a later PDF's operator or one inside `BX` ... `EX`, which readers pass over.
@@ -550,6 +551,25 @@ test "an operator is read by its name, another word as unknown, and a number is 
     try std.testing.expect((try reader.next(&operands)).?.operator == .unknown);
 }
 
+// ISO 32000-1, 8.7.3.3
+test "a colour of the most components, and its pattern's name after them, is one operator's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var operands: Operands = .{ .work = arena.allocator() };
+    const tint = "0.5 ".*;
+    const tints: [components_max][tint.len]u8 = @splat(tint);
+    const one_too_many: [operands_max + 1][tint.len]u8 = @splat(tint);
+    var reader = Reader.init_streams(&.{
+        std.mem.asBytes(&tints), "/P1 scn f", std.mem.asBytes(&one_too_many), "scn f",
+    });
+    const colour = (try reader.next(&operands)).?;
+    try std.testing.expect(colour.operator == .scn);
+    try std.testing.expectEqual(components_max + 1, colour.operands.len);
+    try std.testing.expectEqualStrings("P1", colour.operands[components_max].name);
+    try std.testing.expect((try reader.next(&operands)).?.operator == .f);
+    try std.testing.expect(try reader.next(&operands) == null);
+}
+
 test "memory running out reading an operand goes up, not taken for the stream's end" {
     var buffer: [16]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
@@ -634,7 +654,7 @@ test "a damaged stream ends where it breaks, never a crash" {
     var reader = Reader.init("BT (unclosed Tj");
     try std.testing.expect((try reader.next(&operands)).?.operator == .BT);
     try std.testing.expect(try reader.next(&operands) == null);
-    var bad_key = Reader.init("q BI /W#zz 1 ID \x00 EI Q");
+    var bad_key = Reader.init("q BI (W) 1 ID \x00 EI Q");
     try std.testing.expect((try bad_key.next(&operands)).?.operator == .q);
     try std.testing.expect(try bad_key.next(&operands) == null);
     var prng = std.Random.DefaultPrng.init(0x636f6e);

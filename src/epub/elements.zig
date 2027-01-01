@@ -29,6 +29,8 @@ pub const Elements = struct {
     block_style: Style = .{},
     /// What's between the last paragraph read and the next.
     gap: gap_mod.Gap = .{},
+    /// The next paragraph has its block's first line, which alone is indented (CSS 2.1, 16.1).
+    first_line: bool = true,
 
     /// The style of the text being read: the innermost element's.
     pub fn style(e: *const Elements) *const Style {
@@ -74,7 +76,10 @@ pub const Elements = struct {
         e.as_ruled[e.count] = placed.element;
         e.count += 1;
         if (block) e.block_style = styled;
-        if (spaced) e.gap.open(&styled.above(said));
+        if (spaced) {
+            e.gap.open(&styled.above(said));
+            e.first_line = true;
+        }
         assert(e.count > 0);
         assert(e.past == 0);
     }
@@ -126,7 +131,9 @@ pub const Elements = struct {
         var left = e.count;
         while (left > at) {
             left -= 1;
-            if (e.open[left].below) |*below| e.gap.close(below);
+            const below = e.open[left].below orelse continue;
+            e.gap.close(&below);
+            e.first_line = false;
         }
         e.count = at;
         e.block_style = .{};

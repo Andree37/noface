@@ -92,9 +92,14 @@ const Chapter = struct {
         return if (c.lowered > 0) .lowered else .base;
     }
 
-    /// The gap since the last paragraph is the one's before that looks as `look`.
-    fn take_gap(c: *Chapter, look: *book.Look) void {
+    /// The next paragraph, which looks as `look`, has the gap since the last, and its
+    /// block's first line when that's still to come.
+    fn place(c: *Chapter, look: *book.Look) void {
         assert(look.space_before == 0);
+        const first_line = c.elements.block_style.first_line();
+        look.first_line = if (c.elements.first_line) first_line else 0;
+        look.hangs = first_line < 0;
+        c.elements.first_line = false;
         look.space_before = c.elements.gap.tenths();
         look.rule_before = c.elements.gap.rule;
         c.elements.gap = .after_line;
@@ -310,7 +315,7 @@ const Builder = struct {
         var look = block.look(settled.size orelse block.rem);
         look.heading = in_heading;
         const shown = !settled.hidden;
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         if (shown and !in_heading) b.usual.count(&look, @intCast(settled.text.len));
         const numbered = if (shown) c.take_marker() else null;
         const index = try b.made.append(b.alloc, .{
@@ -340,7 +345,7 @@ const Builder = struct {
         const c = &b.chapter;
         const shown = c.hidden == null;
         var look: book.Look = .{};
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         const index = try b.made.append(b.alloc, .{
             .text = "",
             .image = image,
@@ -440,10 +445,12 @@ const Builder = struct {
         if (std.mem.eql(u8, tag.name, "pre")) c.preformatted += 1;
     }
 
-    /// Goes past a block that can't hold text: a line break, a rule, or one left empty.
+    /// Goes past a block that can't hold text: a line break, a rule, or one left empty. What
+    /// comes after it is no first line of the block they're in.
     fn pass_empty_block(b: *Builder, name: []const u8, said: *const Said) void {
         const elements = &b.chapter.elements;
         assert(b.draft.is_empty());
+        elements.first_line = false;
         if (std.mem.eql(u8, name, "br")) return elements.gap.end_line();
         if (std.mem.eql(u8, name, "hr")) return elements.pass_rule(said);
         elements.pass(said);
@@ -865,12 +872,30 @@ test "preformatted text keeps its lines and indents, set apart, and the text aft
     const set_apart: book.Look = .{
         .size = book.normal_size - 1,
         .alignment = .left,
+        .first_line = 0,
         .space_before = 4,
     };
     try std.testing.expectEqual(set_apart, paragraphs[0].look);
     try std.testing.expectEqualStrings("After it.", paragraphs[1].text);
     try std.testing.expectEqual(book.normal_size, paragraphs[1].look.size);
     try std.testing.expectEqual(set_apart.space_before, paragraphs[1].look.space_before);
+}
+
+test "only a block's first line is indented, as its style or the one it's in says" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>body{text-indent:1.5em}" ++
+        " .v{text-indent:-2em;padding-left:2em} .n{text-indent:0}</style></head><body>" ++
+        "<p>one<br/>after a break</p><p class='n'>flush</p>" ++
+        "<p class='v'>verse<br/>more</p><div class='n'><p>in</p>after</div>" ++
+        "<p><br/>second</p><div><p/>after none</div><div><hr/>after a rule</div></body></html>");
+    const want = [_]?i16{ 15, 0, 0, -20, 0, 0, 0, 0, 0, 0 };
+    try std.testing.expectEqual(want.len, paragraphs.len);
+    for (want, paragraphs, 0..) |expected, p, index| {
+        try std.testing.expectEqual(expected, p.look.first_line);
+        try std.testing.expectEqual(index == 3 or index == 4, p.look.hangs);
+    }
 }
 
 test "the blocks between two paragraphs leave their space, empty lines and rules before the next" {

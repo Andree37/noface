@@ -1282,6 +1282,39 @@ test "a tile-part that can't be read costs its own tile alone, the tiles after i
     }
 }
 
+test "a tile's tile-parts are found together, in their order, however they lie among the others'" {
+    const original = @embedFile("../testdata/pictures/fuzz/s33x65_tiles_rpcl.j2k");
+    var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
+    defer work.reset();
+    const alloc = work.allocator();
+    const whole = try codestream.read_main(alloc, original);
+    // T.800, A.4.2
+    const marker_to_rest = 12;
+    const first = whole.tile_parts[0].rest.first - marker_to_rest;
+    const rounds = 50;
+    const tiles = 3;
+    var picture: std.ArrayList(u8) = .empty;
+    try picture.appendSlice(alloc, original[0..first]);
+    for (0..rounds) |_| for (0..tiles) |turn| {
+        const tile: u8 = @intCast(tiles - 1 - turn);
+        const empty = [_]u8{ 0xff, 0x90, 0, 10, 0, tile, 0, 0, 0, 14, 0, 0, 0xff, 0x93 };
+        try picture.appendSlice(alloc, &empty);
+    };
+    const main = try codestream.read_main(alloc, picture.items);
+    try std.testing.expectEqual(rounds * tiles, main.tile_parts.len);
+    var gone_through: usize = 0;
+    for (0..tiles) |tile| {
+        const parts = main.parts_of(@intCast(tile));
+        gone_through += parts.len;
+        try std.testing.expectEqual(rounds, parts.len);
+        for (parts[0 .. rounds - 1], parts[1..]) |before, after| {
+            try std.testing.expect(before.rest.first < after.rest.first);
+        }
+        for (parts) |part| try std.testing.expectEqual(tile, part.tile);
+    }
+    try std.testing.expectEqual(main.tile_parts.len, gone_through);
+}
+
 test "a tile of more samples than 32 bits count, kept whole, is past the workspace's limit" {
     const soc = [_]u8{ 0xff, 0x4f };
     const side_65536 = [_]u8{ 0x00, 0x01, 0x00, 0x00 };

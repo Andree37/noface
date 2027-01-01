@@ -223,8 +223,20 @@ pub const Params = struct {
 };
 
 /// A tile-part as its SOT gives it (A.4.2): the tile it names, which the grid may not have,
-/// and its bytes past SOT, to Psot's end.
-const TilePart = struct { tile: u16, rest: Span };
+/// its bytes past SOT, to Psot's end, and its run of PPM's packet headers (A.7.4).
+const TilePart = struct {
+    tile: u16,
+    rest: Span,
+    packed_headers: Span = .{ .first = 0, .end = 0 },
+
+    fn tile_order(tile: u16, part: TilePart) std.math.Order {
+        return std.math.order(tile, part.tile);
+    }
+
+    fn is_of_earlier_tile(_: void, a: TilePart, b: TilePart) bool {
+        return a.tile < b.tile;
+    }
+};
 /// A tile-part of a tile's opened: its header's marker segments, and its data past SOD.
 const Opened = struct { header: Span, data: Span };
 pub const Span = struct { first: u32, end: u32 };
@@ -236,7 +248,23 @@ pub const Main = struct {
     params: Params,
     /// PPM's packed packet headers, one run after another (A.7.4), empty without.
     packed_headers: []const u8,
+    /// Every tile-part, a tile's together and in their order.
     tile_parts: []const TilePart,
+
+    /// Tile `tile`'s tile-parts, in their order.
+    pub fn parts_of(main: *const Main, tile: u16) []const TilePart {
+        const first, const end = std.sort.equalRange(
+            TilePart,
+            main.tile_parts,
+            tile,
+            TilePart.tile_order,
+        );
+        assert(first <= end);
+        const parts = main.tile_parts[first..end];
+        if (parts.len > 0) assert(parts[0].tile == tile);
+        if (parts.len > 0) assert(parts[parts.len - 1].tile == tile);
+        return parts;
+    }
 };
 
 /// A big-endian reader over a segment's bytes: past their end is the picture's damage.
@@ -337,11 +365,12 @@ pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
     }
     assert(at <= codestream.len);
     if (!(try coded(&params))) return error.BadJpx;
+    const packed_headers = try packed_main(work, codestream, siz.end, at, ppm_bytes);
     const main: Main = .{
         .size = size,
         .params = params,
-        .packed_headers = try packed_main(work, codestream, siz.end, at, ppm_bytes),
-        .tile_parts = try find_tile_parts(work, codestream, at),
+        .packed_headers = packed_headers,
+        .tile_parts = try find_tile_parts(work, codestream, at, packed_headers),
     };
     assert(main.size.components.len == count);
     return main;
@@ -599,26 +628,52 @@ fn packed_main(
     return joined;
 }
 
-/// Every tile-part from the first SOT at `first` (A.4.2), each starting at the end of the one
-/// before: to EOC, the codestream's end, or an SOT that doesn't say where its own ends.
+/// Every tile-part from the first SOT at `first` (A.4.2), a tile's together and in their order,
+/// each with its run of PPM's `packed_headers` (A.7.4): one after each's length, as far as they go.
 fn find_tile_parts(
     work: Allocator,
     codestream: []const u8,
     first: u32,
+    packed_headers: []const u8,
 ) Error![]const TilePart {
     assert(first <= codestream.len);
-    const parts = try work.alloc(TilePart, codestream.len / tile_part_least + 1);
+    const parts_most = codestream.len / tile_part_least + 1;
+    var counting: TileParts = .{ .codestream = codestream, .at = first };
     var count: u32 = 0;
-    var at = first;
-    for (parts) |*part| {
-        part.* = tile_part_at(codestream, at) catch break;
+    for (0..parts_most) |_| {
+        _ = counting.next() orelse break;
         count += 1;
-        at = part.rest.end;
-        if (at + 2 > codestream.len) break;
     }
-    assert(count <= parts.len);
-    return parts[0..count];
+    const parts = try work.alloc(TilePart, count);
+    var finding: TileParts = .{ .codestream = codestream, .at = first };
+    var runs: Reader = .{ .bytes = packed_headers };
+    for (parts) |*part| {
+        part.* = finding.next().?;
+        const length = @min(runs.int(u32) catch 0, runs.left());
+        part.packed_headers = .{ .first = runs.at, .end = runs.at + length };
+        assert(part.packed_headers.end <= packed_headers.len);
+        runs.at += length;
+    }
+    assert(counting.at == finding.at);
+    assert(runs.at <= packed_headers.len);
+    std.sort.block(TilePart, parts, {}, TilePart.is_of_earlier_tile);
+    return parts;
 }
+
+/// A codestream's tile-parts (A.4.2), each starting at the end of the one before: to EOC, the
+/// codestream's end, or an SOT that doesn't say where its own ends.
+const TileParts = struct {
+    codestream: []const u8,
+    at: u32,
+
+    fn next(parts: *TileParts) ?TilePart {
+        assert(parts.at <= parts.codestream.len);
+        const part = tile_part_at(parts.codestream, parts.at) catch return null;
+        assert(part.rest.end > parts.at);
+        parts.at = part.rest.end;
+        return part;
+    }
+};
 
 /// The tile-part whose SOT is at `at`.
 fn tile_part_at(codestream: []const u8, at: u32) Error!TilePart {
@@ -668,17 +723,12 @@ fn opened_of(
     tile: u16,
 ) Error![]const Opened {
     assert(tile < main.size.tiles_across() * main.size.tiles_down());
-    var most: u32 = 0;
-    for (main.tile_parts) |part| most += @intFromBool(part.tile == tile);
-    const parts = try work.alloc(Opened, most);
-    var count: u32 = 0;
-    for (main.tile_parts) |*part| {
-        if (part.tile != tile) continue;
-        parts[count] = opened(codestream, part) catch break;
-        count += 1;
+    const found = main.parts_of(tile);
+    const parts = try work.alloc(Opened, found.len);
+    for (parts, found, 0..) |*part, *from, count| {
+        part.* = opened(codestream, from) catch return parts[0..count];
     }
-    assert(count <= most);
-    return parts[0..count];
+    return parts;
 }
 
 /// A tile as its tile-parts give it: what it's coded with, its data, and its packed
@@ -752,29 +802,19 @@ fn tile_data(work: Allocator, codestream: []const u8, parts: []const Opened) Err
     return joined;
 }
 
-/// The tile's runs of PPM's packed packet headers (A.7.4): one after each tile-part's
-/// length, in the tile-parts' order, joined in `work`; as far as they go.
+/// The tile's runs of PPM's packed packet headers (A.7.4), in its tile-parts' order, joined in
+/// `work`.
 fn packed_main_tile(work: Allocator, main: *const Main, tile: u16) Error![]const u8 {
     assert(main.packed_headers.len > 0);
+    const parts = main.parts_of(tile);
     var total: u64 = 0;
-    var runs: Reader = .{ .bytes = main.packed_headers };
-    for (main.tile_parts) |part| {
-        const length = runs.int(u32) catch break;
-        const taken = @min(length, runs.left());
-        if (part.tile == tile) total += taken;
-        runs.at += taken;
-    }
+    for (parts) |part| total += part.packed_headers.end - part.packed_headers.first;
     const joined = try work.alloc(u8, @intCast(total));
     var filled: u32 = 0;
-    runs = .{ .bytes = main.packed_headers };
-    for (main.tile_parts) |part| {
-        const length = runs.int(u32) catch break;
-        const taken = @min(length, runs.left());
-        if (part.tile == tile) {
-            @memcpy(joined[filled..][0..taken], main.packed_headers[runs.at..][0..taken]);
-            filled += taken;
-        }
-        runs.at += taken;
+    for (parts) |part| {
+        const run = main.packed_headers[part.packed_headers.first..part.packed_headers.end];
+        @memcpy(joined[filled..][0..run.len], run);
+        filled += @intCast(run.len);
     }
     assert(filled == total);
     return joined;

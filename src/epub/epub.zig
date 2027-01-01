@@ -116,6 +116,8 @@ const Chapter = struct {
             .bold = if (now.bold != block.bold) now.bold else null,
             .italic = if (now.italic != block.italic) now.italic else null,
             .small_caps = if (now.small_caps != block.small_caps) now.small_caps else null,
+            .case = if (now.case != block.case) now.case else null,
+            .lines = if (now.lines != block.lines) now.lines else null,
             .level = c.level(),
         };
     }
@@ -406,11 +408,13 @@ const Builder = struct {
         const placed = b.styles.placed(tag, c.elements.path());
         const said = b.said_of(&placed, &usual);
         b.start_hidden(tag, said.hidden orelse false);
+        if (c.hidden == null) try b.start_apart(tag.name, &said);
         const holds_text = !tag.self_closing;
         if (holds_text) try b.enter(tag, &placed, &said);
         const empty = tag.self_closing or tags.eql_any(tag.name, &tags.void_names);
         const leaves_space = empty and tags.is_block(tag.name) and c.hidden == null;
         if (leaves_space) b.pass_empty_block(tag.name, &said);
+        if (leaves_space and (said.breaks_after orelse false)) b.start_page();
         if (c.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
@@ -443,6 +447,23 @@ const Builder = struct {
         }
         try c.start_list(b.alloc, &b.counts, tag);
         if (std.mem.eql(u8, tag.name, "pre")) c.preformatted += 1;
+    }
+
+    /// What's shown of the element `name`, said to be styled as `said`, starts a page when
+    /// it's a block its book has one before, and is kept apart when it's set to the right.
+    fn start_apart(b: *Builder, name: []const u8, said: *const Said) !void {
+        assert(b.chapter.hidden == null);
+        if (tags.is_block(name)) {
+            assert(b.draft.is_empty());
+            if (said.breaks_before orelse false) b.start_page();
+        } else if (said.floats_right orelse false) try b.draft.set_apart(.after);
+    }
+
+    /// The book has a page start here.
+    fn start_page(b: *Builder) void {
+        assert(b.draft.is_empty());
+        b.starts.section();
+        b.chapter.elements.gap.start_page();
     }
 
     /// Goes past a block that can't hold text: a line break, a rule, or one left empty. What
@@ -494,7 +515,9 @@ const Builder = struct {
         }
         const closed_as_it_opened = tags.eql_any(name, &tags.void_names);
         if (closed_as_it_opened) return;
-        c.elements.leave(name);
+        const ends = c.elements.leave(name);
+        if (ends.page) b.start_page();
+        if (ends.apart) try b.draft.set_apart(.before);
         try b.draft.set(c.setting());
         try b.end_hidden(name);
     }
@@ -1813,6 +1836,55 @@ test "a chapter is styled by the sheets it links and holds, each part for as lon
     try std.testing.expect(!paragraphs[5].look.italic);
     try std.testing.expect(paragraphs[6].look.italic);
     try std.testing.expectEqual(book.normal_size - 1, paragraphs[7].look.size);
+}
+
+test "a page starts where the book has one, once for elements that meet, and not for hidden ones" {
+    try expect_page_starts("<html><head><style>.b{page-break-before:always}" ++
+        ".a{break-after:page}.n{display:none}</style></head><body><p>One.</p>" ++
+        "<div class=\"b\"><p class=\"b\">Two.</p><p>Three.</p></div>" ++
+        "<div class=\"a\"><p class=\"a\">Four.</p></div><p>Five.</p><hr class=\"a\"/>" ++
+        "<p>Six.</p><p class=\"n b\">Gone.</p><p>Seven.</p></body></html>", &.{
+        true, true, false, false, true, true, false, false,
+    });
+}
+
+test "text is underlined, struck or in capitals by its tag or style, and by what it's in" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.u{text-decoration:underline dotted}" ++
+        ".none{text-decoration:none}h2,.up{text-transform:uppercase}" ++
+        ".own{text-transform:none}</style></head><body><h2>Title <b class=\"own\">as is</b></h2>" ++
+        "<p><u>a</u><del>b</del><span class=\"u\">c<s class=\"none\">d</s><s>f</s></span>" ++
+        "<i class=\"up\">e</i></p></body></html>");
+    const heading, const marked = paragraphs[0..2].*;
+    try std.testing.expectEqual(book.Case.upper, heading.look.case);
+    try std.testing.expectEqual(book.Case.own, heading.runs[0].case.?);
+    try std.testing.expectEqualStrings("Title as is", heading.text);
+    const under: book.Lines = .{ .under = true };
+    const through: book.Lines = .{ .through = true };
+    const want = [_]?book.Lines{ under, through, under, under.with(through), null };
+    try std.testing.expectEqual(want.len, marked.runs.len);
+    for (want, marked.runs) |lines, run| try std.testing.expectEqual(lines, run.lines);
+    try std.testing.expectEqual(book.Case.upper, marked.runs[want.len - 1].case.?);
+}
+
+test "what's floated right is kept apart from the words by it, whose places stay" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.n{float:right}</style></head><body>" ++
+        "<p><span class=\"n\">5</span>Of arms</p><p>I sing<span class=\"n\">10</span></p>" ++
+        "</body></html>");
+    const first, const last = paragraphs[0..2].*;
+    try std.testing.expectEqualStrings("5Of arms", first.text);
+    try std.testing.expectEqualStrings("I sing10", last.text);
+    const before_words = first.inserts[first.inserts.len - 1];
+    try std.testing.expectEqual(book.Side.before, before_words.side);
+    try std.testing.expectEqual(@as(u32, 1), before_words.at);
+    const after_words = last.inserts[0];
+    try std.testing.expectEqual(book.Side.after, after_words.side);
+    try std.testing.expectEqual(@as(u32, 6), after_words.at);
 }
 
 test "an unclosed paragraph's hiding ends at the next one, and a heading at 1em is still one" {

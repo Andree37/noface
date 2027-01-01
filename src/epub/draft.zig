@@ -22,6 +22,8 @@ pub const Setting = struct {
     bold: ?bool = null,
     italic: ?bool = null,
     small_caps: ?bool = null,
+    case: ?book.Case = null,
+    lines: ?book.Lines = null,
     level: book.Level = .base,
 };
 
@@ -122,6 +124,8 @@ pub const Draft = struct {
             .bold = d.setting.bold,
             .italic = d.setting.italic,
             .small_caps = d.setting.small_caps,
+            .case = d.setting.case,
+            .lines = d.setting.lines,
             .level = d.setting.level,
         });
     }
@@ -245,6 +249,12 @@ pub const Draft = struct {
             .hidden = d.hidden_start != null,
         });
         assert(d.inserts.items.len > 0);
+    }
+
+    /// Keeps the word before here and the one after apart, as two spaces do, neither going to
+    /// another line: on the side of it that `side` says.
+    pub fn set_apart(d: *Draft, side: book.Side) !void {
+        try d.insert(side, no_break_space ++ no_break_space);
     }
 
     /// Shows `text` after what came last, closing what an insert before it opened: neither

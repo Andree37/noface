@@ -15,7 +15,10 @@ const open_max = 256;
 
 /// An element open, its style, and the space under its text: null for one that leaves none,
 /// as it isn't a block or isn't shown.
-const Element = struct { block: bool, style: Style, below: ?gap_mod.Edge, path: u64 };
+const Element = struct { block: bool, style: Style, below: ?gap_mod.Edge, path: u64, ends: Ends };
+
+/// What an element's end makes of what comes after it: a new page, or text kept apart.
+pub const Ends = struct { page: bool = false, apart: bool = false };
 
 /// Those open in a chapter's body, outermost first.
 pub const Elements = struct {
@@ -71,6 +74,10 @@ pub const Elements = struct {
             .block = block,
             .style = styled,
             .below = if (spaced) styled.below(said) else null,
+            .ends = .{
+                .page = spaced and (said.breaks_after orelse false),
+                .apart = shown and !block and (said.floats_right orelse false),
+            },
             .path = placed.path,
         };
         e.as_ruled[e.count] = placed.element;
@@ -117,20 +124,23 @@ pub const Elements = struct {
     }
 
     /// Comes out of the innermost element open named `name`, and of those left open in
-    /// it; a stray closing tag does nothing.
-    pub fn leave(e: *Elements, name: []const u8) void {
+    /// it: what their ends make of what's next. A stray closing tag does nothing.
+    pub fn leave(e: *Elements, name: []const u8) Ends {
         if (e.past > 0) {
             e.past -= 1;
-            return;
+            return .{};
         }
         var at = e.count;
         while (at > 0) {
             at -= 1;
             if (std.mem.eql(u8, e.as_ruled[at].name, name)) break;
-        } else return;
+        } else return .{};
+        var ends: Ends = .{};
         var left = e.count;
         while (left > at) {
             left -= 1;
+            ends.page = ends.page or e.open[left].ends.page;
+            ends.apart = ends.apart or e.open[left].ends.apart;
             const below = e.open[left].below orelse continue;
             e.gap.close(&below);
             e.first_line = false;
@@ -145,6 +155,7 @@ pub const Elements = struct {
         }
         assert(e.count < open_max);
         assert(e.past == 0);
+        return ends;
     }
 };
 
@@ -160,9 +171,9 @@ test "leaving an element leaves those open in it, and a stray closing tag none" 
     try std.testing.expect(e.style().italic);
     try std.testing.expect(!e.block_style.italic);
     try std.testing.expect(e.closes_before("p"));
-    e.leave("b");
+    _ = e.leave("b");
     try std.testing.expectEqual(@as(u32, 3), e.count);
-    e.leave("p");
+    _ = e.leave("p");
     try std.testing.expectEqual(@as(u32, 1), e.count);
     try std.testing.expect(!e.block_style.bold);
 }
@@ -171,6 +182,6 @@ test "elements open past the most kept are counted alone, and left again" {
     var e: Elements = .{};
     test_enter(&e, "body", &.{});
     for (0..2 * open_max) |_| test_enter(&e, "b", &.{});
-    for (0..2 * open_max) |_| e.leave("b");
+    for (0..2 * open_max) |_| _ = e.leave("b");
     try std.testing.expectEqual(@as(u32, 1), e.count);
 }

@@ -97,6 +97,12 @@ pub const Said = struct {
     padding_top: ?Length = null,
     padding_bottom: ?Length = null,
     first_line: ?Own(Length) = null,
+    case: ?Own(book.Case) = null,
+    /// Drawn along all it holds, whatever that says (16.3.1).
+    lines: ?book.Lines = null,
+    breaks_before: ?bool = null,
+    breaks_after: ?bool = null,
+    floats_right: ?bool = null,
     hidden: ?bool = null,
     marks: ?Own(Marks) = null,
     /// Whether `<q>` shows its marks.
@@ -155,6 +161,11 @@ pub const Said = struct {
             .padding_left => said.padding_left = padding_of(value),
             .padding_right => said.padding_right = padding_of(value),
             .text_indent => said.first_line = read_own(Length, value, no_length, length_of),
+            .text_transform => said.case = read_own(book.Case, value, .own, case_of),
+            .text_decoration => said.lines = lines_of(value),
+            .break_before => said.breaks_before = is_break(value),
+            .break_after => said.breaks_after = is_break(value),
+            .float => said.floats_right = is_right(value),
             .display => said.hidden = is_hidden(value),
             .list_style => said.marks = read_own(Marks, value, initial_marks, marks_of),
             .quotes => said.quoted = read_own(bool, value, true, is_quoted),
@@ -221,6 +232,11 @@ const Property = enum {
     font_size,
     text_align,
     text_indent,
+    text_transform,
+    text_decoration,
+    break_before,
+    break_after,
+    float,
     margin,
     padding,
     margin_top,
@@ -237,20 +253,24 @@ const Property = enum {
 };
 
 const property_names = std.StaticStringMap(Property).initComptime(.{
-    .{ "font", .font },                      .{ "font-style", .font_style },
-    .{ "font-weight", .font_weight },        .{ "font-variant", .font_variant },
-    .{ "font-variant-caps", .font_variant }, .{ "font-size", .font_size },
-    .{ "text-align", .text_align },          .{ "margin", .margin },
-    .{ "padding", .padding },                .{ "margin-left", .margin_left },
-    .{ "margin-right", .margin_right },      .{ "padding-left", .padding_left },
-    .{ "padding-right", .padding_right },    .{ "display", .display },
-    .{ "list-style", .list_style },          .{ "list-style-type", .list_style },
-    .{ "quotes", .quotes },                  .{ "margin-top", .margin_top },
-    .{ "margin-bottom", .margin_bottom },    .{ "padding-top", .padding_top },
-    .{ "padding-bottom", .padding_bottom },  .{ "text-indent", .text_indent },
+    .{ "font", .font },                            .{ "font-style", .font_style },
+    .{ "font-weight", .font_weight },              .{ "font-variant", .font_variant },
+    .{ "font-variant-caps", .font_variant },       .{ "font-size", .font_size },
+    .{ "text-align", .text_align },                .{ "margin", .margin },
+    .{ "padding", .padding },                      .{ "margin-left", .margin_left },
+    .{ "margin-right", .margin_right },            .{ "padding-left", .padding_left },
+    .{ "padding-right", .padding_right },          .{ "display", .display },
+    .{ "list-style", .list_style },                .{ "list-style-type", .list_style },
+    .{ "quotes", .quotes },                        .{ "margin-top", .margin_top },
+    .{ "margin-bottom", .margin_bottom },          .{ "padding-top", .padding_top },
+    .{ "padding-bottom", .padding_bottom },        .{ "text-indent", .text_indent },
+    .{ "text-transform", .text_transform },        .{ "text-decoration", .text_decoration },
+    .{ "text-decoration-line", .text_decoration }, .{ "page-break-before", .break_before },
+    .{ "break-before", .break_before },            .{ "page-break-after", .break_after },
+    .{ "break-after", .break_after },              .{ "float", .float },
 });
 /// The longest of their names.
-const property_bytes_max = "font-variant-caps".len;
+const property_bytes_max = "text-decoration-line".len;
 
 fn property_named(name: []const u8) ?Property {
     if (name.len > property_bytes_max) return null;
@@ -284,6 +304,43 @@ fn is_bold(value: []const u8) ?bool {
 fn is_small_caps(value: []const u8) ?bool {
     if (is(value, "normal")) return false;
     return if (is(value, "small-caps") or is(value, "all-small-caps")) true else null;
+}
+
+/// `text-transform` (16.5).
+fn case_of(value: []const u8) ?book.Case {
+    if (is(value, "none")) return .own;
+    if (is(value, "uppercase")) return .upper;
+    if (is(value, "lowercase")) return .lower;
+    return if (is(value, "capitalize")) .title else null;
+}
+
+/// `text-decoration` (16.3.1), its lines under and through text, a line's style and colour
+/// (CSS Text Decoration 3, 2.4) not read: null for one that names no line.
+fn lines_of(value: []const u8) ?book.Lines {
+    var lines: book.Lines = .{};
+    var named = false;
+    var words = std.mem.tokenizeAny(u8, value, css.whitespace);
+    while (words.next()) |word| {
+        if (is(word, "underline")) lines.under = true;
+        if (is(word, "line-through")) lines.through = true;
+        named = named or is(word, "none") or is(word, "overline") or is(word, "initial");
+    }
+    return if (named or lines != book.Lines{}) lines else null;
+}
+
+/// Whether `page-break-before` and its kin (13.3.1, CSS Fragmentation 3, 3.1) ask for a page.
+fn is_break(value: []const u8) ?bool {
+    const asking = [_][]const u8{ "always", "left", "right", "page", "recto", "verso" };
+    for (asking) |word| if (is(value, word)) return true;
+    const others = [_][]const u8{ "auto", "avoid", "avoid-page", "initial" };
+    for (others) |word| if (is(value, word)) return false;
+    return null;
+}
+
+/// Whether `float` (9.5.1) is to the right.
+fn is_right(value: []const u8) ?bool {
+    if (is(value, "right")) return true;
+    return if (is(value, "left") or is(value, "none") or is(value, "initial")) false else null;
 }
 
 /// What `font` says: all of it, as what it leaves out starts over.
@@ -504,6 +561,8 @@ pub const Style = struct {
     italic: bool = false,
     bold: bool = false,
     small_caps: bool = false,
+    case: book.Case = .own,
+    lines: book.Lines = .{},
     /// Its text's size against the book's.
     rem: f32 = 1,
     alignment: book.Look.Alignment = .auto,
@@ -522,6 +581,8 @@ pub const Style = struct {
         style.italic = settled(bool, said.italic, parent.italic);
         style.bold = settled(bool, said.bold, parent.bold);
         style.small_caps = settled(bool, said.small_caps, parent.small_caps);
+        style.case = settled(book.Case, said.case, parent.case);
+        style.lines = parent.lines.with(said.lines orelse .{});
         style.alignment = settled(book.Look.Alignment, said.alignment, parent.alignment);
         style.marks = settled(Marks, said.marks, parent.marks);
         style.quoted = settled(bool, said.quoted, parent.quoted);
@@ -587,6 +648,8 @@ pub const Style = struct {
             .bold = style.bold,
             .italic = style.italic,
             .small_caps = style.small_caps,
+            .case = style.case,
+            .lines = style.lines,
             .size = book.size_class(rem),
             .alignment = style.alignment,
             .left = tenths(style.left),

@@ -59,6 +59,13 @@ pub const Gap = struct {
         assert(!gap.line_filled);
     }
 
+    /// A page starts here: what came before it stays on the last, a rule with it.
+    pub fn start_page(gap: *Gap) void {
+        gap.* = .{};
+        assert(!gap.rule);
+        assert(gap.tenths() == 0);
+    }
+
     fn meet(gap: *Gap, margin: f32) void {
         assert(std.math.isFinite(margin));
         gap.line_filled = false;

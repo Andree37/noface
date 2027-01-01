@@ -90,7 +90,7 @@ comptime {
     const line = list_inset_parts * block_inset_parts;
     assert(list_takes + margins_take < line);
 }
-const capitals_bytes_max = 64;
+const cased_bytes_max = 64;
 /// Half a line is left below a picture, before the text goes on.
 const picture_gap_parts = 2;
 
@@ -336,6 +336,20 @@ const Source = struct {
         return face(s.layout, s.font, bold, italic, para.look.size);
     }
 
+    /// The book's lines along the character at byte `at`.
+    fn lines_at(s: *const Source, at: u32) book_model.Lines {
+        const para = s.paragraph();
+        assert(at < para.text.len);
+        const begun = std.sort.partitionPoint(book_model.Run, para.runs, at, starts_by);
+        if (begun == 0) return para.look.lines;
+        const run = para.runs[begun - 1];
+        return if (at < run.end) run.lines orelse para.look.lines else para.look.lines;
+    }
+
+    fn starts_by(at: u32, run: book_model.Run) bool {
+        return run.start <= at;
+    }
+
     /// Where the bold start of the word round byte `at` ends, counted from the whole word
     /// between its spaces, however it's broken: 0 when bold word starts are off.
     fn bold_end(s: *const Source, at: u32) u32 {
@@ -360,6 +374,7 @@ const Piece = struct {
     bytes: u32,
     font: *Font,
     level: book_model.Level,
+    lines: book_model.Lines,
     /// The note it refers to, if it's a note's mark.
     target: ?u32,
 
@@ -388,8 +403,8 @@ const Pieces = struct {
     run: u32 = 0,
     /// The first of its links not passed yet.
     link: u32 = 0,
-    /// The last piece's text, if it's set in capitals.
-    capitals: [capitals_bytes_max]u8 = undefined,
+    /// The last piece's text, if it's shown in other letters than its own.
+    cased: [cased_bytes_max]u8 = undefined,
 
     fn init(source: *const Source, start: u32, end: u32) Pieces {
         const para = source.paragraph();
@@ -450,6 +465,8 @@ const Pieces = struct {
         var bold = para.look.bold;
         var italic = para.look.italic;
         var small_caps = para.look.small_caps;
+        var case = para.look.case;
+        var lines = para.look.lines;
         var level: book_model.Level = .base;
         while (p.run < para.runs.len and para.runs[p.run].end <= at) p.run += 1;
         for (para.runs[p.run..]) |run| {
@@ -462,6 +479,8 @@ const Pieces = struct {
             bold = run.bold orelse bold;
             italic = run.italic orelse italic;
             small_caps = run.small_caps orelse small_caps;
+            case = run.case orelse case;
+            lines = run.lines orelse lines;
             if (run.level != .base) level = run.level;
         }
         if (at < p.bold_end) {
@@ -481,8 +500,8 @@ const Pieces = struct {
             level = .raised;
         }
         assert(end > at);
-        const cased: Cased = if (small_caps)
-            p.in_capitals(at, end)
+        const cased: Cased = if (small_caps or case != .own)
+            p.in_case(at, end, case, small_caps)
         else
             .{ .text = para.text[at..end], .bytes = end - at, .small = false };
         const smaller = level != .base or cased.small;
@@ -492,6 +511,7 @@ const Pieces = struct {
             .bytes = cased.bytes,
             .font = try face(source.layout, source.font, bold, italic, size),
             .level = level,
+            .lines = lines,
             .target = target,
         };
     }
@@ -499,32 +519,50 @@ const Pieces = struct {
     /// Text as it's shown, `small` for small capitals, and the paragraph's bytes it is.
     const Cased = struct { text: []const u8, bytes: u32, small: bool };
 
-    /// The text from byte `at`, to `end` at most, as small capitals have it (CSS Fonts 3,
-    /// 6.6): its small letters as capitals, or those that have none, whichever it starts with.
-    fn in_capitals(p: *Pieces, at: u32, end: u32) Cased {
+    /// The text from byte `at`, to `end` at most, in `case` (CSS 2.1, 16.5). In small capitals
+    /// (CSS Fonts 3, 6.6), its small letters, or those that aren't, whichever it starts with.
+    fn in_case(p: *Pieces, at: u32, end: u32, case: book_model.Case, small_caps: bool) Cased {
         assert(at < end);
-        const text = p.source.paragraph().text[at..end];
+        const whole = p.source.paragraph().text;
+        const text = whole[at..end];
         var it: unicode.Characters = .{ .text = text };
         var small: ?bool = null;
         var bytes: u32 = 0;
         var used: u32 = 0;
         while (it.next()) |character| {
-            const upper = unicode.uppercase(character.cp);
-            const is_small = upper != character.cp;
+            const starts_word = !follows_letter(whole, at + it.at - character.len);
+            const own = switch (case) {
+                .own => character.cp,
+                .upper => unicode.uppercase(character.cp),
+                .lower => unicode.lowercase(character.cp),
+                .title => if (starts_word) unicode.uppercase(character.cp) else character.cp,
+            };
+            const shown = if (small_caps) unicode.uppercase(own) else own;
+            const is_small = shown != own;
             if (small == null) small = is_small;
             if (is_small != small.? and !unicode.is_combining(character.cp)) break;
             var buffer: [4]u8 = undefined;
-            const encoded = unicode.encode(upper, &buffer).?;
+            const encoded = unicode.encode(shown, &buffer).?;
             const length: u32 = @intCast(encoded.len);
-            if (used + length > p.capitals.len) break;
-            @memcpy(p.capitals[used..][0..length], encoded);
+            if (used + length > p.cased.len) break;
+            @memcpy(p.cased[used..][0..length], encoded);
             used += length;
             bytes = it.at;
         }
         assert(bytes > 0);
-        return .{ .text = p.capitals[0..used], .bytes = bytes, .small = small.? };
+        return .{ .text = p.cased[0..used], .bytes = bytes, .small = small.? };
     }
 };
+
+/// Whether the character at byte `at` of `text` goes on a word: after a letter or a number, or
+/// a mark on one or an apostrophe.
+fn follows_letter(text: []const u8, at: u32) bool {
+    if (at == 0) return false;
+    const start = unicode.start_at_or_before(text, at - 1);
+    const before = unicode.character_or_replacement(text, start).cp;
+    return unicode.is_letter_or_number(before) or unicode.is_combining(before) or
+        before == '\'' or before == '\u{2019}';
+}
 
 /// The width of the word at bytes `start` to `end`, all its pieces side by side.
 fn word_width(source: *const Source, start: u32, end: u32) !f32 {
@@ -589,6 +627,7 @@ fn draw_word(
     while (try pieces.next()) |piece| {
         try piece.font.draw(page, pen, place.baseline + piece.drop(line_height), piece.text);
         const width = try piece.font.measure(piece.text);
+        draw_lines_along(page, piece.lines, place, pen, width);
         if (piece.target) |target| {
             if (place.hits) |hits| hits.add(.{
                 .x = @intFromFloat(pen),
@@ -601,6 +640,34 @@ fn draw_word(
         pen += width;
     }
     assert(pen >= x);
+}
+
+/// How thick the book's lines along text are, in parts of an em, and how far under its
+/// baseline or over it they're drawn.
+const text_line_parts = 18;
+const under_parts = 10;
+const through_parts = 4;
+
+/// Draws the book's `lines` along `width` of a line's text, from `x`, as its paragraph's font
+/// has them (CSS 2.1, 16.3.1).
+fn draw_lines_along(
+    page: Page,
+    lines: book_model.Lines,
+    place: *const LinePlace,
+    x: f32,
+    width: f32,
+) void {
+    assert(x >= 0);
+    assert(width >= 0);
+    const em = place.paragraph_font.em();
+    const thick: u32 = @max(1, @as(u32, @intFromFloat(em / text_line_parts)));
+    const left: u32 = @intFromFloat(x);
+    const length = @as(u32, @intFromFloat(x + width)) - left;
+    const baseline: f32 = @floatFromInt(place.baseline);
+    const under: u32 = @intFromFloat(baseline + em / under_parts);
+    const through: u32 = @intFromFloat(@max(baseline - em / through_parts, 0));
+    if (lines.under) page.fill_rect(left, under, length, thick, 0x00);
+    if (lines.through) page.fill_rect(left, through, length, thick, 0x00);
 }
 
 /// A picture's size on the page, in pixels.
@@ -1279,7 +1346,12 @@ fn draw_line(
         });
         try draw_word(page, source, word.start, word.end, x, place);
         last_word_x = x;
-        x += measured + line.gap_after(@intCast(word_index), place.gap);
+        const after = line.gap_after(@intCast(word_index), place.gap);
+        if (after > 0) {
+            const along = source.lines_at(word.end);
+            draw_lines_along(page, along, place, x + measured, after);
+        }
+        x += measured + after;
     }
     if (line.hyphen_at) |at| {
         const hyphen_font = try source.text_font(line.words[line.count - 1].start);
@@ -2001,6 +2073,51 @@ test "a blank line takes room on a page the book starts, and none carried onto a
     }
     try std.testing.expectEqual(test_layout.margin_top, tops[0]);
     try std.testing.expectEqual(test_layout.margin_top + font.line_height, tops[1]);
+}
+
+test "text is shown in the letters its case asks for, and its places are its own" {
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const text = "d\u{00e9}j\u{00e0}-Vu";
+    const cases = [_]struct { book_model.Case, []const u8 }{
+        .{ .own, text },                      .{ .upper, "D\u{00c9}J\u{00c0}-VU" },
+        .{ .lower, "d\u{00e9}j\u{00e0}-vu" }, .{ .title, "D\u{00e9}j\u{00e0}-Vu" },
+    };
+    for (cases) |case| {
+        const paras = [_]Paragraph{.{ .text = text, .look = .{ .case = case[0] } }};
+        const source: Source = .{
+            .layout = &layout,
+            .font = &faces.regular,
+            .paras = &paras,
+            .para_index = 0,
+        };
+        var pieces: Pieces = .init(&source, 0, text.len);
+        const piece = (try pieces.next()).?;
+        try std.testing.expectEqualStrings(case[1], piece.text);
+        try std.testing.expectEqual(@as(u32, text.len), piece.bytes);
+        try std.testing.expectEqual(&faces.regular, piece.font);
+    }
+    try std.testing.expect(follows_letter("it's", 3));
+    try std.testing.expect(!follows_letter("a b", 2));
+}
+
+test "a book's lines run along its words and the spaces between them, and no further" {
+    const text = "one two three";
+    const both: book_model.Lines = .{ .under = true, .through = true };
+    const runs = [_]book_model.Run{.{ .start = 0, .end = 7, .lines = both }};
+    const paras = [_]Paragraph{.{ .text = text, .runs = &runs }};
+    var faces = try TestFaces.init();
+    const layout = faces.layout();
+    const source: Source = .{
+        .layout = &layout,
+        .font = &faces.regular,
+        .paras = &paras,
+        .para_index = 0,
+    };
+    for (0..text.len) |at| {
+        const want: book_model.Lines = if (at < runs[0].end) both else .{};
+        try std.testing.expectEqual(want, source.lines_at(@intCast(at)));
+    }
 }
 
 test "small capitals are measured, cut and drawn as capitals, a step smaller" {

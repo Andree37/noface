@@ -299,5 +299,6 @@ test {
     _ = @import("sys/service.zig");
     _ = @import("library/files.zig");
     _ = @import("library/index.zig");
+    _ = @import("library/sorter.zig");
     _ = @import("screens/reader.zig");
 }

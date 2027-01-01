@@ -233,6 +233,21 @@ pub const Writer = struct {
     size: u64 = 0,
     broken: bool = false,
 
+    /// A new, empty file at `path`, over any there.
+    pub fn create(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
+        assert(path[0] == '/');
+        assert(buffer.len > 0);
+        const flags: linux.O = .{
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .TRUNC = true,
+            .CLOEXEC = true,
+        };
+        const rc = linux.open(path, flags, 0o644);
+        if (failed(rc)) return error.CantWrite;
+        return .{ .fd = @intCast(rc), .buffer = buffer };
+    }
+
     /// The file at `path`, kept as it is, to write on at its end.
     pub fn append(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
         assert(path[0] != 0);
@@ -270,11 +285,18 @@ pub const Writer = struct {
     /// Writes what's left, onto the drive, and closes the file, whether or not that
     /// fails: its size, or an error if any write failed, leaving it partial.
     pub fn finish(w: *Writer) error{CantWrite}!u64 {
-        const fd = w.fd.?;
         assert(w.used <= w.buffer.len);
         w.flush();
-        if (!w.broken and failed(linux.fsync(fd))) w.broken = true;
-        if (failed(linux.close(fd))) w.broken = true;
+        if (!w.broken and failed(linux.fsync(w.fd.?))) w.broken = true;
+        return w.close();
+    }
+
+    /// Writes what's left and closes the file, as `finish`, with nothing waited onto the drive:
+    /// for a file never read after a restart.
+    pub fn close(w: *Writer) error{CantWrite}!u64 {
+        assert(w.used <= w.buffer.len);
+        w.flush();
+        if (failed(linux.close(w.fd.?))) w.broken = true;
         w.fd = null;
         if (w.broken) return error.CantWrite;
         assert(w.used == 0);
@@ -282,7 +304,7 @@ pub const Writer = struct {
     }
 
     /// Closes a file given up on before `finish`.
-    fn close_unfinished(w: *Writer) void {
+    pub fn close_unfinished(w: *Writer) void {
         assert(w.used <= w.buffer.len);
         os.close(w.fd.?);
         w.fd = null;
@@ -312,15 +334,7 @@ pub const Beside = struct {
         const target_path = std.fmt.bufPrintSentinel(&b.target_buffer, "{s}", .{name}, 0) catch
             return error.PathTooLong;
         const beside_path = try path_of(&b.beside_buffer, name);
-        const flags: linux.O = .{
-            .ACCMODE = .WRONLY,
-            .CREAT = true,
-            .TRUNC = true,
-            .CLOEXEC = true,
-        };
-        const rc = linux.open(beside_path, flags, 0o644);
-        if (failed(rc)) return error.CantWrite;
-        b.writer = .{ .fd = @intCast(rc), .buffer = buffer };
+        b.writer = try .create(beside_path, buffer);
         b.step = .writing;
         b.target_len = @intCast(target_path.len);
         b.beside_len = @intCast(beside_path.len);

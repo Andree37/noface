@@ -33,6 +33,14 @@ pub const Shared = struct {
     }
 };
 
+/// The start of `items`, whose books are sorted after, as memory to merge places in.
+pub fn arena_in(items: []Item) []align(@alignOf(u32)) u8 {
+    const bytes = std.mem.sliceAsBytes(items);
+    const half = bytes.len / 2;
+    assert(half % @sizeOf(u32) == 0);
+    return bytes[0..half];
+}
+
 /// The books of `ix` in `part` in `items`, sorted by `order`: as many of them as there are.
 pub fn sort(
     ix: *const index.Index,

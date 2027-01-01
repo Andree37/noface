@@ -25,6 +25,7 @@ const files = @import("../library/files.zig");
 const index = @import("../library/index.zig");
 const builder = @import("../library/builder.zig");
 const view = @import("../library/view.zig");
+const sorter = @import("../library/sorter.zig");
 const library_ui = @import("../ui/library.zig");
 const covers = @import("../ui/covers.zig");
 const page_cache = @import("../layout/page_cache.zig");
@@ -954,6 +955,7 @@ pub fn load(sources: Sources) !Library {
     s.* = .{};
     const folder = try index_folder(&s.dir_buffer, sources.state_dir);
     make_folder(folder);
+    sorter.remove_left_behind(folder);
     s.dir_len = @intCast(folder.len);
     sources.shared.in_use = true;
     open_index(sources, s);
@@ -1012,7 +1014,8 @@ fn open_index(sources: Sources, s: *State) void {
     }
     const ix = s.opened().?;
     const lists_every_book = std.meta.eql(ix.header.sources, wanted);
-    builder.sync_states(ix, items, places, scratch, lists_every_book) catch |err| {
+    const arena = view.arena_in(items);
+    builder.sync_states(ix, arena, places, scratch, lists_every_book) catch |err| {
         log.info("library: places not all merged or moved ({s}), again at the next load", .{
             @errorName(err),
         });

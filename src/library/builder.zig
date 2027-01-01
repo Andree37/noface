@@ -27,6 +27,8 @@ const book_model = @import("../model/book.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
+const Sorter = @import("sorter.zig").Sorter;
+const element_bytes = @import("sorter.zig").element_bytes;
 const saved_file = @import("../base/saved_file.zig");
 
 const Item = index.Item;
@@ -1112,232 +1114,247 @@ fn set_series(
     }
 }
 
-/// Merges each book's place into its record, from one walk of the data folder, then moves
+/// Merges each book's place into its record, from one listing of the data folder, then moves
 /// the files an older noface named by file name. `complete`: every book here is in `ix`.
 pub fn sync_states(
     ix: *const index.Index,
-    items: []Item,
+    arena: []align(@alignOf(u32)) u8,
     places: Places,
     scratch: *memory.Budget,
     complete: bool,
 ) !void {
     assert(places.state_dir.len > 0);
-    assert(items.len >= ix.header.records());
-    var walk: Walk = .{
-        .merge = .{ .ix = ix, .sorted = by_state_key(ix, items), .state_dir = places.state_dir },
-        .named = try name_keys(scratch.allocator(), ix),
-        .alloc = scratch.allocator(),
-        .heartbeat = places.heartbeat,
-        .beat_us = os.now_us(),
-    };
-    var folder_buffer: [files.path_bytes_max]u8 = undefined;
+    assert(scratch.region.?.kind == .bump);
     const state_dir = places.state_dir;
+    var beats: heartbeat.Beats = .start(places.heartbeat);
+    var kept: KeptFiles = .{ .alloc = scratch.allocator(), .beats = &beats };
+    var folder_buffer: [files.path_bytes_max]u8 = undefined;
     const folder = try std.fmt.bufPrintSentinel(&folder_buffer, "{s}", .{state_dir}, 0);
-    const whole = calls.each_entry(folder.ptr, &walk, Walk.entry) == .whole;
-    if (walk.failed) return error.OutOfMemory;
-    std.mem.sort(u64, walk.old.items, {}, std.sort.asc(u64));
-    const keys = unique(walk.old.items);
-    const by_name = by_path_key(ix, items, name_key);
-    walk.merge.sorted = .{ .sorted = &.{} };
-    var first_error: ?RenameError = null;
-    for (keys) |key| {
-        if (places.heartbeat) |path| heartbeat.beat_when_due(path, &walk.beat_us);
-        rename_key(ix, state_dir, key, by_name, complete, &walk.merge) catch |err| {
-            log.info("library: files of {x:0>16} not moved ({s})", .{ key, @errorName(err) });
-            if (first_error == null) first_error = err;
+    const whole = calls.each_entry(folder.ptr, &kept, KeptFiles.entry) == .whole;
+    if (kept.failed) return error.OutOfMemory;
+    kept.sort();
+    var twins: Sorter = .start(arena, places.dir, "twins", twin_bytes, &beats);
+    defer twins.reset();
+    var merge_failed = false;
+    for (0..ix.header.records()) |i| {
+        const id: u32 = @intCast(i);
+        const e = ix.entry(id);
+        if (!has_path(e)) continue;
+        const key_by_name = state.key_by_name(e.path);
+        if (kept.with(key_by_name).len > 0) {
+            const key_bytes = std.mem.toBytes(std.mem.nativeToBig(u64, key_by_name));
+            try twins.push(&key_bytes, std.mem.asBytes(&id));
+        }
+        if (!e.is_local()) continue;
+        const key = state.key_for(e.path);
+        if (!kept.has_state(key)) continue;
+        var path_buffer: [files.path_bytes_max]u8 = undefined;
+        const path = try state.file_path(&path_buffer, state_dir, .state, key);
+        merge_at(ix, id, path) catch {
+            merge_failed = true;
         };
     }
-    if (walk.merge_failed) return error.CantMerge;
-    if (first_error) |err| return err;
+    try twins.finish();
+    try move_named(ix, state_dir, &twins, complete);
+    if (merge_failed) return error.CantMerge;
     if (!whole) return error.CantList;
 }
 
-/// The data folder walked once: each place merged as it's found, and each file named by a
-/// book's file name noted.
-const Walk = struct {
-    merge: Merge,
-    /// Every book's file-name key, sorted.
-    named: []const u64,
+/// The files the data folder keeps about books: each one's key, 8 bytes of a name's hash, and
+/// its kind, sorted by key once all are listed.
+const KeptFiles = struct {
     alloc: std.mem.Allocator,
-    old: std.ArrayList(u64) = .empty,
-    /// As `Places.heartbeat`, and when it last beat, or started.
-    heartbeat: ?[*:0]const u8,
-    beat_us: u64,
-    /// Out of memory, so what was noted isn't all.
+    beats: *heartbeat.Beats,
+    found: std.ArrayList(Found) = .empty,
+    /// Out of memory, so what was found isn't all.
     failed: bool = false,
-    merge_failed: bool = false,
 
-    fn entry(w: *Walk, name: []const u8, is_dir: bool) void {
+    const Found = struct { key: u64, kind: state.Kind };
+
+    fn entry(kept: *KeptFiles, name: []const u8, is_dir: bool) void {
         assert(name.len > 0);
-        if (w.heartbeat) |path| heartbeat.beat_when_due(path, &w.beat_us);
-        if (is_dir or w.failed) return;
+        kept.beats.when_due();
+        if (is_dir or kept.failed) return;
         for (std.enums.values(state.Kind)) |kind| {
             const key = state.key_of_name(name, kind) orelse continue;
-            if (kind == .state) {
-                w.merge.merge_key(key) catch {
-                    w.merge_failed = true;
-                };
-            }
-            if (std.sort.binarySearch(u64, w.named, key, order_u64) != null) {
-                const before = w.old.items.len;
-                w.old.append(w.alloc, key) catch {
-                    w.failed = true;
-                    return;
-                };
-                assert(w.old.items.len == before + 1);
-            }
+            assert(state.key_of_name(name, kind) == key);
+            kept.found.append(kept.alloc, .{ .key = key, .kind = kind }) catch {
+                kept.failed = true;
+            };
             return;
         }
     }
+
+    fn sort(kept: *KeptFiles) void {
+        assert(!kept.failed);
+        std.mem.sort(Found, kept.found.items, {}, less);
+        assert(std.sort.isSorted(Found, kept.found.items, {}, less));
+    }
+
+    /// The files of `key`, one of a kind.
+    fn with(kept: *const KeptFiles, key: u64) []const Found {
+        const range = std.sort.equalRange(Found, kept.found.items, key, order);
+        assert(range[0] <= range[1]);
+        return kept.found.items[range[0]..range[1]];
+    }
+
+    fn has_state(kept: *const KeptFiles, key: u64) bool {
+        for (kept.with(key)) |found| {
+            if (found.kind == .state) return true;
+        }
+        return false;
+    }
+
+    fn less(_: void, a: Found, b: Found) bool {
+        return a.key < b.key;
+    }
+
+    fn order(key: u64, found: Found) std.math.Order {
+        return std.math.order(key, found.key);
+    }
 };
 
-fn order_u64(a: u64, b: u64) std.math.Order {
-    return std.math.order(a, b);
-}
+/// A book sorted by its file name's key, its id beside.
+const twin_bytes = element_bytes(@sizeOf(u64), @sizeOf(u32));
 
-/// Every book's file-name key (`state.key_by_name`), sorted, each once.
-fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
-    assert(ix.header.records() <= index.books_max);
-    var keys: std.ArrayList(u64) = .empty;
-    for (0..ix.header.records()) |i| {
-        const e = ix.entry(@intCast(i));
-        if (e.path.len == 0) continue;
-        try keys.append(alloc, state.key_by_name(e.path));
-    }
-    std.mem.sort(u64, keys.items, {}, std.sort.asc(u64));
-    const once = unique(keys.items);
-    assert(once.len <= ix.header.records());
-    return once;
-}
-
-/// A path's file-name key (`state.key_by_name`) as `PathKeys` holds it: its high half.
-fn name_key(path: []const u8) u32 {
-    assert(path.len > 0);
-    return high_half(state.key_by_name(path));
-}
-
-/// `sorted`'s values each once, in place: the start of it.
-fn unique(sorted: []u64) []u64 {
-    if (sorted.len == 0) return sorted;
-    var kept: u32 = 1;
-    for (sorted[1..]) |value| {
-        assert(value >= sorted[kept - 1]);
-        if (value == sorted[kept - 1]) continue;
-        sorted[kept] = value;
-        kept += 1;
-    }
-    assert(kept <= sorted.len);
-    return sorted[0..kept];
-}
-
-/// What moving one key's files can fail with (`rename_key`).
-const RenameError = @typeInfo(@typeInfo(@TypeOf(rename_key)).@"fn".return_type.?)
-    .error_union.error_set;
-
-/// Gives the files of file-name key `key` to the books of that name on the device, and then
-/// removes them, those that can't be made again only once every such book is here.
-fn rename_key(
+/// Gives the files an older noface named by a book's file name to the books of that name, as
+/// `twins` has them, side by side. What can't be moved is logged, and the rest still is.
+fn move_named(
     ix: *const index.Index,
     state_dir: []const u8,
-    key: u64,
-    by_name: PathKeys(Item),
+    twins: *Sorter,
     complete: bool,
-    merge: *Merge,
-) !void {
-    var twins: u32 = 0;
-    var here: u32 = 0;
-    for (by_name.with(high_half(key))) |item| {
-        const e = ix.entry(item.id);
-        if (state.key_by_name(e.path) != key) continue;
-        twins += 1;
-        if (e.is_local()) here += 1;
-    }
-    assert(here <= twins);
-    if (here == 0) return;
-    const done = complete and here == twins;
-    const kinds = comptime std.enums.values(state.Kind);
-    comptime assert(kinds[kinds.len - 1] == .state);
-    for (kinds) |kind| {
-        var from_buffer: [files.path_bytes_max]u8 = undefined;
-        const from = try state.file_path(&from_buffer, state_dir, kind, key);
-        switch (file.presence(from)) {
-            .absent => {},
-            .unknown => return error.CantRead,
-            .here => {
-                const remade = kind.remade();
-                if (!remade) try copy_to_twins(ix, state_dir, kind, from, key, by_name, merge);
-                if (remade or done) {
-                    if (os.failed(calls.unlink(from))) return error.CantRemove;
-                }
-            },
-        }
-    }
-}
-
-/// Copies `from` (of `kind`, named by file-name key `key`) to each book of that name on the
-/// device that hasn't one, a place merged into the book's record as it lands.
-fn copy_to_twins(
-    ix: *const index.Index,
-    state_dir: []const u8,
-    kind: state.Kind,
-    from: [:0]const u8,
-    key: u64,
-    by_name: PathKeys(Item),
-    merge: *Merge,
 ) !void {
     assert(state_dir.len > 0);
-    assert(by_name.sorted.len <= ix.header.records());
-    for (by_name.with(high_half(key))) |item| {
-        const e = ix.entry(item.id);
-        if (state.key_by_name(e.path) != key or !e.is_local()) continue;
+    assert(twins.step == .giving);
+    var first_error: ?MoveError = null;
+    var named: ?Named = null;
+    for (0..twins.pushed) |_| {
+        const element = (try twins.next()).?;
+        const key = std.mem.readInt(u64, element.key[0..@sizeOf(u64)], .big);
+        const id = std.mem.bytesToValue(u32, element.body[0..@sizeOf(u32)]);
+        if (named) |*n| {
+            if (n.key != key) {
+                n.end(state_dir, complete);
+                first_error = first_error orelse n.failed;
+                named = null;
+            }
+        }
+        if (named == null) named = .{ .key = key };
+        named.?.give(ix, state_dir, id);
+    }
+    if (named) |*n| {
+        n.end(state_dir, complete);
+        first_error = first_error orelse n.failed;
+    }
+    if (first_error) |err| return err;
+}
+
+/// What moving one key's files can fail with.
+const MoveError = error{ NoSpaceLeft, NotAStateFile, CantRead, CantCopy, CantRemove, CantWrite };
+
+/// The files named by one file name's key, given to the books of that name one by one, and
+/// then removed.
+const Named = struct {
+    key: u64,
+    books: u32 = 0,
+    /// Those of them on the device, each given the files.
+    here: u32 = 0,
+    failed: ?MoveError = null,
+
+    /// Copies the files to book `id`, if it's on the device.
+    fn give(n: *Named, ix: *const index.Index, state_dir: []const u8, id: u32) void {
+        assert(n.here <= n.books);
+        n.books += 1;
+        const e = ix.entry(id);
+        assert(state.key_by_name(e.path) == n.key);
+        if (!e.is_local() or n.failed != null) return;
+        n.here += 1;
+        for (std.enums.values(state.Kind)) |kind| {
+            if (kind.remade()) continue;
+            n.copy_to(ix, state_dir, id, kind) catch |err| {
+                n.failed = err;
+                return;
+            };
+        }
+    }
+
+    /// Copies the file of `kind` to book `id`, if it hasn't one, a place merged into the book's
+    /// record as it lands.
+    fn copy_to(
+        n: *const Named,
+        ix: *const index.Index,
+        state_dir: []const u8,
+        id: u32,
+        kind: state.Kind,
+    ) MoveError!void {
+        assert(!kind.remade());
+        var from_buffer: [files.path_bytes_max]u8 = undefined;
+        const from = try state.file_path(&from_buffer, state_dir, kind, n.key);
+        switch (file.presence(from)) {
+            .absent => return,
+            .unknown => return error.CantRead,
+            .here => {},
+        }
         var state_buffer: [files.path_bytes_max]u8 = undefined;
-        const own_state = try state.path_for(&state_buffer, state_dir, e.path);
+        const own_state = try state.path_for(&state_buffer, state_dir, ix.entry(id).path);
         var to_buffer: [files.path_bytes_max]u8 = undefined;
         const to = try state.sibling(&to_buffer, own_state, kind);
         assert(!std.mem.eql(u8, from, to));
         switch (file.presence(to)) {
-            .here => continue,
+            .here => return,
             .unknown => return error.CantRead,
             .absent => {},
         }
         if (!file.copy_file(from, to)) return error.CantCopy;
-        if (kind == .state) try merge.merge_at(item.id, to);
+        if (kind == .state) try merge_at(ix, id, to);
     }
-}
 
-const Merge = struct {
-    ix: *const index.Index,
-    sorted: PathKeys(Item),
-    state_dir: []const u8,
+    /// Removes the files once given, those that can't be made again only when every book of the
+    /// name is here. Nothing's removed when one couldn't be given.
+    fn end(n: *Named, state_dir: []const u8, complete: bool) void {
+        assert(n.books > 0);
+        assert(n.here <= n.books);
+        if (n.failed == null and n.here > 0) {
+            const done = complete and n.here == n.books;
+            n.remove(state_dir, done) catch |err| {
+                n.failed = err;
+            };
+        }
+        const err = n.failed orelse return;
+        log.info("library: files of {x:0>16} not moved ({s})", .{ n.key, @errorName(err) });
+    }
 
-    fn merge_key(m: *Merge, key: u64) !void {
-        assert(m.state_dir.len > 0);
-        var path_buffer: [files.path_bytes_max]u8 = undefined;
-        const path = try state.file_path(&path_buffer, m.state_dir, .state, key);
-        for (m.sorted.with(high_half(key))) |item| {
-            if (state.key_for(m.ix.entry(item.id).path) != key) continue;
-            try m.merge_at(item.id, path);
+    fn remove(n: *const Named, state_dir: []const u8, done: bool) MoveError!void {
+        assert(n.here > 0);
+        const kinds = comptime std.enums.values(state.Kind);
+        comptime assert(kinds[kinds.len - 1] == .state);
+        for (kinds) |kind| {
+            if (!kind.remade() and !done) continue;
+            var from_buffer: [files.path_bytes_max]u8 = undefined;
+            const from = try state.file_path(&from_buffer, state_dir, kind, n.key);
+            switch (file.presence(from)) {
+                .absent => {},
+                .unknown => return error.CantRead,
+                .here => if (os.failed(calls.unlink(from))) return error.CantRemove,
+            }
         }
     }
-
-    /// Merges the place at `path` into book `id`'s record, one there but unreadable left out.
-    fn merge_at(m: *Merge, id: u32, path: [:0]const u8) !void {
-        assert(id < m.ix.header.records());
-        assert(path.len > 0);
-        var kept = file.Kept.at(path);
-        const saved = state.load(&kept);
-        if (kept.known) try m.write_merged(id, saved);
-    }
-
-    fn write_merged(m: *Merge, id: u32, saved: state.State) !void {
-        assert(id < m.ix.header.records());
-        var r = m.ix.record(id);
-        const before = r;
-        merged(&r, saved);
-        const same_bytes = std.mem.eql(u8, std.mem.asBytes(&before), std.mem.asBytes(&r));
-        if (!same_bytes) try m.ix.write_record(id, &r);
-    }
 };
+
+/// Merges the place at `path` into book `id`'s record, one there but unreadable left out.
+fn merge_at(ix: *const index.Index, id: u32, path: [:0]const u8) MoveError!void {
+    assert(id < ix.header.records());
+    assert(path.len > 0);
+    var kept = file.Kept.at(path);
+    const saved = state.load(&kept);
+    if (!kept.known) return;
+    var r = ix.record(id);
+    const before = r;
+    merged(&r, saved);
+    const same_bytes = std.mem.eql(u8, std.mem.asBytes(&before), std.mem.asBytes(&r));
+    if (!same_bytes) try ix.write_record(id, &r);
+}
 
 /// Merges into a local book's record what noface saved of it: a walked book's place is
 /// noface's, a device book's the device's until noface read it since.

@@ -54,6 +54,8 @@ pub const Look = struct {
     /// The space around it, in tenths of a line.
     space_before: u8 = 0,
     space_after: u8 = 0,
+    /// A rule across the middle of the space before it.
+    rule_before: bool = false,
 
     pub const Alignment = enum { auto, left, center, right, justify };
 };

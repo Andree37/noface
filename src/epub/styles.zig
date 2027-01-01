@@ -11,6 +11,7 @@ const xml = @import("../base/xml.zig");
 const memory = @import("../base/memory.zig");
 const paths = @import("paths.zig");
 const zip = @import("zip.zig");
+const gap_mod = @import("gap.zig");
 const InlineSvg = @import("inline_svg.zig").InlineSvg;
 
 /// The most a chapter's sheets hold together: InDesign's and calibre's take tens of kilobytes.
@@ -91,9 +92,10 @@ pub const Said = struct {
     margin_right: ?Length = null,
     padding_left: ?Length = null,
     padding_right: ?Length = null,
-    /// By its tag alone, in tenths of a line.
-    space_before: ?u8 = null,
-    space_after: ?u8 = null,
+    margin_top: ?Length = null,
+    margin_bottom: ?Length = null,
+    padding_top: ?Length = null,
+    padding_bottom: ?Length = null,
     hidden: ?bool = null,
     marks: ?Own(Marks) = null,
     /// Whether `<q>` shows its marks.
@@ -118,15 +120,23 @@ pub const Said = struct {
                 said.alignment = read_own(book.Look.Alignment, value, .auto, alignment_of);
             },
             .margin => if (sides_of(value, margin_of)) |sides| {
-                said.margin_left = sides.left;
+                said.margin_top = sides.top;
                 said.margin_right = sides.right;
+                said.margin_bottom = sides.bottom;
+                said.margin_left = sides.left;
             },
             .padding => if (sides_of(value, padding_of)) |sides| {
-                said.padding_left = sides.left;
+                said.padding_top = sides.top;
                 said.padding_right = sides.right;
+                said.padding_bottom = sides.bottom;
+                said.padding_left = sides.left;
             },
+            .margin_top => said.margin_top = margin_of(value),
+            .margin_bottom => said.margin_bottom = margin_of(value),
             .margin_left => said.margin_left = margin_of(value),
             .margin_right => said.margin_right = margin_of(value),
+            .padding_top => said.padding_top = padding_of(value),
+            .padding_bottom => said.padding_bottom = padding_of(value),
             .padding_left => said.padding_left = padding_of(value),
             .padding_right => said.padding_right = padding_of(value),
             .display => said.hidden = is_hidden(value),
@@ -196,6 +206,10 @@ const Property = enum {
     text_align,
     margin,
     padding,
+    margin_top,
+    margin_bottom,
+    padding_top,
+    padding_bottom,
     margin_left,
     margin_right,
     padding_left,
@@ -214,7 +228,9 @@ const property_names = std.StaticStringMap(Property).initComptime(.{
     .{ "margin-right", .margin_right },      .{ "padding-left", .padding_left },
     .{ "padding-right", .padding_right },    .{ "display", .display },
     .{ "list-style", .list_style },          .{ "list-style-type", .list_style },
-    .{ "quotes", .quotes },
+    .{ "quotes", .quotes },                  .{ "margin-top", .margin_top },
+    .{ "margin-bottom", .margin_bottom },    .{ "padding-top", .padding_top },
+    .{ "padding-bottom", .padding_bottom },
 });
 /// The longest of their names.
 const property_bytes_max = "font-variant-caps".len;
@@ -309,10 +325,10 @@ fn font_of(value: []const u8) ?Font {
     return null;
 }
 
-const Sides = struct { left: Length, right: Length };
+const Sides = struct { top: Length, right: Length, bottom: Length, left: Length };
 
-/// The left and right of a shorthand's one to four sides, given from the top round to the
-/// left (8.3), each as `read` reads it: null when it can't read one.
+/// A shorthand's one to four sides, given from the top round to the left (8.3), each as
+/// `read` reads it: null when it can't read one.
 fn sides_of(value: []const u8, read: *const fn ([]const u8) ?Length) ?Sides {
     var words = std.mem.tokenizeAny(u8, value, css.whitespace);
     var given: [4]Length = undefined;
@@ -322,18 +338,19 @@ fn sides_of(value: []const u8, read: *const fn ([]const u8) ?Length) ?Sides {
         given[count] = read(word) orelse return null;
         count += 1;
     }
-    return switch (count) {
-        0 => null,
-        1 => .{ .left = given[0], .right = given[0] },
-        2, 3 => .{ .left = given[1], .right = given[1] },
-        4 => .{ .left = given[3], .right = given[1] },
-        else => unreachable,
+    if (count == 0) return null;
+    const right = if (count > 1) given[1] else given[0];
+    return .{
+        .top = given[0],
+        .right = right,
+        .bottom = if (count > 2) given[2] else given[0],
+        .left = if (count > 3) given[3] else right,
     };
 }
 
 const no_length: Length = .{ .root = 0 };
 
-/// A margin (8.3): an `auto` one of a block as wide as it may be is none (10.3.3).
+/// A margin (8.3): an `auto` one of a block as wide as it may be is none (10.3.3, 10.6.3).
 fn margin_of(value: []const u8) ?Length {
     if (is(value, "auto") or is(value, "initial") or is(value, "unset")) return no_length;
     return length_of(value);
@@ -477,8 +494,6 @@ pub const Style = struct {
     left: f32 = 0,
     /// How far in from the right.
     right: f32 = 0,
-    space_before: u8 = 0,
-    space_after: u8 = 0,
     marks: Marks = .tagged,
     quoted: bool = true,
 
@@ -489,8 +504,6 @@ pub const Style = struct {
         style.bold = settled(bool, said.bold, parent.bold);
         style.small_caps = settled(bool, said.small_caps, parent.small_caps);
         style.alignment = settled(book.Look.Alignment, said.alignment, parent.alignment);
-        style.space_before = said.space_before orelse parent.space_before;
-        style.space_after = said.space_after orelse parent.space_after;
         style.marks = settled(Marks, said.marks, parent.marks);
         style.quoted = settled(bool, said.quoted, parent.quoted);
         if (said.size) |size| style.rem = std.math.clamp(switch (size) {
@@ -514,8 +527,18 @@ pub const Style = struct {
         style.rem = 1;
         style.left = 0;
         style.right = 0;
-        assert(style.space_before == 0);
+        assert(style.look(style.rem).size == book.normal_size);
         return style;
+    }
+
+    /// The space above an element's text, as `said`, and under it.
+    pub fn above(style: *const Style, said: *const Said) gap_mod.Edge {
+        return .{ .margin = style.ems(said.margin_top), .padding = style.ems(said.padding_top) };
+    }
+
+    pub fn below(style: *const Style, said: *const Said) gap_mod.Edge {
+        const margin = style.ems(said.margin_bottom);
+        return .{ .margin = margin, .padding = style.ems(said.padding_bottom) };
     }
 
     fn ems(style: *const Style, length: ?Length) f32 {
@@ -538,8 +561,6 @@ pub const Style = struct {
             .alignment = style.alignment,
             .left = tenths(style.left),
             .right = tenths(style.right),
-            .space_before = style.space_before,
-            .space_after = style.space_after,
         };
     }
 };
@@ -971,6 +992,7 @@ pub const Usual = struct {
     sizes: [book.size_scales.len]u64 = @splat(0),
     lefts: [insets]u64 = @splat(0),
     rights: [insets]u64 = @splat(0),
+    spaces: [std.math.maxInt(u8) + 1]u64 = @splat(0),
 
     /// The insets there may be, in tenths of an em, none among them.
     const insets = line_ems * tenths_per_em + 1;
@@ -984,9 +1006,42 @@ pub const Usual = struct {
         usual.rights[look.right] += characters;
     }
 
+    /// The space before each of `paragraphs` that follows another, neither a heading: what
+    /// most have is the reader's own, and only what's past it stays.
+    fn settle_spaces(usual: *Usual, paragraphs: []book.Paragraph) void {
+        var between: Between = .{ .paragraphs = paragraphs };
+        while (between.next()) |p| usual.spaces[p.look.space_before] += p.text.len;
+        const space: u8 = @intCast(std.mem.indexOfMax(u64, &usual.spaces));
+        between = .{ .paragraphs = paragraphs };
+        while (between.next()) |p| p.look.space_before -|= space;
+        assert(between.at == paragraphs.len);
+    }
+
+    /// Those of a book's paragraphs shown after another, neither a heading.
+    const Between = struct {
+        paragraphs: []book.Paragraph,
+        at: u32 = 0,
+        after_text: bool = false,
+
+        fn next(between: *Between) ?*book.Paragraph {
+            assert(between.at <= between.paragraphs.len);
+            while (between.at < between.paragraphs.len) {
+                const p = &between.paragraphs[between.at];
+                between.at += 1;
+                if (p.hidden) continue;
+                const after_text = between.after_text;
+                between.after_text = !p.look.heading;
+                if (after_text and between.after_text) return p;
+            }
+            assert(between.at == between.paragraphs.len);
+            return null;
+        }
+    };
+
     /// `paragraphs`, the book's, set against the usual.
-    pub fn settle(usual: *const Usual, paragraphs: []book.Paragraph) void {
+    pub fn settle(usual: *Usual, paragraphs: []book.Paragraph) void {
         assert(paragraphs.len > 0);
+        usual.settle_spaces(paragraphs);
         const size: i32 = @intCast(std.mem.indexOfMax(u64, &usual.sizes));
         const left: u16 = @intCast(std.mem.indexOfMax(u64, &usual.lefts));
         const right: u16 = @intCast(std.mem.indexOfMax(u64, &usual.rights));
@@ -1112,6 +1167,25 @@ test "the size and margins most of a book is set at are the reader's own" {
     try std.testing.expectEqual(@as(u16, 30), paragraphs[1].look.left);
     try std.testing.expectEqual(@as(u8, 4), paragraphs[2].look.size);
     try std.testing.expectEqual(@as(u16, 0), paragraphs[2].look.left);
+}
+
+test "the space most paragraphs leave is the reader's own, what's past it and a heading's kept" {
+    var usual: Usual = .{};
+    const space = 8;
+    var paragraphs = [_]book.Paragraph{
+        .{ .text = "Title", .look = .{ .heading = true } },
+        .{ .text = "after the title", .look = .{ .space_before = space } },
+        .{ .text = "as most", .look = .{ .space_before = space } },
+        .{ .text = "", .hidden = true },
+        .{ .text = "another scene", .look = .{ .space_before = 3 * space } },
+        .{ .text = "as most", .look = .{ .space_before = space } },
+        .{ .text = "verse" },
+    };
+    usual.settle(&paragraphs);
+    const want = [_]u8{ 0, space, 0, 0, 2 * space, 0, 0 };
+    for (want, paragraphs) |expected, p| {
+        try std.testing.expectEqual(expected, p.look.space_before);
+    }
 }
 
 test "a chapter's rules are bounded, and rules tried on its elements over a book" {

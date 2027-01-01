@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const css = @import("../text/css.zig");
 const styles = @import("styles.zig");
 const tags = @import("tags.zig");
+const gap_mod = @import("gap.zig");
 
 const Said = styles.Said;
 const Style = styles.Style;
@@ -12,8 +13,8 @@ const Style = styles.Style;
 /// as the last of them.
 const open_max = 256;
 
-/// An element open, and its style.
-const Element = struct { block: bool, style: Style, path: u64 };
+/// An element open, its style, and the space under its text.
+const Element = struct { block: bool, style: Style, below: gap_mod.Edge, path: u64 };
 
 /// Those open in a chapter's body, outermost first.
 pub const Elements = struct {
@@ -25,6 +26,8 @@ pub const Elements = struct {
     past: u32 = 0,
     /// The innermost block's style, its paragraphs'.
     block_style: Style = .{},
+    /// What's between the last paragraph read and the next.
+    gap: gap_mod.Gap = .{},
 
     /// The style of the text being read: the innermost element's.
     pub fn style(e: *const Elements) *const Style {
@@ -54,12 +57,37 @@ pub const Elements = struct {
         const body = std.mem.eql(u8, name, "body");
         const block = tags.is_block(name);
         const styled: Style = if (body) .of_body(said) else .of(e.style(), said);
-        e.open[e.count] = .{ .block = block, .style = styled, .path = placed.path };
+        e.open[e.count] = .{
+            .block = block,
+            .style = styled,
+            .below = styled.below(said),
+            .path = placed.path,
+        };
         e.as_ruled[e.count] = placed.element;
         e.count += 1;
-        if (block) e.block_style = styled;
+        if (block) {
+            e.block_style = styled;
+            e.gap.open(&styled.above(said));
+        }
         assert(e.count > 0);
         assert(e.past == 0);
+    }
+
+    /// Goes past a block that holds nothing, said to be styled as `said`.
+    pub fn pass(e: *Elements, said: *const Said) void {
+        const styled: Style = .of(e.style(), said);
+        e.gap.open(&styled.above(said));
+        e.gap.close(&styled.below(said));
+        assert(!e.gap.line_filled);
+    }
+
+    /// Goes past a rule, said to be styled as `said`.
+    pub fn pass_rule(e: *Elements, said: *const Said) void {
+        const styled: Style = .of(e.style(), said);
+        e.gap.open(&styled.above(said));
+        e.gap.add_rule();
+        e.gap.close(&styled.below(said));
+        assert(e.gap.rule);
     }
 
     /// Whether the block being read ends as `name` opens: a paragraph or a list's item
@@ -89,6 +117,11 @@ pub const Elements = struct {
             at -= 1;
             if (std.mem.eql(u8, e.as_ruled[at].name, name)) break;
         } else return;
+        var left = e.count;
+        while (left > at) {
+            left -= 1;
+            if (e.open[left].block) e.gap.close(&e.open[left].below);
+        }
         e.count = at;
         e.block_style = .{};
         while (at > 0) {

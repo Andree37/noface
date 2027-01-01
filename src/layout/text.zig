@@ -792,7 +792,7 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     var at = lines.byte;
     var indent: f32 = if (marker) |m|
         m.text_start - inset.text
-    else if (at == 0 and style.indented) layout.indent else 0;
+    else if (at == 0) first_line_indent(source, lines.line_width, style.indented, text_left) else 0;
     var above: Above = if (at == 0) .of(&look, font, lines.below_ink) else .none;
     top.* += above.height;
 
@@ -824,7 +824,8 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
         top.* += paragraph_font.line_height;
         assert(line.next > at);
         at = line.next;
-        indent = if (line.ends_para and style.indented) layout.indent else 0;
+        const starts_another = line.ends_para and style.indented and look.first_line == null;
+        indent = if (starts_another) layout.indent else 0;
         marker = null;
         above = .none;
     }
@@ -851,6 +852,22 @@ const Sides = struct {
         return sides;
     }
 };
+
+comptime {
+    const margins_and_first_line = 3 * list_inset_parts;
+    assert(block_inset_parts + margins_and_first_line < list_inset_parts * block_inset_parts);
+}
+
+/// How far in from `text_left` a paragraph's first line starts: as its book says, out to the
+/// text's edge at most, or the reader's indent where it's `indented`.
+fn first_line_indent(source: *const Source, line_width: f32, indented: bool, text_left: f32) f32 {
+    assert(line_width > 0);
+    assert(text_left >= 0);
+    const own = source.paragraph().look.first_line orelse
+        return if (indented) source.layout.indent else 0;
+    const most = line_width / block_inset_parts;
+    return std.math.clamp(@as(f32, @floatFromInt(own)) * source.font.em() / 10, -text_left, most);
+}
 
 /// How far in a list's text is set from the text's edge, the list it's inside is, and the
 /// text may be moved by a marker that takes more room than stands between them.
@@ -1932,6 +1949,30 @@ test "blank lines that open a page leave a picture all it needs, and no page wit
     try out.draw(&font, &.{ opening, .{ .text = "Two", .look = far_below } }, .{}, test_layout);
     const text_top = out.hits.words[out.hits.word_count - 1].y;
     try std.testing.expectEqual(test_layout.margin_top + font.line_height, text_top);
+}
+
+test "a first line starts where its book says, never out of the text, the rest at its margin" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    const layout = test_layout_indented(null);
+    const inset: i32 = @intFromFloat(font.em());
+    const reader_indent: i32 = @intFromFloat(layout.indent);
+    const cases = [_]struct { ?i16, u16, i32, i32 }{
+        .{ null, 0, reader_indent, 0 }, .{ 0, 0, 0, 0 },        .{ 10, 0, inset, 0 },
+        .{ -10, 10, 0, inset },         .{ -30, 10, 0, inset },
+    };
+    for (cases) |case| {
+        const look: book_model.Look = .{ .left = case[1], .first_line = case[0] };
+        try out.draw(&font, &.{.{ .text = test_text, .look = look }}, .{}, layout);
+        const words = out.hits.words[0..out.hits.word_count];
+        const second = for (words) |*word| {
+            if (word.y > words[0].y) break word;
+        } else return error.TestUnexpectedResult;
+        const edge: i32 = layout.margin_x;
+        try std.testing.expect(@abs(words[0].x - edge - case[2]) <= 1);
+        try std.testing.expect(@abs(second.x - edge - case[3]) <= 1);
+    }
 }
 
 test "a picture after a rule is as tall as the page leaves it" {

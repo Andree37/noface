@@ -122,7 +122,9 @@ a size or a typeface finds them, and the words counted once for all of them.
   laid out, not left out. And the space a book leaves between its paragraphs, by the
   margins and padding of its blocks, its empty lines and its rules, is left before the
   next (epub/gap.zig), past what most of its paragraphs have, which is the reader's own;
-  a heading of several lines keeps them together.
+  a heading of several lines keeps them together. And a paragraph's first line starts
+  where its `text-indent` says, out to the left for verse, unless that's where most of
+  the book's do, which is the reader's own.
 
 ## A PDF's text and measures
 

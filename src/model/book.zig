@@ -51,6 +51,9 @@ pub const Look = struct {
     /// How far in from each margin it's set, in tenths of an em.
     left: u16 = 0,
     right: u16 = 0,
+    /// How far in from `left` its first line starts, or out when negative, in tenths of an
+    /// em: null for the reader's own indent.
+    first_line: ?i16 = null,
     /// The space around it, in tenths of a line.
     space_before: u8 = 0,
     space_after: u8 = 0,

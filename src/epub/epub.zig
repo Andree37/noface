@@ -92,9 +92,12 @@ const Chapter = struct {
         return if (c.lowered > 0) .lowered else .base;
     }
 
-    /// The gap since the last paragraph is the one's before that looks as `look`.
-    fn take_gap(c: *Chapter, look: *book.Look) void {
+    /// The next paragraph, which looks as `look`, has the gap since the last, and its
+    /// block's first line when that's still to come.
+    fn place(c: *Chapter, look: *book.Look) void {
         assert(look.space_before == 0);
+        look.first_line = if (c.elements.first_line) c.elements.block_style.first_line() else 0;
+        c.elements.first_line = false;
         look.space_before = c.elements.gap.tenths();
         look.rule_before = c.elements.gap.rule;
         c.elements.gap = .after_line;
@@ -310,7 +313,7 @@ const Builder = struct {
         var look = block.look(settled.size orelse block.rem);
         look.heading = in_heading;
         const shown = !settled.hidden;
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         if (shown and !in_heading) b.usual.count(&look, @intCast(settled.text.len));
         const numbered = if (shown) c.take_marker() else null;
         const index = try b.made.append(b.alloc, .{
@@ -340,7 +343,7 @@ const Builder = struct {
         const c = &b.chapter;
         const shown = c.hidden == null;
         var look: book.Look = .{};
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         const index = try b.made.append(b.alloc, .{
             .text = "",
             .image = image,
@@ -865,12 +868,28 @@ test "preformatted text keeps its lines and indents, set apart, and the text aft
     const set_apart: book.Look = .{
         .size = book.normal_size - 1,
         .alignment = .left,
+        .first_line = 0,
         .space_before = 4,
     };
     try std.testing.expectEqual(set_apart, paragraphs[0].look);
     try std.testing.expectEqualStrings("After it.", paragraphs[1].text);
     try std.testing.expectEqual(book.normal_size, paragraphs[1].look.size);
     try std.testing.expectEqual(set_apart.space_before, paragraphs[1].look.space_before);
+}
+
+test "only a block's first line is indented, as its style or the one it's in says" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>body{text-indent:1.5em}" ++
+        " .v{text-indent:-2em;padding-left:2em} .n{text-indent:0}</style></head><body>" ++
+        "<p>one<br/>after a break</p><p class='n'>flush</p>" ++
+        "<p class='v'>verse<br/>more</p><div class='n'><p>in</p>after</div></body></html>");
+    const want = [_]?i16{ 15, 0, 0, -20, 0, 0, 0 };
+    try std.testing.expectEqual(want.len, paragraphs.len);
+    for (want, paragraphs) |expected, p| {
+        try std.testing.expectEqual(expected, p.look.first_line);
+    }
 }
 
 test "the blocks between two paragraphs leave their space, empty lines and rules before the next" {

@@ -475,8 +475,12 @@ const CharsetWalk = struct {
     fn init(font: *const Font, glyphs: Glyphs) CharsetWalk {
         assert(glyphs.count <= glyphs_max);
         const own = glyphs.charset_at >= charsets_predefined;
-        var buffer: Buffer = if (own) font.cff else .{ .data = predefined[glyphs.charset_at] };
-        if (own) buffer.seek(glyphs.charset_at);
+        var buffer: Buffer = font.cff;
+        if (own) {
+            buffer.seek(glyphs.charset_at);
+        } else {
+            buffer = .{ .data = if (glyphs.cid) &every_cid else predefined[glyphs.charset_at] };
+        }
         const format = buffer.get8();
         const walk: CharsetWalk = .{
             .buffer = buffer,
@@ -526,6 +530,10 @@ const predefined = [charsets_predefined][]const u8{
         .{ 320, 326 }, .{ 150, 150 }, .{ 164, 164 }, .{ 169, 169 }, .{ 327, 346 },
     }),
 };
+
+/// The charset of a complete CID-keyed font, each glyph's CID its own number (5176, 18),
+/// written as a font's own of format 2: what one that names a predefined charset has.
+const every_cid = [_]u8{ 2, 0, 1, 0xff, 0xfe };
 
 /// A charset of format 1 (5176, 13) of `runs`, each its first SID and its last.
 fn predefined_charset(comptime runs: []const [2]u16) []const u8 {
@@ -1316,6 +1324,19 @@ test "each predefined charset names a font's glyphs in its own order, .notdef pa
         const zero_oldstyle_sid = 239;
         const has_old_style = glyph_of_sid(&font, glyphs, zero_oldstyle_sid) != 0;
         try std.testing.expectEqual(expected.zero == 0, has_old_style);
+    }
+}
+
+test "a CID-keyed font without a charset of its own has each glyph's CID its number" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
+    var glyphs = glyphs_of(&font);
+    glyphs.cid = true;
+    glyphs.count = glyphs_max;
+    for (0..charsets_predefined) |number| {
+        glyphs.charset_at = @intCast(number);
+        const cids = try charset(std.testing.allocator, &font, glyphs);
+        defer std.testing.allocator.free(cids);
+        for (cids, 0..) |cid, glyph| try std.testing.expectEqual(glyph, cid);
     }
 }
 

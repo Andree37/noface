@@ -126,7 +126,9 @@ a size or a typeface finds them, and the words counted once for all of them.
   where its `text-indent` says, out to the left for verse, unless that's where most of
   the book's do, which is the reader's own. And text is set in the letters its
   `text-transform` asks for, pages start where the book has them, and what's floated to the
-  right, a verse's number say, is kept apart from the words by it.
+  right, a verse's number say, is kept apart from the words by it. And tables of several
+  columns are set in columns, a row whole on its page (epub/tables.zig,
+  layout/columns.zig), and the text of a table's `th` is bold; no place moves.
 
 ## A PDF's text and measures
 

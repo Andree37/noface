@@ -45,7 +45,11 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
 - `src/text/`: what a character is, line breaking, and the CSS rules that EPUBs and
   SVGs share (`css.zig`): reading them and matching them. What a property means is each
   reader's own.
-- `src/layout/`: setting a book's text into pages, and hyphenation.
+- `src/layout/`: setting a book's text into pages, hyphenation, and how wide a table's
+  columns are (`columns.zig`). The book owns its tables (`model/table.zig`), made by
+  `epub/tables.zig`; a cell is a range of the book's text, which stays in its paragraphs,
+  and the layout borrows the list. What a table's columns need is found as the book is
+  read, so a page in a long table measures a few words and its own rows, not the table.
 - `src/ui/`: drawing screens and mapping taps to controls.
 - `src/epub/`: the open EPUB format, read into our model.
 - `src/web/`: feeds, catalogs and web pages, read into articles and lists.

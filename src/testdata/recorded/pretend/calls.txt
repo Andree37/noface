@@ -104,6 +104,10 @@
 -- run
 ## a book is set as its style sheet says, at the reader's own size and margins
 -- run
+## a book's tables are set in columns, their header over a line
+-- run
+## a book left inside a table's row opens with the whole row on its page
+-- run
 ## reading time stops while the device is locked or a picture is shown whole, and counts again once the page is back
 -- run
 -- run

@@ -5,9 +5,14 @@ const Font = @import("../gfx/font.zig").Font;
 const Page = @import("../gfx/page.zig").Page;
 const rows = @import("../gfx/rows.zig");
 const book_model = @import("../model/book.zig");
+const table_model = @import("../model/table.zig");
 const in_span = @import("../base/geometry.zig").in_span;
 const Paragraph = book_model.Paragraph;
+const Table = table_model.Table;
+const Row = table_model.Row;
+const Pos = book_model.Pos;
 const hyphen = @import("hyphen.zig");
+const columns = @import("columns.zig");
 const unicode = @import("../text/unicode.zig");
 const line_break = @import("../text/line_break.zig");
 const list_marker = @import("../text/list_marker.zig");
@@ -237,6 +242,8 @@ pub const Layout = struct {
     indent: f32,
     underline: Underline,
     marks: []const book_model.Mark = &.{},
+    /// The book's.
+    tables: []const table_model.Table = &.{},
     justify: bool = true,
     /// The first half of each word's letters in bold, to lead the eye.
     bold_starts: bool = false,
@@ -687,6 +694,11 @@ const text_line_parts = 18;
 const under_parts = 10;
 const through_parts = 4;
 
+fn line_thickness(font: *const Font) u32 {
+    const thick: u32 = @intFromFloat(font.em() / text_line_parts);
+    return @max(1, thick);
+}
+
 /// Draws the book's `lines` along `width` of a line's text, from `x`, as its paragraph's font
 /// has them (CSS 2.1, 16.3.1): the one through it moved by the text's own `drop`.
 fn draw_lines_along(
@@ -700,7 +712,7 @@ fn draw_lines_along(
     assert(x >= 0);
     assert(width >= 0);
     const em = place.paragraph_font.em();
-    const thick: u32 = @max(1, @as(u32, @intFromFloat(em / text_line_parts)));
+    const thick = line_thickness(place.paragraph_font);
     const left: u32 = @intFromFloat(x);
     const length = @as(u32, @intFromFloat(x + width)) - left;
     const baseline: f32 = @floatFromInt(place.baseline);
@@ -819,22 +831,31 @@ pub fn layout_page(
     layout: *const Layout,
     hits: ?*Hits,
 ) !book_model.Pos {
+    assert(start.para < paras.len);
     if (target) |page| @memset(page.buf, 0xff);
-    assert(geometry.height > 0);
-    var sheet: Sheet = .{
-        .font = font,
-        .target = target,
-        .paras = paras,
-        .layout = layout,
-        .hits = hits,
-        .column = .of_page(geometry, layout),
-        .bottom = @as(i32, @intCast(geometry.height)) - layout.margin_bottom,
-        .top = layout.margin_top,
-        .opened_by_book = start.byte == 0 and paras[start.para].page_start,
-    };
+    var sheet: Sheet = .of(font, target, geometry, paras, layout, hits);
+    sheet.opened_by_book = start.byte == 0 and paras[start.para].page_start;
     const next = try sheet.set(start);
     assert(!next.is_before(start));
     return next;
+}
+
+/// Where the page that's to show `at` from its top starts: there, or where the row does it's in,
+/// which is never split between pages.
+pub fn page_start(
+    font: *Font,
+    geometry: Page,
+    paras: []const Paragraph,
+    at: Pos,
+    layout: *const Layout,
+) !Pos {
+    assert(at.para <= paras.len);
+    if (at.para == paras.len) return at;
+    var sheet: Sheet = .of(font, null, geometry, paras, layout, null);
+    const placed = try sheet.row_at(at.para) orelse return at;
+    const start = placed.row.start();
+    assert(!at.is_before(start));
+    return start;
 }
 
 /// A page being set: what all of it is set by, and how far down it has got.
@@ -851,18 +872,49 @@ const Sheet = struct {
     /// It has something drawn on it.
     inked: bool = false,
     /// The book has a page start where it does.
-    opened_by_book: bool,
+    opened_by_book: bool = false,
+    /// The table last come to, its columns' widths null when it has no room for them.
+    fitted: ?struct { table: *const Table, widths: ?columns.Widths } = null,
+    /// The paragraph up to which those of tables are set one under another.
+    stacked_to: u32 = 0,
+
+    fn of(
+        font: *Font,
+        target: ?Page,
+        geometry: Page,
+        paras: []const Paragraph,
+        layout: *const Layout,
+        hits: ?*Hits,
+    ) Sheet {
+        const bottom = @as(i32, @intCast(geometry.height)) - layout.margin_bottom;
+        assert(bottom > layout.margin_top);
+        return .{
+            .font = font,
+            .target = target,
+            .paras = paras,
+            .layout = layout,
+            .hits = hits,
+            .column = .of_page(geometry, layout),
+            .bottom = bottom,
+            .top = layout.margin_top,
+        };
+    }
 
     /// Sets what's from `start` until the page is full, or the stop or the end is reached, and
     /// returns where that is.
     fn set(sheet: *Sheet, start: book_model.Pos) !book_model.Pos {
-        assert(sheet.bottom > sheet.layout.margin_top);
         assert(!sheet.inked);
+        assert(sheet.top == sheet.layout.margin_top);
         var pos = start;
         while (pos.para < sheet.paras.len) {
             if (at_stop(sheet.layout, pos.para, pos.byte)) return pos;
-            if (try sheet.set_paragraph(pos)) |next| return next;
-            pos = .{ .para = pos.para + 1, .byte = 0 };
+            if (try sheet.row_at(pos.para)) |placed| {
+                if (try sheet.set_row(&placed, pos)) |next| return next;
+                pos = placed.row.end();
+            } else {
+                if (try sheet.set_paragraph(pos)) |next| return next;
+                pos = .{ .para = pos.para + 1, .byte = 0 };
+            }
         }
         return pos;
     }
@@ -870,6 +922,7 @@ const Sheet = struct {
     /// Sets the paragraph at `pos`, from there on: where the next page starts, or null when
     /// there's room for more.
     fn set_paragraph(sheet: *Sheet, pos: book_model.Pos) !?book_model.Pos {
+        assert(pos.para < sheet.paras.len);
         const para = &sheet.paras[pos.para];
         if (!para.flows()) return null;
         if (para.page_start and sheet.inked) return .{ .para = pos.para, .byte = 0 };
@@ -881,6 +934,7 @@ const Sheet = struct {
         const source: Source = .whole(sheet.layout, sheet.font, sheet.paras, pos.para);
         const starts = pos.byte == 0;
         const until = if (sheet.stop_in(pos.para)) |byte| @min(byte, source.to) else source.to;
+        var pen: Pen = .{ .top = sheet.top };
         const left_off = try set_lines(&.{
             .source = source,
             .look = para.look,
@@ -891,7 +945,8 @@ const Sheet = struct {
             .column = sheet.column,
             .bottom = sheet.bottom,
             .above = if (starts) .of(&para.look, sheet.font, sheet.inked) else .none,
-        }, &sheet.top);
+        }, &pen);
+        sheet.top = pen.top;
         if (left_off) |byte| return .{ .para = pos.para, .byte = byte };
         if (!blank or para.look.rule_before) sheet.inked = true;
         return null;
@@ -904,12 +959,17 @@ const Sheet = struct {
         return if (stop.para == para) stop.byte else null;
     }
 
+    /// Where what looks as `look` starts when it's the first on a page.
+    fn top_of_page(sheet: *const Sheet, look: *const book_model.Look) i32 {
+        return sheet.layout.margin_top + Above.of(look, sheet.font, false).height;
+    }
+
     /// Sets the picture that's paragraph `index`, on the next page where there's no room.
     fn set_picture(sheet: *Sheet, index: u32, picture: book_model.Image) ?book_model.Pos {
         const look = &sheet.paras[index].look;
         const font = sheet.font;
         const above: Above = .of(look, font, sheet.inked);
-        const page_top = sheet.layout.margin_top + Above.of(look, font, false).height;
+        const page_top = sheet.top_of_page(look);
         const room: f32 = @floatFromInt(sheet.bottom - page_top);
         const size = image_size(picture, sheet.column.width, room);
         const foot = sheet.top + above.height + size.height;
@@ -926,7 +986,285 @@ const Sheet = struct {
         assert(sheet.top > page_top);
         return null;
     }
+
+    /// The row of a table paragraph `para` is in, when it's set in columns. One whose table has no
+    /// room for them, or that no page has room for, is set as any paragraphs are.
+    fn row_at(sheet: *Sheet, para: u32) !?PlacedRow {
+        if (para < sheet.stacked_to) return null;
+        const table = table_model.with(sheet.layout.tables, para) orelse return null;
+        const row = table.row_with(para) orelse return null;
+        const widths = try sheet.widths_of(table) orelse {
+            sheet.stacked_to = table.to();
+            return null;
+        };
+        const first = for (sheet.paras[row.from..row.to]) |*in_row| {
+            if (in_row.flows()) break in_row;
+        } else null;
+        if (first) |shown| {
+            var placed: PlacedRow = .{
+                .table = table,
+                .row = row,
+                .first = shown,
+                .widths = widths,
+                .font = sheet.font,
+                .column = try sheet.column_of(table),
+                .size = undefined,
+            };
+            assert(shown.image == null);
+            const top = sheet.top_of_page(&shown.look);
+            if (try sheet.set_cells(&placed, row.start(), row.end(), top, null)) |foot| {
+                placed.size = .{ .top = foot.top - top, .baseline = foot.baseline - top };
+                return placed;
+            }
+        }
+        sheet.stacked_to = row.to;
+        assert(para < sheet.stacked_to);
+        return null;
+    }
+
+    /// Where `table` is set across the page: as far in as the list it's in.
+    fn column_of(sheet: *const Sheet, table: *const Table) !Column {
+        const depth = sheet.paras[table.from()].list_depth;
+        const inset = try list_inset(sheet.font, depth, sheet.column.width);
+        assert(inset.text < sheet.column.width);
+        return .{
+            .left = sheet.column.left + inset.text,
+            .width = sheet.column.width - inset.text,
+            .list_depth = depth,
+        };
+    }
+
+    /// How wide the columns of `table` are: null when its longest words have no room side by
+    /// side.
+    fn widths_of(sheet: *Sheet, table: *const Table) !?*const columns.Widths {
+        const found = if (sheet.fitted) |*fitted| fitted.table == table else false;
+        if (!found) sheet.fitted = .{ .table = table, .widths = try sheet.fitted_widths(table) };
+        return if (sheet.fitted.?.widths) |*widths| widths else null;
+    }
+
+    fn fitted_widths(sheet: *const Sheet, table: *const Table) !?columns.Widths {
+        // CSS 2.1, 17.5.2.2
+        const column = try sheet.column_of(table);
+        var least: columns.Widths = .{ .count = table.columns, .gap = @round(sheet.font.em()) };
+        for (table.needs) |*need| {
+            for (need.words) |*words| {
+                const width = try sheet.width_of(words, &column, .word);
+                least.widen(need.column, need.span, width);
+            }
+            if (least.total() > column.width) return null;
+        }
+        var wanted = least;
+        for (table.needs) |*need| {
+            for (need.lines) |*words| {
+                const width = try sheet.width_of(words, &column, .line);
+                wanted.widen(need.column, need.span, width);
+            }
+        }
+        return least.shared(&wanted, column.width);
+    }
+
+    /// Sets the row at `pos`, from there on, never splitting it: where the next page starts, or
+    /// null when there's room for more.
+    fn set_row(sheet: *Sheet, placed: *const PlacedRow, pos: Pos) !?Pos {
+        const row = placed.row;
+        const look = &placed.first.look;
+        assert(!pos.is_before(row.start()));
+        assert(pos.is_before(row.end()));
+        if (placed.first.page_start and sheet.inked) return row.start();
+        const blank = for (sheet.paras[row.from..row.to]) |*para| {
+            if (para.flows() and !book_model.is_blank(para.text)) break false;
+        } else true;
+        const opens_page = !sheet.inked and !sheet.opened_by_book;
+        const carried_over = blank and opens_page and !look.rule_before;
+        if (carried_over) return null;
+        var above: Above = .of(look, sheet.font, sheet.inked);
+        const opens_table = row.from == placed.table.from();
+        if (sheet.inked and opens_table) above.height = @max(above.height, row_gap(sheet.font));
+        const fits = sheet.top + above.height + placed.size.baseline <= sheet.bottom;
+        if (!fits and sheet.inked) return row.start();
+        const top = if (fits) sheet.top + above.height else sheet.top_of_page(look);
+        const stop = sheet.layout.stop orelse row.end();
+        const until = if (stop.is_before(row.end())) stop else row.end();
+        const foot = top + placed.size.top + row_gap(sheet.font);
+        sheet.top = if (placed.ends_header()) foot + row_gap(sheet.font) else foot;
+        if (sheet.target) |page| {
+            if (above.rule) above.draw(page, sheet.layout, &sheet.column, top);
+            const drawn = try sheet.set_cells(placed, pos, until, top, page);
+            assert(drawn != null);
+            if (placed.ends_header()) placed.draw_rule(page, foot);
+        }
+        sheet.inked = sheet.inked or !blank;
+        return if (until.is_before(row.end())) until else null;
+    }
+
+    /// Sets what `placed`'s cells have from `from` to `until`, each in its columns, from `top`
+    /// down: how far the longest gets, or null for one that goes past the page.
+    fn set_cells(
+        sheet: *const Sheet,
+        placed: *const PlacedRow,
+        from: Pos,
+        until: Pos,
+        top: i32,
+        target: ?Page,
+    ) !?Pen {
+        assert(from.is_before(until));
+        var lowest: Pen = .{ .top = top };
+        for (placed.row.cells, 0..) |*cell, index| {
+            const end = placed.row.cell_end(@intCast(index));
+            const part: CellPart = .{
+                .cell = cell,
+                .from = if (cell.from.is_before(from)) from else cell.from,
+                .until = if (until.is_before(end)) until else end,
+            };
+            if (!part.from.is_before(part.until)) continue;
+            var pen: Pen = .{ .top = top };
+            if (!try sheet.set_cell(placed, &part, target, &pen)) return null;
+            lowest.top = @max(lowest.top, pen.top);
+            lowest.baseline = @max(lowest.baseline, pen.baseline);
+        }
+        return lowest;
+    }
+
+    /// Sets `part` of a cell, its paragraphs one under another, moving `pen` down: whether the
+    /// page has room for it.
+    fn set_cell(
+        sheet: *const Sheet,
+        placed: *const PlacedRow,
+        part: *const CellPart,
+        target: ?Page,
+        pen: *Pen,
+    ) !bool {
+        assert(part.from.is_before(part.until));
+        const column = placed.column_of(part.cell);
+        const top = pen.top;
+        const past = if (part.until.byte > 0) part.until.para + 1 else part.until.para;
+        for (part.from.para..past) |index| {
+            var source: Source = .whole(sheet.layout, sheet.font, sheet.paras, @intCast(index));
+            if (index == part.from.para) source.from = part.from.byte;
+            if (index == part.until.para) source.to = part.until.byte;
+            const para = &sheet.paras[index];
+            if (!para.flows() or source.from == source.to) continue;
+            const under_another = pen.top > top;
+            const left_off = try set_lines(&.{
+                .source = source,
+                .look = part.cell_look(&para.look),
+                .target = target,
+                .byte = source.from,
+                .until = source.to,
+                .hits = sheet.hits,
+                .column = column,
+                .bottom = sheet.bottom,
+                .above = if (under_another) .of(&para.look, sheet.font, true) else .none,
+            }, pen);
+            if (left_off != null) return false;
+        }
+        assert(pen.top >= top);
+        return true;
+    }
+
+    /// How wide `words` are set in `column`, with their list's inset: as one word, or as much of
+    /// a line as there's room for.
+    fn width_of(
+        sheet: *const Sheet,
+        words: *const table_model.Words,
+        column: *const Column,
+        as: enum { word, line },
+    ) !f32 {
+        const para = &sheet.paras[words.para];
+        if (!para.flows()) return 0;
+        var source: Source = .whole(sheet.layout, sheet.font, sheet.paras, words.para);
+        source.from = words.from;
+        source.to = words.to;
+        const depth = para.list_depth -| column.list_depth;
+        const inset = try list_inset(sheet.font, depth, column.width);
+        const look = &para.look;
+        return inset.text + switch (as) {
+            .word => try word_width(&source, words.start, words.end),
+            .line => line: {
+                const font = try face(sheet.layout, sheet.font, look.bold, look.italic, look.size);
+                const space = try font.measure(" ");
+                const room = column.width;
+                const line = try fill_line(&source, words.start, words.end, room, false, space);
+                break :line line.width() + space * @as(f32, @floatFromInt(line.gaps()));
+            },
+        };
+    }
 };
+
+/// How far down a page setting lines has got: where the next starts, and the last one's baseline.
+const Pen = struct { top: i32, baseline: i32 = 0 };
+
+/// A row of a table set in columns.
+const PlacedRow = struct {
+    table: *const Table,
+    row: *const Row,
+    /// The first of its paragraphs that's shown.
+    first: *const Paragraph,
+    widths: *const columns.Widths,
+    font: *const Font,
+    /// Where its table is across the page.
+    column: Column,
+    /// How far from its top its foot is, and its last baseline.
+    size: Pen,
+
+    fn column_of(placed: *const PlacedRow, cell: *const table_model.Cell) Column {
+        const reach = placed.widths.reach(cell.column, cell.span);
+        assert(reach.left + reach.width <= placed.column.width);
+        return .{
+            .left = placed.column.left + reach.left,
+            .width = reach.width,
+            .list_depth = placed.column.list_depth,
+        };
+    }
+
+    /// Whether it's the last of its table's header, over other rows.
+    fn ends_header(placed: *const PlacedRow) bool {
+        const headers = placed.table.header_rows;
+        if (headers == 0 or headers == placed.table.rows.len) return false;
+        return placed.row == &placed.table.rows[headers - 1];
+    }
+
+    /// A line across the table at `top`.
+    fn draw_rule(placed: *const PlacedRow, page: Page, top: i32) void {
+        assert(placed.ends_header());
+        assert(top > 0);
+        const left: u32 = @intFromFloat(placed.column.left);
+        const width: u32 = @intFromFloat(placed.widths.total());
+        page.fill_rect(left, @intCast(top), width, line_thickness(placed.font), 0x00);
+    }
+};
+
+/// Part of a cell's text.
+const CellPart = struct {
+    cell: *const table_model.Cell,
+    from: Pos,
+    until: Pos,
+
+    /// How a paragraph of it that looks as `look` is set: from its column's edges, its lines
+    /// centred or to the right where its book has them so, and from the left elsewhere.
+    fn cell_look(part: *const CellPart, look: *const book_model.Look) book_model.Look {
+        var own = look.*;
+        own.left = 0;
+        own.right = 0;
+        own.first_line = 0;
+        own.alignment = switch (part.cell.alignment) {
+            .center, .right => |alignment| alignment,
+            .auto, .left, .justify => .left,
+        };
+        return own;
+    }
+};
+
+/// What's between two rows of a table, of an em: two cells' padding and the space between them,
+/// four pixels of a browser's sixteen.
+// HTML, 15.3.8
+const row_gap_parts = 4;
+
+fn row_gap(font: *const Font) i32 {
+    const gap: i32 = @intFromFloat(@ceil(font.em() / row_gap_parts));
+    assert(gap >= 0);
+    return gap;
+}
 
 /// What setting the lines of one paragraph, or a part of it, needs to know.
 const Lines = struct {
@@ -945,9 +1283,9 @@ const Lines = struct {
     above: Above,
 };
 
-/// Sets `lines`, moving `top` down past them: the byte the next page starts at, or null when all
+/// Sets `lines`, moving `pen` down past them: the byte the next page starts at, or null when all
 /// of them fit.
-fn set_lines(lines: *const Lines, top: *i32) !?u32 {
+fn set_lines(lines: *const Lines, pen: *Pen) !?u32 {
     const source = &lines.source;
     const layout = source.layout;
     const para = source.paragraph();
@@ -971,7 +1309,7 @@ fn set_lines(lines: *const Lines, top: *i32) !?u32 {
         m.text_start - inset.text
     else if (at == 0) indented else 0;
     var above = lines.above;
-    top.* += above.height;
+    pen.top += above.height;
 
     while (at < text.len) {
         while (at < text.len and (text[at] == ' ' or text[at] == '\n')) at += 1;
@@ -979,15 +1317,15 @@ fn set_lines(lines: *const Lines, top: *i32) !?u32 {
         if (at >= lines.until) return at;
         const avail = column.width - text_left - sides.right - indent;
         const line = try fill_line_until(source, at, lines.until, avail, style.plain, space);
-        const baseline = top.* + paragraph_font.ascent;
+        const baseline = pen.top + paragraph_font.ascent;
         if (baseline > lines.bottom) return at;
         const gap = line_gap(&line, style.justify, avail, space);
         const used = line.width() + gap * @as(f32, @floatFromInt(line.gaps()));
         const left = column.left + text_left + indent + aligned_start(look.alignment, avail, used);
         if (lines.target) |page| {
-            if (above.rule) above.draw(page, layout, column, top.*);
+            if (above.rule) above.draw(page, layout, column, pen.top);
             if (marker) |*m| {
-                const x = column.left + sides.left + m.start;
+                const x = @max(column.left + sides.left + m.start, 0);
                 try paragraph_font.draw(page, x, baseline, m.text());
             }
             try draw_line(page, source, &line, &.{
@@ -998,7 +1336,7 @@ fn set_lines(lines: *const Lines, top: *i32) !?u32 {
                 .hits = lines.hits,
             });
         }
-        top.* += paragraph_font.line_height;
+        pen.* = .{ .top = pen.top + paragraph_font.line_height, .baseline = baseline };
         assert(line.next > at);
         at = line.next;
         const starts_another = line.ends_para and style.indented and look.first_line == null;
@@ -1006,7 +1344,7 @@ fn set_lines(lines: *const Lines, top: *i32) !?u32 {
         marker = null;
         above = .none;
     }
-    top.* += space_lines(look.space_after, font);
+    pen.top += space_lines(look.space_after, font);
     return null;
 }
 
@@ -2286,4 +2624,250 @@ test "a heading at the text's own size is neither indented, hyphenated nor justi
     try std.testing.expect(!style.plain);
     try std.testing.expect(!style.indented);
     try std.testing.expect(!style.justify);
+}
+
+/// Random rows of words in cells, a paragraph of text before and after them.
+const TestRows = struct {
+    paras: std.ArrayList(Paragraph) = .empty,
+    rows: std.ArrayList(Row) = .empty,
+    needs: std.ArrayList(table_model.Need) = .empty,
+    alloc: std.mem.Allocator,
+
+    const columns_count = 3;
+
+    fn add_text(t: *TestRows, text: []const u8) !void {
+        assert(text.len > 0);
+        try t.paras.append(t.alloc, .{ .text = text });
+    }
+
+    /// A row of up to `words_max` words a cell, all in one paragraph or the last in its own.
+    fn add_row(t: *TestRows, random: std.Random, words_max: u32) !void {
+        assert(words_max > 0);
+        assert(t.paras.items.len > 0);
+        const from: u32 = @intCast(t.paras.items.len);
+        const wide = random.uintLessThan(u8, 4) == 0;
+        const starts = if (wide) &[_]u8{ 0, 2 } else &[_]u8{ 0, 1, 2 };
+        const cells = try t.alloc.alloc(table_model.Cell, starts.len);
+        var text: std.ArrayList(u8) = .empty;
+        for (starts, cells, 0..) |column, *cell, index| {
+            const own = index + 1 == starts.len and random.boolean();
+            if (own) {
+                try t.add_text(try text.toOwnedSlice(t.alloc));
+            }
+            const para: u32 = @intCast(t.paras.items.len);
+            const start: u32 = @intCast(text.items.len);
+            const end_column = if (index + 1 < starts.len) starts[index + 1] else columns_count;
+            cell.* = .{
+                .from = .{ .para = para, .byte = start },
+                .column = column,
+                .span = end_column - column,
+                .alignment = random.enumValue(book_model.Look.Alignment),
+            };
+            for (0..random.intRangeAtMost(u32, 1, words_max)) |_| {
+                const length = random.intRangeAtMost(u32, 1, 9);
+                for (0..length) |_| {
+                    try text.append(t.alloc, random.intRangeAtMost(u8, 'a', 'z'));
+                }
+                const word_end: u32 = @intCast(text.items.len);
+                const words = try t.alloc.alloc(table_model.Words, 1);
+                words[0] = .{
+                    .para = para,
+                    .from = start,
+                    .to = word_end,
+                    .start = word_end - length,
+                    .end = word_end,
+                };
+                const lines = try t.alloc.dupe(table_model.Words, words);
+                lines[0].start = start;
+                try t.needs.append(t.alloc, .{
+                    .column = cell.column,
+                    .span = cell.span,
+                    .words = words,
+                    .lines = lines,
+                });
+                try text.append(t.alloc, ' ');
+            }
+        }
+        try t.add_text(try text.toOwnedSlice(t.alloc));
+        const to: u32 = @intCast(t.paras.items.len);
+        try t.rows.append(t.alloc, .{ .from = from, .to = to, .cells = cells });
+    }
+
+    fn table(t: *const TestRows) Table {
+        assert(t.rows.items.len > 0);
+        return .{
+            .rows = t.rows.items,
+            .columns = columns_count,
+            .header_rows = 1,
+            .needs = t.needs.items,
+        };
+    }
+};
+
+/// Counts in `drawn` the bytes of each paragraph that `page` has a word over, all of them
+/// inside its margins.
+fn count_drawn(page: *const TestPage, drawn: []const []u8) !void {
+    assert(page.hits.word_count < hit_words_max);
+    assert(page.hits.word_count > 0);
+    for (page.hits.words[0..page.hits.word_count]) |word| {
+        try std.testing.expect(word.x >= test_layout.margin_x);
+        const right = word.x + @as(i32, @intCast(word.w));
+        try std.testing.expect(right <= test_page_size.width - test_layout.margin_x + 1);
+        for (drawn[word.para][word.start..word.end]) |*count| count.* += 1;
+    }
+}
+
+test "a table's words are each drawn once over its pages, each the same drawn on its own" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    const again: *TestPage = try .create();
+    defer again.destroy();
+    var prng = std.Random.DefaultPrng.init(0x726f7773);
+    const random = prng.random();
+    for (0..60) |round| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var t: TestRows = .{ .alloc = arena.allocator() };
+        try t.add_text(test_text);
+        const words_max: u32 = if (round % 3 == 0) 60 else 8;
+        for (0..random.intRangeAtMost(u32, 1, 12)) |_| try t.add_row(random, words_max);
+        try t.add_text(test_text);
+        const paras = t.paras.items;
+        const tables = [_]Table{t.table()};
+        tables[0].check(paras);
+        var layout = test_layout;
+        layout.tables = &tables;
+        const drawn = try t.alloc.alloc([]u8, paras.len);
+        for (drawn, paras) |*counts, para| {
+            counts.* = try t.alloc.alloc(u8, para.text.len);
+            @memset(counts.*, 0);
+        }
+        var at: Pos = .{};
+        for (0..paras.len * test_text.len) |_| {
+            if (at.para == paras.len) break;
+            try out.draw(&font, paras, at, layout);
+            try std.testing.expect(at.is_before(out.next));
+            try count_drawn(out, drawn);
+            var stopped = layout;
+            stopped.stop = out.next;
+            try again.draw(&font, paras, at, stopped);
+            try out.expect_same(again);
+            at = out.next;
+        } else return error.NeverEnds;
+        for (drawn, paras) |counts, para| for (counts, para.text) |count, byte| {
+            const want: u8 = if (byte == ' ') count else 1;
+            try std.testing.expectEqual(want, count);
+        };
+    }
+}
+
+/// Two columns of a name and what it is, each row a paragraph.
+const test_table = struct {
+    const paras = [_]Paragraph{
+        .{ .text = "Above." },
+        .{ .text = "Name What" },
+        .{ .text = "ant small and busy" },
+        .{ .text = "Below." },
+    };
+    const header = cells_at(1, 5);
+    const body = cells_at(2, 4);
+    const rows_made = [_]Row{
+        .{ .from = 1, .to = 2, .cells = &header },
+        .{ .from = 2, .to = 3, .cells = &body },
+    };
+
+    fn cells_at(para: u32, second: u32) [2]table_model.Cell {
+        const first: Pos = .{ .para = para };
+        const next: Pos = .{ .para = para, .byte = second };
+        return .{
+            .{ .from = first, .column = 0, .span = 1, .alignment = .auto },
+            .{ .from = next, .column = 1, .span = 1, .alignment = .justify },
+        };
+    }
+
+    fn with_needs(needs: []const table_model.Need) Table {
+        assert(needs.len > 0);
+        return .{ .rows = &rows_made, .columns = 2, .header_rows = 1, .needs = needs };
+    }
+};
+
+const test_needs = [_]table_model.Need{
+    .{
+        .column = 0,
+        .span = 1,
+        .words = &.{.{ .para = 1, .from = 0, .to = 5, .start = 0, .end = 4 }},
+        .lines = &.{},
+    },
+    .{
+        .column = 1,
+        .span = 1,
+        .words = &.{.{ .para = 2, .from = 4, .to = 18, .start = 4, .end = 9 }},
+        .lines = &.{.{ .para = 2, .from = 4, .to = 18, .start = 4, .end = 18 }},
+    },
+};
+
+test "a row's cells start at one height, each column at one place, a line under the header" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var layout = test_layout;
+    layout.tables = &.{test_table.with_needs(&test_needs)};
+    try out.draw(&font, &test_table.paras, .{}, layout);
+    try std.testing.expectEqual(@as(u32, test_table.paras.len), out.next.para);
+    const words = out.hits.words[1..out.hits.word_count];
+    const name, const what, const ant, const small = words[0..4].*;
+    try std.testing.expectEqual(name.y, what.y);
+    try std.testing.expectEqual(ant.y, small.y);
+    try std.testing.expectEqual(name.x, ant.x);
+    try std.testing.expectEqual(what.x, small.x);
+    try std.testing.expect(what.x > name.x + @as(i32, @intCast(name.w)));
+    const between: u32 = @intCast(@divTrunc(name.x + @as(i32, @intCast(name.w)) + what.x, 2));
+    var lines: u32 = 0;
+    for (0..@intCast(ant.y)) |y| {
+        const is_ink = out.pixels[y * test_page_size.width + between] == 0;
+        const above_is = out.pixels[(y -| 1) * test_page_size.width + between] == 0;
+        if (is_ink and !above_is) lines += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), lines);
+}
+
+test "a place inside a row opens its whole row, and a page from it has what's after it" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var layout = test_layout;
+    layout.tables = &.{test_table.with_needs(&test_needs)};
+    const geometry: Page = .{
+        .buf = &out.pixels,
+        .width = test_page_size.width,
+        .height = test_page_size.height,
+        .stride = test_page_size.width,
+    };
+    const inside: Pos = .{ .para = 2, .byte = 10 };
+    const start = try page_start(&font, geometry, &test_table.paras, inside, &layout);
+    try std.testing.expectEqual(Pos{ .para = 2 }, start);
+    const in_text: Pos = .{ .para = 3, .byte = 2 };
+    const same = try page_start(&font, geometry, &test_table.paras, in_text, &layout);
+    try std.testing.expectEqual(in_text, same);
+    try out.draw(&font, &test_table.paras, inside, layout);
+    try std.testing.expectEqual(@as(u32, 10), out.hits.words[0].start);
+}
+
+test "a table with a word too long for its columns is set as its paragraphs are" {
+    var font = try test_font();
+    const plain: *TestPage = try .create();
+    defer plain.destroy();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var paras = test_table.paras;
+    paras[3].text = "incomprehensibleuncharacteristicallyinterdisciplinary";
+    const length: u32 = @intCast(paras[3].text.len);
+    var needs = test_needs;
+    needs[0].words = &.{.{ .para = 3, .from = 0, .to = length, .start = 0, .end = length }};
+    var layout = test_layout;
+    try plain.draw(&font, &paras, .{}, layout);
+    layout.tables = &.{test_table.with_needs(&needs)};
+    try out.draw(&font, &paras, .{}, layout);
+    try plain.expect_same(out);
 }

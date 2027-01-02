@@ -402,7 +402,7 @@ fn progressive(
     const place = place_in(paragraphs, saved.para, saved.byte) orelse book_model.Pos{};
     assert(place.para <= paragraphs.len);
     const progress = try paginate.Progressive.start(a, alloc, book_text, place) orelse return null;
-    assert(std.meta.eql(progress.pages()[0], place));
+    assert(!place.is_before(progress.pages()[0]));
     return progress;
 }
 

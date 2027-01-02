@@ -49,7 +49,7 @@ const block_names = [_][]const u8{
     "body",
 };
 
-const bold_names = [_][]const u8{ "b", "strong" };
+const bold_names = [_][]const u8{ "b", "strong", "th" };
 const italic_names = [_][]const u8{ "i", "em", "cite" };
 
 const underlined_names = [_][]const u8{ "u", "ins" };

@@ -407,6 +407,7 @@ fn lay_out(
             .above_foot_px = core.style.reading.underline_above_foot,
         },
         .images = .{ .ctx = pictures, .draw = Pictures.draw },
+        .tables = book.tables,
     };
     const screen = core.device.screen(core.device.target);
     const pixels = try ctx.gpa.alloc(u8, screen.width_px * screen.height_px);

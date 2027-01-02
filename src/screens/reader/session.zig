@@ -11,6 +11,7 @@ const paginate = @import("paginate.zig");
 const check = @import("../../base/check.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const book_model = @import("../../model/book.zig");
+const Table = @import("../../model/table.zig").Table;
 const stats = @import("../../model/stats.zig");
 const settings_model = @import("../../model/settings.zig");
 const pagination = @import("pagination.zig");
@@ -75,6 +76,7 @@ const near_steps_max = display.slots_count;
 pub const Session = struct {
     app: *app.App,
     paragraphs: []const book_model.Paragraph,
+    tables: []const Table,
     /// The hyphenation of the book's language, or none: the book's, never the App's.
     hyphenator: ?*const hyphen.Hyphenator,
     /// The book's pages, by its kind (pagination.zig).
@@ -349,9 +351,13 @@ pub const Session = struct {
         return true;
     }
 
-    /// The book's text as it's laid out: its paragraphs, and their hyphenation.
+    /// The book's text as it's laid out.
     pub fn book_text(s: *const Session) paginate.Text {
-        return .{ .paragraphs = s.paragraphs, .hyphenator = s.hyphenator };
+        return .{
+            .paragraphs = s.paragraphs,
+            .tables = s.tables,
+            .hyphenator = s.hyphenator,
+        };
     }
 
     /// How far in the reader's page is, from 0 on the first to 100 on the last, or null
@@ -509,11 +515,8 @@ pub const Session = struct {
         const page = a.display.page(drawing.slot.buf);
         const hits = &drawing.slot.hits;
         assert(a.layout.marks.len == 0);
-        assert(a.layout.hyphenator == null);
-        var layout = a.layout;
+        var layout = s.book_text().layout(a, s.page_end(index));
         layout.marks = s.notes.marks.items;
-        layout.hyphenator = s.hyphenator;
-        layout.stop = s.page_end(index);
         switch (s.paging.kind) {
             .fixed => |f| {
                 const para = s.paging.pages[index].para;

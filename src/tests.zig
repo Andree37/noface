@@ -169,6 +169,7 @@ test {
     _ = @import("gfx/type1.zig");
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
+    _ = @import("model/table.zig");
     _ = @import("model/quick.zig");
     _ = @import("sys/zone.zig");
     _ = @import("screens/lock.zig");
@@ -243,6 +244,7 @@ test {
     _ = @import("ui/keyboard.zig");
     _ = @import("ui/search_sheet.zig");
     _ = @import("ui/pin_pad.zig");
+    _ = @import("layout/columns.zig");
     _ = @import("layout/hyphen.zig");
     _ = @import("model/journal.zig");
     _ = @import("ui/stats.zig");

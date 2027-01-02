@@ -128,9 +128,10 @@ a size or a typeface finds them, and the words counted once for all of them.
   `text-transform` asks for, pages start where the book has them, and what's floated to the
   right, a verse's number say, is kept apart from the words by it. And tables of several
   columns are set in columns, a row whole on its page and a header with the row under it
-  (epub/tables.zig, layout/table_rows.zig), and the text of a table's `th` is bold. A cell
-  or row left open ends at the next with its style (epub/tags.zig `left_open_before`), so
-  places move only in a book whose unclosed cell was hidden or floated.
+  (epub/tables.zig, layout/table_rows.zig), and the text of a table's `th` is bold. A cell,
+  a row or a caption left open ends with its style at the next part of its table
+  (epub/tags.zig `left_open_before`), so places move only in a book where one left open
+  was hidden or floated.
 
 ## A PDF's text and measures
 

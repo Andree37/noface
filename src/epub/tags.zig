@@ -78,6 +78,9 @@ const LeftOpen = struct {
 const left_open = std.StaticStringMap(LeftOpen).initComptime(.{
     .{ "p", LeftOpen{ .names = &.{"p"}, .within = .block } },
     .{ "li", LeftOpen{ .names = &.{"li"}, .within = .block } },
+    .{ "caption", LeftOpen{ .names = &before_rows_names, .within = .table } },
+    .{ "colgroup", LeftOpen{ .names = &before_rows_names, .within = .table } },
+    .{ "col", LeftOpen{ .names = &.{"caption"}, .within = .table } },
     .{ "td", LeftOpen{ .names = &cell_names, .within = .table } },
     .{ "th", LeftOpen{ .names = &cell_names, .within = .table } },
     .{ "tr", LeftOpen{ .names = &row_names, .within = .table } },
@@ -85,7 +88,8 @@ const left_open = std.StaticStringMap(LeftOpen).initComptime(.{
     .{ "tbody", LeftOpen{ .names = &row_group_names, .within = .table } },
     .{ "tfoot", LeftOpen{ .names = &row_group_names, .within = .table } },
 });
-const cell_names = [_][]const u8{ "td", "th" };
+const before_rows_names = [_][]const u8{ "caption", "colgroup" };
+const cell_names = before_rows_names ++ [_][]const u8{ "td", "th" };
 const row_names = cell_names ++ [_][]const u8{"tr"};
 const row_group_names = row_names ++ [_][]const u8{ "thead", "tbody", "tfoot" };
 

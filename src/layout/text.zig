@@ -86,8 +86,8 @@ pub fn layout_page(
     return next;
 }
 
-/// Where the page that's to show `at` from its top starts: there, or where the row does it's in,
-/// which is never split between pages.
+/// Where the page that's to show `at` from its top starts: there, or in a table with the first
+/// of the rows that stay together on a page.
 pub fn page_start(
     font: *Font,
     geometry: Page,
@@ -98,8 +98,7 @@ pub fn page_start(
     assert(at.para <= paras.len);
     if (at.para == paras.len) return at;
     var sheet: Sheet = .of(font, null, geometry, paras, layout, null);
-    const placed = try sheet.rows.row_at(at.para) orelse return at;
-    const start = placed.row.start();
+    const start = try sheet.rows.page_start(at.para) orelse return at;
     assert(!at.is_before(start));
     return start;
 }
@@ -753,6 +752,8 @@ const TestRows = struct {
     needs: std.ArrayList(table_model.Need) = .empty,
     alloc: std.mem.Allocator,
 
+    header_rows: u32 = 0,
+
     const columns_count = 3;
 
     fn add_text(t: *TestRows, text: []const u8) !void {
@@ -822,7 +823,7 @@ const TestRows = struct {
         return .{
             .rows = t.rows.items,
             .columns = columns_count,
-            .header_rows = @intFromBool(t.rows.items.len > 1),
+            .header_rows = t.header_rows,
             .needs = t.needs.items,
         };
     }
@@ -856,6 +857,7 @@ test "a table's words are each drawn once over its pages, each the same drawn on
         try t.add_text(test_text);
         const words_max: u32 = if (round % 3 == 0) 60 else 8;
         for (0..random.intRangeAtMost(u32, 1, 12)) |_| try t.add_row(random, words_max);
+        t.header_rows = @intFromBool(t.rows.items.len > 1);
         try t.add_text(test_text);
         const paras = t.paras.items;
         const tables = [_]Table{t.table()};
@@ -884,6 +886,86 @@ test "a table's words are each drawn once over its pages, each the same drawn on
             try std.testing.expectEqual(want, count);
         };
     }
+}
+
+/// Draws the pages of `paras` from `from` up to where `layout` stops, or the end, each to start
+/// where `page_start` says one does, adding what they show to `drawn`.
+fn draw_pages(
+    font: *Font,
+    out: *TestPage,
+    paras: []const Paragraph,
+    from: Pos,
+    layout: *const Layout,
+    drawn: []const []u8,
+) !void {
+    assert(paras.len == drawn.len);
+    const end = layout.stop orelse Pos{ .para = @intCast(paras.len) };
+    assert(!end.is_before(from));
+    const geometry: Page = .{
+        .buf = &out.pixels,
+        .width = test_page_size.width,
+        .height = test_page_size.height,
+        .stride = test_page_size.width,
+    };
+    var unstopped = layout.*;
+    unstopped.stop = null;
+    var at = from;
+    for (0..paras.len * test_text.len) |_| {
+        if (!at.is_before(end)) break;
+        try std.testing.expectEqual(at, try page_start(font, geometry, paras, at, &unstopped));
+        try out.draw(font, paras, at, layout.*);
+        try count_drawn(out, drawn);
+        at = out.next;
+    } else return error.NeverEnds;
+    try std.testing.expectEqual(end, at);
+}
+
+test "pages before a place in a table and from it on show all there is once, its header kept" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var prng = std.Random.DefaultPrng.init(0x68656164);
+    const random = prng.random();
+    var moved_to_header: [2]u32 = @splat(0);
+    for (0..60) |round| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var t: TestRows = .{ .alloc = arena.allocator() };
+        for (0..random.intRangeAtMost(u32, 1, 30)) |_| try t.add_text("Above.");
+        t.header_rows = random.intRangeAtMost(u32, 1, 4);
+        const words_max: u32 = if (round % 3 == 0) 60 else 6;
+        for (0..t.header_rows + 2) |_| try t.add_row(random, words_max);
+        try t.add_text(test_text);
+        const paras = t.paras.items;
+        var layout = test_layout;
+        layout.tables = &.{t.table()};
+        const geometry: Page = .{
+            .buf = &out.pixels,
+            .width = test_page_size.width,
+            .height = test_page_size.height,
+            .stride = test_page_size.width,
+        };
+        for (t.rows.items) |*row| {
+            const place = row.cells[row.cells.len - 1].from;
+            const start = try page_start(&font, geometry, paras, place, &layout);
+            const drawn = try t.alloc.alloc([]u8, paras.len);
+            for (drawn, paras) |*counts, para| {
+                counts.* = try t.alloc.alloc(u8, para.text.len);
+                @memset(counts.*, 0);
+            }
+            var before = layout;
+            before.stop = start;
+            try draw_pages(&font, out, paras, .{}, &before, drawn);
+            try draw_pages(&font, out, paras, start, &layout, drawn);
+            for (drawn, paras) |counts, para| for (counts, para.text) |count, byte| {
+                const want: u8 = if (std.ascii.isAlphabetic(byte)) 1 else count;
+                try std.testing.expectEqual(want, count);
+            };
+            if (row != &t.rows.items[t.header_rows]) continue;
+            moved_to_header[@intFromBool(start.is_before(row.start()))] += 1;
+        }
+    }
+    for (moved_to_header) |rounds| try std.testing.expect(rounds > 0);
 }
 
 /// Two columns of a name and what it is, each row a paragraph.
@@ -956,7 +1038,7 @@ test "a row's cells start at one height, each column at one place, a line under 
     try std.testing.expectEqual(@as(u32, 1), rules);
 }
 
-test "a place inside a row opens its whole row, and a page from it has what's after it" {
+test "a place in a row opens the row whole under its header, a page from it what's after" {
     var font = try test_font();
     const out: *TestPage = try .create();
     defer out.destroy();
@@ -970,7 +1052,7 @@ test "a place inside a row opens its whole row, and a page from it has what's af
     };
     const inside: Pos = .{ .para = 2, .byte = 10 };
     const start = try page_start(&font, geometry, &test_table.paras, inside, &layout);
-    try std.testing.expectEqual(Pos{ .para = 2 }, start);
+    try std.testing.expectEqual(Pos{ .para = 1 }, start);
     const in_text: Pos = .{ .para = 3, .byte = 2 };
     const same = try page_start(&font, geometry, &test_table.paras, in_text, &layout);
     try std.testing.expectEqual(in_text, same);

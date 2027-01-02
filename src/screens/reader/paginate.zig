@@ -120,8 +120,8 @@ pub const Progressive = struct {
         assert(step_pages >= first_pages);
     }
 
-    /// The first few pages from the reader's `place`, a table's row it's in whole, or null when
-    /// nothing after it puts ink on a page: the book is then laid out whole (`book`).
+    /// The first few pages from the reader's `place`, a table's rows that stay with it whole, or
+    /// null when nothing after it has ink: the book is then laid out whole (`book`).
     pub fn start(
         a: *app.App,
         alloc: std.mem.Allocator,

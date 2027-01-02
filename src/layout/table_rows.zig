@@ -150,8 +150,8 @@ pub const Rows = struct {
         var above: Above = .of(look, font, filled.inked);
         const opens_table = placed.index == 0;
         if (filled.inked and opens_table) above.height = @max(above.height, row_gap(font));
-        const needed = try rows.room_needed(placed);
-        const fits = filled.top + above.height + needed <= rows.bottom;
+        const kept = try rows.kept_with(placed);
+        const fits = filled.top + above.height + kept.room <= rows.bottom;
         if (!fits and filled.inked) return row.start();
         const page_top = Above.top_of_page(look, font, rows.layout);
         const top = if (fits) filled.top + above.height else page_top;
@@ -170,30 +170,43 @@ pub const Rows = struct {
         return if (until.is_before(row.end())) until else null;
     }
 
-    /// The room a page needs left to start `placed` on it: down to its last baseline, or, when
-    /// it's the table's header, that of the first row under it, where a whole page holds both.
-    fn room_needed(rows: *const Rows, placed: *const PlacedRow) !i32 {
-        const own = placed.size.baseline;
+    /// Which rows stay on one page with `placed`: a table's header with the first row under it,
+    /// as many of its rows as a page holds with that one, and any other row alone.
+    fn kept_with(rows: *const Rows, placed: *const PlacedRow) !Kept {
         const headers = placed.table.header_rows;
-        if (placed.index >= headers) return own;
-        const look = &placed.first.look;
-        const most = rows.bottom - Above.top_of_page(look, rows.font, rows.layout);
-        assert(own <= most);
-        var down = placed.height(rows.font);
-        for (placed.index + 1..headers + 1) |index| {
-            const next = try rows.measured(
-                placed.table,
-                @intCast(index),
-                placed.widths,
-                &placed.column,
-            ) orelse return own;
-            down += Above.of(&next.first.look, rows.font, true).height;
-            const needed = down + next.size.baseline;
-            if (needed > most) return own;
-            if (index == headers) return needed;
-            down += next.height(rows.font);
+        assert(placed.index < placed.table.rows.len);
+        assert(headers < placed.table.rows.len);
+        var kept: Kept = .{ .first = placed.index, .room = placed.size.baseline };
+        if (placed.index > headers) return kept;
+        var under = try rows.beside(placed, headers) orelse return kept;
+        var room = under.size.baseline;
+        var first = headers;
+        while (first > 0 and !under.first.page_start) {
+            const over = try rows.beside(placed, first - 1) orelse break;
+            const between = Above.of(&under.first.look, rows.font, true).height;
+            room += over.height(rows.font) + between;
+            const page_top = Above.top_of_page(&over.first.look, rows.font, rows.layout);
+            if (page_top + room > rows.bottom) break;
+            first -= 1;
+            under = over;
+            if (first == placed.index) kept.room = room;
         }
-        unreachable;
+        kept.first = @min(first, placed.index);
+        return kept;
+    }
+
+    /// Row `index` of the table `placed` is in, measured as it was.
+    fn beside(rows: *const Rows, placed: *const PlacedRow, index: u32) !?PlacedRow {
+        return rows.measured(placed.table, index, placed.widths, &placed.column);
+    }
+
+    /// Where the page that's to show paragraph `para` of a row set in columns starts: with the
+    /// first row that stays with it. Null for any other paragraph.
+    pub fn page_start(rows: *Rows, para: u32) !?Pos {
+        const placed = try rows.row_at(para) orelse return null;
+        const kept = try rows.kept_with(&placed);
+        assert(kept.first <= placed.index);
+        return placed.table.rows[kept.first].start();
     }
 
     /// Sets what `placed`'s cells have from `from` to `until`, each in its columns, from `top`
@@ -261,6 +274,15 @@ pub const Rows = struct {
         assert(pen.top >= top);
         return true;
     }
+};
+
+/// Rows that stay on one page.
+const Kept = struct {
+    /// The first of them in their table.
+    first: u32,
+    /// What a page has left to hold them from the one asked about on: down to the last one's
+    /// last baseline.
+    room: i32,
 };
 
 /// A row of a table set in columns.

@@ -2088,6 +2088,25 @@ test "a cell or row left open ends with its style at the next, in its own table"
     try std.testing.expectEqualStrings("After", paragraphs[paragraphs.len - 1].text);
 }
 
+test "a caption left open ends with its style at whatever part of its table is next" {
+    const nexts = [_][]const u8{ "", "<thead>", "<tbody>", "<tfoot>", "<col/>", "<colgroup>" };
+    for (nexts) |next| {
+        for ([_][]const u8{ "", "</caption>" }) |closing| {
+            var t: TestChapter = undefined;
+            try t.init(&.{});
+            defer t.deinit();
+            const markup = try std.fmt.allocPrint(t.arena.allocator(), "<html><body>" ++
+                "<table><caption hidden=''>Cap{s}{s}<tr><td>a</td><td>b</td></tr></table>" ++
+                "</body></html>", .{ closing, next });
+            const paragraphs = try t.read(markup);
+            try std.testing.expectEqual(@as(u32, 2), @as(u32, @intCast(paragraphs.len)));
+            try std.testing.expectEqualStrings("Cap", paragraphs[0].text);
+            try std.testing.expect(paragraphs[0].hidden);
+            try std.testing.expect(!paragraphs[1].hidden);
+        }
+    }
+}
+
 test "cells with nothing in them take no memory, however many a table has" {
     const rows_count = 100_000;
     const row = "<tr><td></td><td> </td><td/></tr>";

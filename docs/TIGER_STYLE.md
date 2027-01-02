@@ -82,10 +82,10 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   sizes set in `setup.zig`: the app (64 MB) in `main.zig`, the picture decoders
   (128 MB) by `setup.decoders`, the glyphs fonts draw (a fixed cache of ~17 MB that
   gives up the least recently drawn, and 1 MB each glyph is drawn in) by
-  `setup.use_glyph_cache`; the library (44 MB: 8 bytes for each book it can hold, sorted
-  there, the buffers its index on the user drive is built through, a page of books
-  read back, and a pool of 68 covers), what each EPUB is read for while the library is
-  found and a PDF's first page drawn as its cover (~49 MB), an open book (128 MB), its
+  `setup.use_glyph_cache`; the library (44 MB: 32 MB its books are sorted in, what
+  doesn't fit in files beside its index, the buffers that index is built through, a page
+  of books read back, and a pool of 68 covers), what each EPUB is read for while the
+  library is found and a PDF's first page drawn as its cover (~49 MB), an open book (128 MB), its
   pages after a settings change (32 MB) and one action's scratch (8 MB) by
   `setup.assemble`; ~450 MB of address space in all, of which only what's touched is
   memory. Then `memory.seal()`, and nothing more is asked of the
@@ -124,9 +124,8 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   saved, for a book region full of text cut into the smallest pages. A Go To list took 27 KB
   of the 8 MB of one action's scratch, and a search gives 500 results at most. In the
   library's scratch, one EPUB's directory, package document and cover are read on top of
-  what the whole build keeps there, the keys of the hidden books and of the device's listed
-  paths, 8 bytes each, so tens of thousands of either leave a book most of the room; a cover
-  too large for what's left is drawn as type.
+  what the whole build keeps there, the names of the hidden books, so tens of thousands of
+  them leave a book most of the room; a cover too large for what's left is drawn as type.
   Not every region is full at once: the library's scratch and its covers' only between
   books, a book's, its pages' and an action's only while it's open, each group emptied
   before the other is used, asserted as the library loads and as a book opens. What can be

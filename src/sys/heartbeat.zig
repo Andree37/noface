@@ -48,6 +48,22 @@ pub fn beat_when_due(at: [*:0]const u8, last_us: *u64) void {
     beat_to(at);
 }
 
+/// The beats of a long job: where they're written, null in the tests, and when the last was,
+/// or the job began.
+pub const Beats = struct {
+    at: ?[*:0]const u8,
+    last_us: u64,
+
+    pub fn start(at: ?[*:0]const u8) Beats {
+        return .{ .at = at, .last_us = os.now_us() };
+    }
+
+    /// Beats if the last beat was a beat's interval ago.
+    pub fn when_due(beats: *Beats) void {
+        if (beats.at) |at| beat_when_due(at, &beats.last_us);
+    }
+};
+
 /// One look by the watchdog: whether the beat at `at` is stale.
 pub fn stale_at(at: [*:0]const u8) bool {
     assert(at[0] == '/');

@@ -116,13 +116,19 @@ pub const List = struct {
         return result;
     }
 
-    /// The rows of `list`, held whole, on page `list_page`: what `render_list` draws.
-    pub fn on_page(l: List, list: []const Row, list_page: u32) []const Row {
-        const count: u32 = @intCast(list.len);
+    /// Which of a list's `count` rows are on page `list_page`: from `first` to before `end`.
+    pub fn range(l: List, count: u32, list_page: u32) struct { first: u32, end: u32 } {
         assert(list_page < l.page_count(count));
         const first = @min(list_page * l.rows, count);
         const end = @min(first + l.rows, count);
-        const shown = list[first..end];
+        assert(end - first <= l.rows);
+        return .{ .first = first, .end = end };
+    }
+
+    /// The rows of `list`, held whole, on page `list_page`: what `render_list` draws.
+    pub fn on_page(l: List, list: []const Row, list_page: u32) []const Row {
+        const on = l.range(@intCast(list.len), list_page);
+        const shown = list[on.first..on.end];
         assert(shown.len <= l.rows);
         return shown;
     }

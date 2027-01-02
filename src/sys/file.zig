@@ -55,6 +55,82 @@ pub fn unmap(data: []const u8) void {
     assert(!failed(rc));
 }
 
+/// A file read through a range of it mapped, moved as it's read: one no longer than the range is
+/// mapped whole, once. What's written in place later shows in it.
+pub const Window = struct {
+    fd: i32,
+    size: u64,
+    /// How much of the file is mapped at once.
+    bytes_max: u32,
+    /// Where in the file `mapped` starts.
+    start: u64 = 0,
+    mapped: []const u8 = &.{},
+
+    /// The smallest window that bytes side by side, `len` of them, are always whole in.
+    pub fn bytes_min(len: u32) u32 {
+        const page: u32 = std.heap.page_size_max;
+        return std.mem.alignForward(u32, len, page) + page;
+    }
+
+    pub fn open(path: [*:0]const u8, bytes_max: u32) MapError!Window {
+        assert(path[0] != 0);
+        assert(bytes_max % std.heap.page_size_max == 0);
+        assert(bytes_max > 0);
+        const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        if (failed(rc)) return if (os.not_found(rc)) error.NotFound else error.OpenFailed;
+        const fd: i32 = @intCast(rc);
+        errdefer os.close(fd);
+        const facts = linux.facts(fd) orelse return error.SeekFailed;
+        if (facts.size == 0) return error.EmptyFile;
+        var w: Window = .{ .fd = fd, .size = facts.size, .bytes_max = bytes_max };
+        try w.move(0);
+        return w;
+    }
+
+    pub fn close(w: *Window) void {
+        assert(w.fd >= 0);
+        if (w.mapped.len > 0) unmap(w.mapped);
+        w.mapped = &.{};
+        os.close(w.fd);
+        w.fd = -1;
+    }
+
+    /// Whether the `len` bytes at `offset` are in the range mapped.
+    pub fn holds(w: *const Window, offset: u64, len: u32) bool {
+        assert(w.start + w.mapped.len <= w.size);
+        return offset >= w.start and offset + len <= w.start + w.mapped.len;
+    }
+
+    /// The `len` bytes at `offset`, all in the file, good until the next are asked for.
+    pub fn at(w: *Window, offset: u64, len: u32) MapError![]const u8 {
+        assert(offset + len <= w.size);
+        assert(bytes_min(len) <= w.bytes_max or w.size <= w.bytes_max);
+        if (!w.holds(offset, len)) try w.move(offset);
+        assert(w.holds(offset, len));
+        return w.mapped[@intCast(offset - w.start)..][0..len];
+    }
+
+    /// Maps the range that starts with the page of `offset`, or the file's last, if that has it. An
+    /// error too if the file isn't as long as it was.
+    fn move(w: *Window, offset: u64) MapError!void {
+        assert(offset < w.size);
+        const page = std.heap.page_size_max;
+        const last_start = std.mem.alignForward(u64, w.size -| w.bytes_max, page);
+        const start = @min(std.mem.alignBackward(u64, offset, page), last_start);
+        const len: u32 = @intCast(@min(w.bytes_max, w.size - start));
+        if (w.mapped.len > 0) unmap(w.mapped);
+        w.mapped = &.{};
+        const facts = linux.facts(w.fd) orelse return error.SeekFailed;
+        if (facts.size != w.size) return error.SeekFailed;
+        const from: i64 = @intCast(start);
+        const address = linux.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, w.fd, from);
+        if (failed(address)) return error.MmapFailed;
+        w.start = start;
+        w.mapped = @as([*]const u8, @ptrFromInt(address))[0..len];
+        assert(w.start + w.mapped.len <= w.size);
+    }
+};
+
 /// Whether `path` names something that can be read.
 pub fn exists(path: [*:0]const u8) bool {
     assert(path[0] != 0);
@@ -233,18 +309,19 @@ pub const Writer = struct {
     size: u64 = 0,
     broken: bool = false,
 
-    /// The file at `path`, kept as it is, to write on at its end.
-    pub fn append(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
-        assert(path[0] != 0);
+    /// A new, empty file at `path`, over any there.
+    pub fn create(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
+        assert(path[0] == '/');
         assert(buffer.len > 0);
-        const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
-        if (failed(rc)) return error.CantWrite;
-        const fd: i32 = @intCast(rc);
-        const facts = linux.facts(fd) orelse {
-            os.close(fd);
-            return error.CantWrite;
+        const flags: linux.O = .{
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .TRUNC = true,
+            .CLOEXEC = true,
         };
-        return .{ .fd = fd, .buffer = buffer, .size = facts.size };
+        const rc = linux.open(path, flags, 0o644);
+        if (failed(rc)) return error.CantWrite;
+        return .{ .fd = @intCast(rc), .buffer = buffer };
     }
 
     pub fn write(w: *Writer, bytes: []const u8) void {
@@ -270,11 +347,18 @@ pub const Writer = struct {
     /// Writes what's left, onto the drive, and closes the file, whether or not that
     /// fails: its size, or an error if any write failed, leaving it partial.
     pub fn finish(w: *Writer) error{CantWrite}!u64 {
-        const fd = w.fd.?;
         assert(w.used <= w.buffer.len);
         w.flush();
-        if (!w.broken and failed(linux.fsync(fd))) w.broken = true;
-        if (failed(linux.close(fd))) w.broken = true;
+        if (!w.broken and failed(linux.fsync(w.fd.?))) w.broken = true;
+        return w.close();
+    }
+
+    /// Writes what's left and closes the file, as `finish`, with nothing waited onto the drive:
+    /// for a file never read after a restart.
+    pub fn close(w: *Writer) error{CantWrite}!u64 {
+        assert(w.used <= w.buffer.len);
+        w.flush();
+        if (failed(linux.close(w.fd.?))) w.broken = true;
         w.fd = null;
         if (w.broken) return error.CantWrite;
         assert(w.used == 0);
@@ -282,7 +366,7 @@ pub const Writer = struct {
     }
 
     /// Closes a file given up on before `finish`.
-    fn close_unfinished(w: *Writer) void {
+    pub fn close_unfinished(w: *Writer) void {
         assert(w.used <= w.buffer.len);
         os.close(w.fd.?);
         w.fd = null;
@@ -312,15 +396,7 @@ pub const Beside = struct {
         const target_path = std.fmt.bufPrintSentinel(&b.target_buffer, "{s}", .{name}, 0) catch
             return error.PathTooLong;
         const beside_path = try path_of(&b.beside_buffer, name);
-        const flags: linux.O = .{
-            .ACCMODE = .WRONLY,
-            .CREAT = true,
-            .TRUNC = true,
-            .CLOEXEC = true,
-        };
-        const rc = linux.open(beside_path, flags, 0o644);
-        if (failed(rc)) return error.CantWrite;
-        b.writer = .{ .fd = @intCast(rc), .buffer = buffer };
+        b.writer = try .create(beside_path, buffer);
         b.step = .writing;
         b.target_len = @intCast(target_path.len);
         b.beside_len = @intCast(beside_path.len);
@@ -670,4 +746,45 @@ test "a save to a long path is written, and leaves nothing beside it" {
     var tmp_buffer: [path_bytes_max]u8 = undefined;
     const tmp_path = try Beside.path_of(&tmp_buffer, path);
     try std.testing.expect(!exists(tmp_path));
+}
+
+test "a window gives a file's bytes wherever they are, moved back and forth over it" {
+    const page = std.heap.page_size_max;
+    const len = 1000;
+    const bytes = try std.testing.allocator.alloc(u8, 5 * page + 77);
+    defer std.testing.allocator.free(bytes);
+    for (bytes, 0..) |*byte, i| byte.* = @truncate(i * 31 ^ i >> 9);
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "window");
+    try std.testing.expect(write_small(path, bytes));
+    defer _ = linux.unlink(path);
+    const larger_than_the_file = 8 * page;
+    for ([_]u32{ Window.bytes_min(len), larger_than_the_file }) |bytes_max| {
+        var w: Window = try .open(path, bytes_max);
+        defer w.close();
+        const moves = bytes_max < bytes.len;
+        const at_the_end = bytes.len - len;
+        for ([_]u64{ 0, page - 1, at_the_end, 2 * page + 1, 3 * page - 500, 5 }) |offset| {
+            const mapped_before = w.mapped.ptr;
+            const wanted = bytes[@intCast(offset)..][0..len];
+            try std.testing.expectEqualSlices(u8, wanted, try w.at(offset, len));
+            if (!moves) try std.testing.expectEqual(mapped_before, w.mapped.ptr);
+        }
+    }
+}
+
+test "a window on a file cut short since it was opened moves no more" {
+    const page = std.heap.page_size_max;
+    const zeros: [4 * page]u8 = @splat(0);
+    var path_buffer: [64]u8 = undefined;
+    const path = try test_paths.file_path(&path_buffer, "window-short");
+    try std.testing.expect(write_small(path, &zeros));
+    defer _ = linux.unlink(path);
+    var w: Window = try .open(path, Window.bytes_min(1));
+    defer w.close();
+    var buffer: [1]u8 = undefined;
+    var over_it: Writer = try .create(path, &buffer);
+    over_it.write(zeros[0..page]);
+    try std.testing.expectEqual(page, try over_it.close());
+    try std.testing.expectError(error.SeekFailed, w.at(3 * page, 1));
 }

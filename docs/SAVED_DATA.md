@@ -16,7 +16,7 @@ second change before the release joins the same version.
 
 A file is read whole, or mapped only while it's read back: one renamed over on the user
 drive while it's mapped faults the program on its next read of it. The library's index
-alone stays mapped, and is closed before a new one is put in its place. Nothing in a file is
+alone stays mapped, and a new one's files have names of their own. Nothing in a file is
 trusted. Anything off, a length, a count or a number no file is written with, reads as
 nothing saved. A book opened with a password has none of its text or pages saved, as they
 would lie on the drive unlocked.
@@ -351,7 +351,10 @@ read again once.
   filter's length isn't a number (pdf/crypt.zig `length_given`); an EPUB whose package has
   a `<` that starts no tag, in its title say, read whole (base/xml.zig), where the text
   after it was lost, or the book refused; and a cover whose file's name has a `%` without
-  two hex digits after it found (epub/paths.zig). Every book is read again once.
+  two hex digits after it found (epub/paths.zig). Every book is read again once. Also in
+  20, as one raise a release: the books in order by title, and the ids of those coming
+  down in a file of their own, no limit on how many books there are, and each build's files
+  named by it.
 
 ## Drawn covers
 

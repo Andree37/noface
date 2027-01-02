@@ -2,11 +2,12 @@
 //! series, or type a new one, or none; then the book's number in it. Saved in the
 //! data folder's "series" file, which wins over what file names say.
 const std = @import("std");
-const unicode = @import("../text/unicode.zig");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
 const overrides = @import("../model/series_override.zig");
 const search = @import("../model/search.zig");
+const Key = @import("../model/sort_key.zig").Key;
+const text_bytes_max = @import("../model/sort_key.zig").text_bytes_max;
 const goto_ui = @import("../ui/goto.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
@@ -21,6 +22,7 @@ const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const screen = @import("screen.zig");
 const LocalBooks = @import("books.zig").LocalBooks;
+const sorter = @import("../library/sorter.zig");
 const typing = @import("typing.zig");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.series);
@@ -32,6 +34,8 @@ const numbers = 30;
 const sheet_top = 0;
 /// The rows above the library's series in the first list: a new one, and none.
 const rows_before_series = 2;
+/// The longest label of a row: a title, or a series' name, after a number.
+const label_bytes_max = text_bytes_max + 64;
 
 comptime {
     assert(numbers > 0);
@@ -48,29 +52,36 @@ const Choices = struct {
     heading: []const u8,
     /// The book it's for, under the heading.
     about: []const u8,
-    rows: []const goto_ui.Row,
+    /// Whose rows they are, each made as its page is drawn, and how many.
+    of: *Series,
+    count: u32,
     pages: goto_ui.Pages(goto_ui.lines) = .{},
 
     pub fn draw(c: *Choices, _: screen.Part) !void {
         assert(c.heading.len > 0);
-        assert(c.rows.len > 0);
+        assert(c.count > 0);
         const a = c.a;
         const page = a.display.on_screen();
         try goto_ui.render_header(a.ui, page, "Library", c.heading, c.about);
-        const count: u32 = @intCast(c.rows.len);
-        const shown = goto_ui.lines.on_page(c.rows, c.pages.page);
-        try goto_ui.render_list(a.ui, page, shown, count, null, c.pages.page, "");
+        var labels: [goto_ui.lines.rows][label_bytes_max]u8 = undefined;
+        var rows: [goto_ui.lines.rows]goto_ui.Row = undefined;
+        const on = goto_ui.lines.range(c.count, c.pages.page);
+        const shown = rows[0 .. on.end - on.first];
+        for (shown, labels[0..shown.len], on.first..) |*row, *label, i| {
+            row.* = try c.of.row(@intCast(i), label);
+        }
+        try goto_ui.render_list(a.ui, page, shown, c.count, null, c.pages.page, "");
         try a.display.show_band(0, a.display.screen.height);
     }
 
     pub fn on_tap(c: *Choices, t: screen.Tap) !screen.Step(u32) {
-        assert(c.rows.len > 0);
-        return switch (c.pages.tap(t.x, t.y, @intCast(c.rows.len))) {
+        assert(c.count > 0);
+        return switch (c.pages.tap(t.x, t.y, c.count)) {
             .none, .tab => .stay,
             .close => .close,
             .turned => .{ .redraw = .all },
             .row => |i| {
-                assert(i < c.rows.len);
+                assert(i < c.count);
                 return .{ .done = i };
             },
         };
@@ -127,45 +138,7 @@ const NameEntry = struct {
     }
 };
 
-fn by_name(_: void, x: []const u8, y: []const u8) bool {
-    assert(x.len > 0);
-    assert(y.len > 0);
-    return unicode.less_ignoring_case(x, y);
-}
-
-/// `names` each once, as `catalog.same_series` tells them apart, in order by name: the
-/// start of `names`, sorted in place.
-fn each_series_once(names: [][]const u8) [][]const u8 {
-    std.mem.sort([]const u8, names, {}, by_series);
-    assert(names.len <= std.math.maxInt(u32));
-    var kept: u32 = 0;
-    for (names) |n| {
-        if (kept > 0 and catalog.same_series(names[kept - 1], n)) continue;
-        names[kept] = n;
-        kept += 1;
-    }
-    assert(kept <= names.len);
-    std.mem.sort([]const u8, names[0..kept], {}, by_name);
-    return names[0..kept];
-}
-
-test "each series is offered once, however its books write its name" {
-    var names = [_][]const u8{ "The Expanse", "Dune", "expanse", "Discworld", "DUNE" };
-    const once = each_series_once(&names);
-    try std.testing.expectEqual(@as(usize, 3), once.len);
-    try std.testing.expectEqualStrings("Discworld", once[0]);
-    try std.testing.expect(catalog.same_series(once[1], "Dune"));
-}
-
-/// Series names in the order `catalog.same_series` matches them: ignoring case and a
-/// leading "The", so names it calls one are side by side.
-fn by_series(_: void, x: []const u8, y: []const u8) bool {
-    assert(x.len > 0);
-    assert(y.len > 0);
-    return unicode.less_ignoring_case(catalog.without_the(x), catalog.without_the(y));
-}
-
-/// Starts setting `e`'s series by hand in `s`, where it stays while it's open, its lists in
+/// Starts setting `e`'s series by hand in `s`, where it stays while it's open, what it names in
 /// `scratch`, the caller's to empty. What was on screen is the caller's to redraw.
 pub fn begin(
     s: *Series,
@@ -175,7 +148,7 @@ pub fn begin(
     scratch: std.mem.Allocator,
 ) void {
     assert(e.is_local());
-    s.* = .{ .a = a, .books = books, .e = e, .arena = .init(scratch) };
+    s.* = .{ .a = a, .books = books, .e = e, .sorted = books.sorted(), .arena = .init(scratch) };
     assert(s.phase == .choosing);
     assert(!s.changed);
 }
@@ -190,18 +163,16 @@ pub const Series = struct {
     /// read from the library as needed.
     books: LocalBooks,
     e: *const catalog.Entry,
+    /// The ids of the books the list open is of, by rank: for the first list, one of each
+    /// series.
+    sorted: sorter.Sorter,
     /// On the library's scratch, a bump region, which takes back only its last block:
     /// freeing here keeps nothing back, and the caller empties the scratch as it ends.
     arena: std.heap.ArenaAllocator,
     phase: Phase = .choosing,
-    /// The library's series, once each, by name, and the first list's rows.
-    names: std.ArrayList([]const u8) = .empty,
-    rows: std.ArrayList(goto_ui.Row) = .empty,
     changed: bool = false,
-    /// The books listed.
-    order: std.ArrayList(u32) = .empty,
-    listed: Listed = .{ .in_series = 0, .next = 1 },
-    number_rows: [numbers + 1]goto_ui.Row = undefined,
+    /// The books given another place here, over what the library says of them.
+    set: std.ArrayList(Set) = .empty,
     /// The list or keyboard open over it, and how it ended.
     choices: Choices = undefined,
     choices_ending: ?screen.Ending(u32) = null,
@@ -214,30 +185,125 @@ pub const Series = struct {
         choosing,
         naming,
         listing: Managing,
-        numbering: struct { managing: Managing, book: u32 },
+        numbering: Numbering,
     };
 
-    /// The series being put together, and where each book of the library stands in it.
-    const Managing = struct { name: []const u8, places: []Place };
+    /// The book being given a number, the number it has, and a book at each of those offered.
+    const Numbering = struct {
+        managing: Managing,
+        book: u32,
+        now: f32,
+        taken: [numbers + 1]?u32 = @splat(null),
+    };
+
+    /// The series being put together, and its books as listed.
+    const Managing = struct { name: []const u8, listed: Listed };
+    /// Book `id`'s place as set here.
+    const Set = struct { id: u32, place: Place };
 
     /// The first list: the library's series, a new one, or none.
     pub fn on_open(s: *Series) !screen.Step(bool) {
         assert(s.phase == .choosing);
-        const alloc = s.arena.allocator();
-        for (0..s.books.count()) |i| {
-            const series = s.books.get(@intCast(i)).series orelse continue;
-            try s.names.append(alloc, series.name);
+        s.list_names() catch |err| return s.not_listed(err);
+        return s.choose();
+    }
+
+    fn choose(s: *Series) screen.Step(bool) {
+        assert(s.phase == .choosing);
+        return s.pick("Series", s.e.title, s.sorted.pushed + rows_before_series);
+    }
+
+    /// Lists each series once, a book of it for its name, in order by name: a series' books are
+    /// side by side in the library.
+    fn list_names(s: *Series) sorter.Error!void {
+        assert(s.sorted.pushed == 0);
+        var before_buffer: [text_bytes_max]u8 = undefined;
+        var before: []const u8 = "";
+        const ids = s.books.ids();
+        for (ids.first..ids.first + ids.len) |i| {
+            const id: u32 = @intCast(i);
+            const e = s.books.get(id) orelse continue;
+            const series = e.series orelse continue;
+            if (before.len > 0 and catalog.same_series(before, series.name)) continue;
+            before = before_buffer[0..series.name.len];
+            @memcpy(before_buffer[0..series.name.len], series.name);
+            var key: Key = .{};
+            key.add_text(series.name);
+            try s.sorted.push(key.bytes(), std.mem.asBytes(&id));
         }
-        s.names.shrinkRetainingCapacity(each_series_once(s.names.items).len);
-        try s.rows.append(alloc, .{ .label = "New series\u{2026}", .page = 0, .note = "" });
+        try s.sorted.finish();
+        try s.sorted.rank();
+        assert(s.sorted.pushed <= ids.len);
+    }
+
+    /// Row `i` of the list open, its label in `label`.
+    fn row(s: *Series, i: u32, label: *[label_bytes_max]u8) !goto_ui.Row {
+        assert(i < s.choices.count);
+        assert(s.choices.of == s);
+        return switch (s.phase) {
+            .choosing => s.name_row(i, label),
+            .listing => |m| s.book_row(m, i, label),
+            .numbering => |n| s.number_row(&n, i, label),
+            .naming => @panic("a name is typed, not picked from rows"),
+        };
+    }
+
+    fn name_row(s: *Series, i: u32, label: *[label_bytes_max]u8) !goto_ui.Row {
+        assert(i < rows_before_series + s.sorted.pushed);
+        if (i == 0) return .{ .label = "New series\u{2026}", .page = 0, .note = "" };
         const in_none = if (s.e.series == null) "Now" else "";
-        try s.rows.append(alloc, .{ .label = "Not in a series", .page = 0, .note = in_none });
-        for (s.names.items) |n| {
-            const note = if (is_in(s.e.series, n)) "Now" else "";
-            try s.rows.append(alloc, .{ .label = n, .page = 0, .note = note });
+        if (i == 1) return .{ .label = "Not in a series", .page = 0, .note = in_none };
+        const name = try std.fmt.bufPrint(label, "{s}", .{try s.name_at(i)});
+        assert(name.len > 0);
+        const note = if (is_in(s.e.series, name)) "Now" else "";
+        return .{ .label = name, .page = 0, .note = note };
+    }
+
+    /// The name of the series at row `i` of the first list, good until another book is read.
+    fn name_at(s: *Series, i: u32) ![]const u8 {
+        assert(s.phase == .choosing);
+        assert(i >= rows_before_series);
+        const id = try s.sorted.at(u32, i - rows_before_series);
+        return s.books.get(id).?.series.?.name;
+    }
+
+    fn book_row(s: *Series, m: Managing, i: u32, label: *[label_bytes_max]u8) !goto_ui.Row {
+        assert(i < s.sorted.pushed);
+        const id = try s.sorted.at(u32, i);
+        const e = s.books.get(id).?;
+        const in_series = i < m.listed.in_series;
+        const text = if (in_series)
+            try std.fmt.bufPrint(label, "#{d}  {s}", .{ s.place_of(id, &e).?.index, e.title })
+        else
+            try std.fmt.bufPrint(label, "{s}", .{e.title});
+        assert(text.len > 0);
+        return .{ .label = text, .page = 0, .note = if (in_series) "" else "Add" };
+    }
+
+    /// A number offered to the book being numbered, with the title of a book already there.
+    fn number_row(
+        s: *Series,
+        n: *const Numbering,
+        i: u32,
+        label: *[label_bytes_max]u8,
+    ) !goto_ui.Row {
+        assert(i <= numbers);
+        assert(n.managing.listed.in_series > 0);
+        if (i == 0) return .{ .label = "Take out of this series", .page = 0, .note = "" };
+        const taken = if (n.taken[i]) |id| s.books.get(id).?.title else "";
+        const text = try std.fmt.bufPrint(label, "#{d}  {s}", .{ i, taken });
+        const here = n.now == @as(f32, @floatFromInt(i));
+        return .{ .label = text, .page = 0, .note = if (here) "Now" else "" };
+    }
+
+    /// Where book `id`, `e` in the library, stands: as set here, or as the library says.
+    fn place_of(s: *const Series, id: u32, e: *const catalog.Entry) Place {
+        assert(e.is_local());
+        assert(s.set.items.len == 0 or s.changed);
+        for (s.set.items) |set| {
+            if (set.id == id) return set.place;
         }
-        assert(s.rows.items.len == s.names.items.len + rows_before_series);
-        return s.pick("Series", s.e.title, s.rows.items);
+        return e.series;
     }
 
     pub fn on_resume(s: *Series) !screen.Step(bool) {
@@ -249,7 +315,7 @@ pub const Series = struct {
                     .closed, .interrupted => return s.finish(),
                 };
                 assert(std.mem.trim(u8, typed, " ").len > 0);
-                return s.manage(try overrides.title_case(s.arena.allocator(), typed));
+                return s.list(try overrides.title_case(s.arena.allocator(), typed));
             },
             .listing => s.tapped(),
             .numbering => s.numbered(),
@@ -262,7 +328,7 @@ pub const Series = struct {
         const picked = s.row_picked() orelse return s.finish();
         if (picked == 1) {
             if (try s.saved(s.e.path, null)) return s.finish();
-            return s.pick("Series", s.e.title, s.rows.items);
+            return s.choose();
         }
         if (picked == 0) {
             s.phase = .naming;
@@ -270,68 +336,94 @@ pub const Series = struct {
             return .{ .push = screen.open(&s.naming, &s.naming_ending) };
         }
         assert(picked >= rows_before_series);
-        return s.manage(s.names.items[picked - rows_before_series]);
+        const name = s.name_at(picked) catch |err| return s.not_listed(err);
+        return s.list(try s.arena.allocator().dupe(u8, name));
     }
 
     /// Lists the books of series `name`, by number, then the rest: one of the rest tapped is added
     /// as the next number, one in the series given another or taken out, each saved at once.
-    fn manage(s: *Series, name: []const u8) !screen.Step(bool) {
+    fn list(s: *Series, name: []const u8) screen.Step(bool) {
         assert(name.len > 0);
-        assert(s.e.is_local());
-        const places = try s.arena.allocator().alloc(Place, s.books.count());
-        for (places, 0..) |*p, i| p.* = s.books.get(@intCast(i)).series;
-        return s.list(.{ .name = name, .places = places });
+        const listed = s.list_books(name) catch |err| return s.not_listed(err);
+        s.phase = .{ .listing = .{ .name = name, .listed = listed } };
+        const about = "Tap a book to add it, or to change its number";
+        return s.pick(name, about, s.sorted.pushed);
     }
 
-    fn list(s: *Series, m: Managing) !screen.Step(bool) {
-        assert(m.name.len > 0);
-        assert(m.places.len == s.books.count());
-        s.phase = .{ .listing = m };
-        s.listed = try manage_list(
-            s.arena.allocator(),
-            s.books,
-            m.places,
-            m.name,
-            s.e,
-            &s.order,
-            &s.rows,
-        );
-        const about = "Tap a book to add it, or to change its number";
-        return s.pick(m.name, about, s.rows.items);
+    /// Sorts the books on the device: those in the series named `name` by number, then `e`, then
+    /// the rest as the library has them.
+    fn list_books(s: *Series, name: []const u8) sorter.Error!Listed {
+        s.sorted.reset();
+        var listed: Listed = .{ .in_series = 0, .next = 1 };
+        const ids = s.books.ids();
+        for (ids.first..ids.first + ids.len) |i| {
+            const id: u32 = @intCast(i);
+            const e = s.books.get(id) orelse continue;
+            const place = s.place_of(id, &e);
+            var key: Key = .{};
+            if (is_in(place, name)) {
+                key.add_number(u8, 0);
+                key.add_place(catalog.series_place(place.?));
+                listed.in_series += 1;
+                listed.next = after(place.?, listed.next);
+            } else {
+                const is_first = std.mem.eql(u8, e.path, s.e.path);
+                key.add_number(u8, if (is_first) 1 else 2);
+            }
+            try s.sorted.push(key.bytes(), std.mem.asBytes(&id));
+        }
+        try s.sorted.finish();
+        try s.sorted.rank();
+        assert(s.sorted.pushed > 0);
+        assert(listed.in_series <= s.sorted.pushed);
+        return listed;
     }
 
     /// A book tapped in the series' list: one of the rest is added as the next number,
     /// one in the series is given a number to choose.
     fn tapped(s: *Series) !screen.Step(bool) {
         const m = s.phase.listing;
-        const tapped_index = s.row_picked() orelse return s.finish();
-        assert(tapped_index < s.order.items.len);
-        const i = s.order.items[tapped_index];
-        if (tapped_index >= s.listed.in_series) {
-            const place: Place = .{ .name = m.name, .index = s.listed.next };
-            if (try s.saved(s.books.get(i).path, place)) m.places[i] = place;
-            return s.list(m);
-        }
-        s.phase = .{ .numbering = .{ .managing = m, .book = i } };
-        return s.number_for(m, i);
+        assert(m.name.len > 0);
+        const picked = s.row_picked() orelse return s.finish();
+        assert(picked < s.sorted.pushed);
+        const id = s.sorted.at(u32, picked) catch |err| return s.not_listed(err);
+        if (picked < m.listed.in_series) return s.number_for(m, id);
+        try s.put(id, .{ .name = m.name, .index = m.listed.next });
+        return s.list(m.name);
     }
 
     /// A new number for the book being numbered, or out of the series; nothing
     /// changes when the list is left.
     fn numbered(s: *Series) !screen.Step(bool) {
-        const m = s.phase.numbering.managing;
-        const i = s.phase.numbering.book;
-        const n = s.row_picked() orelse return s.list(m);
+        const numbering = s.phase.numbering;
+        const name = numbering.managing.name;
+        assert(name.len > 0);
+        const n = s.row_picked() orelse return s.list(name);
         assert(n <= numbers);
-        const place: Place = if (n == 0) null else .{ .name = m.name, .index = @floatFromInt(n) };
-        if (try s.saved(s.books.get(i).path, place)) m.places[i] = place;
-        return s.list(m);
+        const place: Place = if (n == 0) null else .{ .name = name, .index = @floatFromInt(n) };
+        try s.put(numbering.book, place);
+        return s.list(name);
+    }
+
+    /// Saves book `id`'s place, which then stands here in place of the library's.
+    fn put(s: *Series, id: u32, place: Place) !void {
+        assert(s.phase != .choosing);
+        try s.set.ensureUnusedCapacity(s.arena.allocator(), 1);
+        if (!try s.saved(s.books.get(id).?.path, place)) return;
+        for (s.set.items) |*set| {
+            if (set.id != id) continue;
+            set.place = place;
+            return;
+        }
+        s.set.appendAssumeCapacity(.{ .id = id, .place = place });
+        assert(s.changed);
     }
 
     /// Saves `book`'s place, and whether it was: when it couldn't be (the drive full, or
     /// on a computer), says so, and nothing has changed.
     fn saved(s: *Series, book: []const u8, place: Place) !bool {
         assert(book.len > 0);
+        assert(s.a.state_dir.len > 0);
         var path_buffer: [files.path_bytes_max]u8 = undefined;
         if (save(try overrides.file_path(&path_buffer, s.a.state_dir), book, place)) {
             s.changed = true;
@@ -341,16 +433,11 @@ pub const Series = struct {
         return false;
     }
 
-    /// Opens a page of `rows` under a heading.
-    fn pick(
-        s: *Series,
-        heading: []const u8,
-        about: []const u8,
-        rows: []const goto_ui.Row,
-    ) screen.Step(bool) {
-        assert(rows.len > 0);
+    /// Opens a page of the `count` rows there are now (`row`) under a heading.
+    fn pick(s: *Series, heading: []const u8, about: []const u8, count: u32) screen.Step(bool) {
+        assert(count > 0);
         assert(heading.len > 0);
-        s.choices = .{ .a = s.a, .heading = heading, .about = about, .rows = rows };
+        s.choices = .{ .a = s.a, .heading = heading, .about = about, .of = s, .count = count };
         return .{ .push = screen.open(&s.choices, &s.choices_ending) };
     }
 
@@ -362,38 +449,48 @@ pub const Series = struct {
             .done => |index| index,
             .closed, .interrupted => return null,
         };
-        assert(index < s.choices.rows.len);
+        assert(index < s.choices.count);
         return index;
     }
 
-    /// The numbers offered for book `i` in the series, with the books already at each
+    /// The numbers offered for book `id` in the series, with the books already at each
     /// place beside them, or out of the series.
-    fn number_for(s: *Series, m: Managing, i: u32) !screen.Step(bool) {
-        assert(i < s.books.count());
-        assert(m.places.len == s.books.count());
-        const alloc = s.arena.allocator();
-        assert(is_in(m.places[i], m.name));
-        const now = m.places[i].?.index;
-        s.number_rows[0] = .{ .label = "Take out of this series", .page = 0, .note = "" };
-        for (s.number_rows[1..], 1..) |*r, n| {
-            const number: f32 = @floatFromInt(n);
-            var taken: []const u8 = "";
-            for (m.places, 0..) |place, j| {
-                if (j == i or !is_in(place, m.name)) continue;
-                if (place.?.index != number) continue;
-                taken = s.books.get(@intCast(j)).title;
+    fn number_for(s: *Series, m: Managing, id: u32) !screen.Step(bool) {
+        assert(s.phase == .listing);
+        var numbering: Numbering = .{ .managing = m, .book = id, .now = 0 };
+        for (0..m.listed.in_series) |rank| {
+            const other = s.sorted.at(u32, @intCast(rank)) catch |err| return s.not_listed(err);
+            const e = s.books.get(other).?;
+            const place = s.place_of(other, &e).?.index;
+            if (other == id) {
+                numbering.now = place;
+                continue;
             }
-            const label = try std.fmt.allocPrint(alloc, "#{d}  {s}", .{ n, taken });
-            r.* = .{ .label = label, .page = 0, .note = if (number == now) "Now" else "" };
+            for (numbering.taken[1..], 1..) |*taken, n| {
+                if (place == @as(f32, @floatFromInt(n))) taken.* = other;
+            }
         }
+        s.phase = .{ .numbering = numbering };
+        const alloc = s.arena.allocator();
         const heading = try std.fmt.allocPrint(alloc, "Number in {s}", .{m.name});
-        return s.pick(heading, s.books.get(i).title, &s.number_rows);
+        const title = try alloc.dupe(u8, s.books.get(id).?.title);
+        assert(title.len > 0);
+        return s.pick(heading, title, numbers + 1);
+    }
+
+    /// Ends as the drive fails what's listed: said, and what was saved till then kept.
+    fn not_listed(s: *Series, err: sorter.Error) screen.Step(bool) {
+        assert(s.phase != .naming);
+        log.info("series: books not listed ({s})", .{@errorName(err)});
+        app.show_notice(s.a, "The library's series couldn't be listed.");
+        return s.finish();
     }
 
     /// Done: what it kept is let go of, and whether anything changed said.
     fn finish(s: *Series) screen.Step(bool) {
-        assert(s.choices_ending != null or s.naming_ending != null);
         const changed = s.changed;
+        s.sorted.reset();
+        assert(s.sorted.pushed == 0);
         s.arena.deinit();
         return .{ .done = changed };
     }
@@ -413,58 +510,23 @@ fn is_in(place: Place, name: []const u8) bool {
 /// next one added would take.
 const Listed = struct { in_series: u32, next: f32 };
 
-/// Fills `order`, as indexes into `books`, and a row for each: the books in the series by
-/// number, then the rest, `first` at the top of them.
-fn manage_list(
-    alloc: std.mem.Allocator,
-    books: LocalBooks,
-    places: []const Place,
-    name: []const u8,
-    first: *const catalog.Entry,
-    order: *std.ArrayList(u32),
-    rows: *std.ArrayList(goto_ui.Row),
-) !Listed {
-    assert(places.len == books.count());
-    order.clearRetainingCapacity();
-    rows.clearRetainingCapacity();
-    for (places, 0..) |place, i| {
-        if (is_in(place, name)) try order.append(alloc, @intCast(i));
-    }
-    std.mem.sort(u32, order.items, places, manage_list_less);
-    const in_series: u32 = @intCast(order.items.len);
-    for (places, 0..) |place, i| {
-        if (is_in(place, name)) continue;
-        const is_first = std.mem.eql(u8, books.get(@intCast(i)).path, first.path);
-        if (is_first) try order.append(alloc, @intCast(i));
-    }
-    for (places, 0..) |place, i| {
-        if (is_in(place, name)) continue;
-        if (std.mem.eql(u8, books.get(@intCast(i)).path, first.path)) continue;
-        try order.append(alloc, @intCast(i));
-    }
-    var next: f32 = 1;
-    for (order.items[0..in_series]) |i| {
-        const index = places[i].?.index;
-        next = @min(@max(next, @floor(index) + 1), catalog.max_index);
-        const label = try std.fmt.allocPrint(alloc, "#{d}  {s}", .{ index, books.get(i).title });
-        try rows.append(alloc, .{ .label = label, .page = 0, .note = "" });
-    }
-    for (order.items[in_series..]) |i| {
-        try rows.append(alloc, .{ .label = books.get(i).title, .page = 0, .note = "Add" });
-    }
-    assert(rows.items.len == order.items.len);
-    assert(order.items.len > 0);
-    assert(in_series <= order.items.len);
+/// The number for the next book of a series with a book at `place`, no less than `next`.
+fn after(place: catalog.Series, next: f32) f32 {
     assert(next >= 1);
-    assert(next <= catalog.max_index);
-    return .{ .in_series = in_series, .next = next };
+    if (!std.math.isFinite(place.index)) return next;
+    const result = @min(@max(next, @floor(place.index) + 1), catalog.max_index);
+    assert(result >= 1);
+    return result;
 }
 
-/// Books in a series, by their number in it.
-fn manage_list_less(places: []const Place, x: u32, y: u32) bool {
-    assert(x < places.len);
-    assert(y < places.len);
-    return places[x].?.index < places[y].?.index;
+test "the next book of a series goes after its last, whatever its books' places" {
+    const last: catalog.Series = .{ .name = "S", .index = 3.5 };
+    try std.testing.expectEqual(4, after(last, 1));
+    try std.testing.expectEqual(7, after(last, 7));
+    const unnumbered: catalog.Series = .{ .name = "S", .index = std.math.nan(f32) };
+    try std.testing.expectEqual(2, after(unnumbered, 2));
+    const past_any: catalog.Series = .{ .name = "S", .index = std.math.floatMax(f32) };
+    try std.testing.expectEqual(catalog.max_index, after(past_any, 1));
 }
 
 /// Saves one book's series and number in the overrides file at `target`, every other book's

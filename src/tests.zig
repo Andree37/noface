@@ -149,6 +149,7 @@ test {
     _ = @import("base/memory.zig");
     _ = @import("gfx/decoder_memory.zig");
     _ = @import("model/settings.zig");
+    _ = @import("model/sort_key.zig");
     _ = @import("model/running.zig");
     _ = @import("model/device.zig");
     _ = @import("model/processor.zig");
@@ -305,5 +306,6 @@ test {
     _ = @import("sys/service.zig");
     _ = @import("library/files.zig");
     _ = @import("library/index.zig");
+    _ = @import("library/sorter.zig");
     _ = @import("screens/reader.zig");
 }

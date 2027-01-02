@@ -41,6 +41,7 @@ const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
+const sorter = @import("../library/sorter.zig");
 const index = @import("../library/index.zig");
 const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
@@ -94,7 +95,6 @@ const touches = input_modes.Modes.held;
 
 fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     assert(shown.len <= library.page_books_max);
-    assert(page_index < books.books_max);
     for (shown, 0..) |e, i| log.info("cell {d} {d} {s}", .{ page_index, i, e.title });
 }
 
@@ -488,7 +488,6 @@ fn log_turn(
     ready_us: u64,
     shown: Shown,
 ) void {
-    assert(page_index < books.books_max);
     assert(started_us <= ready_us);
     assert(ready_us <= shown.copied_us);
     const refresh = shown.refresh;
@@ -2162,7 +2161,7 @@ const Browser = struct {
             if (last_look) b.watch_until = null;
             return b.reload_if_downloaded();
         }
-        if (!b.lib.catalog_changed()) return .nothing;
+        if (!b.lib.may_have_changed()) return .nothing;
         return b.reload_if_downloaded();
     }
 
@@ -2388,8 +2387,8 @@ const Browser = struct {
         return .{ .everything = .{} };
     }
 
-    /// The library read again when a watched book arrived or the catalog moved on, and its page
-    /// drawn when that changed the books shown. A book arrived is listed by a new build.
+    /// The library read again when a watched book arrived, the catalog moved on or a failed build
+    /// is due again, its page drawn when that changed the books shown.
     fn reload_if_downloaded(b: *Browser) Next {
         b.invariants();
         assert(b.over == .none);
@@ -2485,8 +2484,10 @@ fn sorted_notice(order: catalog.Order) []const u8 {
 /// clocks alone make a chore due. The wall clock itself stands far from the moments tests pass.
 const TestLibrary = struct {
     const State = @typeInfo(@FieldType(books.Library, "state")).pointer.child;
+    const element_bytes_max = sorter.element_bytes(@sizeOf(u32), @sizeOf(u32));
 
     state: State,
+    arena: [2 * (element_bytes_max + @sizeOf(u32))]u8 align(@alignOf(u32)),
     read: [pages_read]books.PageBooks,
     a: app.App,
     work: worker.Worker,
@@ -2495,7 +2496,8 @@ const TestLibrary = struct {
     fn create() !*TestLibrary {
         const alloc = std.testing.allocator;
         const t = try alloc.create(TestLibrary);
-        t.state = .{};
+        t.state = .{ .arranged = undefined, .beats = .start(null) };
+        t.state.arranged = .start(&t.arena, "/tmp", "none", element_bytes_max, &t.state.beats);
         t.read = @splat(.{});
         t.a = undefined;
         t.a.quick = .{};

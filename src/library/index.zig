@@ -1,5 +1,5 @@
 //! The library's index: every book as a record of fixed size and its texts, kept on the
-//! user drive and mapped whole. It's a cache, never the truth: builder.zig builds it from
+//! user drive and read through windows. It's a cache, never the truth: builder.zig builds it from
 //! the device's catalog, the books found and what was set by hand, and builds it again when
 //! they change or a file of it is damaged. docs/ARCHITECTURE.md, "The library's index".
 const std = @import("std");
@@ -7,30 +7,36 @@ const assert = std.debug.assert;
 const path_in = @import("../base/path.zig").path_in;
 const unicode = @import("../text/unicode.zig");
 const catalog = @import("../model/catalog.zig");
+const sort_key = @import("../model/sort_key.zig");
 const file = @import("../sys/file.zig");
+const calls = @import("../sys/calls.zig");
+const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
-const test_paths = @import("../sys/test_paths.zig");
 const saved_file = @import("../base/saved_file.zig");
+const test_paths = @import("../sys/test_paths.zig");
 
-/// The most books the library takes: as many records as fit, beside the texts, in the
-/// address space the index may map, rounded down to a power of two.
-pub const books_max: u32 = @intCast(std.math.floorPowerOfTwo(
-    u64,
-    (index_map_bytes_max - text_file_bytes_max) / @sizeOf(Record),
-));
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.library);
 
-/// What a 32-bit program can address on Linux: 3 GB of the 4 GB, the kernel the rest.
-const address_space_bytes: u64 = 3 << 30;
-/// The index's share of the address space, mapped whole: its records and text files.
-const index_map_bytes_max: u64 = address_space_bytes / 2;
+/// The files a build writes: the records, the texts, and the ids of the books coming down.
+pub const Data = enum { records, text, coming };
+
+/// The path in `dir` of the file of `data` that build `generation` wrote, a name no other has.
+pub fn data_path(
+    buffer: []u8,
+    dir: []const u8,
+    data: Data,
+    generation: u64,
+) error{NoSpaceLeft}![:0]const u8 {
+    assert(dir.len > 0);
+    assert(generation != 0);
+    return std.fmt.bufPrintSentinel(buffer, "{s}/{t}-{x:0>16}", .{ dir, data, generation }, 0);
+}
 
 /// A text field kept: a title, author or series is cut to this, at a whole character.
-pub const text_bytes_max: u32 = 256;
+pub const text_bytes_max: u32 = sort_key.text_bytes_max;
 /// The texts of a book: two paths, six other texts, their lengths, and a 0 after each.
 pub const blob_bytes_max: u32 = 8 * 2 + 2 * (files.path_bytes_max + 1) + 6 * (text_bytes_max + 1);
-/// How long the text file may grow, mapped whole beside the records: `text_bytes_max` for
-/// each of `books_max` books.
-pub const text_file_bytes_max: u64 = index_map_bytes_max / 3 * 2;
 
 pub const Record = extern struct {
     last: u64,
@@ -185,10 +191,6 @@ comptime {
     assert(@offsetOf(Record, "flags") == 82);
     assert(@sizeOf(Record.Flags) == 2);
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
-    assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= index_map_bytes_max);
-    assert(text_file_bytes_max / books_max == text_bytes_max);
-    const books_max_promised = 1 << 22;
-    assert(books_max == books_max_promised);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }
 
@@ -201,7 +203,7 @@ pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 20 }
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds, recorded again whenever `file_format`'s version is raised.
-pub const made_by_print: u64 = 0x9d0456853bc91e48;
+pub const made_by_print: u64 = 0xfae048986f9d6121;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 
@@ -256,9 +258,9 @@ pub const Header = extern struct {
 
     /// Every book's record, listed and hidden alike.
     pub fn records(h: *const Header) u32 {
-        assert(h.count <= books_max);
-        assert(@as(u64, h.count) + h.hidden <= books_max);
-        return h.count + h.hidden;
+        const books = @as(u64, h.count) + h.hidden;
+        assert(books <= std.math.maxInt(u32));
+        return @intCast(books);
     }
 
     /// The ids of the books listed, or of those hidden.
@@ -268,7 +270,7 @@ pub const Header = extern struct {
             .hidden => .{ .first = h.count, .len = h.hidden },
         };
         assert(result.first + result.len <= h.records());
-        assert(result.len <= books_max);
+        assert(result.len <= h.records());
         return result;
     }
 
@@ -283,8 +285,7 @@ pub const Header = extern struct {
         const key = file_format.key_of(std.mem.asBytes(&h.head)) orelse return false;
         if (key == 0) return false;
         if (h.checksum != checksum_of(h)) return false;
-        if (h.count > books_max or h.text_size > text_file_bytes_max) return false;
-        if (@as(u64, h.count) + h.hidden > books_max) return false;
+        if (@as(u64, h.count) + h.hidden > std.math.maxInt(u32)) return false;
         return h.local <= h.records() and h.downloading <= h.records();
     }
 
@@ -328,10 +329,6 @@ pub const Sources = extern struct {
     places: u64 = 0,
 };
 
-/// A book of the index, by id, with a number to sort it by: what the library sorts in
-/// memory, 8 bytes a book.
-pub const Item = struct { id: u32, key: u32 };
-
 /// A book read back: its entry, with its texts in `text`, and which record it is.
 pub const Slot = struct {
     entry: catalog.Entry = undefined,
@@ -340,95 +337,145 @@ pub const Slot = struct {
     text: [blob_bytes_max]u8 = undefined,
 
     pub fn holds(s: *const Slot) bool {
-        const id = s.id orelse return false;
-        assert(id < books_max);
-        return true;
+        if (s.id != null) assert(s.entry.percent <= 100);
+        return s.id != null;
     }
 };
 
-/// An index open: its header, and its records and texts mapped.
+/// How an index is read: how much of each of its files is mapped at once, and the heartbeat
+/// that beats as that moves, null in the tests.
+pub const Reading = struct {
+    records_window: u32 = 16 << 20,
+    text_window: u32 = 32 << 20,
+    heartbeat: ?[*:0]const u8,
+};
+
+/// The least each of `Reading`'s windows may be.
+pub const records_window_min = file.Window.bytes_min(@sizeOf(Record));
+pub const text_window_min = file.Window.bytes_min(blob_bytes_max);
+
+/// An index open: its header, and its files, each read through a window.
 pub const Index = struct {
     dir: []const u8,
     header: Header,
-    records_file: []const u8,
-    text_file: []const u8,
+    records_file: file.Window,
+    text_file: file.Window,
+    /// The ids of the books coming down.
+    coming_file: file.Window,
+    beats: heartbeat.Beats,
 
     /// The index in `dir`, or an error when it's missing or doesn't read as whole.
-    pub fn open(dir: []const u8) !Index {
-        return open_as(dir, try read_header(dir));
+    pub fn open(dir: []const u8, reading: Reading) !Index {
+        return open_as(dir, reading, try read_header(dir));
     }
 
     /// The index in `dir` as `header` says it is: for a build, before its header is written.
-    pub fn open_as(dir: []const u8, header: Header) !Index {
-        assert(header.records() <= books_max);
-        const records_file = try map_data(dir, "records", header.generation());
-        errdefer file.unmap(records_file);
-        const text_file = try map_data(dir, "text", header.generation());
-        errdefer file.unmap(text_file);
-        const ix: Index = .{
+    pub fn open_as(dir: []const u8, reading: Reading, header: Header) !Index {
+        assert(header.downloading <= header.records());
+        const generation = header.generation();
+        var ix: Index = .{
             .dir = dir,
             .header = header,
-            .records_file = records_file,
-            .text_file = text_file,
+            .records_file = try open_data(dir, .records, generation, reading.records_window),
+            .text_file = undefined,
+            .coming_file = undefined,
+            .beats = .start(reading.heartbeat),
         };
-        const records_bytes = @as(u64, header.records()) * @sizeOf(Record);
-        if (records_file.len != file_head_bytes + records_bytes) return error.Damaged;
-        if (text_file.len != header.text_size) return error.Damaged;
-        for (0..header.records()) |id| try ix.check(@intCast(id));
-        assert(ix.records_file.len >= file_head_bytes);
+        errdefer ix.records_file.close();
+        ix.text_file = try open_data(dir, .text, generation, reading.text_window);
+        errdefer ix.text_file.close();
+        ix.coming_file = try open_data(dir, .coming, generation, reading.records_window);
+        errdefer ix.coming_file.close();
+        try ix.check_whole();
         return ix;
     }
 
     pub fn close(ix: *Index) void {
-        assert(ix.records_file.len >= file_head_bytes);
-        assert(ix.text_file.len == ix.header.text_size);
-        file.unmap(ix.records_file);
-        file.unmap(ix.text_file);
+        assert(ix.records_file.size >= file_head_bytes);
+        assert(ix.text_file.size == ix.header.text_size);
+        ix.records_file.close();
+        ix.text_file.close();
+        ix.coming_file.close();
+    }
+
+    /// Whether every file is as long as the header says, and every book reads as whole.
+    fn check_whole(ix: *Index) !void {
+        const header = &ix.header;
+        const records_bytes = @as(u64, header.records()) * @sizeOf(Record);
+        const coming_bytes = @as(u64, header.downloading) * @sizeOf(u32);
+        if (ix.records_file.size != file_head_bytes + records_bytes) return error.Damaged;
+        if (ix.coming_file.size != file_head_bytes + coming_bytes) return error.Damaged;
+        if (ix.text_file.size != header.text_size) return error.Damaged;
+        for (0..header.downloading) |i| {
+            const bytes = try ix.read_from(&ix.coming_file, coming_at(@intCast(i)), @sizeOf(u32));
+            const id = std.mem.bytesToValue(u32, bytes[0..@sizeOf(u32)]);
+            if (id >= header.records()) return error.Damaged;
+        }
+        for (0..header.records()) |id| try ix.check(@intCast(id));
+        assert(header.downloading <= header.records());
+    }
+
+    /// The `len` bytes at `offset` of `window`, one of the index's, good until it's read again.
+    fn read_from(ix: *Index, window: *file.Window, offset: u64, len: u32) ![]const u8 {
+        assert(len > 0);
+        assert(offset >= file_head_bytes);
+        if (!window.holds(offset, len)) ix.beats.when_due();
+        return window.at(offset, len);
+    }
+
+    /// As `read_from`, of an index that read as whole when it was opened.
+    fn read_whole(ix: *Index, window: *file.Window, offset: u64, len: u32) []const u8 {
+        assert(offset + len <= window.size);
+        return ix.read_from(window, offset, len) catch |err| {
+            std.debug.panic("the library's index can't be read any more: {t}", .{err});
+        };
+    }
+
+    /// The id of the `i`th of the books that were coming down as it was built.
+    pub fn coming(ix: *Index, i: u32) u32 {
+        assert(i < ix.header.downloading);
+        const bytes = ix.read_whole(&ix.coming_file, coming_at(i), @sizeOf(u32));
+        return std.mem.bytesToValue(u32, bytes[0..@sizeOf(u32)]);
+    }
+
+    fn coming_at(i: u32) u64 {
+        return file_head_bytes + @as(u64, i) * @sizeOf(u32);
+    }
+
+    fn record_at(id: u32) u64 {
+        return file_head_bytes + @as(u64, id) * @sizeOf(Record);
     }
 
     /// Whether book `id`'s record and texts read as whole: once, as it's opened.
-    fn check(ix: *const Index, id: u32) !void {
-        const r = ix.record_unchecked(id);
-        if (!r.sound()) return error.Damaged;
-        if (r.percent > 100 or r.device_percent > 100) return error.Damaged;
-        if (r.flags.availability > @backingInt(catalog.Availability.downloading)) {
-            return error.Damaged;
-        }
-        if (r.flags.unused != 0) return error.Damaged;
-        if (!r.flags.origin.named()) return error.Damaged;
-        if (r.text_len > blob_bytes_max) return error.Damaged;
-        if (r.text_offset < file_head_bytes) return error.Damaged;
-        if (r.text_offset + r.text_len > ix.text_file.len) return error.Damaged;
-        var texts: [8][:0]const u8 = undefined;
-        if (!split_blob(ix.blob(&r), &texts)) return error.Damaged;
-        const has_picture_path = texts[@backingInt(Field.thumbnail)].len > 0;
-        if (r.flags.cover != .none and !has_picture_path) return error.Damaged;
-        if (!r.flags.cover_fits()) return error.Damaged;
-    }
-
-    fn record_unchecked(ix: *const Index, id: u32) Record {
+    fn check(ix: *Index, id: u32) !void {
         assert(id < ix.header.records());
-        const records = std.mem.bytesAsSlice(Record, ix.records_file[file_head_bytes..]);
-        assert(records.len == ix.header.records());
-        return records[id];
+        const bytes = try ix.read_from(&ix.records_file, record_at(id), @sizeOf(Record));
+        const r = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
+        if (!r.sound()) return error.Damaged;
+        if (r.text_len == 0 or r.text_len > blob_bytes_max) return error.Damaged;
+        if (r.text_offset < file_head_bytes) return error.Damaged;
+        if (r.text_offset > ix.text_file.size) return error.Damaged;
+        if (r.text_len > ix.text_file.size - r.text_offset) return error.Damaged;
+        try check_book(&r, try ix.read_from(&ix.text_file, r.text_offset, r.text_len));
     }
 
     /// Book `id`'s record, checked as the index opened (`check`) and each time it was
     /// written since (`write_record`), so not hashed again here.
-    pub fn record(ix: *const Index, id: u32) Record {
-        const r = ix.record_unchecked(id);
+    pub fn record(ix: *Index, id: u32) Record {
+        assert(id < ix.header.records());
+        const bytes = ix.read_whole(&ix.records_file, record_at(id), @sizeOf(Record));
+        const r = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
         r.invariants();
         return r;
     }
 
-    fn blob(ix: *const Index, r: *const Record) []const u8 {
-        assert(r.text_offset + r.text_len <= ix.text_file.len);
-        const at: u32 = @intCast(r.text_offset);
-        return ix.text_file[at..][0..r.text_len];
+    fn blob(ix: *Index, r: *const Record) []const u8 {
+        assert(r.text_len > 0);
+        return ix.read_whole(&ix.text_file, r.text_offset, r.text_len);
     }
 
-    /// Book `id`, its texts in the mapping: valid while the index is open.
-    pub fn entry(ix: *const Index, id: u32) catalog.Entry {
+    /// Book `id`, its texts in the window mapped: good until another book's are read.
+    pub fn entry(ix: *Index, id: u32) catalog.Entry {
         const r = ix.record(id);
         var texts: [8][:0]const u8 = undefined;
         const whole = split_blob(ix.blob(&r), &texts);
@@ -438,9 +485,8 @@ pub const Index = struct {
         return e;
     }
 
-    /// Book `id` without its texts, all empty, and so nothing said of its cover: for sorting
-    /// by its numbers first.
-    pub fn numbers(ix: *const Index, id: u32) catalog.Entry {
+    /// Book `id` without its texts, all empty, and so nothing said of its cover.
+    pub fn numbers(ix: *Index, id: u32) catalog.Entry {
         const r = ix.record(id);
         const none: [8][:0]const u8 = @splat("");
         const e = ix.entry_of(id, &r, &none);
@@ -449,7 +495,7 @@ pub const Index = struct {
     }
 
     /// Book `id` read into `slot`, its texts copied: valid after the index is closed.
-    pub fn read(ix: *const Index, id: u32, slot: *Slot) void {
+    pub fn read(ix: *Index, id: u32, slot: *Slot) void {
         const r = ix.record(id);
         const bytes = ix.blob(&r);
         assert(bytes.len <= slot.text.len);
@@ -478,32 +524,17 @@ pub const Index = struct {
     }
 
     /// Writes book `id`'s record, listed or hidden, over the old one in place, and reads it
-    /// back through the mapping: `CantWrite` when that doesn't show it byte for byte.
-    pub fn write_record(ix: *const Index, id: u32, r: *Record) !void {
+    /// back through the window: `CantWrite` when that doesn't show it byte for byte.
+    pub fn write_record(ix: *Index, id: u32, r: *Record) !void {
         assert(id < ix.header.records());
         assert(ix.dir.len > 0);
         r.seal();
         r.invariants();
         var path_buffer: [files.path_bytes_max]u8 = undefined;
-        const path = try path_in(&path_buffer, ix.dir, "records");
-        const offset = file_head_bytes + @as(u64, id) * @sizeOf(Record);
-        if (!files.write_at(path, offset, std.mem.asBytes(r))) return error.CantWrite;
-        const now = ix.record_unchecked(id);
-        if (!std.mem.eql(u8, std.mem.asBytes(&now), std.mem.asBytes(r))) return error.CantWrite;
-    }
-
-    /// The text file mapped again, grown to `size` by texts written at its end, for a build.
-    /// On an error the index is left as it was.
-    pub fn grow_text(ix: *Index, size: u64) !void {
-        assert(size >= ix.text_file.len);
-        const text_file = try map_data(ix.dir, "text", ix.header.generation());
-        errdefer file.unmap(text_file);
-        if (text_file.len != size) return error.Damaged;
-        if (size > text_file_bytes_max) return error.TooLarge;
-        file.unmap(ix.text_file);
-        ix.text_file = text_file;
-        ix.header.text_size = size;
-        assert(ix.text_file.len == ix.header.text_size);
+        const path = try data_path(&path_buffer, ix.dir, .records, ix.header.generation());
+        if (!files.write_at(path, record_at(id), std.mem.asBytes(r))) return error.CantWrite;
+        const now = ix.read_whole(&ix.records_file, record_at(id), @sizeOf(Record));
+        if (!std.mem.eql(u8, now, std.mem.asBytes(r))) return error.CantWrite;
     }
 
     /// Writes the header afresh, beside the old one and then over it.
@@ -540,16 +571,125 @@ fn read_header(dir: []const u8) !Header {
     return header;
 }
 
-/// A data file of the index mapped whole, checked to be of the build `generation`.
-fn map_data(dir: []const u8, name: []const u8, generation: u64) ![]const u8 {
-    assert(generation != 0);
+/// Removes the files in `dir`, the index's folder, but the header and those of the build it
+/// names: another build's, and what a noface stopped while building or sorting left.
+pub fn remove_others(dir: [:0]const u8) void {
+    const Others = struct {
+        dir: []const u8,
+        kept: [kept_max][:0]const u8 = undefined,
+        kept_count: u32 = 0,
+
+        const kept_max = 1 + std.enums.values(Data).len;
+
+        fn entry(others: *@This(), name: []const u8, is_dir: bool) void {
+            assert(name.len > 0);
+            if (is_dir) return;
+            var path_buffer: [files.path_bytes_max]u8 = undefined;
+            const path = path_in(&path_buffer, others.dir, name) catch return;
+            for (others.kept[0..others.kept_count]) |kept| {
+                if (std.mem.eql(u8, kept, path)) return;
+            }
+            files.remove(path);
+        }
+    };
+    assert(dir.len > 0);
+    var buffers: [Others.kept_max][files.path_bytes_max]u8 = undefined;
+    var others: Others = .{ .dir = dir };
+    others.kept[0] = path_in(&buffers[0], dir, "header") catch return;
+    others.kept_count = 1;
+    const built: ?Header = read_header(dir) catch null;
+    if (built) |header| {
+        for (std.enums.values(Data), buffers[1..], others.kept[1..]) |data, *buffer, *kept| {
+            kept.* = data_path(buffer, dir, data, header.generation()) catch return;
+        }
+        others.kept_count = Others.kept_max;
+    }
+    const listing = calls.each_entry(dir, &others, Others.entry);
+    if (listing != .whole) log.info("library: files left behind not all found", .{});
+}
+
+/// A data file of the index, checked to be of the build `generation`.
+fn open_data(dir: []const u8, data_of: Data, generation: u64, window: u32) !file.Window {
+    assert(window > 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const data = try file.map(try path_in(&path_buffer, dir, name));
-    errdefer file.unmap(data);
-    if (!file_format.holds(data, generation)) return error.Damaged;
-    assert(data.len >= file_head_bytes);
+    var data: file.Window = try .open(
+        try data_path(&path_buffer, dir, data_of, generation),
+        window,
+    );
+    errdefer data.close();
+    if (data.size < file_head_bytes) return error.Damaged;
+    if (!file_format.holds(try data.at(0, file_head_bytes), generation)) return error.Damaged;
+    assert(data.size >= file_head_bytes);
     return data;
 }
+
+/// Whether `r`, sound, and its texts in `blob` are as a build would have written them.
+fn check_book(r: *const Record, blob: []const u8) error{Damaged}!void {
+    assert(blob.len == r.text_len);
+    if (r.percent > 100 or r.device_percent > 100) return error.Damaged;
+    if (r.flags.availability > @backingInt(catalog.Availability.downloading)) {
+        return error.Damaged;
+    }
+    if (r.flags.unused != 0) return error.Damaged;
+    if (!r.flags.origin.named()) return error.Damaged;
+    if (r.text_len > blob_bytes_max) return error.Damaged;
+    var texts: [8][:0]const u8 = undefined;
+    if (!split_blob(blob, &texts)) return error.Damaged;
+    const has_picture_path = texts[@backingInt(Field.thumbnail)].len > 0;
+    if (r.flags.cover != .none and !has_picture_path) return error.Damaged;
+    if (!r.flags.cover_fits()) return error.Damaged;
+    assert(r.text_len > 0);
+}
+
+/// A book outside an index, as a build sorts it: its record, then its texts.
+pub const Loose = struct {
+    bytes: []const u8,
+
+    pub const bytes_max: u32 = @sizeOf(Record) + blob_bytes_max;
+
+    /// Book `e` written into `buffer`, its series set by hand or not.
+    pub fn of(buffer: *[bytes_max]u8, e: *const catalog.Entry, series_by_hand: bool) Loose {
+        const len = write_blob(buffer[@sizeOf(Record)..], e);
+        var r = record_of(e, 0, len);
+        r.flags.series_by_hand = series_by_hand;
+        r.seal();
+        buffer[0..@sizeOf(Record)].* = std.mem.toBytes(r);
+        assert(@sizeOf(Record) + len <= bytes_max);
+        return .{ .bytes = buffer[0 .. @sizeOf(Record) + len] };
+    }
+
+    /// The book `of` wrote as `bytes`, read back from a file.
+    pub fn read(bytes: []const u8) error{Damaged}!Loose {
+        if (bytes.len < @sizeOf(Record)) return error.Damaged;
+        const loose: Loose = .{ .bytes = bytes };
+        const r = loose.record();
+        if (!r.sound()) return error.Damaged;
+        if (r.text_len != loose.blob().len) return error.Damaged;
+        try check_book(&r, loose.blob());
+        return loose;
+    }
+
+    pub fn record(loose: *const Loose) Record {
+        assert(loose.bytes.len >= @sizeOf(Record));
+        return std.mem.bytesToValue(Record, loose.bytes[0..@sizeOf(Record)]);
+    }
+
+    pub fn blob(loose: *const Loose) []const u8 {
+        assert(loose.bytes.len >= @sizeOf(Record));
+        return loose.bytes[@sizeOf(Record)..];
+    }
+
+    /// Its entry, whose texts are in `bytes`.
+    pub fn entry(loose: *const Loose) catalog.Entry {
+        const r = loose.record();
+        var texts: [8][:0]const u8 = undefined;
+        const whole = split_blob(loose.blob(), &texts);
+        assert(whole);
+        const e = entry_from(&r, &texts);
+        e.cover_invariants();
+        return e;
+    }
+};
 
 /// The entry of a book whose record is `r` and texts `texts`, not hidden.
 fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
@@ -865,47 +1005,81 @@ test "a header that changed after it was sealed doesn't read as whole" {
     try std.testing.expect(h.valid());
 }
 
-/// Whether book 0 of an index whose one blob has a path `path_len` bytes long, and
-/// every other text empty, reads as whole: the index made in memory, as if mapped.
+/// Whether an index whose one book has a path `path_len` bytes long, and every other text empty,
+/// reads as whole.
 fn test_check_path(path_len: u16) !void {
-    var text: [file_head_bytes + blob_bytes_max]u8 = @splat(0);
-    const blob = text[file_head_bytes..];
+    var blob: [blob_bytes_max]u8 = @splat(0);
     std.mem.writeInt(u16, blob[0..2], path_len, .little);
     @memset(blob[16..][0..path_len], 'x');
     const blob_len: u32 = 16 + @as(u32, path_len) + 8;
-    var r: Record = .{
-        .last = 0,
-        .added = 0,
-        .device_last = 0,
-        .seconds_read = 0,
-        .words_left = 0,
-        .wpm = 0,
-        .text_offset = file_head_bytes,
-        .file_size = 0,
-        .file_modified = 0,
-        .text_len = blob_len,
-        .series_index = 0,
-        .outside_short = 0,
-        .outside_last = 0,
-        .percent = 0,
-        .device_percent = 0,
-        .flags = .{},
+    try test_check_text(blob[0..blob_len], blob_len);
+}
+
+/// Whether an index of one book, its record giving its texts as `text_len` bytes, reads as whole
+/// with `text` all its text file has.
+fn test_check_text(text: []const u8, text_len: u32) !void {
+    assert(text.len <= blob_bytes_max);
+    const e: catalog.Entry = .{ .path = "", .title = "", .author = "", .percent = 0, .last = 0 };
+    const r = record_of(&e, file_head_bytes, text_len);
+    const built: Header.Built = .{
+        .count = 1,
+        .local = 1,
+        .downloading = 0,
+        .text_size = file_head_bytes + text.len,
     };
-    r.seal();
-    var records: [file_head_bytes + @sizeOf(Record)]u8 = undefined;
-    @memcpy(records[file_head_bytes..], std.mem.asBytes(&r));
-    const ix: Index = .{
-        .dir = "/tmp",
-        .header = .of_build(1, .{
-            .count = 1,
-            .local = 0,
-            .downloading = 0,
-            .text_size = file_head_bytes + blob_len,
-        }, .{}),
-        .records_file = &records,
-        .text_file = text[0 .. file_head_bytes + blob_len],
+    const generation = 1;
+    const head = file_format.head(generation);
+    var dir_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "index");
+    defer test_paths.remove_folder(dir);
+    const contents = [_][]const u8{ std.mem.asBytes(&r), text, "" };
+    for (std.enums.values(Data), contents) |data, bytes| {
+        var whole: [file_head_bytes + blob_bytes_max]u8 = undefined;
+        whole[0..file_head_bytes].* = std.mem.toBytes(head);
+        @memcpy(whole[file_head_bytes..][0..bytes.len], bytes);
+        var path_buffer: [96]u8 = undefined;
+        const path = try data_path(&path_buffer, dir, data, generation);
+        try std.testing.expect(file.write_small(path, whole[0 .. file_head_bytes + bytes.len]));
+    }
+    var ix = try Index.open_as(dir, .{ .heartbeat = null }, .of_build(generation, built, .{}));
+    ix.close();
+}
+
+test "a text file shorter than its one book's texts reads as damage" {
+    const all_empty: [16 + 8]u8 = @splat(0);
+    try test_check_text(&all_empty, all_empty.len);
+    try std.testing.expectError(error.Damaged, test_check_text(all_empty[0..1], all_empty.len));
+}
+
+test "what's in the index's folder but its header and its build's files is removed" {
+    var dir_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "index-others");
+    defer test_paths.remove_folder(dir);
+    const built: Header.Built = .{ .count = 0, .local = 0, .downloading = 0, .text_size = 0 };
+    const generation = 0xab;
+    var header: Header = .of_build(generation, built, .{});
+    const left = [_][]const u8{
+        "records",                 "text-00000000000000ac", "coming-00000000000000ac.tmp",
+        "records-00000000000000a", "titles-0.run",          "header.tmp",
     };
-    try ix.check(0);
+    const its_own = [_][]const u8{
+        "records-00000000000000ab", "text-00000000000000ab", "coming-00000000000000ab",
+    };
+    var buffer: [96]u8 = undefined;
+    for (left ++ its_own) |name| {
+        try std.testing.expect(file.write_small(try path_in(&buffer, dir, name), "left"));
+    }
+    try write_header_to(dir, &header);
+    remove_others(dir);
+    for (left) |name| {
+        try std.testing.expect(!file.exists(try path_in(&buffer, dir, name)));
+    }
+    for (its_own) |name| try std.testing.expect(file.exists(try path_in(&buffer, dir, name)));
+    files.remove(try path_in(&buffer, dir, "header"));
+    remove_others(dir);
+    for (its_own) |name| {
+        try std.testing.expect(!file.exists(try path_in(&buffer, dir, name)));
+    }
 }
 
 test "a text longer than any kept reads as damage, built again, though its record is sound" {
@@ -914,38 +1088,4 @@ test "a text longer than any kept reads as damage, built again, though its recor
     const lengths_adding_up = 4200;
     comptime assert(lengths_adding_up > files.path_bytes_max);
     try std.testing.expectError(error.Damaged, test_check_path(lengths_adding_up));
-}
-
-test "a text file that didn't grow as written leaves the index as it was, and it closes" {
-    var dir_buffer: [64]u8 = undefined;
-    const dir = try test_paths.folder_path(&dir_buffer, "index");
-    defer test_paths.remove_folder(dir);
-    const generation = 7;
-    var buffers: [2][80]u8 = undefined;
-    var paths: [2][:0]const u8 = undefined;
-    for ([_][]const u8{ "records", "text" }, &buffers, &paths) |name, *buffer, *path| {
-        path.* = try path_in(buffer, dir, name);
-        const head = file_format.head(generation);
-        try std.testing.expect(file.write_small(path.*, std.mem.asBytes(&head)));
-    }
-    defer for (paths) |path| files.remove(path);
-    const text_path = paths[1];
-    const built: Header.Built = .{
-        .count = 0,
-        .local = 0,
-        .downloading = 0,
-        .text_size = file_head_bytes,
-    };
-    var ix = try Index.open_as(dir, .of_build(generation, built, .{}));
-    defer ix.close();
-    const never_written = file_head_bytes + 5;
-    try std.testing.expectError(error.Damaged, ix.grow_text(never_written));
-    try std.testing.expectEqual(@as(u64, file_head_bytes), ix.header.text_size);
-    try std.testing.expectEqual(@as(usize, file_head_bytes), ix.text_file.len);
-    var append_buffer: [8]u8 = undefined;
-    var w = try file.Writer.append(text_path, &append_buffer);
-    w.write("12345");
-    const size = try w.finish();
-    try ix.grow_text(size);
-    try std.testing.expectEqual(@as(u64, file_head_bytes + 5), ix.header.text_size);
 }

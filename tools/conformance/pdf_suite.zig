@@ -43,7 +43,7 @@ const wrong_blocks_min = 6;
 /// The most objects read for what the file uses.
 const objects_scanned_max = 1 << 18;
 /// Words a page's hits hold, as the reader's.
-const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
+const words_max = @typeInfo(@FieldType(core.hits.Hits, "words")).array.len;
 
 comptime {
     assert(compared_pages > 0);

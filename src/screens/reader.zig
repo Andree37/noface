@@ -191,6 +191,7 @@ fn open_book(r: *Reader, password: []const u8) !void {
     const book = parsed.book;
     const book_text: paginate.Text = .{
         .paragraphs = book.paragraphs,
+        .tables = book.tables,
         .hyphenator = a.languages.hyphenator(a.alloc, parsed.lang),
     };
     const t1 = now_us();
@@ -211,6 +212,7 @@ fn open_book(r: *Reader, password: []const u8) !void {
     r.session = .{
         .app = a,
         .paragraphs = book.paragraphs,
+        .tables = book.tables,
         .hyphenator = book_text.hyphenator,
         .paging = opened.paging,
         .pace = .{ .words = opened.words, .clock = .{ .seconds_read = opened.seconds_read } },

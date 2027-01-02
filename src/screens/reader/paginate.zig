@@ -5,15 +5,29 @@ const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../../app.zig");
 const book_model = @import("../../model/book.zig");
+const Table = @import("../../model/table.zig").Table;
 const check = @import("../../base/check.zig");
+const lines = @import("../../layout/lines.zig");
 const text = @import("../../layout/text.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 
-/// What's laid out, the open book's: its paragraphs, and the hyphenation of its language,
-/// or none to break only at spaces and dashes.
+/// What's laid out, the open book's: its paragraphs and tables, and the hyphenation of its
+/// language, or none to break only at spaces and dashes.
 pub const Text = struct {
     paragraphs: []const book_model.Paragraph,
+    tables: []const Table,
     hyphenator: ?*const hyphen.Hyphenator,
+
+    /// `a`'s layout for it, its page ending at `stop` at the latest.
+    pub fn layout(t: *const Text, a: *const app.App, stop: ?book_model.Pos) lines.Layout {
+        assert(a.layout.hyphenator == null);
+        assert(a.layout.tables.len == 0);
+        var own = a.layout;
+        own.tables = t.tables;
+        own.hyphenator = t.hyphenator;
+        own.stop = stop;
+        return own;
+    }
 };
 
 /// The most pages a book may have: page indexes and counts are u32.
@@ -44,9 +58,7 @@ fn run(
     const paragraphs = book_text.paragraphs;
     assert(from.para <= paragraphs.len);
     const geometry = a.display.page(&.{});
-    var layout = a.layout;
-    layout.hyphenator = book_text.hyphenator;
-    layout.stop = stop;
+    const layout = book_text.layout(a, stop);
     var position = from;
     for (0..pages_max) |_| {
         if (!run_continues(paragraphs, position, stop)) return null;
@@ -108,16 +120,20 @@ pub const Progressive = struct {
         assert(step_pages >= first_pages);
     }
 
-    /// The first few pages from `anchor`, or null when nothing after it puts ink on a page,
-    /// as past the book's last word: the book is then laid out whole (`book`).
+    /// The first few pages from the reader's `place`, a table's rows that stay with it whole, or
+    /// null when nothing after it has ink: the book is then laid out whole (`book`).
     pub fn start(
         a: *app.App,
         alloc: std.mem.Allocator,
         book_text: Text,
-        anchor: book_model.Pos,
+        place: book_model.Pos,
     ) !?Progressive {
-        assert(anchor.para <= book_text.paragraphs.len);
-        if (!book_model.inked_after(book_text.paragraphs, anchor)) return null;
+        const paragraphs = book_text.paragraphs;
+        assert(place.para <= paragraphs.len);
+        if (!book_model.inked_after(paragraphs, place)) return null;
+        const layout = book_text.layout(a, null);
+        const geometry = a.display.page(&.{});
+        const anchor = try text.page_start(a.body, geometry, paragraphs, place, &layout);
         var p = Progressive{
             .alloc = alloc,
             .book_text = book_text,

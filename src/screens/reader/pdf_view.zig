@@ -8,7 +8,8 @@ const Box = @import("../../pdf/matrix.zig").Box;
 const log = std.log.scoped(.pdf_view);
 const pdf_text = @import("../../pdf/text.zig");
 const book_model = @import("../../model/book.zig");
-const layout_text = @import("../../layout/text.zig");
+const hits_mod = @import("../../layout/hits.zig");
+const lines = @import("../../layout/lines.zig");
 const render_view = @import("../../render/view.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const style = @import("../../ui/style.zig");
@@ -31,9 +32,9 @@ pub const Job = struct {
     index: u32,
     page: Page,
     saved: ?shown_store.Shown,
-    hits: *layout_text.Hits,
+    hits: *hits_mod.Hits,
     marks: []const book_model.Mark,
-    underline: layout_text.Underline,
+    underline: lines.Underline,
 
     pub fn job(j: *Job) worker.Job {
         assert(j.index < j.view.doc.pages.len);
@@ -55,9 +56,9 @@ pub fn draw(
     index: u32,
     page: Page,
     saved: ?shown_store.Shown,
-    hits: *layout_text.Hits,
+    hits: *hits_mod.Hits,
     marks: []const book_model.Mark,
-    underline: layout_text.Underline,
+    underline: lines.Underline,
 ) void {
     assert(index < view.doc.pages.len);
     assert(view.area.height <= page.height);
@@ -117,9 +118,9 @@ fn place_words(
     index: u32,
     how: Placing,
     page: Page,
-    hits: *layout_text.Hits,
+    hits: *hits_mod.Hits,
     marks: []const book_model.Mark,
-    underline: layout_text.Underline,
+    underline: lines.Underline,
 ) !void {
     assert(hits.word_count == 0);
     assert(how.held.x0 < how.held.x1);
@@ -139,7 +140,7 @@ fn place_words(
             .end = found_word.end,
             .box_is_line = false,
         };
-        if (layout_text.any_marked(marks, index, word.start, word.end)) {
+        if (lines.any_marked(marks, index, word.start, word.end)) {
             underline.draw_in(page, &word);
         }
         hits.add_word(word);
@@ -183,7 +184,7 @@ const test_decoders: workspace.Memory = .{
     .parent = std.testing.allocator,
     .limit = workspace.bytes_max,
 };
-const test_underline: layout_text.Underline = .{
+const test_underline: lines.Underline = .{
     .thick_px = style.reading.underline_thick,
     .above_foot_px = style.reading.underline_above_foot,
 };
@@ -200,13 +201,13 @@ test "a page drawn by the worker beside the event loop is the page drawn in turn
     @memset(ink, null);
     const faces: stand_in_faces.Faces = .{ .cjk = null };
     var view = try View.open(alloc, test_decoders, doc, faces, ink, null, test_area, &budget);
-    var drawn: [2]struct { pixels: []u8, hits: *layout_text.Hits } = undefined;
+    var drawn: [2]struct { pixels: []u8, hits: *hits_mod.Hits } = undefined;
     for ([_]worker.Runs{ .beside, .in_turn }, &drawn) |runs, *d| {
         var w: worker.Worker = .{ .runs = runs };
         try w.start();
         defer w.stop();
         d.pixels = try alloc.alloc(u8, test_area.width * test_area.height);
-        d.hits = try alloc.create(layout_text.Hits);
+        d.hits = try alloc.create(hits_mod.Hits);
         d.hits.* = .{};
         var job: Job = .{
             .view = &view,

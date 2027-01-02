@@ -630,6 +630,50 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "a book's tables are set in columns, their header over a line",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const book = try made_book.epub(
+                    arena.allocator(),
+                    &.{made_book.tables},
+                    made_book.one_entry,
+                );
+                const world: World = .{ .custom_epub = book, .snapshot = .tables };
+                const page = try play_on(world, &.{});
+                try expect(page.looks_right, "the page of tables looks different");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book left inside a table's row opens with the whole row on its page",
+        .run = struct {
+            fn run() !void {
+                var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+                defer arena.deinit();
+                const alloc = arena.allocator();
+                const chapters = [_][]const u8{made_book.tables};
+                const book = try made_book.epub(alloc, &chapters, made_book.one_entry);
+                const january = 3;
+                const world: World = .{
+                    .custom_epub = book,
+                    .read_before = .{ .para = january, .byte = "January11Ice".len },
+                    .pages_into = alloc,
+                };
+                const opened = try play_on(world, &.{settle});
+                var row_starts = false;
+                for (opened.shown) |slot| {
+                    const one = slot orelse continue;
+                    for (one.words) |w| {
+                        row_starts = row_starts or (w.para == january and w.start == 0);
+                    }
+                }
+                try expect(row_starts, "the row's first cell wasn't shown");
+            }
+        }.run,
+    },
+    .{
         .name = "reading time stops while the device is locked or a picture is shown whole, " ++
             "and counts again once the page is back",
         .run = struct {

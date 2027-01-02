@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const page_ink = @import("page_ink.zig");
+const Table = @import("table.zig").Table;
 const list_marker = @import("../text/list_marker.zig");
 
 /// What a book's bytes say it is (formats.zig `kind`): one of the device family's own formats,
@@ -43,6 +44,8 @@ pub const Look = struct {
     italic: bool = false,
     /// Its small letters set as small capitals.
     small_caps: bool = false,
+    case: Case = .own,
+    lines: Lines = .{},
     /// Index into `size_scales`.
     size: u8 = normal_size,
     alignment: Alignment = .auto,
@@ -51,6 +54,12 @@ pub const Look = struct {
     /// How far in from each margin it's set, in tenths of an em.
     left: u16 = 0,
     right: u16 = 0,
+    /// How far in from `left` its first line starts, or out when negative, in tenths of an
+    /// em: null for the reader's own indent.
+    first_line: ?i16 = null,
+    /// It's in a block whose first line hangs out to the left, so none of its lines takes the
+    /// reader's indent.
+    hangs: bool = false,
     /// The space around it, in tenths of a line.
     space_before: u8 = 0,
     space_after: u8 = 0,
@@ -58,6 +67,21 @@ pub const Look = struct {
     rule_before: bool = false,
 
     pub const Alignment = enum { auto, left, center, right, justify };
+};
+
+/// The letters text is shown in, whatever it's written in: as it is, all capitals, none, or
+/// each word's first.
+pub const Case = enum { own, upper, lower, title };
+
+/// The lines drawn along text: under it, and through it.
+pub const Lines = packed struct(u2) {
+    under: bool = false,
+    through: bool = false,
+
+    pub fn with(lines: Lines, more: Lines) Lines {
+        const both: u2 = @as(u2, @bitCast(lines)) | @as(u2, @bitCast(more));
+        return @bitCast(both);
+    }
 };
 
 /// Text sizes, relative to the reader's chosen size. Book sizes snap to these.
@@ -94,14 +118,16 @@ pub fn size_class(rem: f64) u8 {
 /// lowered under it (an index, a chemical formula's count), a step smaller than its line.
 pub const Level = enum { base, raised, lowered };
 
-/// Text over part of a paragraph set apart from its look: in weight, slant or capitals, each
-/// null where it's as the look says, or raised or lowered.
+/// Text over part of a paragraph set apart from its look: in weight, slant, letters or lines,
+/// each null where it's as the look says, or raised or lowered.
 pub const Run = struct {
     start: u32,
     end: u32,
     bold: ?bool = null,
     italic: ?bool = null,
     small_caps: ?bool = null,
+    case: ?Case = null,
+    lines: ?Lines = null,
     level: Level = .base,
 };
 
@@ -492,6 +518,8 @@ pub const Chapter = struct { title: []const u8, para: u32, depth: u8 };
 pub const Book = struct {
     paragraphs: []Paragraph,
     chapters: []Chapter = &.{},
+    /// Those whose rows are set in columns, in the text's order.
+    tables: []const Table = &.{},
     sections: u32,
     /// Its pages laid out by the file itself (a PDF): a paragraph a page, its text, the page
     /// drawn as the file draws it.
@@ -699,6 +727,8 @@ pub const Word = struct {
     /// Its box is its line's whole height, every letter inside it. False for a word in a PDF
     /// or a picture, whose letters may reach past its font's size (pdf/walk.zig).
     box_is_line: bool = true,
+    /// It's the first of a line, or of one in a table's column.
+    starts_line: bool = false,
 };
 
 /// The number of a book's first character: 1 since noface's first version, as saved IDs and

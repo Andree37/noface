@@ -95,7 +95,7 @@ a size or a typeface finds them, and the words counted once for all of them.
   size smaller (epub/draft.zig `add_preformatted`).
 - **20:** raised and lowered text (`sup`, `sub`, a formula's powers, a note's mark) is
   measured as it's drawn, a step smaller, and a word styled in part as each part is
-  (layout/text.zig `Pieces`). An EPUB's lists are set in, with their items' markers; its
+  (layout/lines.zig `Pieces`). An EPUB's lists are set in, with their items' markers; its
   quotations have their marks; and text it hides takes no room. The words in its SVGs
   count among the book's (render/svg_words.zig). And it's set as its style sheets say
   (epub/styles.zig): sizes, alignment, margins, small capitals and what's hidden.
@@ -122,7 +122,16 @@ a size or a typeface finds them, and the words counted once for all of them.
   laid out, not left out. And the space a book leaves between its paragraphs, by the
   margins and padding of its blocks, its empty lines and its rules, is left before the
   next (epub/gap.zig), past what most of its paragraphs have, which is the reader's own;
-  a heading of several lines keeps them together.
+  a heading of several lines keeps them together. And a paragraph's first line starts
+  where its `text-indent` says, out to the left for verse, unless that's where most of
+  the book's do, which is the reader's own. And text is set in the letters its
+  `text-transform` asks for, pages start where the book has them, and what's floated to the
+  right, a verse's number say, is kept apart from the words by it. And tables of several
+  columns are set in columns, a row whole on its page and a header with the row under it
+  (epub/tables.zig, layout/table_rows.zig), and the text of a table's `th` is bold. A cell,
+  a row or a caption left open ends with its style at the next part of its table
+  (epub/tags.zig `left_open_before`), so places move only in a book where one left open
+  was hidden or floated.
 
 ## A PDF's text and measures
 

@@ -21,7 +21,7 @@ const NotePath = @import("sys/wifi_note.zig").NotePath;
 const Input = platform.Input;
 const Font = @import("gfx/font.zig").Font;
 const Fonts = @import("ui/fonts.zig").Fonts;
-const text = @import("layout/text.zig");
+const lines = @import("layout/lines.zig");
 const books = @import("screens/books.zig");
 const library_screens = @import("screens/library.zig");
 const covers = @import("ui/covers.zig");
@@ -418,7 +418,7 @@ pub fn assemble(parts: Parts) !app.App {
         .cover = &kit.cover_type,
     };
     const until_settings_are_applied: settings_model.Settings = .{};
-    const layout: text.Layout = .{
+    const layout: lines.Layout = .{
         .margin_x = settings_model.margins[until_settings_are_applied.margin],
         .margin_top = style.reading.top,
         .margin_bottom = style.reading.bottom,

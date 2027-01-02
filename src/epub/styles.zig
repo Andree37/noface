@@ -96,6 +96,13 @@ pub const Said = struct {
     margin_bottom: ?Length = null,
     padding_top: ?Length = null,
     padding_bottom: ?Length = null,
+    first_line: ?Own(Length) = null,
+    case: ?Own(book.Case) = null,
+    /// Drawn along all it holds, whatever that says (16.3.1).
+    lines: ?book.Lines = null,
+    breaks_before: ?bool = null,
+    breaks_after: ?bool = null,
+    floats_right: ?bool = null,
     hidden: ?bool = null,
     marks: ?Own(Marks) = null,
     /// Whether `<q>` shows its marks.
@@ -153,6 +160,12 @@ pub const Said = struct {
             .padding_bottom => said.padding_bottom = padding_of(value),
             .padding_left => said.padding_left = padding_of(value),
             .padding_right => said.padding_right = padding_of(value),
+            .text_indent => said.first_line = read_own(Length, value, no_length, length_of),
+            .text_transform => said.case = read_own(book.Case, value, .own, case_of),
+            .text_decoration => said.lines = lines_of(value),
+            .break_before => said.breaks_before = is_break(value),
+            .break_after => said.breaks_after = is_break(value),
+            .float => said.floats_right = is_right(value),
             .display => said.hidden = is_hidden(value),
             .list_style => said.marks = read_own(Marks, value, initial_marks, marks_of),
             .quotes => said.quoted = read_own(bool, value, true, is_quoted),
@@ -218,6 +231,12 @@ const Property = enum {
     font_variant,
     font_size,
     text_align,
+    text_indent,
+    text_transform,
+    text_decoration,
+    break_before,
+    break_after,
+    float,
     margin,
     padding,
     margin_top,
@@ -234,20 +253,24 @@ const Property = enum {
 };
 
 const property_names = std.StaticStringMap(Property).initComptime(.{
-    .{ "font", .font },                      .{ "font-style", .font_style },
-    .{ "font-weight", .font_weight },        .{ "font-variant", .font_variant },
-    .{ "font-variant-caps", .font_variant }, .{ "font-size", .font_size },
-    .{ "text-align", .text_align },          .{ "margin", .margin },
-    .{ "padding", .padding },                .{ "margin-left", .margin_left },
-    .{ "margin-right", .margin_right },      .{ "padding-left", .padding_left },
-    .{ "padding-right", .padding_right },    .{ "display", .display },
-    .{ "list-style", .list_style },          .{ "list-style-type", .list_style },
-    .{ "quotes", .quotes },                  .{ "margin-top", .margin_top },
-    .{ "margin-bottom", .margin_bottom },    .{ "padding-top", .padding_top },
-    .{ "padding-bottom", .padding_bottom },
+    .{ "font", .font },                            .{ "font-style", .font_style },
+    .{ "font-weight", .font_weight },              .{ "font-variant", .font_variant },
+    .{ "font-variant-caps", .font_variant },       .{ "font-size", .font_size },
+    .{ "text-align", .text_align },                .{ "margin", .margin },
+    .{ "padding", .padding },                      .{ "margin-left", .margin_left },
+    .{ "margin-right", .margin_right },            .{ "padding-left", .padding_left },
+    .{ "padding-right", .padding_right },          .{ "display", .display },
+    .{ "list-style", .list_style },                .{ "list-style-type", .list_style },
+    .{ "quotes", .quotes },                        .{ "margin-top", .margin_top },
+    .{ "margin-bottom", .margin_bottom },          .{ "padding-top", .padding_top },
+    .{ "padding-bottom", .padding_bottom },        .{ "text-indent", .text_indent },
+    .{ "text-transform", .text_transform },        .{ "text-decoration", .text_decoration },
+    .{ "text-decoration-line", .text_decoration }, .{ "page-break-before", .break_before },
+    .{ "break-before", .break_before },            .{ "page-break-after", .break_after },
+    .{ "break-after", .break_after },              .{ "float", .float },
 });
 /// The longest of their names.
-const property_bytes_max = "font-variant-caps".len;
+const property_bytes_max = "text-decoration-line".len;
 
 fn property_named(name: []const u8) ?Property {
     if (name.len > property_bytes_max) return null;
@@ -281,6 +304,43 @@ fn is_bold(value: []const u8) ?bool {
 fn is_small_caps(value: []const u8) ?bool {
     if (is(value, "normal")) return false;
     return if (is(value, "small-caps") or is(value, "all-small-caps")) true else null;
+}
+
+/// `text-transform` (16.5).
+fn case_of(value: []const u8) ?book.Case {
+    if (is(value, "none")) return .own;
+    if (is(value, "uppercase")) return .upper;
+    if (is(value, "lowercase")) return .lower;
+    return if (is(value, "capitalize")) .title else null;
+}
+
+/// `text-decoration` (16.3.1), its lines under and through text, a line's style and colour
+/// (CSS Text Decoration 3, 2.4) not read: null for one that names no line.
+fn lines_of(value: []const u8) ?book.Lines {
+    var lines: book.Lines = .{};
+    var named = false;
+    var words = std.mem.tokenizeAny(u8, value, css.whitespace);
+    while (words.next()) |word| {
+        if (is(word, "underline")) lines.under = true;
+        if (is(word, "line-through")) lines.through = true;
+        named = named or is(word, "none") or is(word, "overline") or is(word, "initial");
+    }
+    return if (named or lines != book.Lines{}) lines else null;
+}
+
+/// Whether `page-break-before` and its kin (13.3.1, CSS Fragmentation 3, 3.1) ask for a page.
+fn is_break(value: []const u8) ?bool {
+    const asking = [_][]const u8{ "always", "left", "right", "page", "recto", "verso" };
+    for (asking) |word| if (is(value, word)) return true;
+    const others = [_][]const u8{ "auto", "avoid", "avoid-page", "initial" };
+    for (others) |word| if (is(value, word)) return false;
+    return null;
+}
+
+/// Whether `float` (9.5.1) is to the right.
+fn is_right(value: []const u8) ?bool {
+    if (is(value, "right")) return true;
+    return if (is(value, "left") or is(value, "none") or is(value, "initial")) false else null;
 }
 
 /// What `font` says: all of it, as what it leaves out starts over.
@@ -501,6 +561,8 @@ pub const Style = struct {
     italic: bool = false,
     bold: bool = false,
     small_caps: bool = false,
+    case: book.Case = .own,
+    lines: book.Lines = .{},
     /// Its text's size against the book's.
     rem: f32 = 1,
     alignment: book.Look.Alignment = .auto,
@@ -508,6 +570,8 @@ pub const Style = struct {
     left: f32 = 0,
     /// How far in from the right.
     right: f32 = 0,
+    /// How far in from `left` a block's first line starts.
+    indent: f32 = 0,
     marks: Marks = .tagged,
     quoted: bool = true,
 
@@ -517,6 +581,8 @@ pub const Style = struct {
         style.italic = settled(bool, said.italic, parent.italic);
         style.bold = settled(bool, said.bold, parent.bold);
         style.small_caps = settled(bool, said.small_caps, parent.small_caps);
+        style.case = settled(book.Case, said.case, parent.case);
+        style.lines = parent.lines.with(said.lines orelse .{});
         style.alignment = settled(book.Look.Alignment, said.alignment, parent.alignment);
         style.marks = settled(Marks, said.marks, parent.marks);
         style.quoted = settled(bool, said.quoted, parent.quoted);
@@ -524,6 +590,10 @@ pub const Style = struct {
             .own => |share| parent.rem * share,
             .root => |rem| rem,
         }, rem_min, rem_max);
+        if (said.first_line) |indent| switch (indent) {
+            .inherited => {},
+            .value => |value| style.indent = std.math.clamp(style.ems(value), -line_ems, line_ems),
+        };
         const left = style.ems(said.margin_left) + style.ems(said.padding_left);
         const right = style.ems(said.margin_right) + style.ems(said.padding_right);
         style.left = std.math.clamp(parent.left + left, 0, line_ems);
@@ -537,8 +607,9 @@ pub const Style = struct {
 
     /// The body's, as `said`, its size and margins the page's, which are the reader's.
     pub fn of_body(said: *const Said) Style {
-        var style: Style = .of(&.{}, said);
-        style.rem = 1;
+        var of_page = said.*;
+        of_page.size = null;
+        var style: Style = .of(&.{}, &of_page);
         style.left = 0;
         style.right = 0;
         assert(style.look(style.rem).size == book.normal_size);
@@ -553,6 +624,12 @@ pub const Style = struct {
     pub fn below(style: *const Style, said: *const Said) gap_mod.Edge {
         const margin = style.ems(said.margin_bottom);
         return .{ .margin = margin, .padding = style.ems(said.padding_bottom) };
+    }
+
+    /// How far in from `left` a block's first line starts, in tenths of an em.
+    pub fn first_line(style: *const Style) i16 {
+        assert(@abs(style.indent) <= line_ems);
+        return @intFromFloat(@round(style.indent * tenths_per_em));
     }
 
     fn ems(style: *const Style, length: ?Length) f32 {
@@ -571,6 +648,8 @@ pub const Style = struct {
             .bold = style.bold,
             .italic = style.italic,
             .small_caps = style.small_caps,
+            .case = style.case,
+            .lines = style.lines,
             .size = book.size_class(rem),
             .alignment = style.alignment,
             .left = tenths(style.left),
@@ -1004,7 +1083,10 @@ const Sheets = struct {
 /// reader's own, and the rest is set against them.
 pub const Usual = struct {
     sizes: [book.size_scales.len]u64 = @splat(0),
+    /// By where the line furthest left starts.
     lefts: [insets]u64 = @splat(0),
+    /// The first lines', of blocks where none hangs out to the left.
+    first_lines: [insets]u64 = @splat(0),
     rights: [insets]u64 = @splat(0),
 
     /// The insets there may be, in tenths of an em, none among them.
@@ -1015,8 +1097,17 @@ pub const Usual = struct {
         assert(look.left < insets);
         assert(look.right < insets);
         usual.sizes[look.size] += characters;
-        usual.lefts[look.left] += characters;
+        usual.lefts[edge_of(look)] += characters;
+        if (!look.hangs) usual.first_lines[@intCast(look.first_line orelse 0)] += characters;
         usual.rights[look.right] += characters;
+    }
+
+    /// Where a paragraph's line furthest left starts, in tenths of an em.
+    fn edge_of(look: *const book.Look) u16 {
+        const first_line = look.first_line orelse 0;
+        const edge = @max(0, @as(i32, look.left) + @min(first_line, 0));
+        assert(edge <= look.left);
+        return @intCast(edge);
     }
 
     /// Takes the usual space off each of `paragraphs` that follows another, neither a heading:
@@ -1067,6 +1158,7 @@ pub const Usual = struct {
         const size: i32 = @intCast(std.mem.indexOfMax(u64, &usual.sizes));
         const left: u16 = @intCast(std.mem.indexOfMax(u64, &usual.lefts));
         const right: u16 = @intCast(std.mem.indexOfMax(u64, &usual.rights));
+        const first_line: i16 = @intCast(std.mem.indexOfMax(u64, &usual.first_lines));
         assert(left < insets);
         assert(right < insets);
         const only_headings = usual.sizes[@intCast(size)] == 0;
@@ -1075,8 +1167,11 @@ pub const Usual = struct {
             const largest: i32 = book.size_scales.len - 1;
             p.look.size = @intCast(std.math.clamp(p.look.size + up, 0, largest));
             assert(p.look.size < book.size_scales.len);
-            p.look.left -|= left;
+            const edge = edge_of(&p.look);
+            const in_from_edge = p.look.left - edge;
+            p.look.left = (edge -| left) + in_from_edge;
             p.look.right -|= right;
+            if (!p.look.hangs and p.look.first_line == first_line) p.look.first_line = null;
         }
     }
 };
@@ -1189,6 +1284,54 @@ test "the size and margins most of a book is set at are the reader's own" {
     try std.testing.expectEqual(@as(u16, 30), paragraphs[1].look.left);
     try std.testing.expectEqual(@as(u8, 4), paragraphs[2].look.size);
     try std.testing.expectEqual(@as(u16, 0), paragraphs[2].look.left);
+}
+
+test "a body's indent in ems is of the reader's size, whatever size the book gives the body" {
+    const said: Said = .{ .size = .{ .own = 0.75 }, .first_line = .{ .value = .{ .own = 1.5 } } };
+    const body: Style = .of_body(&said);
+    try std.testing.expectEqual(@as(i16, 15), body.first_line());
+    try std.testing.expectEqual(@as(f32, 1), body.rem);
+}
+
+test "a hanging block's later lines start where it does, though others' have no indent" {
+    var paragraphs = [_]book.Paragraph{
+        .{ .text = "prose", .look = .{ .first_line = 0 } },
+        .{ .text = "after a break", .look = .{ .left = 20, .first_line = 0, .hangs = true } },
+    };
+    var usual: Usual = .{};
+    for (&paragraphs) |*p| usual.count(&p.look, @intCast(p.text.len));
+    usual.settle(&paragraphs);
+    try std.testing.expectEqual(null, paragraphs[0].look.first_line);
+    try std.testing.expectEqual(@as(?i16, 0), paragraphs[1].look.first_line);
+}
+
+test "most paragraphs' first line is the reader's own, a hanging one's place its book's" {
+    const Case = struct { u16, i16, u32, u16, ?i16 };
+    const novel = [_]Case{ .{ 0, 15, 100, 0, null }, .{ 0, 0, 10, 0, 0 }, .{ 0, 30, 5, 0, 30 } };
+    const poem = [_]Case{
+        .{ 50, -30, 90, 30, -30 }, .{ 20, 0, 9, 0, null }, .{ 10, -20, 1, 10, -20 },
+    };
+    const with_entries = [_]Case{
+        .{ 20, 0, 90, 0, null }, .{ 25, -15, 9, 15, -15 }, .{ 20, -20, 1, 20, -20 },
+    };
+    for ([_][]const Case{ &novel, &poem, &with_entries }) |cases| {
+        var usual: Usual = .{};
+        var paragraphs: [novel.len]book.Paragraph = undefined;
+        for (cases, &paragraphs) |case, *p| {
+            const hangs = case[1] < 0;
+            p.* = .{ .text = "a line", .look = .{
+                .left = case[0],
+                .first_line = case[1],
+                .hangs = hangs,
+            } };
+            usual.count(&p.look, case[2]);
+        }
+        usual.settle(&paragraphs);
+        for (cases, &paragraphs) |case, *p| {
+            try std.testing.expectEqual(case[3], p.look.left);
+            try std.testing.expectEqual(case[4], p.look.first_line);
+        }
+    }
 }
 
 test "the space most paragraphs leave is the reader's own, what's past it and a heading's kept" {

@@ -101,6 +101,7 @@ test "the charger, the quick panel, and taps on a note or a highlight never wait
     const s = sess.Session{
         .app = undefined,
         .paragraphs = &.{},
+        .tables = &.{},
         .paging = .{ .pages = &pages, .kind = .{ .flowing = flowing } },
         .pace = .{ .words = .{} },
         .current = 0,

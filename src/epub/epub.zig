@@ -23,6 +23,7 @@ const picture = @import("picture.zig");
 const pictures_mod = @import("pictures.zig");
 const shelves = @import("shelves.zig");
 const styles_mod = @import("styles.zig");
+const tables_mod = @import("tables.zig");
 const tags = @import("tags.zig");
 const zip_write = @import("zip_write.zig");
 const memory = @import("../base/memory.zig");
@@ -92,9 +93,14 @@ const Chapter = struct {
         return if (c.lowered > 0) .lowered else .base;
     }
 
-    /// The gap since the last paragraph is the one's before that looks as `look`.
-    fn take_gap(c: *Chapter, look: *book.Look) void {
+    /// The next paragraph, which looks as `look`, has the gap since the last, and its
+    /// block's first line when that's still to come.
+    fn place(c: *Chapter, look: *book.Look) void {
         assert(look.space_before == 0);
+        const first_line = c.elements.block_style.first_line();
+        look.first_line = if (c.elements.first_line) first_line else 0;
+        look.hangs = first_line < 0;
+        c.elements.first_line = false;
         look.space_before = c.elements.gap.tenths();
         look.rule_before = c.elements.gap.rule;
         c.elements.gap = .after_line;
@@ -111,6 +117,8 @@ const Chapter = struct {
             .bold = if (now.bold != block.bold) now.bold else null,
             .italic = if (now.italic != block.italic) now.italic else null,
             .small_caps = if (now.small_caps != block.small_caps) now.small_caps else null,
+            .case = if (now.case != block.case) now.case else null,
+            .lines = if (now.lines != block.lines) now.lines else null,
             .level = c.level(),
         };
     }
@@ -181,6 +189,7 @@ const Builder = struct {
     /// Of the chapter's lists.
     counts: lists.Counts = .{},
     links: links_mod.Links = .{},
+    tables: tables_mod.Tables,
     usual: styles_mod.Usual = .{},
     /// Which paragraphs start a page.
     starts: book.PageStarts = .{},
@@ -208,6 +217,7 @@ const Builder = struct {
             },
             .styles = styles,
             .draft = .{ .alloc = alloc },
+            .tables = .{ .alloc = alloc, .scratch = scratch },
         };
     }
 
@@ -270,6 +280,7 @@ const Builder = struct {
         try b.end_link();
         try b.flush();
         if (b.chapter.hidden != null) try b.draft.show();
+        try b.tables.end_chapter(b.place(), &b.made);
         b.counts.settle(&b.made);
         b.chapter = .{};
         assert(b.draft.is_empty());
@@ -293,11 +304,22 @@ const Builder = struct {
             try b.draft.space_out(start, space, spaced);
         }
         b.draft.measure(start, c.elements.style().rem);
+        if (c.hidden == null) b.tables.add_text(b.draft.since(start), c.elements.style().alignment);
+    }
+
+    /// Where the text read next goes, in the draft that's to be the next paragraph.
+    fn place(b: *const Builder) book.Pos {
+        assert(b.draft.length() <= zip.size_max);
+        return .{ .para = b.made.count, .byte = b.draft.length() };
     }
 
     /// Ends the paragraph being read, made if it has any text.
     fn flush(b: *Builder) !void {
-        if (try b.draft.settle()) |*settled| try b.add_paragraph(settled);
+        assert(b.tables.unsettled <= b.tables.cells.items.len);
+        const ended = try b.draft.settle();
+        const settled = if (ended) |*paragraph| paragraph else null;
+        if (settled) |paragraph| try b.add_paragraph(paragraph);
+        b.tables.settle(settled);
         b.draft.clear();
         assert(b.draft.is_empty());
     }
@@ -310,7 +332,7 @@ const Builder = struct {
         var look = block.look(settled.size orelse block.rem);
         look.heading = in_heading;
         const shown = !settled.hidden;
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         if (shown and !in_heading) b.usual.count(&look, @intCast(settled.text.len));
         const numbered = if (shown) c.take_marker() else null;
         const index = try b.made.append(b.alloc, .{
@@ -340,7 +362,7 @@ const Builder = struct {
         const c = &b.chapter;
         const shown = c.hidden == null;
         var look: book.Look = .{};
-        if (shown) c.take_gap(&look);
+        if (shown) c.place(&look);
         const index = try b.made.append(b.alloc, .{
             .text = "",
             .image = image,
@@ -394,18 +416,23 @@ const Builder = struct {
             return;
         }
         if (xml.attribute(tag.attributes, "id")) |id| try b.note_place(id);
-        const closes_one_left_open = c.elements.closes_before(tag.name);
-        if (closes_one_left_open) try b.close_tag(tag.name);
+        if (c.elements.left_open_before(tag.name)) |left_open| try b.close_tag(left_open);
         const usual = tags.tag_style(tag.name, c.heading_depth > 0);
         if (tags.is_block(tag.name)) try b.start_block(tag.name);
         const placed = b.styles.placed(tag, c.elements.path());
         const said = b.said_of(&placed, &usual);
         b.start_hidden(tag, said.hidden orelse false);
+        if (tags.is_block(tag.name)) b.start_pages(tag.name, &said);
+        const floats = c.hidden == null and !tags.is_block(tag.name) and
+            (said.floats_right orelse false);
+        if (floats) try b.draft.set_apart();
         const holds_text = !tag.self_closing;
         if (holds_text) try b.enter(tag, &placed, &said);
+        if (tables_mod.Part.of(tag.name)) |part| try b.start_table_part(part, tag);
         const empty = tag.self_closing or tags.eql_any(tag.name, &tags.void_names);
         const leaves_space = empty and tags.is_block(tag.name) and c.hidden == null;
         if (leaves_space) b.pass_empty_block(tag.name, &said);
+        if (leaves_space and (said.breaks_after orelse false)) b.start_page();
         if (c.formula.inside() or std.mem.eql(u8, tag.name, "math")) {
             try b.start_formula_part(tag);
         }
@@ -440,10 +467,42 @@ const Builder = struct {
         if (std.mem.eql(u8, tag.name, "pre")) c.preformatted += 1;
     }
 
-    /// Goes past a block that can't hold text: a line break, a rule, or one left empty.
+    /// The block `name`, just opened and said to be styled as `said`, starts a page where its
+    /// book has one before it; else a title does by the rule for every format.
+    fn start_pages(b: *Builder, name: []const u8, said: *const Said) void {
+        assert(tags.is_block(name));
+        assert(b.draft.is_empty());
+        const shown = b.chapter.hidden == null;
+        if (shown and (said.breaks_before orelse false)) return b.start_page();
+        const is_title = std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 1;
+        if (!is_title) return;
+        if (b.starts.top_heading()) |lead| b.made.at(lead).page_start = true;
+    }
+
+    /// Goes into the `part` of a table `tag` opens, and out of it again when it closes itself.
+    fn start_table_part(b: *Builder, part: tables_mod.Part, tag: *const xml.Tag) !void {
+        const c = &b.chapter;
+        assert(c.in_body);
+        assert(part != .row or b.draft.is_empty());
+        const shown = c.hidden == null;
+        const alignment = c.elements.style().alignment;
+        b.tables.open(part, tag, b.place(), alignment, shown, &b.made);
+        if (tag.self_closing) try b.tables.close(part, b.place(), &b.made);
+    }
+
+    /// The book has a page start here.
+    fn start_page(b: *Builder) void {
+        assert(b.draft.is_empty());
+        b.starts.section();
+        b.chapter.elements.gap.start_page();
+    }
+
+    /// Goes past a block that can't hold text: a line break, a rule, or one left empty. What
+    /// comes after it is no first line of the block they're in.
     fn pass_empty_block(b: *Builder, name: []const u8, said: *const Said) void {
         const elements = &b.chapter.elements;
         assert(b.draft.is_empty());
+        elements.first_line = false;
         if (std.mem.eql(u8, name, "br")) return elements.gap.end_line();
         if (std.mem.eql(u8, name, "hr")) return elements.pass_rule(said);
         elements.pass(said);
@@ -485,9 +544,14 @@ const Builder = struct {
             if (tags.heading_style(name) != null and c.heading_depth > 0) c.heading_depth -= 1;
             assert(b.draft.is_empty());
         }
+        if (tables_mod.Part.of(name)) |part| {
+            try b.tables.close(part, b.place(), &b.made);
+        }
         const closed_as_it_opened = tags.eql_any(name, &tags.void_names);
         if (closed_as_it_opened) return;
-        c.elements.leave(name);
+        const ends = c.elements.leave(name);
+        if (ends.page and tags.is_block(name)) b.start_page();
+        if (ends.apart) try b.draft.set_apart();
         try b.draft.set(c.setting());
         try b.end_hidden(name);
     }
@@ -592,11 +656,6 @@ const Builder = struct {
         assert(b.draft.is_empty());
         if (std.mem.eql(u8, name, "br")) return;
         if (tags.heading_style(name) == null) return;
-        const is_title = std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 0;
-        if (is_title) {
-            const leads_into_it = b.starts.top_heading();
-            if (leads_into_it) |lead| b.made.at(lead).page_start = true;
-        }
         b.chapter.heading_depth += 1;
     }
 
@@ -712,8 +771,11 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
     notes.mark_notes(paragraphs);
     const chapters = try contents.read(alloc, files, &p, &b.links);
     for (chapters) |c| assert(c.para < paragraphs.len);
+    markup.rewind(past_styles);
+    const tables = try b.tables.finish(paragraphs);
     return .{
         .paragraphs = paragraphs,
+        .tables = tables,
         .chapters = chapters,
         .sections = @intCast(p.spine.len),
     };
@@ -865,12 +927,30 @@ test "preformatted text keeps its lines and indents, set apart, and the text aft
     const set_apart: book.Look = .{
         .size = book.normal_size - 1,
         .alignment = .left,
+        .first_line = 0,
         .space_before = 4,
     };
     try std.testing.expectEqual(set_apart, paragraphs[0].look);
     try std.testing.expectEqualStrings("After it.", paragraphs[1].text);
     try std.testing.expectEqual(book.normal_size, paragraphs[1].look.size);
     try std.testing.expectEqual(set_apart.space_before, paragraphs[1].look.space_before);
+}
+
+test "only a block's first line is indented, as its style or the one it's in says" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>body{text-indent:1.5em}" ++
+        " .v{text-indent:-2em;padding-left:2em} .n{text-indent:0}</style></head><body>" ++
+        "<p>one<br/>after a break</p><p class='n'>flush</p>" ++
+        "<p class='v'>verse<br/>more</p><div class='n'><p>in</p>after</div>" ++
+        "<p><br/>second</p><div><p/>after none</div><div><hr/>after a rule</div></body></html>");
+    const want = [_]?i16{ 15, 0, 0, -20, 0, 0, 0, 0, 0, 0 };
+    try std.testing.expectEqual(want.len, paragraphs.len);
+    for (want, paragraphs, 0..) |expected, p, index| {
+        try std.testing.expectEqual(expected, p.look.first_line);
+        try std.testing.expectEqual(index == 3 or index == 4, p.look.hangs);
+    }
 }
 
 test "the blocks between two paragraphs leave their space, empty lines and rules before the next" {
@@ -1431,6 +1511,8 @@ const TestChapter = struct {
     /// Reads `markup`, the next chapter's, the file at `path`.
     fn chapter(t: *TestChapter, path: []const u8, markup: []const u8) !void {
         assert(path.len > 0);
+        const past_chapters = t.scratch.budget.mark();
+        defer t.scratch.budget.rewind(past_chapters);
         try t.builder.begin(path, 1, false);
         try t.builder.add_chapter(markup);
     }
@@ -1790,6 +1872,90 @@ test "a chapter is styled by the sheets it links and holds, each part for as lon
     try std.testing.expectEqual(book.normal_size - 1, paragraphs[7].look.size);
 }
 
+test "a page starts where the book has one, once for elements that meet, and not for hidden ones" {
+    try expect_page_starts("<html><head><style>.b{page-break-before:always}" ++
+        ".a{break-after:page}.n{display:none}</style></head><body><p>One.</p>" ++
+        "<div class=\"b\"><p class=\"b\">Two.</p><p>Three.</p></div>" ++
+        "<div class=\"a\"><p class=\"a\">Four.</p></div><p>Five.</p><hr class=\"a\"/>" ++
+        "<p>Six.</p><p class=\"n b\">Gone.</p><p>Seven.</p></body></html>", &.{
+        true, true, false, false, true, true, false, false,
+    });
+}
+
+test "text is underlined, struck or in capitals by its tag or style, and by what it's in" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.u{text-decoration:underline dotted}" ++
+        ".none{text-decoration:none}h2,.up{text-transform:uppercase}" ++
+        ".own{text-transform:none}</style></head><body><h2>Title <b class=\"own\">as is</b></h2>" ++
+        "<p><u>a</u><del>b</del><span class=\"u\">c<s class=\"none\">d</s><s>f</s></span>" ++
+        "<i class=\"up\">e</i></p></body></html>");
+    const heading, const marked = paragraphs[0..2].*;
+    try std.testing.expectEqual(book.Case.upper, heading.look.case);
+    try std.testing.expectEqual(book.Case.own, heading.runs[0].case.?);
+    try std.testing.expectEqualStrings("Title as is", heading.text);
+    const under: book.Lines = .{ .under = true };
+    const through: book.Lines = .{ .through = true };
+    const want = [_]?book.Lines{ under, through, under, under.with(through), null };
+    try std.testing.expectEqual(want.len, marked.runs.len);
+    for (want, marked.runs) |lines, run| try std.testing.expectEqual(lines, run.lines);
+    try std.testing.expectEqual(book.Case.upper, marked.runs[want.len - 1].case.?);
+}
+
+test "what's floated right is kept apart from the words by it, whose places stay" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><head><style>.n{float:right}</style></head><body>" ++
+        "<p><span class=\"n\">5</span>Of arms</p><p>I sing<span class=\"n\">10</span></p>" ++
+        "</body></html>");
+    const first, const last = paragraphs[0..2].*;
+    try std.testing.expectEqualStrings("5Of arms", first.text);
+    try std.testing.expectEqualStrings("I sing10", last.text);
+    try std.testing.expectEqual(@as(u32, 1), first.inserts[0].at);
+    try std.testing.expectEqual(@as(u32, 6), last.inserts[0].at);
+}
+
+test "what's floated right has room only where words would touch it, and keeps a quotation whole" {
+    const room = "\u{00a0}\u{00a0}";
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "wo<span class=\"n\"></span>rd", &.{room} },
+        .{ "a<span class=\"n\"><span class=\"n\">5</span></span>b", &.{ room, room } },
+        .{ "a <span class=\"n\">5</span> b", &.{} },
+        .{ "<span class=\"n\"><img src=\"x.jpg\"/></span>Text", &.{} },
+        .{
+            "<q>Left<span class=\"n\">30</span></q>she",
+            &.{ "\u{201c}", room, "\u{201d}", room },
+        },
+    };
+    for (cases) |case| {
+        var t: TestChapter = undefined;
+        try t.init(&.{test_jpeg_file});
+        defer t.deinit();
+        const markup = try std.mem.concat(t.arena.allocator(), u8, &.{
+            "<html><head><style>.n{float:right}</style></head><body><p>",
+            case[0],
+            "</p></body></html>",
+        });
+        const paragraphs = try t.read(markup);
+        const inserts = paragraphs[paragraphs.len - 1].inserts;
+        try std.testing.expectEqual(case[1].len, inserts.len);
+        for (case[1], inserts) |want, insert| {
+            try std.testing.expectEqualStrings(want, insert.text);
+        }
+    }
+}
+
+test "a block left open in text that runs on starts no page, and a title's own break starts one" {
+    const style = "<html><head><style>.a{page-break-after:always}.b{page-break-before:always}" ++
+        "</style></head><body>";
+    try expect_page_starts(style ++ "<center><p class=\"a\">one</center> on<p>two</p>" ++
+        "</body></html>", &.{ true, false });
+    try expect_page_starts(style ++ "<p>It ended.</p><p>2</p><h1 class=\"b\">Two</h1>" ++
+        "<p>x.</p></body></html>", &.{ true, false, true, false });
+}
+
 test "an unclosed paragraph's hiding ends at the next one, and a heading at 1em is still one" {
     var t: TestChapter = undefined;
     try t.init(&.{});
@@ -1803,4 +1969,186 @@ test "an unclosed paragraph's hiding ends at the next one, and a heading at 1em 
     try std.testing.expect(!paragraphs[1].look.heading);
     try std.testing.expectEqual(book.normal_size, paragraphs[2].look.size);
     try std.testing.expect(paragraphs[2].look.heading);
+}
+
+/// The tables a chapter of `body` makes: of each its columns and header rows, then its rows,
+/// every cell's first column, how many it's over, and its text, paragraphs parted by "/".
+fn test_tables(t: *TestChapter, body: []const u8) ![]const u8 {
+    assert(body.len > 0);
+    const alloc = t.arena.allocator();
+    const markup = try std.fmt.allocPrint(alloc, "<html><body>{s}</body></html>", .{body});
+    const paragraphs = try t.read(markup);
+    notes.mark_notes(paragraphs);
+    var out: std.ArrayList(u8) = .empty;
+    for (try t.builder.tables.finish(paragraphs)) |*table| {
+        try out.print(alloc, "{d}:{d}", .{ table.columns, table.header_rows });
+        for (table.rows) |*row| {
+            try out.append(alloc, '|');
+            for (row.cells, 0..) |*cell, index| {
+                const until = row.cell_end(@intCast(index));
+                try out.print(alloc, " {d}+{d}=", .{ cell.column, cell.span });
+                for (cell.from.para..until.para + 1) |para| {
+                    if (para == until.para and until.byte == 0) break;
+                    const text = paragraphs[para].text;
+                    const start = if (para == cell.from.para) cell.from.byte else 0;
+                    const end = if (para == until.para) until.byte else text.len;
+                    if (para > cell.from.para) try out.append(alloc, '/');
+                    try out.appendSlice(alloc, std.mem.trim(u8, text[start..end], " \n"));
+                }
+            }
+        }
+        try out.append(alloc, ';');
+    }
+    assert(out.items.len == 0 or out.items[out.items.len - 1] == ';');
+    return out.items;
+}
+
+test "a table's cells stand in the columns its markup gives them" {
+    const cases = [_]struct { body: []const u8, tables: []const u8 }{
+        .{
+            .body = "<table><thead><tr><td>A</td><td>B</td></tr></thead><tbody><tr><td>1</td>" ++
+                "<td>2 <b>two</b></td></tr></tbody></table>",
+            .tables = "2:1| 0+1=A 1+1=B| 0+1=1 1+1=2 two;",
+        },
+        .{
+            .body = "<table><tr><th>A<th>B<tr><td>1<td>2<tr><th>C</th><td>3</table>",
+            .tables = "2:1| 0+1=A 1+1=B| 0+1=1 1+1=2| 0+1=C 1+1=3;",
+        },
+        .{
+            .body = "<table><tr><td rowspan='2'>a</td><td colspan='2'>b</td></tr>" ++
+                "<tr><td>c</td><td>d</td></tr><tr><td colspan='9999'>e</td></tr></table>",
+            .tables = "3:0| 0+1=a 1+2=b| 1+1=c 2+1=d| 0+3=e;",
+        },
+        .{
+            .body = "<table><tr><td>a</td><td hidden=''>gone</td><td/><td>b</td></tr>" ++
+                "<tr hidden=''><td>x</td><td>y</td></tr></table>",
+            .tables = "2:0| 0+1=a 1+1=b;",
+        },
+        .{
+            .body = "<table><tr><td><p>a</p><p>b</p></td><td><table><tr><td>in</td>" ++
+                "<td>ner</td></tr></table></td></tr></table>",
+            .tables = "2:0| 0+1=a/b 1+1=inner;",
+        },
+        .{
+            .body = "<table><caption>Above</caption>stray<tr>lead<td>a</td> mid <td>b</td>" ++
+                "</tr><td>alone</td></table><p>after</p>",
+            .tables = "2:0| 0+1=leada mid 1+1=b;",
+        },
+        .{
+            .body = "<table><thead><tr><th rowspan='3'>a</th><th>b</th></tr></thead>" ++
+                "<tr><td>1</td><td rowspan='0'>2</td></tr><tr><td>3</td></tr>" ++
+                "<tfoot><tr><td>4</td><td>5</td></tr></tfoot></table>",
+            .tables = "2:1| 0+1=a 1+1=b| 0+1=1 1+1=2| 0+1=3| 0+1=4 1+1=5;",
+        },
+        .{
+            .body = "<table><tr><td colspan='2abc'>a</td><td>b</td></tr>" ++
+                "<tr><td colspan='-2'>c</td><td rowspan='99999999999'>d</td><td>e</td></tr>" ++
+                "<tr><td>f</td><td>g</td></tr></table>",
+            .tables = "3:0| 0+2=a 2+1=b| 0+1=c 1+1=d 2+1=e| 0+1=f 2+1=g;",
+        },
+        .{
+            .body = "<p>x<a href='#n'>1</a></p><table><tr><td>a</td><td>b</td></tr>" ++
+                "<tr id='n'><td>1.</td><td>what a note says</td></tr></table>",
+            .tables = "2:0| 0+1=a 1+1=b;",
+        },
+        .{
+            .body = "<p>x<a href='#n'>1</a></p><table>" ++
+                "<tr id='n'><td>1.</td><td>what a note says</td></tr></table>",
+            .tables = "",
+        },
+        .{ .body = "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>", .tables = "" },
+        .{ .body = "<table><tr><td>a</td><td><svg width='9' height='9'/></td></tr>", .tables = "" },
+        .{ .body = "<table hidden=''><tr><td>a</td><td>b</td></tr></table>", .tables = "" },
+        .{ .body = "<table><tr><td>a</td><td>b</td>", .tables = "2:0| 0+1=a 1+1=b;" },
+    };
+    for (cases) |case| {
+        var t: TestChapter = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+        try std.testing.expectEqualStrings(case.tables, try test_tables(&t, case.body));
+    }
+}
+
+test "a cell or row left open ends with its style at the next, in its own table" {
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const paragraphs = try t.read("<html><body><table><tr><th>A<th>B<table><tr><td>in</table>" ++
+        "<tr><td>1<td>2</table><p>After</p></body></html>");
+    var bold: std.ArrayList(u8) = .empty;
+    for (paragraphs) |*p| {
+        for (p.runs) |run| {
+            if (!(run.bold orelse p.look.bold)) continue;
+            const own = std.mem.trim(u8, p.text[run.start..run.end], " ");
+            try bold.appendSlice(t.builder.alloc, own);
+        }
+        if (p.runs.len == 0 and p.look.bold) try bold.appendSlice(t.builder.alloc, p.text);
+    }
+    try std.testing.expectEqualStrings("ABin", bold.items);
+    try std.testing.expectEqualStrings("After", paragraphs[paragraphs.len - 1].text);
+}
+
+test "a caption left open ends with its style at whatever part of its table is next" {
+    const nexts = [_][]const u8{ "", "<thead>", "<tbody>", "<tfoot>", "<col/>", "<colgroup>" };
+    for (nexts) |next| {
+        for ([_][]const u8{ "", "</caption>" }) |closing| {
+            var t: TestChapter = undefined;
+            try t.init(&.{});
+            defer t.deinit();
+            const markup = try std.fmt.allocPrint(t.arena.allocator(), "<html><body>" ++
+                "<table><caption hidden=''>Cap{s}{s}<tr><td>a</td><td>b</td></tr></table>" ++
+                "</body></html>", .{ closing, next });
+            const paragraphs = try t.read(markup);
+            try std.testing.expectEqual(@as(u32, 2), @as(u32, @intCast(paragraphs.len)));
+            try std.testing.expectEqualStrings("Cap", paragraphs[0].text);
+            try std.testing.expect(paragraphs[0].hidden);
+            try std.testing.expect(!paragraphs[1].hidden);
+        }
+    }
+}
+
+test "cells with nothing in them take no memory, however many a table has" {
+    const rows_count = 100_000;
+    const row = "<tr><td></td><td> </td><td/></tr>";
+    var t: TestChapter = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(std.testing.allocator);
+    try body.appendSlice(std.testing.allocator, "<table>");
+    for (0..rows_count) |_| try body.appendSlice(std.testing.allocator, row);
+    try body.appendSlice(std.testing.allocator, "<tr><td>a</td><td>b</td></tr></table>");
+    const made = try test_tables(&t, body.items);
+    try std.testing.expectEqualStrings("2:0| 0+1=a 1+1=b;", made);
+    try std.testing.expect(t.scratch.region.end_peak < memory.unit_bytes);
+}
+
+test "a table's tags in any order make tables that hold, and change no text" {
+    const parts = [_][]const u8{
+        "<table>",            "</table>",    "<tr>",        "</tr>",             "<td>",
+        "</td>",              "<th>",        "</th>",       "<td rowspan='3'>",  "<td colspan='2'>",
+        "<td/>",              "<thead>",     "<tbody>",     "<tr hidden=''>",    "<td hidden=''>",
+        "<p>",                "</p>",        "<br/>",       " ",                 "word",
+        "\u{e9} a",           "<li>",        "</li>",       "<td colspan='40'>", "<td rowspan='0'>",
+        "<i hidden=''>",      "</i>",        "<q>",         "</q>",              "\u{a0}",
+        "\u{200b}",           "\u{ad}",      "</thead>",    "<th rowspan='9'>",  "<tfoot>",
+        "<a href='#n'>1</a>", "<tr id='n'>", "<td id='n'>", "<p id='n'>",        "<hr/>",
+    };
+    var prng = std.Random.DefaultPrng.init(0x7461626c);
+    const random = prng.random();
+    var made: u32 = 0;
+    for (0..3000) |_| {
+        var t: TestChapter = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+        const alloc = t.arena.allocator();
+        var body: std.ArrayList(u8) = .empty;
+        try body.appendSlice(alloc, "<table><tr><td>a<td>b");
+        for (0..random.uintLessThan(u32, 60)) |_| {
+            try body.appendSlice(alloc, parts[random.uintLessThan(usize, parts.len)]);
+        }
+        const tables = try test_tables(&t, body.items);
+        made += @intCast(std.mem.countScalar(u8, tables, ';'));
+    }
+    try std.testing.expect(made > 0);
 }

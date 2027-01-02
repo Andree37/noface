@@ -49,7 +49,7 @@ const block_names = [_][]const u8{
     "body",
 };
 
-const bold_names = [_][]const u8{ "b", "strong" };
+const bold_names = [_][]const u8{ "b", "strong", "th" };
 const italic_names = [_][]const u8{ "i", "em", "cite" };
 
 const underlined_names = [_][]const u8{ "u", "ins" };
@@ -58,6 +58,45 @@ const struck_names = [_][]const u8{ "s", "strike", "del" };
 /// Tags whose text is set above its line, or under it.
 pub const raised_names = [_][]const u8{"sup"};
 pub const lowered_names = [_][]const u8{"sub"};
+
+/// Elements a tag ends that were left open, looked for outwards to the nearest block, or to
+/// the table they're in.
+const LeftOpen = struct {
+    names: []const []const u8,
+    within: enum { block, table },
+
+    pub fn has(ended: *const LeftOpen, name: []const u8) bool {
+        assert(ended.names.len > 0);
+        for (ended.names) |own| {
+            if (std.mem.eql(u8, own, name)) return true;
+        }
+        return false;
+    }
+};
+
+/// What HTML lets go unclosed before each tag (HTML, 13.1.2.4).
+const left_open = std.StaticStringMap(LeftOpen).initComptime(.{
+    .{ "p", LeftOpen{ .names = &.{"p"}, .within = .block } },
+    .{ "li", LeftOpen{ .names = &.{"li"}, .within = .block } },
+    .{ "caption", LeftOpen{ .names = &before_rows_names, .within = .table } },
+    .{ "colgroup", LeftOpen{ .names = &before_rows_names, .within = .table } },
+    .{ "col", LeftOpen{ .names = &.{"caption"}, .within = .table } },
+    .{ "td", LeftOpen{ .names = &cell_names, .within = .table } },
+    .{ "th", LeftOpen{ .names = &cell_names, .within = .table } },
+    .{ "tr", LeftOpen{ .names = &row_names, .within = .table } },
+    .{ "thead", LeftOpen{ .names = &row_group_names, .within = .table } },
+    .{ "tbody", LeftOpen{ .names = &row_group_names, .within = .table } },
+    .{ "tfoot", LeftOpen{ .names = &row_group_names, .within = .table } },
+});
+const before_rows_names = [_][]const u8{ "caption", "colgroup" };
+const cell_names = before_rows_names ++ [_][]const u8{ "td", "th" };
+const row_names = cell_names ++ [_][]const u8{"tr"};
+const row_group_names = row_names ++ [_][]const u8{ "thead", "tbody", "tfoot" };
+
+/// What ends as the tag `name` opens: null for a tag that ends nothing.
+pub fn left_open_before(name: []const u8) ?LeftOpen {
+    return left_open.get(name);
+}
 
 /// A formula's other versions of itself (MathML 3, 5.1), for programs: never shown.
 const annotation_names = [_][]const u8{ "annotation", "annotation-xml" };

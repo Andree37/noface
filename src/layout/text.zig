@@ -5,680 +5,35 @@ const Font = @import("../gfx/font.zig").Font;
 const Page = @import("../gfx/page.zig").Page;
 const rows = @import("../gfx/rows.zig");
 const book_model = @import("../model/book.zig");
-const in_span = @import("../base/geometry.zig").in_span;
-const Paragraph = book_model.Paragraph;
+const table_model = @import("../model/table.zig");
+const hits_mod = @import("hits.zig");
 const hyphen = @import("hyphen.zig");
-const unicode = @import("../text/unicode.zig");
-const line_break = @import("../text/line_break.zig");
+const lines = @import("lines.zig");
+const table_rows = @import("table_rows.zig");
 const list_marker = @import("../text/list_marker.zig");
+const Above = lines.Above;
+const Column = lines.Column;
+const Hits = hits_mod.Hits;
+const Layout = lines.Layout;
+const Link = book_model.Link;
+const Paragraph = book_model.Paragraph;
+const Pen = lines.Pen;
+const Pos = book_model.Pos;
+const Row = table_model.Row;
+const Source = lines.Source;
+const Table = table_model.Table;
+const TestFaces = lines.TestFaces;
+const test_font = lines.test_font;
+const test_layout = lines.test_layout;
 
-/// Where a note reference landed on a page.
-pub const Hit = struct {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    target: u32,
-
-    /// How far a point is from the hit, in pixels, across or up and down, whichever is
-    /// farther: 0 on it.
-    fn away(hit: Hit, x: i32, y: i32) i32 {
-        assert(hit.w > 0);
-        assert(hit.h > 0);
-        return @max(outside(x, hit.x, hit.w), outside(y, hit.y, hit.h));
-    }
-
-    /// How far `at` is outside the `length` pixels from `start`: 0 inside them.
-    fn outside(at: i32, start: i32, length: i32) i32 {
-        assert(length > 0);
-        const last = start + length - 1;
-        if (at < start) return start - at;
-        if (at > last) return at - last;
-        return 0;
-    }
-};
-
-/// The black line under a highlight's words: its thickness, and how far up from the foot of
-/// its line's height it sits, under the descenders. Black alone changes without a blink.
-pub const Underline = struct {
-    thick_px: u32,
-    above_foot_px: u32,
-
-    /// The line under a word whose box is its letters' own, not its line's (a PDF's, or one
-    /// in a picture): inside the box's foot, so it stays on the page.
-    pub fn draw_in(underline: Underline, page: Page, word: *const book_model.Word) void {
-        assert(word.w > 0);
-        assert(word.h > 0);
-        const width: u32 = @intCast(word.w);
-        const height: u32 = @intCast(word.h);
-        const thick = @min(height, underline.thick_px);
-        const top = @as(u32, @intCast(word.y)) + height - thick;
-        page.fill_rect(@intCast(word.x), top, width, thick, 0x00);
-    }
-};
-
-/// The most words on one line.
-const max_words = 96;
-
-comptime {
-    assert(max_words > 1);
-}
-
-/// Whether one of `marks` covers any of bytes `start` to `end` of paragraph `para`.
-pub fn any_marked(marks: []const book_model.Mark, para: u32, start: u32, end: u32) bool {
-    assert(start <= end);
-    for (marks) |m| {
-        if (m.para == para and start < m.end and end > m.start) return true;
-    }
-    return false;
-}
-
-/// Raised text (`book_model.Level`) stands a line's third above the text's baseline, as a
-/// printed superscript does.
-const raise_parts = 3;
-/// Lowered text sinks an eighth of a line: its digits, a step smaller, then reach no lower
-/// than the text's own descenders.
-const lower_parts = 8;
-/// Lists take at most a third of the line for how far in they're set, and their markers as
-/// much again.
-const list_inset_parts = 3;
-/// The book's own margins take at most a seventh of the line from each side.
-const block_inset_parts = 7;
-comptime {
-    const list_takes = 2 * block_inset_parts;
-    const margins_take = 2 * list_inset_parts;
-    const line = list_inset_parts * block_inset_parts;
-    assert(list_takes + margins_take < line);
-}
-const cased_bytes_max = 64;
 /// Half a line is left below a picture, before the text goes on.
 const picture_gap_parts = 2;
-
-/// The most a page records of each: note marks to tap, words to select and look up (more
-/// than the smallest text sets on one), and pictures to open. The rest is drawn all the same.
-const hit_marks_max = 32;
-const hit_words_max = 1024;
-const hit_pictures_max = 16;
-
-pub const Hits = struct {
-    items: [hit_marks_max]Hit = undefined,
-    len: u32 = 0,
-    words: [hit_words_max]book_model.Word = undefined,
-    word_count: u32 = 0,
-    /// Where each picture sits, its paragraph its target.
-    pictures: [hit_pictures_max]Hit = undefined,
-    picture_count: u32 = 0,
-
-    pub fn clear(hits: *Hits) void {
-        assert(hits.len <= hits.items.len);
-        assert(hits.word_count <= hits.words.len);
-        assert(hits.picture_count <= hits.pictures.len);
-        hits.len = 0;
-        hits.word_count = 0;
-        hits.picture_count = 0;
-    }
-
-    fn add_picture(hits: *Hits, hit: Hit) void {
-        assert(hits.picture_count <= hits.pictures.len);
-        assert(hit.w > 0);
-        assert(hit.h > 0);
-        if (hits.picture_count == hits.pictures.len) return;
-        hits.pictures[hits.picture_count] = hit;
-        hits.picture_count += 1;
-    }
-
-    /// The paragraph of the picture at a point, if there's one there.
-    pub fn picture_at(hits: *const Hits, x: i32, y: i32) ?u32 {
-        assert(hits.picture_count <= hits.pictures.len);
-        for (hits.pictures[0..hits.picture_count]) |hit| {
-            const across = in_span(x, hit.x, hit.w);
-            if (across and in_span(y, hit.y, hit.h)) return hit.target;
-        }
-        return null;
-    }
-
-    pub fn add_word(hits: *Hits, word: book_model.Word) void {
-        assert(hits.word_count <= hits.words.len);
-        assert(word.start <= word.end);
-        if (hits.word_count == hits.words.len) return;
-        hits.words[hits.word_count] = word;
-        hits.word_count += 1;
-    }
-
-    fn add(hits: *Hits, hit: Hit) void {
-        assert(hits.len <= hits.items.len);
-        assert(hit.w > 0);
-        if (hits.len == hits.items.len) return;
-        hits.items[hits.len] = hit;
-        hits.len += 1;
-    }
-
-    /// The reference at a tap, or the nearest within `reach` pixels round it, for how small
-    /// they are: the first of two as near.
-    pub fn find(hits: *const Hits, x: i32, y: i32, reach: i32) ?u32 {
-        assert(hits.len <= hits.items.len);
-        assert(reach >= 0);
-        var nearest: ?u32 = null;
-        var nearest_away: i32 = reach;
-        for (hits.items[0..hits.len]) |hit| {
-            const away = hit.away(x, y);
-            const nearer = if (nearest == null) away <= reach else away < nearest_away;
-            if (!nearer) continue;
-            nearest = hit.target;
-            nearest_away = away;
-        }
-        return nearest;
-    }
-};
-
-/// A mark of a page's, a row of pixels past its last at `test_hit_end`.
-const test_hit: Hit = .{ .x = 100, .y = 200, .w = 20, .h = 40, .target = 1 };
-const test_hit_end = test_hit.y + test_hit.h;
-
-test "a tap between two references opens the one it's on, or nearer, or else the first" {
-    var hits = Hits{};
-    const reach = 10;
-    var next_line = test_hit;
-    next_line.y = test_hit_end + 5;
-    next_line.target = 2;
-    hits.add(test_hit);
-    hits.add(next_line);
-    const taps = [_]struct { y: i32, target: u32 }{
-        .{ .y = test_hit_end - 1, .target = 1 },
-        .{ .y = test_hit_end + 1, .target = 1 },
-        .{ .y = test_hit_end + 2, .target = 1 },
-        .{ .y = next_line.y - 1, .target = 2 },
-        .{ .y = next_line.y, .target = 2 },
-        .{ .y = next_line.y + 9, .target = 2 },
-    };
-    for (taps) |tap| {
-        try std.testing.expectEqual(tap.target, hits.find(test_hit.x + 10, tap.y, reach).?);
-    }
-}
-
-test "a tap finds a reference as far as the reach round it, and no farther" {
-    var hits = Hits{};
-    hits.add(test_hit);
-    const reach = 10;
-    const x = test_hit.x;
-    const y = test_hit.y;
-    try std.testing.expectEqual(test_hit.target, hits.find(x - reach, y - reach, reach).?);
-    try std.testing.expect(hits.find(x - reach - 1, y, reach) == null);
-    try std.testing.expect(hits.find(x + 200, y, reach) == null);
-}
-
-/// Where layout gets the font for a weight, slant and size.
-pub const Faces = struct {
-    ctx: *anyopaque,
-    pick: *const fn (ctx: *anyopaque, bold: bool, italic: bool, size: u8) anyerror!*Font,
-};
-
-/// Draws a picture into a page. Decoding lives outside layout, which only needs sizes.
-pub const Images = struct {
-    ctx: *anyopaque,
-    draw: *const fn (
-        ctx: *anyopaque,
-        page: Page,
-        image: book_model.Image,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-    ) void,
-};
-
-pub const Layout = struct {
-    /// Without them, every word uses the base font.
-    faces: ?Faces = null,
-    images: ?Images = null,
-    margin_x: i32,
-    margin_top: i32,
-    margin_bottom: i32,
-    indent: f32,
-    underline: Underline,
-    marks: []const book_model.Mark = &.{},
-    justify: bool = true,
-    /// The first half of each word's letters in bold, to lead the eye.
-    bold_starts: bool = false,
-    /// The book's language's, when known.
-    hyphenator: ?*const hyphen.Hyphenator = null,
-    /// Where a page ends at the latest: a page made to break where another is known to start.
-    stop: ?book_model.Pos = null,
-};
 
 /// Whether `para`, `byte` has reached the stop position.
 fn at_stop(layout: *const Layout, para: u32, byte: u32) bool {
     const stop = layout.stop orelse return false;
     const here = book_model.Pos{ .para = para, .byte = byte };
     return !here.is_before(stop);
-}
-
-const Link = book_model.Link;
-
-/// Whether `link` refers to a note, and has something to tap, which a book's may not.
-fn is_reference(link: Link, paras: []const Paragraph) bool {
-    if (link.start >= link.end) return false;
-    assert(link.target < paras.len);
-    return paras[link.target].note_start;
-}
-
-fn face(layout: *const Layout, base: *Font, bold: bool, italic: bool, size: u8) !*Font {
-    assert(size < book_model.size_scales.len);
-    const faces = layout.faces orelse return base;
-    return faces.pick(faces.ctx, bold, italic, size);
-}
-
-/// How many bytes of `word` are set bold with bold word starts: anything before its first
-/// letter, then half its letters and digits (one for words of up to three), rounded up.
-fn bold_start(word: []const u8) u32 {
-    var letters: u32 = 0;
-    var at: u32 = 0;
-    while (at < word.len) {
-        const character = unicode.character_at(word, at) orelse return 0;
-        if (unicode.is_letter_or_number(character.cp)) letters += 1;
-        at += character.len;
-    }
-    if (letters == 0) return 0;
-    const want = if (letters <= 3) 1 else (letters + 1) / 2;
-    assert(want > 0);
-    assert(want <= letters);
-    var seen: u32 = 0;
-    var end: u32 = 0;
-    while (seen < want) {
-        const character = unicode.character_at(word, end).?;
-        if (unicode.is_letter_or_number(character.cp)) seen += 1;
-        end += character.len;
-    }
-    assert(seen == want);
-    return past_accents(word, end);
-}
-
-/// Past the accents written apart from byte `from` of `word` on (e and a combining acute for
-/// é), which go with the letter before them.
-fn past_accents(word: []const u8, from: u32) u32 {
-    var end = from;
-    while (end < word.len) {
-        const character = unicode.character_at(word, end).?;
-        if (!unicode.is_combining(character.cp)) break;
-        end += character.len;
-    }
-    assert(end <= word.len);
-    return end;
-}
-
-/// The paragraph whose words are being set, and what they're set by.
-const Source = struct {
-    layout: *const Layout,
-    /// The base font, which sets every word when the layout has no faces.
-    font: *Font,
-    paras: []const Paragraph,
-    para_index: u32,
-
-    /// Its paragraph, of text: a picture isn't set in words.
-    fn paragraph(s: *const Source) *const Paragraph {
-        const para = &s.paras[s.para_index];
-        assert(para.image == null);
-        return para;
-    }
-
-    /// The font of the text at byte `at`, as if it stood on its line and had no bold start:
-    /// what a hyphen after it is set in.
-    fn text_font(s: *const Source, at: u32) !*Font {
-        const para = s.paragraph();
-        assert(at < para.text.len);
-        var bold = para.look.bold;
-        var italic = para.look.italic;
-        for (para.runs) |run| {
-            if (at < run.start or at >= run.end) continue;
-            bold = run.bold orelse bold;
-            italic = run.italic orelse italic;
-        }
-        return face(s.layout, s.font, bold, italic, para.look.size);
-    }
-
-    /// The book's lines along the character at byte `at`.
-    fn lines_at(s: *const Source, at: u32) book_model.Lines {
-        const para = s.paragraph();
-        assert(at < para.text.len);
-        const begun = std.sort.partitionPoint(book_model.Run, para.runs, at, starts_by);
-        if (begun == 0) return para.look.lines;
-        const run = para.runs[begun - 1];
-        return if (at < run.end) run.lines orelse para.look.lines else para.look.lines;
-    }
-
-    fn starts_by(at: u32, run: book_model.Run) bool {
-        return run.start <= at;
-    }
-
-    /// Where the bold start of the word round byte `at` ends, counted from the whole word
-    /// between its spaces, however it's broken: 0 when bold word starts are off.
-    fn bold_end(s: *const Source, at: u32) u32 {
-        if (!s.layout.bold_starts) return 0;
-        const text = s.paragraph().text;
-        assert(at < text.len);
-        var begin = at;
-        while (begin > 0 and text[begin - 1] != ' ' and text[begin - 1] != '\n') begin -= 1;
-        const end = whole_word_end(text, at);
-        const bold_bytes = bold_start(text[begin..end]);
-        assert(begin + bold_bytes <= end);
-        return begin + bold_bytes;
-    }
-};
-
-/// Part of a word set in one way: its text, a slice of the paragraph's or of what's good
-/// until the next piece, and the font and level it's in.
-const Piece = struct {
-    text: []const u8,
-    /// The paragraph's own bytes it stands for: none for what its markup shows there
-    /// (`book_model.Insert`).
-    bytes: u32,
-    font: *Font,
-    level: book_model.Level,
-    lines: book_model.Lines,
-    /// The note it refers to, if it's a note's mark.
-    target: ?u32,
-
-    /// How far below the line's baseline its own is: up, for a raised one, is less.
-    fn drop(piece: *const Piece, line_height: i32) i32 {
-        assert(line_height > 0);
-        return switch (piece.level) {
-            .base => 0,
-            .raised => -@divTrunc(line_height, raise_parts),
-            .lowered => @divTrunc(line_height, lower_parts),
-        };
-    }
-};
-
-/// The pieces of the word at bytes `at` to `end` of its paragraph's text, in order: the
-/// one way a word is cut up, so it's measured, broken and drawn alike.
-const Pieces = struct {
-    source: *const Source,
-    /// Where the next piece of text starts.
-    at: u32,
-    end: u32,
-    bold_end: u32,
-    /// The next of the paragraph's inserts.
-    insert: u32,
-    /// The first of its runs not passed yet.
-    run: u32 = 0,
-    /// The first of its links not passed yet.
-    link: u32 = 0,
-    /// The last piece's text, if it's shown in other letters than its own.
-    cased: [cased_bytes_max]u8 = undefined,
-
-    fn init(source: *const Source, start: u32, end: u32) Pieces {
-        const para = source.paragraph();
-        assert(start < end);
-        assert(end <= para.text.len);
-        const first = std.sort.partitionPoint(book_model.Insert, para.inserts, start, is_earlier);
-        return .{
-            .source = source,
-            .at = start,
-            .end = end,
-            .bold_end = source.bold_end(start),
-            .insert = @intCast(first),
-        };
-    }
-
-    /// Whether `insert` is shown before a word starting at `start`: with the word before.
-    fn is_earlier(start: u32, insert: book_model.Insert) bool {
-        return switch (insert.side) {
-            .before => insert.at < start,
-            .after => insert.at <= start,
-        };
-    }
-
-    fn next(p: *Pieces) !?Piece {
-        assert(p.at <= p.end);
-        const inserts = p.source.paragraph().inserts;
-        if (p.insert < inserts.len) {
-            const insert = inserts[p.insert];
-            assert(insert.at >= p.at);
-            const here = insert.at == p.at and (p.at < p.end or insert.side == .after);
-            if (here) {
-                p.insert += 1;
-                const beside = if (insert.side == .before) p.at else p.at - 1;
-                var piece = try p.styled(beside);
-                piece.text = insert.text;
-                piece.bytes = 0;
-                return piece;
-            }
-        }
-        if (p.at == p.end) return null;
-        const piece = try p.styled(p.at);
-        assert(piece.bytes > 0);
-        p.at += piece.bytes;
-        return piece;
-    }
-
-    /// The text from byte `at` that's set as its first character is, to the next insert or
-    /// the word's end at most. Each call's is no earlier than the last's.
-    fn styled(p: *Pieces, at: u32) !Piece {
-        const source = p.source;
-        const para = source.paragraph();
-        assert(at < p.end);
-        var end = p.end;
-        if (p.insert < para.inserts.len) {
-            const until = para.inserts[p.insert].at;
-            if (until > at) end = @min(end, until);
-        }
-        var bold = para.look.bold;
-        var italic = para.look.italic;
-        var small_caps = para.look.small_caps;
-        var case = para.look.case;
-        var lines = para.look.lines;
-        var level: book_model.Level = .base;
-        while (p.run < para.runs.len and para.runs[p.run].end <= at) p.run += 1;
-        for (para.runs[p.run..]) |run| {
-            if (at < run.start) {
-                end = @min(end, run.start);
-                break;
-            }
-            if (at >= run.end) continue;
-            end = @min(end, run.end);
-            bold = run.bold orelse bold;
-            italic = run.italic orelse italic;
-            small_caps = run.small_caps orelse small_caps;
-            case = run.case orelse case;
-            lines = run.lines orelse lines;
-            if (run.level != .base) level = run.level;
-        }
-        if (at < p.bold_end) {
-            end = @min(end, p.bold_end);
-            bold = true;
-        }
-        var target: ?u32 = null;
-        while (p.link < para.links.len and para.links[p.link].end <= at) p.link += 1;
-        for (para.links[p.link..]) |link| {
-            if (at < link.start) {
-                end = @min(end, link.start);
-                break;
-            }
-            if (!is_reference(link, source.paras) or at >= link.end) continue;
-            end = @min(end, link.end);
-            target = link.target;
-            level = .raised;
-        }
-        assert(end > at);
-        const cased: Cased = if (small_caps or case != .own)
-            p.in_case(at, end, case, small_caps)
-        else
-            .{ .text = para.text[at..end], .bytes = end - at, .small = false };
-        const smaller = level != .base or cased.small;
-        const size = if (smaller) para.look.size -| 1 else para.look.size;
-        return .{
-            .text = cased.text,
-            .bytes = cased.bytes,
-            .font = try face(source.layout, source.font, bold, italic, size),
-            .level = level,
-            .lines = lines,
-            .target = target,
-        };
-    }
-
-    /// Text as it's shown, `small` for small capitals, and the paragraph's bytes it is.
-    const Cased = struct { text: []const u8, bytes: u32, small: bool };
-
-    /// The text from byte `at`, to `end` at most, in `case` (CSS 2.1, 16.5). In small capitals
-    /// (CSS Fonts 3, 6.6), its small letters, or those that aren't, whichever it starts with.
-    fn in_case(p: *Pieces, at: u32, end: u32, case: book_model.Case, small_caps: bool) Cased {
-        assert(at < end);
-        const whole = p.source.paragraph().text;
-        const text = whole[at..end];
-        var it: unicode.Characters = .{ .text = text };
-        var small: ?bool = null;
-        var bytes: u32 = 0;
-        var used: u32 = 0;
-        var in_word = goes_on_word(whole, at);
-        while (it.next()) |character| {
-            const own = switch (case) {
-                .own => character.cp,
-                .upper => unicode.uppercase(character.cp),
-                .lower => unicode.lowercase(character.cp),
-                .title => if (in_word) character.cp else unicode.uppercase(character.cp),
-            };
-            const shown = if (small_caps) unicode.uppercase(own) else own;
-            const is_small = shown != own;
-            if (small == null) small = is_small;
-            if (is_small != small.? and !unicode.is_combining(character.cp)) break;
-            var buffer: [4]u8 = undefined;
-            const encoded = unicode.encode(shown, &buffer).?;
-            const length: u32 = @intCast(encoded.len);
-            if (used + length > p.cased.len) break;
-            @memcpy(p.cased[used..][0..length], encoded);
-            used += length;
-            bytes = it.at;
-            if (!is_inside_word(character.cp)) in_word = unicode.is_letter_or_number(character.cp);
-        }
-        assert(bytes > 0);
-        return .{ .text = p.cased[0..used], .bytes = bytes, .small = small.? };
-    }
-};
-
-/// Whether the character at byte `at` of `text` goes on a word: the last before it that isn't
-/// one found inside words is a letter or a number.
-fn goes_on_word(text: []const u8, at: u32) bool {
-    assert(at <= text.len);
-    var before = at;
-    while (before > 0) {
-        before = unicode.start_at_or_before(text, before - 1);
-        const cp = unicode.character_or_replacement(text, before).cp;
-        if (!is_inside_word(cp)) return unicode.is_letter_or_number(cp);
-    }
-    return false;
-}
-
-/// Whether `cp` neither starts nor ends a word it's in: an accent, an apostrophe, a soft hyphen.
-fn is_inside_word(cp: u21) bool {
-    return unicode.is_combining(cp) or unicode.is_invisible(cp) or cp == '\'' or cp == '\u{2019}';
-}
-
-/// The width of the word at bytes `start` to `end`, all its pieces side by side.
-fn word_width(source: *const Source, start: u32, end: u32) !f32 {
-    var pieces: Pieces = .init(source, start, end);
-    var width: f32 = 0;
-    while (try pieces.next()) |piece| width += try piece.font.measure(piece.text);
-    assert(width >= 0);
-    return width;
-}
-
-/// Where the word at bytes `start` to `end` is cut to fit in `avail`: after as many of
-/// its characters as do, and one at least.
-fn word_cut(source: *const Source, start: u32, end: u32, avail: f32) !u32 {
-    assert(avail > 0);
-    var pieces: Pieces = .init(source, start, end);
-    var at = start;
-    var used: f32 = 0;
-    while (try pieces.next()) |piece| {
-        const width = try piece.font.measure(piece.text);
-        if (used + width > avail and piece.bytes > 0) {
-            const fitting = try piece.font.fit(piece.text, @max(avail - used, 0));
-            const part = try piece.font.measure(piece.text[0..fitting]);
-            const own = source.paragraph().text[at..][0..piece.bytes];
-            if (at == start or used + part <= avail) at += own_bytes(own, piece.text[0..fitting]);
-            break;
-        }
-        used += width;
-        at += piece.bytes;
-    }
-    assert(at > start);
-    assert(at <= end);
-    return at;
-}
-
-/// How many bytes of `own` the text `shown` of it is: as many characters.
-fn own_bytes(own: []const u8, shown: []const u8) u32 {
-    var shown_characters: unicode.Characters = .{ .text = shown };
-    var characters: unicode.Characters = .{ .text = own };
-    while (shown_characters.next() != null) {
-        assert(characters.at < own.len);
-        _ = characters.next();
-    }
-    assert(characters.at <= own.len);
-    return characters.at;
-}
-
-/// Draws the word at bytes `start` to `end` from `x`, on the line `place` gives: each
-/// of its notes' marks tappable.
-fn draw_word(
-    page: Page,
-    source: *const Source,
-    start: u32,
-    end: u32,
-    x: f32,
-    place: *const LinePlace,
-) !void {
-    const line_height = place.paragraph_font.line_height;
-    assert(line_height > 0);
-    assert(x >= 0);
-    var pieces: Pieces = .init(source, start, end);
-    var pen = x;
-    while (try pieces.next()) |piece| {
-        try piece.font.draw(page, pen, place.baseline + piece.drop(line_height), piece.text);
-        const width = try piece.font.measure(piece.text);
-        draw_lines_along(page, piece.lines, place, piece.drop(line_height), pen, width);
-        if (piece.target) |target| {
-            if (place.hits) |hits| hits.add(.{
-                .x = @intFromFloat(pen),
-                .y = place.baseline - place.paragraph_font.ascent,
-                .w = @intFromFloat(@max(width, 1)),
-                .h = line_height,
-                .target = target,
-            });
-        }
-        pen += width;
-    }
-    assert(pen >= x);
-}
-
-/// How thick the book's lines along text are, in parts of an em, and how far under its
-/// baseline or over it they're drawn.
-const text_line_parts = 18;
-const under_parts = 10;
-const through_parts = 4;
-
-/// Draws the book's `lines` along `width` of a line's text, from `x`, as its paragraph's font
-/// has them (CSS 2.1, 16.3.1): the one through it moved by the text's own `drop`.
-fn draw_lines_along(
-    page: Page,
-    lines: book_model.Lines,
-    place: *const LinePlace,
-    drop: i32,
-    x: f32,
-    width: f32,
-) void {
-    assert(x >= 0);
-    assert(width >= 0);
-    const em = place.paragraph_font.em();
-    const thick: u32 = @max(1, @as(u32, @intFromFloat(em / text_line_parts)));
-    const left: u32 = @intFromFloat(x);
-    const length = @as(u32, @intFromFloat(x + width)) - left;
-    const baseline: f32 = @floatFromInt(place.baseline);
-    const under: u32 = @intFromFloat(baseline + em / under_parts);
-    const through_y = baseline + @as(f32, @floatFromInt(drop)) - em / through_parts;
-    const through: u32 = @intFromFloat(@max(through_y, 0));
-    if (lines.under) page.fill_rect(left, under, length, thick, 0x00);
-    if (lines.through) page.fill_rect(left, through, length, thick, 0x00);
 }
 
 /// A picture's size on the page, in pixels.
@@ -711,48 +66,6 @@ fn whole_px(length: f32) u32 {
     return @max(1, @as(u32, @intFromFloat(length)));
 }
 
-fn space_lines(tenths: u8, base: *Font) i32 {
-    assert(base.line_height > 0);
-    const lines = @divTrunc(@as(i32, tenths) * base.line_height, 10);
-    assert(lines >= 0);
-    return lines;
-}
-
-/// The share of the line a rule between paragraphs is wide.
-const rule_parts = 3;
-
-/// What's above a paragraph or a picture: the book's space, none above a page's first ink,
-/// or a line for its rule.
-const Above = struct {
-    height: i32,
-    rule: bool,
-
-    const none: Above = .{ .height = 0, .rule = false };
-
-    fn of(look: *const book_model.Look, font: *Font, below_ink: bool) Above {
-        const space = if (below_ink) space_lines(look.space_before, font) else 0;
-        const rule_space = if (look.rule_before) font.line_height else 0;
-        return .{ .height = @max(space, rule_space), .rule = look.rule_before };
-    }
-
-    /// Draws the rule, across the middle of the space that ends at `bottom`.
-    fn draw(above: *const Above, page: Page, layout: *const Layout, width: f32, bottom: i32) void {
-        assert(above.rule);
-        assert(above.height > 0);
-        const rule_width: i32 = @intFromFloat(width / rule_parts);
-        const left = picture_left(layout, width, rule_width);
-        const middle: u32 = @intCast(bottom - @divTrunc(above.height, 2));
-        page.fill_rect(left, middle, @intCast(rule_width), layout.underline.thick_px, 0x00);
-    }
-};
-
-/// Where a picture `width` wide starts: centred in the text column.
-fn picture_left(layout: *const Layout, line_width: f32, width: i32) u32 {
-    assert(line_width > 0);
-    assert(width > 0);
-    return @intCast(layout.margin_x + @divTrunc(@as(i32, @intFromFloat(line_width)) - width, 2));
-}
-
 /// Lays out one page from `start`, drawing it into `target` when given (else only
 /// measuring, to find where pages break), and returns where the next page starts.
 pub fn layout_page(
@@ -764,619 +77,167 @@ pub fn layout_page(
     layout: *const Layout,
     hits: ?*Hits,
 ) !book_model.Pos {
+    assert(start.para < paras.len);
     if (target) |page| @memset(page.buf, 0xff);
-    const next = try layout_page_paragraphs(font, target, geometry, paras, start, layout, hits);
-    assert(next.para >= start.para);
-    if (next.para == start.para) assert(next.byte >= start.byte);
+    var sheet: Sheet = .of(font, target, geometry, paras, layout, hits);
+    sheet.filled.opened_by_book = start.byte == 0 and paras[start.para].page_start;
+    const next = try sheet.set(start);
+    assert(!next.is_before(start));
     return next;
 }
 
-/// Sets paragraphs from `start` until the page is full, or the stop or the end is
-/// reached, and returns where that is.
-fn layout_page_paragraphs(
+/// Where the page that's to show `at` from its top starts: there, or in a table with the first
+/// of the rows that stay together on a page.
+pub fn page_start(
     font: *Font,
-    target: ?Page,
     geometry: Page,
     paras: []const Paragraph,
-    start: book_model.Pos,
+    at: Pos,
+    layout: *const Layout,
+) !Pos {
+    assert(at.para <= paras.len);
+    if (at.para == paras.len) return at;
+    var sheet: Sheet = .of(font, null, geometry, paras, layout, null);
+    const start = try sheet.rows.page_start(at.para) orelse return at;
+    assert(!at.is_before(start));
+    return start;
+}
+
+/// A page being set: what all of it is set by, and how far down it has got.
+const Sheet = struct {
+    font: *Font,
+    target: ?Page,
+    paras: []const Paragraph,
     layout: *const Layout,
     hits: ?*Hits,
-) !book_model.Pos {
-    const line_width: f32 = @floatFromInt(@as(i32, @intCast(geometry.width)) - 2 * layout.margin_x);
-    const bottom = @as(i32, @intCast(geometry.height)) - layout.margin_bottom;
-    assert(line_width > 0);
-    assert(bottom > layout.margin_top);
-    var top = layout.margin_top;
-    var pos = start;
-    var inked = false;
-    const opened_by_book = start.byte == 0 and paras[start.para].page_start;
-    while (pos.para < paras.len) : ({
-        pos.para += 1;
-        pos.byte = 0;
-    }) {
-        if (at_stop(layout, @intCast(pos.para), @intCast(pos.byte))) return pos;
-        const para = &paras[pos.para];
-        if (!para.flows()) continue;
-        if (para.page_start and inked) return .{ .para = pos.para, .byte = 0 };
-        const blank = para.image == null and book_model.is_blank(para.text);
-        const carried_over = blank and !inked and !opened_by_book and !para.look.rule_before;
-        if (carried_over) continue;
-        if (para.image) |picture| {
-            const above: Above = .of(&para.look, font, inked);
-            const page_top = layout.margin_top + Above.of(&para.look, font, false).height;
-            const size = image_size(picture, line_width, @floatFromInt(bottom - page_top));
-            const fits = top + above.height + size.height <= bottom + font.ascent;
-            if (inked and !fits) return .{ .para = pos.para, .byte = 0 };
-            top = if (fits) top + above.height else page_top;
-            if (target) |page| {
-                const index: u32 = @intCast(pos.para);
-                if (above.rule) above.draw(page, layout, line_width, top);
-                draw_picture(page, layout, picture, line_width, size, top, index, hits);
-            }
-            top += size.height + @divTrunc(font.line_height, picture_gap_parts);
-            inked = true;
-            continue;
-        }
-        const placed = try layout_page_lines(&.{
-            .source = .{
-                .layout = layout,
+    column: Column,
+    bottom: i32,
+    filled: lines.Filled,
+    rows: table_rows.Rows,
+
+    fn of(
+        font: *Font,
+        target: ?Page,
+        geometry: Page,
+        paras: []const Paragraph,
+        layout: *const Layout,
+        hits: ?*Hits,
+    ) Sheet {
+        const bottom = @as(i32, @intCast(geometry.height)) - layout.margin_bottom;
+        assert(bottom > layout.margin_top);
+        assert(geometry.width > 2 * layout.margin_x);
+        const column: Column = .of_page(geometry, layout);
+        return .{
+            .font = font,
+            .target = target,
+            .paras = paras,
+            .layout = layout,
+            .hits = hits,
+            .column = column,
+            .bottom = bottom,
+            .filled = .{ .top = layout.margin_top },
+            .rows = .{
                 .font = font,
                 .paras = paras,
-                .para_index = @intCast(pos.para),
-            },
-            .target = target,
-            .byte = @intCast(pos.byte),
-            .hits = hits,
-            .line_width = line_width,
-            .bottom = bottom,
-            .below_ink = inked,
-        }, &top);
-        if (placed) |byte| return .{ .para = pos.para, .byte = byte };
-        if (!blank or para.look.rule_before) inked = true;
-    }
-    return pos;
-}
-
-/// What setting one paragraph's lines needs to know about the page.
-const Lines = struct {
-    source: Source,
-    target: ?Page,
-    /// Where in the paragraph to start.
-    byte: u32,
-    hits: ?*Hits,
-    line_width: f32,
-    bottom: i32,
-    /// The page has something drawn above them.
-    below_ink: bool,
-};
-
-/// Sets the lines of one paragraph from `lines.byte`, moving `top` down past them: the byte
-/// the next page starts at, or null when all of it fit.
-fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
-    const source = &lines.source;
-    const layout = source.layout;
-    const para = source.paragraph();
-    assert(para.flows());
-    const look = para.look;
-    const font = source.font;
-    const paragraph_font = try face(layout, font, look.bold, look.italic, look.size);
-    const style = ParagraphStyle.of(para, layout);
-    const space = try paragraph_font.measure(" ");
-    const text = para.text;
-    const sides: Sides = .of(&look, font, lines.line_width);
-    const inset = try list_inset(font, para.list_depth, lines.line_width);
-    const text_left = sides.left + inset.text;
-    var marker = try PlacedMarker.of(para, lines.byte, paragraph_font, inset);
-    var at = lines.byte;
-    var indent: f32 = if (marker) |m|
-        m.text_start - inset.text
-    else if (at == 0) first_line_indent(source, lines.line_width, style.indented, text_left) else 0;
-    var above: Above = if (at == 0) .of(&look, font, lines.below_ink) else .none;
-    top.* += above.height;
-
-    while (at < text.len) {
-        while (at < text.len and (text[at] == ' ' or text[at] == '\n')) at += 1;
-        if (at >= text.len) break;
-        if (at_stop(layout, source.para_index, at)) return at;
-        const avail = lines.line_width - text_left - sides.right - indent;
-        const line = try fill_line_to_stop(source, at, avail, style.plain, space);
-        const baseline = top.* + paragraph_font.ascent;
-        if (baseline > lines.bottom) return at;
-        const gap = line_gap(&line, style.justify, avail, space);
-        const used = line.width() + gap * @as(f32, @floatFromInt(line.gaps()));
-        const left = line_left(layout, look.alignment, text_left + indent, avail, used);
-        if (lines.target) |page| {
-            if (above.rule) above.draw(page, layout, lines.line_width, top.*);
-            if (marker) |*m| {
-                const x = @as(f32, @floatFromInt(layout.margin_x)) + sides.left + m.start;
-                try paragraph_font.draw(page, x, baseline, m.text());
-            }
-            try draw_line(page, source, &line, &.{
-                .left = left,
-                .baseline = baseline,
-                .gap = gap,
-                .paragraph_font = paragraph_font,
-                .hits = lines.hits,
-            });
-        }
-        top.* += paragraph_font.line_height;
-        assert(line.next > at);
-        at = line.next;
-        const starts_another = line.ends_para and style.indented and look.first_line == null;
-        indent = if (starts_another) layout.indent else 0;
-        marker = null;
-        above = .none;
-    }
-    top.* += space_lines(look.space_after, font);
-    return null;
-}
-
-/// How far in from the text's edges the book sets a paragraph, a letter or verse say, in
-/// pixels, its ems those of the reader's own text.
-const Sides = struct {
-    left: f32,
-    right: f32,
-
-    fn of(look: *const book_model.Look, font: *const Font, line_width: f32) Sides {
-        assert(line_width > 0);
-        const most = line_width / block_inset_parts;
-        const tenth = font.em() / 10;
-        const sides: Sides = .{
-            .left = @min(@as(f32, @floatFromInt(look.left)) * tenth, most),
-            .right = @min(@as(f32, @floatFromInt(look.right)) * tenth, most),
-        };
-        assert(sides.left >= 0);
-        assert(sides.right >= 0);
-        return sides;
-    }
-};
-
-comptime {
-    const margins_and_first_line = 3 * list_inset_parts;
-    assert(block_inset_parts + margins_and_first_line < list_inset_parts * block_inset_parts);
-}
-
-/// How far in from `text_left` a paragraph's first line starts: as its book says, out to the
-/// text's edge at most, or the reader's indent where it's `indented`.
-fn first_line_indent(source: *const Source, line_width: f32, indented: bool, text_left: f32) f32 {
-    assert(line_width > 0);
-    assert(text_left >= 0);
-    const own = source.paragraph().look.first_line orelse
-        return if (indented) source.layout.indent else 0;
-    const most = line_width / block_inset_parts;
-    return std.math.clamp(@as(f32, @floatFromInt(own)) * source.font.em() / 10, -text_left, most);
-}
-
-/// How far in a list's text is set from the text's edge, the list it's inside is, and the
-/// text may be moved by a marker that takes more room than stands between them.
-const Inset = struct { outer: f32, text: f32, text_max: f32 };
-
-/// The inset of text `depth` lists deep: each list takes room for a two-figure number, its
-/// full stop and a space.
-fn list_inset(font: *Font, depth: u8, line_width: f32) !Inset {
-    assert(line_width > 0);
-    if (depth == 0) return .{ .outer = 0, .text = 0, .text_max = 0 };
-    const step = try font.measure("00. ");
-    const inset_max = line_width / list_inset_parts;
-    const deep: f32 = @floatFromInt(depth);
-    const inset: Inset = .{
-        .outer = @min(step * (deep - 1), inset_max),
-        .text = @min(step * deep, inset_max),
-        .text_max = inset_max * 2,
-    };
-    assert(inset.outer <= inset.text);
-    return inset;
-}
-
-/// A list's marker on its item's first line, and where it's drawn, from the text's edge:
-/// against the item's text, from the outer list's when longer, or out in the margin.
-const PlacedMarker = struct {
-    buffer: [list_marker.bytes_max]u8,
-    length: u32,
-    start: f32,
-    /// Where the item's first line starts, a space after it.
-    text_start: f32,
-
-    /// The marker of `para`, set from byte `from` on: null when it has none, or its first
-    /// line is on the page before.
-    fn of(para: *const Paragraph, from: u32, font: *Font, inset: Inset) !?PlacedMarker {
-        const marker = para.marker orelse return null;
-        if (from > 0) return null;
-        var placed: PlacedMarker = undefined;
-        const shown = list_marker.write(marker, &placed.buffer);
-        std.mem.copyForwards(u8, placed.buffer[0..shown.len], shown);
-        placed.length = @intCast(shown.len);
-        const room = try font.measure(shown) + try font.measure(" ");
-        placed.start = @min(@max(inset.text - room, inset.outer), inset.text_max - room);
-        placed.text_start = @min(@max(placed.start + room, inset.text), inset.text_max);
-        assert(placed.length > 0);
-        assert(placed.text_start <= inset.text_max);
-        return placed;
-    }
-
-    fn text(m: *const PlacedMarker) []const u8 {
-        assert(m.length <= m.buffer.len);
-        return m.buffer[0..m.length];
-    }
-};
-
-/// How far a justified line's spaces stretch, as many spaces wide at most: a line with too
-/// few words to fill it stays a little short.
-const justify_stretch_max = 2.5;
-
-/// The space between a line's words, where it has one: justified lines spread them, up to a
-/// limit, and others keep a space.
-fn line_gap(line: *const Line, justify: bool, avail: f32, space: f32) f32 {
-    assert(line.count > 0);
-    assert(avail > 0);
-    const gaps = line.gaps();
-    if (justify and !line.ends_para and gaps > 0) {
-        const stretched = (avail - line.width()) / @as(f32, @floatFromInt(gaps));
-        return @min(stretched, space * justify_stretch_max);
-    }
-    return space;
-}
-
-/// Where a line `used` wide starts, by its paragraph's alignment.
-fn line_left(
-    layout: *const Layout,
-    alignment: book_model.Look.Alignment,
-    indent: f32,
-    avail: f32,
-    used: f32,
-) f32 {
-    assert(indent >= 0);
-    assert(avail > 0);
-    return @as(f32, @floatFromInt(layout.margin_x)) + indent + switch (alignment) {
-        .center => @max(avail - used, 0) / 2,
-        .right => @max(avail - used, 0),
-        .auto, .left, .justify => 0,
-    };
-}
-
-/// How a paragraph's lines are set: `plain` body text may be hyphenated, and is `indented`
-/// outside a list, whose markers set items apart. `justify`ed lines reach both margins.
-const ParagraphStyle = struct {
-    plain: bool,
-    indented: bool,
-    justify: bool,
-
-    fn of(para: *const Paragraph, layout: *const Layout) ParagraphStyle {
-        const look = para.look;
-        const body_size = look.size == book_model.normal_size and !look.heading;
-        const alignment = look.alignment;
-        const plain = body_size and
-            (alignment == .auto or alignment == .justify or alignment == .left);
-        const style = ParagraphStyle{
-            .plain = plain,
-            .indented = plain and para.list_depth == 0,
-            .justify = switch (alignment) {
-                .auto => layout.justify and body_size,
-                .justify => true,
-                .left, .center, .right => false,
+                .layout = layout,
+                .hits = hits,
+                .column = column,
+                .bottom = bottom,
             },
         };
-        if (style.plain) assert(body_size);
-        if (alignment == .center or alignment == .right) assert(!style.justify);
-        return style;
-    }
-};
-
-/// The line from byte `from` as it falls without a stop, or cut at the stop, as a
-/// paragraph's last line, when its words run past it.
-fn fill_line_to_stop(
-    source: *const Source,
-    from: u32,
-    avail: f32,
-    plain: bool,
-    space: f32,
-) !Line {
-    const para = source.paragraph();
-    const text_end: u32 = @intCast(para.text.len);
-    const line = try fill_line(source, from, text_end, avail, plain, space);
-    const stop = source.layout.stop orelse return line;
-    assert(stop.para >= source.para_index);
-    if (stop.para > source.para_index) return line;
-    assert(stop.byte > from);
-    if (line.words_end() <= stop.byte) return line;
-    return fill_line(source, from, stop.byte, avail, plain, space);
-}
-
-/// The words of one line, as measured, and where the next line starts. A word here is what
-/// lies between two places a line may break: a whole word, or part of a hyphenated one's.
-const Line = struct {
-    words: [max_words]Span = undefined,
-    widths: [max_words]f32 = undefined,
-    /// Per word: a space comes before it, after the word before; never the first's.
-    spaced: [max_words]bool = undefined,
-    count: u32 = 0,
-    /// Where the next line starts, in the paragraph's text.
-    next: u32 = 0,
-    /// Set like a paragraph's last line: not spread.
-    ends_para: bool = false,
-    /// Where the hyphen of a word broken at the line's end is drawn, on from that part's
-    /// start.
-    hyphen_at: ?f32 = null,
-
-    /// A word's bytes in the paragraph's text.
-    const Span = struct {
-        start: u32,
-        end: u32,
-
-        /// Whether a highlight in paragraph `para` covers any of it.
-        fn is_marked(span: Span, marks: []const book_model.Mark, para: u32) bool {
-            return any_marked(marks, para, span.start, span.end);
-        }
-    };
-
-    fn add(
-        line: *Line,
-        word: Span,
-        measured: f32,
-        spaced: bool,
-    ) void {
-        assert(line.count < max_words);
-        assert(word.start < word.end);
-        assert(line.hyphen_at == null);
-        if (line.count == 0) assert(!spaced);
-        line.spaced[line.count] = spaced;
-        line.words[line.count] = word;
-        line.widths[line.count] = measured;
-        line.count += 1;
     }
 
-    /// Where the line's last word, or the part of it on this line, ends in the text.
-    fn words_end(line: *const Line) u32 {
-        assert(line.count > 0);
-        const end = line.words[line.count - 1].end;
-        assert(end >= line.words[0].end);
-        return end;
-    }
-
-    /// Ends the line at `at`, `room_left` wide left beside it, and returns where the next
-    /// starts: a last word that ends with a soft hyphen shows it, or moves on for want of room.
-    fn end_at_soft_hyphen(line: *Line, source: *const Source, at: u32, room_left: f32) !u32 {
-        // UAX #14, 5.3
-        assert(line.count > 0);
-        assert(line.hyphen_at == null);
-        const index = line.count - 1;
-        const last = line.words[index];
-        const text = source.paragraph().text;
-        const start = last.start;
-        if (!std.mem.endsWith(u8, text[start..last.end], soft_hyphen)) return at;
-        const hyphen_width = try (try source.text_font(start)).measure("-");
-        if (hyphen_width <= room_left or line.count == 1) {
-            line.hyphen_at = line.widths[index];
-            line.widths[index] += hyphen_width;
-            return at;
-        }
-        line.count -= 1;
-        assert(start < at);
-        return start;
-    }
-
-    /// The spaces between its words: those a word comes after with one.
-    fn gaps(line: *const Line) u32 {
-        assert(line.count <= max_words);
-        var count: u32 = 0;
-        for (line.spaced[0..line.count]) |spaced| count += @intFromBool(spaced);
-        assert(count < @max(line.count, 1));
-        return count;
-    }
-
-    /// The gap after word `index`: `gap` where a space follows it, or none.
-    fn gap_after(line: *const Line, index: u32, gap: f32) f32 {
-        assert(index < line.count);
-        if (index + 1 == line.count) return 0;
-        return if (line.spaced[index + 1]) gap else 0;
-    }
-
-    fn width(line: *const Line) f32 {
-        assert(line.count <= max_words);
-        var total: f32 = 0;
-        for (line.widths[0..line.count]) |measured| total += measured;
-        return total;
-    }
-};
-
-/// The words from byte `from` that fit in `avail`, up to a line break or `limit`. Of the word
-/// that doesn't, a part is hyphenated in `plain` text, or cut where it's wider than a line.
-fn fill_line(
-    source: *const Source,
-    from: u32,
-    limit: u32,
-    avail: f32,
-    plain: bool,
-    space: f32,
-) !Line {
-    assert(from < limit);
-    assert(avail > 0);
-    const text = source.paragraph().text;
-    var line = Line{};
-    var used: f32 = 0;
-    var at = from;
-    var spaced = false;
-    var breaks: line_break.Breaks = .init(text[from..limit]);
-    while (line.count < max_words) {
-        const place = breaks.next().?;
-        const end = from + place.at;
-        assert(end > at);
-        assert(end <= limit);
-        const word_end = drawn_end(text, at, end);
-        const measured = try word_width(source, at, word_end);
-        if (line.count == 0 and measured > avail) {
-            const cut = try word_cut(source, at, word_end, avail);
-            line.add(.{ .start = at, .end = cut }, try word_width(source, at, cut), false);
-            at = cut;
-            break;
-        }
-        const gap: f32 = if (spaced) space else 0;
-        if (line.count > 0 and used + gap + measured > avail) {
-            const room = avail - used - gap;
-            if (plain and room > space) {
-                if (try hyphenated(source, at, word_end, room)) |broken| {
-                    const part: Line.Span = .{ .start = at, .end = at + broken.at };
-                    line.add(part, broken.width, spaced);
-                    at = part.end;
-                    if (broken.hyphen) line.hyphen_at = broken.part_width;
-                    break;
-                }
+    /// Sets what's from `start` until the page is full, or the stop or the end is reached, and
+    /// returns where that is.
+    fn set(sheet: *Sheet, start: book_model.Pos) !book_model.Pos {
+        assert(!sheet.filled.inked);
+        assert(sheet.filled.top == sheet.layout.margin_top);
+        var pos = start;
+        while (pos.para < sheet.paras.len) {
+            if (at_stop(sheet.layout, pos.para, pos.byte)) return pos;
+            if (try sheet.rows.row_at(pos.para)) |placed| {
+                const next = try sheet.rows.set(&placed, pos, &sheet.filled, sheet.target);
+                if (next) |elsewhere| return elsewhere;
+                pos = placed.row.end();
+            } else {
+                if (try sheet.set_paragraph(pos)) |next| return next;
+                pos = .{ .para = pos.para + 1, .byte = 0 };
             }
-            at = try line.end_at_soft_hyphen(source, at, avail - used);
-            break;
         }
-        line.add(.{ .start = at, .end = word_end }, measured, spaced);
-        used += gap + measured;
-        spaced = end > word_end;
-        at = end;
-        if (place.mandatory) {
-            line.ends_para = true;
-            break;
+        return pos;
+    }
+
+    /// Sets the paragraph at `pos`, from there on: where the next page starts, or null when
+    /// there's room for more.
+    fn set_paragraph(sheet: *Sheet, pos: book_model.Pos) !?book_model.Pos {
+        assert(pos.para < sheet.paras.len);
+        assert(sheet.filled.top >= sheet.layout.margin_top);
+        const para = &sheet.paras[pos.para];
+        if (!para.flows()) return null;
+        if (para.page_start and sheet.filled.inked) return .{ .para = pos.para, .byte = 0 };
+        if (para.image) |picture| return sheet.set_picture(pos.para, picture);
+        const blank = book_model.is_blank(para.text);
+        if (blank and sheet.filled.carries_over(&para.look)) return null;
+        const source: Source = .whole(sheet.layout, sheet.font, sheet.paras, pos.para);
+        const starts = pos.byte == 0;
+        const until = if (sheet.stop_in(pos.para)) |byte| @min(byte, source.to) else source.to;
+        var pen: Pen = .{ .top = sheet.filled.top };
+        const left_off = try lines.set_lines(&.{
+            .source = source,
+            .look = para.look,
+            .target = sheet.target,
+            .byte = pos.byte,
+            .until = until,
+            .hits = sheet.hits,
+            .column = sheet.column,
+            .bottom = sheet.bottom,
+            .above = if (starts) .of(&para.look, sheet.font, sheet.filled.inked) else .none,
+        }, &pen);
+        sheet.filled.top = pen.top;
+        if (left_off) |byte| return .{ .para = pos.para, .byte = byte };
+        if (!blank or para.look.rule_before) sheet.filled.inked = true;
+        return null;
+    }
+
+    /// The byte of paragraph `para` the page stops at, if it stops in it.
+    fn stop_in(sheet: *const Sheet, para: u32) ?u32 {
+        const stop = sheet.layout.stop orelse return null;
+        assert(stop.para >= para);
+        return if (stop.para == para) stop.byte else null;
+    }
+
+    /// Sets the picture that's paragraph `index`, on the next page where there's no room.
+    fn set_picture(sheet: *Sheet, index: u32, picture: book_model.Image) ?book_model.Pos {
+        assert(picture.width > 0);
+        assert(picture.height > 0);
+        const look = &sheet.paras[index].look;
+        const font = sheet.font;
+        const above: Above = .of(look, font, sheet.filled.inked);
+        const page_top = Above.top_of_page(look, font, sheet.layout);
+        const room: f32 = @floatFromInt(sheet.bottom - page_top);
+        const size = image_size(picture, sheet.column.width, room);
+        const foot = sheet.filled.top + above.height + size.height;
+        const fits = foot <= sheet.bottom + font.ascent;
+        if (sheet.filled.inked and !fits) return .{ .para = index, .byte = 0 };
+        sheet.filled.top = if (fits) sheet.filled.top + above.height else page_top;
+        if (sheet.target) |page| {
+            if (above.rule) above.draw(page, font, sheet.layout, &sheet.column, sheet.filled.top);
+            const left = sheet.column.centred(size.width);
+            const top = sheet.filled.top;
+            draw_picture(page, sheet.layout, picture, left, size, top, index, sheet.hits);
         }
+        sheet.filled.top += size.height + @divTrunc(font.line_height, picture_gap_parts);
+        sheet.filled.inked = true;
+        assert(sheet.filled.top > page_top);
+        return null;
     }
-    line.next = at;
-    assert(line.count > 0);
-    return line;
-}
-
-/// Where the word of `text` from `start` to the place a line may break at `end` ends: before
-/// the spaces and line break it ends with.
-fn drawn_end(text: []const u8, start: u32, end: u32) u32 {
-    assert(start < end);
-    assert(end <= text.len);
-    var last = end;
-    while (last > start + 1 and is_trailing(text[last - 1])) last -= 1;
-    assert(last > start);
-    return last;
-}
-
-/// U+00AD SOFT HYPHEN, in UTF-8: drawn as a hyphen only where a line breaks at it.
-const soft_hyphen = "\u{00ad}";
-
-/// Whether `byte` is a space or a line break, which a word ends with but never draws.
-fn is_trailing(byte: u8) bool {
-    return byte == ' ' or byte == '\n' or byte == '\r';
-}
-
-/// Where the word round byte `start` ends: at a space, a line break or the text's end.
-fn whole_word_end(text: []const u8, start: u32) u32 {
-    assert(start < text.len);
-    var end = start;
-    while (end < text.len) : (end += 1) {
-        if (text[end] == ' ' or text[end] == '\n') break;
-    }
-    assert(end <= text.len);
-    return end;
-}
-
-/// The longest first part of the word at bytes `start` to `end` (by its hyphenation points)
-/// that fits in `room`, with its width, and that without the hyphen, if one is drawn.
-fn hyphenated(
-    source: *const Source,
-    start: u32,
-    end: u32,
-    room: f32,
-) !?struct { at: u32, hyphen: bool, width: f32, part_width: f32 } {
-    assert(room > 0);
-    var found: [hyphen.breaks_max]hyphen.Break = undefined;
-    const text = source.paragraph().text;
-    const word = text[start..end];
-    const is_word = !hyphen.in_address(text, start, end);
-    const hyphenator = if (is_word) source.layout.hyphenator else null;
-    const breaks = hyphen.breaks(hyphenator, word, &found);
-    const hyphen_font = try source.text_font(start);
-    var index = breaks.len;
-    while (index > 0) {
-        index -= 1;
-        const candidate = breaks[index];
-        assert(candidate.at < word.len);
-        const hyphen_width = if (candidate.hyphen) try hyphen_font.measure("-") else 0;
-        const part_width = try word_width(source, start, start + candidate.at);
-        const width = part_width + hyphen_width;
-        if (width <= room) {
-            return .{
-                .at = candidate.at,
-                .hyphen = candidate.hyphen,
-                .width = width,
-                .part_width = part_width,
-            };
-        }
-    }
-    return null;
-}
-
-/// Where and how a line is drawn, as `layout_page_lines` placed it.
-const LinePlace = struct {
-    left: f32,
-    baseline: i32,
-    /// Between words.
-    gap: f32,
-    /// The paragraph's font, which sets the line height.
-    paragraph_font: *Font,
-    hits: ?*Hits,
 };
-
-/// Draws a line's words from `left`, `gap` apart: a highlight's line under them, their tap
-/// areas, and the hyphen of a broken word.
-fn draw_line(
-    page: Page,
-    source: *const Source,
-    line: *const Line,
-    place: *const LinePlace,
-) !void {
-    assert(line.count > 0);
-    const layout = source.layout;
-    const para_index = source.para_index;
-    const paragraph_font = place.paragraph_font;
-    var x = place.left;
-    var last_word_x = x;
-    for (0..line.count) |word_index| {
-        const word = line.words[word_index];
-        const measured = line.widths[word_index];
-        const line_top = place.baseline - paragraph_font.ascent;
-        if (word.is_marked(layout.marks, para_index)) {
-            const reaches_next = word_index + 1 < line.count and
-                line.words[word_index + 1].is_marked(layout.marks, para_index);
-            const after = if (reaches_next) line.gap_after(@intCast(word_index), place.gap) else 0;
-            const mark_width: u32 = @intFromFloat(measured + after);
-            const underline = layout.underline;
-            assert(underline.above_foot_px > underline.thick_px);
-            assert(paragraph_font.line_height > underline.above_foot_px);
-            const above_foot: i32 = @intCast(underline.above_foot_px);
-            const mark_top: u32 = @intCast(line_top + paragraph_font.line_height - above_foot);
-            page.fill_rect(@intFromFloat(x), mark_top, mark_width, underline.thick_px, 0x00);
-        }
-        if (place.hits) |hits| hits.add_word(.{
-            .x = @intFromFloat(x),
-            .y = line_top,
-            .w = @intFromFloat(measured),
-            .h = paragraph_font.line_height,
-            .para = para_index,
-            .start = word.start,
-            .end = word.end,
-        });
-        try draw_word(page, source, word.start, word.end, x, place);
-        last_word_x = x;
-        const after = line.gap_after(@intCast(word_index), place.gap);
-        if (after > 0) {
-            const along = source.lines_at(word.end);
-            draw_lines_along(page, along, place, 0, x + measured, after);
-        }
-        x += measured + after;
-    }
-    if (line.hyphen_at) |at| {
-        const hyphen_font = try source.text_font(line.words[line.count - 1].start);
-        try hyphen_font.draw(page, last_word_x + at, place.baseline, "-");
-        const along = source.lines_at(line.next - 1);
-        draw_lines_along(page, along, place, 0, last_word_x + at, try hyphen_font.measure("-"));
-    }
-}
 
 fn draw_picture(
     page: Page,
     layout: *const Layout,
     picture: book_model.Image,
-    line_width: f32,
+    x: u32,
     size: PictureSize,
     top: i32,
     para_index: u32,
@@ -1384,7 +245,6 @@ fn draw_picture(
 ) void {
     assert(size.width > 0);
     assert(size.height > 0);
-    const x = picture_left(layout, line_width, size.width);
     if (layout.images) |images| {
         const width: u32 = @intCast(size.width);
         const height: u32 = @intCast(size.height);
@@ -1400,7 +260,7 @@ fn draw_picture(
     const rect: PictureRect = .{ .x = @intCast(x), .y = top, .size = size };
     for (picture.words) |*word| {
         const placed = rect.word_at(word, para_index) orelse continue;
-        if (any_marked(layout.marks, para_index, word.start, word.end)) {
+        if (lines.any_marked(layout.marks, para_index, word.start, word.end)) {
             layout.underline.draw_in(page, &placed);
         }
         if (hits) |hits_kept| hits_kept.add_word(placed);
@@ -1465,27 +325,6 @@ test "pictures fit the page and small ones stay small" {
     try std.testing.expectEqual(@as(i32, 100), ornament.width);
 }
 
-test "bold word starts cover half of each word's letters" {
-    try std.testing.expectEqualStrings("acknow", "acknowledged"[0..bold_start("acknowledged")]);
-    try std.testing.expectEqualStrings("t", "the"[0..bold_start("the")]);
-    const quoted = "\u{201c}Bingley.\u{201d}";
-    try std.testing.expectEqualStrings("\u{201c}Bing", quoted[0..bold_start(quoted)]);
-    try std.testing.expectEqualStrings("caf", "caf\u{e9}s"[0..bold_start("caf\u{e9}s")]);
-    try std.testing.expectEqual(@as(u32, 0), bold_start("\u{2014}"));
-    const accent_apart = "ope\u{301}ra";
-    const its_start = accent_apart[0..bold_start(accent_apart)];
-    try std.testing.expectEqualStrings("ope\u{301}", its_start);
-    const greek = "\u{3b1}\u{3bb}\u{3c6}\u{3b1}";
-    try std.testing.expectEqualStrings("\u{3b1}\u{3bb}", greek[0..bold_start(greek)]);
-}
-
-test "a word that isn't text has no bold start" {
-    try std.testing.expectEqual(@as(u32, 0), bold_start("ab\xffcd"));
-}
-
-/// The highlight line the tests' pages draw.
-const test_underline: Underline = .{ .thick_px = 5, .above_foot_px = 10 };
-
 /// A test page's own size: any that holds the few lines set in it.
 const test_page_size: rows.Size = .{ .width = 600, .height = 420 };
 
@@ -1525,6 +364,8 @@ const TestPage = struct {
     }
 
     fn expect_same(a: *const TestPage, b: *const TestPage) !void {
+        assert(a.hits.word_count <= hits_mod.hit_words_max);
+        assert(b.hits.word_count <= hits_mod.hit_words_max);
         try std.testing.expectEqual(a.next, b.next);
         try std.testing.expectEqualSlices(u8, &a.pixels, &b.pixels);
         try std.testing.expectEqual(a.hits.word_count, b.hits.word_count);
@@ -1543,26 +384,6 @@ const test_text =
     "straightforward, and the administration acknowledged its disproportionate " ++
     "contributions to the establishment of interdisciplinary institutions.";
 
-fn test_font() !Font {
-    return Font.init(@embedFile("../testdata/fonts/Go-Regular.ttf"), 30, 1.2);
-}
-
-/// The layout of the tests' pages, in the base font alone.
-const test_layout: Layout = .{
-    .margin_x = 40,
-    .margin_top = 30,
-    .margin_bottom = 30,
-    .indent = 0,
-    .underline = test_underline,
-};
-
-fn test_layout_indented(hyphenator: ?*const hyphen.Hyphenator) Layout {
-    var layout = test_layout;
-    layout.indent = 40;
-    layout.hyphenator = hyphenator;
-    return layout;
-}
-
 test "a stop at a page's own end leaves its last line justified and hyphenated as without" {
     var font = try test_font();
     var english = try hyphen.Hyphenator.init(std.testing.allocator, .english);
@@ -1571,7 +392,7 @@ test "a stop at a page's own end leaves its last line justified and hyphenated a
         .{ .text = test_text ++ " " ++ test_text },
         .{ .text = test_text },
     };
-    const plain = test_layout_indented(&english);
+    const plain = lines.test_layout_indented(&english);
     const free: *TestPage = try .create();
     defer free.destroy();
     const stopped: *TestPage = try .create();
@@ -1602,7 +423,7 @@ test "a stop inside a page ends it exactly there, the lines above as they were" 
     var english = try hyphen.Hyphenator.init(std.testing.allocator, .english);
     defer english.deinit();
     const paras = [_]Paragraph{.{ .text = test_text }};
-    const plain = test_layout_indented(&english);
+    const plain = lines.test_layout_indented(&english);
     const free: *TestPage = try .create();
     defer free.destroy();
     const stopped: *TestPage = try .create();
@@ -1644,7 +465,7 @@ test "a highlight's line spans the gap between its words, and none after its las
         try std.testing.expectEqual(@as(u32, first_word), first.end);
         const gap_px: i32 = second.x - (first.x + first.w);
         try std.testing.expect(gap_px > 4);
-        const y: u32 = @intCast(first.y + first.h - test_underline.above_foot_px + 2);
+        const y: u32 = @intCast(first.y + first.h - lines.test_underline.above_foot_px + 2);
         const x: u32 = @intCast(first.x + first.w + 2);
         try std.testing.expectEqual(in_gap, out.pixels[y * test_page_size.width + x]);
     }
@@ -1679,205 +500,6 @@ test "two notes' marks run together in a word stand side by side, each opening i
     const second_x = second.x + @divTrunc(second.w, 2);
     try std.testing.expectEqual(@as(u32, 1), out.hits.find(first_x, y, no_reach).?);
     try std.testing.expectEqual(@as(u32, 2), out.hits.find(second_x, y, no_reach).?);
-}
-
-/// The first line of a paragraph of `text` alone, set in the base font as wide as
-/// `room_for` and `spaces` spaces after it.
-fn first_line(font: *Font, text: []const u8, room_for: []const u8, spaces: f32) !Line {
-    assert(text.len > 0);
-    assert(spaces > 0);
-    const paras = [_]Paragraph{.{ .text = text }};
-    const source: Source =
-        .{ .layout = &test_layout, .font = font, .paras = &paras, .para_index = 0 };
-    const space = try font.measure(" ");
-    const room = try font.measure(room_for) + spaces * space;
-    return fill_line(&source, 0, @intCast(text.len), room, false, space);
-}
-
-test "a compound breaks after its hyphen, its parts set close on a line that holds both" {
-    var font = try test_font();
-    const line = try first_line(&font, "so well-known", "so well-", 0.5);
-    try std.testing.expectEqual(@as(u32, 2), line.count);
-    try std.testing.expectEqual(Line.Span{ .start = 3, .end = 8 }, line.words[1]);
-    try std.testing.expect(line.spaced[1]);
-    try std.testing.expectEqual(@as(u32, "so well-".len), line.next);
-    const whole = try first_line(&font, "so well-known", "so well-known", 1);
-    try std.testing.expectEqual(@as(u32, 3), whole.count);
-    try std.testing.expect(!whole.spaced[2]);
-    try std.testing.expectEqual(@as(u32, 1), whole.gaps());
-}
-
-test "a long address breaks after a slash, not inside a part" {
-    var font = try test_font();
-    const line = try first_line(&font, "example.org/some/where", "example.org/some/", 0.5);
-    try std.testing.expectEqual(@as(u32, "example.org/some/".len), line.next);
-}
-
-test "a compound's first part is hyphenated at a line's end, an address's moves on whole" {
-    var font = try test_font();
-    var english = try hyphen.Hyphenator.init(std.testing.allocator, .english);
-    defer english.deinit();
-    const layout = test_layout_indented(&english);
-    const lead = "so ";
-    const cases = [_]struct { []const u8, bool }{
-        .{ "hyphenation-based", true },
-        .{ "a.org/hyphenation-based", false },
-        .{ "hyphenation/based", false },
-    };
-    for (cases) |case| {
-        const text = try std.mem.concat(std.testing.allocator, u8, &.{ lead, case[0] });
-        defer std.testing.allocator.free(text);
-        const paras = [_]Paragraph{.{ .text = text }};
-        const source: Source =
-            .{ .layout = &layout, .font = &font, .paras = &paras, .para_index = 0 };
-        const piece: u32 = @intCast(std.mem.indexOf(u8, text, "hyphenation").?);
-        const room = try font.measure(text[0 .. piece + "hyphenati".len]);
-        const space = try font.measure(" ");
-        const line = try fill_line(&source, 0, @intCast(text.len), room, true, space);
-        try std.testing.expectEqual(case[1], line.hyphen_at != null);
-        const next = if (case[1]) piece + "hyphen".len else piece;
-        try std.testing.expectEqual(@as(u32, @intCast(next)), line.next);
-    }
-}
-
-test "a word broken at its soft hyphen shows it, or moves on where there's no room for it" {
-    var font = try test_font();
-    const text = "so lang\u{00ad}uage";
-    const broken = try first_line(&font, text, "so lang-", 0.5);
-    try std.testing.expectEqual(@as(u32, "so lang\u{00ad}".len), broken.next);
-    try std.testing.expect(broken.hyphen_at != null);
-    const moved_on = try first_line(&font, text, "so lang", 0.25);
-    try std.testing.expectEqual(@as(u32, "so ".len), moved_on.next);
-    try std.testing.expectEqual(@as(?f32, null), moved_on.hyphen_at);
-}
-
-/// Faces for the tests: a real bold, and the smaller size text off its line is set in.
-const TestFaces = struct {
-    regular: Font,
-    bold: Font,
-    small: Font,
-
-    fn init() !TestFaces {
-        const go_regular = @embedFile("../testdata/fonts/Go-Regular.ttf");
-        const small_px = 30 * book_model.size_scales[book_model.normal_size - 1];
-        return .{
-            .regular = try Font.init(go_regular, 30, 1.2),
-            .bold = try Font.init(@embedFile("../testdata/fonts/Go-Bold.ttf"), 30, 1.2),
-            .small = try Font.init(go_regular, small_px, 1.2),
-        };
-    }
-
-    fn pick(ctx: *anyopaque, is_bold: bool, italic: bool, size: u8) anyerror!*Font {
-        const faces: *TestFaces = @ptrCast(@alignCast(ctx));
-        assert(!italic);
-        if (size < book_model.normal_size) return &faces.small;
-        return if (is_bold) &faces.bold else &faces.regular;
-    }
-
-    fn layout(faces: *TestFaces) Layout {
-        var layout_faced = test_layout;
-        layout_faced.faces = .{ .ctx = faces, .pick = pick };
-        return layout_faced;
-    }
-};
-
-test "a word broken across lines, or cut round a note's mark, is as bold as it is whole" {
-    var faces: TestFaces = try .init();
-    var layout = faces.layout();
-    layout.bold_starts = true;
-    const begin = 3;
-    const word = "acknowledged";
-    const links = [_]Link{.{ .start = begin + 2, .end = begin + 4, .target = 1 }};
-    const paras = [_]Paragraph{
-        .{ .text = "we acknowledged it" },
-        .{ .text = "A note.", .note = true, .note_start = true },
-        .{ .text = "we acknowledged it", .links = &links },
-    };
-    for ([_]u32{ 0, 2 }) |para_index| {
-        const source: Source = .{
-            .layout = &layout,
-            .font = &faces.regular,
-            .paras = &paras,
-            .para_index = para_index,
-        };
-        for (1..word.len) |at| {
-            const middle: u32 = @intCast(begin + at);
-            var bold_bytes: u32 = 0;
-            for ([_][2]u32{ .{ begin, middle }, .{ middle, begin + word.len } }) |part| {
-                var pieces: Pieces = .init(&source, part[0], part[1]);
-                var length: u32 = 0;
-                while (try pieces.next()) |piece| {
-                    length += @intCast(piece.text.len);
-                    const small = piece.font == &faces.small;
-                    try std.testing.expectEqual(piece.level != .base, small);
-                    if (piece.font == &faces.bold) bold_bytes += @intCast(piece.text.len);
-                }
-                try std.testing.expectEqual(part[1] - part[0], length);
-            }
-            const in_small_marks: u32 = if (para_index == 2) 2 else 0;
-            try std.testing.expectEqual(bold_start(word) - in_small_marks, bold_bytes);
-        }
-    }
-}
-
-/// "“x²” is", its marks and its fraction's bar beside the text.
-const beside_text = struct {
-    const runs = [_]book_model.Run{
-        .{ .start = 1, .end = 2, .bold = false, .italic = false, .level = .raised },
-        .{ .start = 2, .end = 3, .bold = false, .italic = false, .level = .lowered },
-    };
-    const inserts = [_]book_model.Insert{
-        .{ .at = 0, .side = .before, .text = "\u{201c}" },
-        .{ .at = 3, .side = .after, .text = "\u{201d}" },
-        .{ .at = 4, .side = .before, .text = "(" },
-    };
-    const paras = [_]Paragraph{.{ .text = "x2i is", .runs = &runs, .inserts = &inserts }};
-
-    fn source(faces: *TestFaces, layout: *const Layout) Source {
-        return .{ .layout = layout, .font = &faces.regular, .paras = &paras, .para_index = 0 };
-    }
-};
-
-test "raised and lowered text, and what markup shows beside it, are measured as drawn" {
-    var faces: TestFaces = try .init();
-    const layout = faces.layout();
-    const source = beside_text.source(&faces, &layout);
-    var pieces: Pieces = .init(&source, 0, 3);
-    const want = [_]struct { []const u8, book_model.Level }{
-        .{ "\u{201c}", .base },
-        .{ "x", .base },
-        .{ "2", .raised },
-        .{ "i", .lowered },
-        .{ "\u{201d}", .lowered },
-    };
-    var width: f32 = 0;
-    for (want) |expected| {
-        const piece = (try pieces.next()).?;
-        try std.testing.expectEqualStrings(expected[0], piece.text);
-        try std.testing.expectEqual(expected[1], piece.level);
-        width += try piece.font.measure(piece.text);
-    }
-    try std.testing.expectEqual(@as(?Piece, null), try pieces.next());
-    try std.testing.expectEqual(width, try word_width(&source, 0, 3));
-}
-
-test "what markup shows before a word is with that word, not the one it follows" {
-    var faces: TestFaces = try .init();
-    const layout = faces.layout();
-    const source = beside_text.source(&faces, &layout);
-    var following: Pieces = .init(&source, 4, 6);
-    try std.testing.expectEqualStrings("(", (try following.next()).?.text);
-    try std.testing.expectEqualStrings("is", (try following.next()).?.text);
-}
-
-test "a word is cut after its first letter, though there's no room for even that" {
-    var faces: TestFaces = try .init();
-    const layout = faces.layout();
-    const source = beside_text.source(&faces, &layout);
-    const quote_and_x = try faces.regular.measure("\u{201c}") + try faces.regular.measure("x");
-    for ([_]f32{ quote_and_x + 1, 1 }) |avail| {
-        try std.testing.expectEqual(@as(u32, 1), try word_cut(&source, 0, 3, avail));
-    }
 }
 
 /// Where the first word of each of `count` paragraphs on `page` starts: null for none.
@@ -1946,7 +568,7 @@ test "a long marker moves its item's text over, never past two thirds of the lin
     const lefts = first_word_lefts(paras.len, out);
     try std.testing.expect(lefts[1].? > lefts[0].?);
     const line_width = @as(i32, test_page_size.width) - 2 * layout.margin_x;
-    const third = @divTrunc(line_width, list_inset_parts);
+    const third = @divTrunc(line_width, lines.list_inset_parts);
     try std.testing.expect(lefts[2].? <= layout.margin_x + third);
     try std.testing.expect(lefts[3].? <= layout.margin_x + 2 * third + 1);
 }
@@ -1957,6 +579,7 @@ const test_spacer: Paragraph = .{ .text = "\u{a0}" };
 /// Where the page after the one `paras` start ends, only measured.
 fn measured_page(font: *Font, paras: []const Paragraph) !book_model.Pos {
     assert(paras.len > 0);
+    assert(font.line_height > 0);
     var unread: [1]u8 = undefined;
     const geometry: Page = .{
         .buf = &unread,
@@ -2040,7 +663,7 @@ test "a first line starts where its book says, never out of the text, the rest a
     var font = try test_font();
     const out: *TestPage = try .create();
     defer out.destroy();
-    const layout = test_layout_indented(null);
+    const layout = lines.test_layout_indented(null);
     const inset: i32 = @intFromFloat(font.em());
     const reader_indent: i32 = @intFromFloat(layout.indent);
     const cases = [_]struct { ?i16, u16, i32, i32 }{
@@ -2088,93 +711,6 @@ test "a blank line takes room on a page the book starts, and none carried onto a
     try std.testing.expectEqual(test_layout.margin_top + font.line_height, tops[1]);
 }
 
-test "text is shown in the letters its case asks for, and its places are its own" {
-    var faces = try TestFaces.init();
-    const layout = faces.layout();
-    const text = "d\u{00e9}j\u{00e0}-Vu";
-    const cases = [_]struct { book_model.Case, []const u8 }{
-        .{ .own, text },                      .{ .upper, "D\u{00c9}J\u{00c0}-VU" },
-        .{ .lower, "d\u{00e9}j\u{00e0}-vu" }, .{ .title, "D\u{00e9}j\u{00e0}-Vu" },
-    };
-    for (cases) |case| {
-        const paras = [_]Paragraph{.{ .text = text, .look = .{ .case = case[0] } }};
-        const source: Source = .{
-            .layout = &layout,
-            .font = &faces.regular,
-            .paras = &paras,
-            .para_index = 0,
-        };
-        var pieces: Pieces = .init(&source, 0, text.len);
-        const piece = (try pieces.next()).?;
-        try std.testing.expectEqualStrings(case[1], piece.text);
-        try std.testing.expectEqual(@as(u32, text.len), piece.bytes);
-        try std.testing.expectEqual(&faces.regular, piece.font);
-    }
-    const on = [_]struct { []const u8, u32 }{ .{ "it's", 3 }, .{ "won\u{00ad}der", 5 } };
-    for (on) |case| try std.testing.expect(goes_on_word(case[0], case[1]));
-    const starting = [_]struct { []const u8, u32 }{
-        .{ "a b", 2 }, .{ "'quoted", 1 }, .{ "so \u{2019}twas", 6 },
-    };
-    for (starting) |case| try std.testing.expect(!goes_on_word(case[0], case[1]));
-}
-
-test "a book's lines run along its words and the spaces between them, and no further" {
-    const text = "one two three";
-    const both: book_model.Lines = .{ .under = true, .through = true };
-    const runs = [_]book_model.Run{.{ .start = 0, .end = 7, .lines = both }};
-    const paras = [_]Paragraph{.{ .text = text, .runs = &runs }};
-    var faces = try TestFaces.init();
-    const layout = faces.layout();
-    const source: Source = .{
-        .layout = &layout,
-        .font = &faces.regular,
-        .paras = &paras,
-        .para_index = 0,
-    };
-    for (0..text.len) |at| {
-        const want: book_model.Lines = if (at < runs[0].end) both else .{};
-        try std.testing.expectEqual(want, source.lines_at(@intCast(at)));
-    }
-}
-
-test "small capitals are measured, cut and drawn as capitals, a step smaller" {
-    var faces = try TestFaces.init();
-    const layout = faces.layout();
-    const runs = [_]book_model.Run{
-        .{ .start = 0, .end = 12, .small_caps = true },
-        .{ .start = 12, .end = 13, .small_caps = false },
-    };
-    const text = "Ma\u{00f1}ana\u{00df}7d.x";
-    const paras = [_]Paragraph{
-        .{ .text = text, .runs = &runs, .look = .{ .small_caps = true } },
-    };
-    const source: Source = .{
-        .layout = &layout,
-        .font = &faces.regular,
-        .paras = &paras,
-        .para_index = 0,
-    };
-    var pieces: Pieces = .init(&source, 0, text.len);
-    const want = [_]struct { []const u8, bool }{
-        .{ "M", false }, .{ "A\u{00d1}ANA", true }, .{ "\u{00df}7", false },
-        .{ "D", true },  .{ ".", false },           .{ "x", false },
-    };
-    var width: f32 = 0;
-    for (want) |expected| {
-        const piece = (try pieces.next()).?;
-        try std.testing.expectEqualStrings(expected[0], piece.text);
-        try std.testing.expectEqual(expected[1], piece.font == &faces.small);
-        width += try piece.font.measure(piece.text);
-    }
-    try std.testing.expectEqual(null, try pieces.next());
-    try std.testing.expectEqual(width, try word_width(&source, 0, text.len));
-    const cut_after_whole_character = try word_cut(&source, 0, text.len, width / 3);
-    try std.testing.expect(!unicode.inside_character(text[cut_after_whole_character]));
-    const cut_width = try word_width(&source, 0, cut_after_whole_character);
-    try std.testing.expect(cut_width <= width / 3);
-    try std.testing.expectEqual(@as(u32, 3), own_bytes("\u{0131}a", "IA"));
-}
-
 test "a block the book sets in keeps clear of both edges, however far in it asks" {
     var faces = try TestFaces.init();
     const layout = faces.layout();
@@ -2190,7 +726,7 @@ test "a block the book sets in keeps clear of both edges, however far in it asks
     const line_width = @as(i32, test_page_size.width) - 2 * layout.margin_x;
 
     const em = faces.regular.em();
-    const most = @as(f32, @floatFromInt(line_width)) / block_inset_parts;
+    const most = @as(f32, @floatFromInt(line_width)) / lines.block_inset_parts;
     const lefts = [_]f32{ 0, em, most };
     const rights = [_]f32{ 0, 2 * em, most };
     for (lefts, rights, 0..) |left, right, para| {
@@ -2206,12 +742,450 @@ test "a block the book sets in keeps clear of both edges, however far in it asks
     }
 }
 
-test "a heading at the text's own size is neither indented, hyphenated nor justified" {
-    var faces = try TestFaces.init();
-    const layout = faces.layout();
-    const heading: Paragraph = .{ .text = "Title", .look = .{ .heading = true } };
-    const style: ParagraphStyle = .of(&heading, &layout);
-    try std.testing.expect(!style.plain);
-    try std.testing.expect(!style.indented);
-    try std.testing.expect(!style.justify);
+/// Characters that take no room on a line.
+const test_unseen = [_][]const u8{ "\u{200b}", "\u{ad}", "\u{200d}", "\u{200e}", "\u{feff}" };
+
+/// Random rows of words in cells, a paragraph of text before and after them.
+const TestRows = struct {
+    paras: std.ArrayList(Paragraph) = .empty,
+    rows: std.ArrayList(Row) = .empty,
+    needs: std.ArrayList(table_model.Need) = .empty,
+    alloc: std.mem.Allocator,
+
+    header_rows: u32 = 0,
+
+    const columns_count = 3;
+
+    fn add_text(t: *TestRows, text: []const u8) !void {
+        assert(text.len > 0);
+        try t.paras.append(t.alloc, .{ .text = text });
+    }
+
+    /// A row of up to `words_max` words a cell, all in one paragraph or the last in its own.
+    fn add_row(t: *TestRows, random: std.Random, words_max: u32) !void {
+        assert(words_max > 0);
+        assert(t.paras.items.len > 0);
+        const from: u32 = @intCast(t.paras.items.len);
+        const wide = random.uintLessThan(u8, 4) == 0;
+        const starts = if (wide) &[_]u8{ 0, 2 } else &[_]u8{ 0, 1, 2 };
+        const cells = try t.alloc.alloc(table_model.Cell, starts.len);
+        var text: std.ArrayList(u8) = .empty;
+        for (starts, cells, 0..) |column, *cell, index| {
+            const own = index + 1 == starts.len and random.boolean();
+            if (own) {
+                try t.add_text(try text.toOwnedSlice(t.alloc));
+            }
+            const para: u32 = @intCast(t.paras.items.len);
+            const start: u32 = @intCast(text.items.len);
+            const end_column = if (index + 1 < starts.len) starts[index + 1] else columns_count;
+            cell.* = .{
+                .from = .{ .para = para, .byte = start },
+                .column = column,
+                .span = end_column - column,
+                .alignment = random.enumValue(book_model.Look.Alignment),
+            };
+            for (0..random.intRangeAtMost(u32, 1, words_max)) |_| {
+                const length = random.intRangeAtMost(u32, 1, 9);
+                const word_start: u32 = @intCast(text.items.len);
+                const seen = random.uintLessThan(u8, 8) > 0;
+                for (0..length) |_| {
+                    const unseen = test_unseen[random.uintLessThan(u32, test_unseen.len)];
+                    const letter = [_]u8{random.intRangeAtMost(u8, 'a', 'z')};
+                    try text.appendSlice(t.alloc, if (seen) &letter else unseen);
+                }
+                const word_end: u32 = @intCast(text.items.len);
+                const words = try t.alloc.alloc(table_model.Words, 1);
+                words[0] = .{
+                    .para = para,
+                    .from = start,
+                    .to = word_end,
+                    .start = word_start,
+                    .end = word_end,
+                };
+                const whole = try t.alloc.dupe(table_model.Words, words);
+                whole[0].start = start;
+                try t.needs.append(t.alloc, .{
+                    .column = cell.column,
+                    .span = cell.span,
+                    .words = words,
+                    .lines = whole,
+                });
+                try text.append(t.alloc, ' ');
+            }
+        }
+        try t.add_text(try text.toOwnedSlice(t.alloc));
+        const to: u32 = @intCast(t.paras.items.len);
+        try t.rows.append(t.alloc, .{ .from = from, .to = to, .cells = cells });
+    }
+
+    fn table(t: *const TestRows) Table {
+        assert(t.rows.items.len > 0);
+        return .{
+            .rows = t.rows.items,
+            .columns = columns_count,
+            .header_rows = t.header_rows,
+            .needs = t.needs.items,
+        };
+    }
+};
+
+/// Counts in `drawn` the bytes of each paragraph that `page` has a word over, all of them
+/// inside its margins.
+fn count_drawn(page: *const TestPage, drawn: []const []u8) !void {
+    assert(page.hits.word_count < hits_mod.hit_words_max);
+    assert(page.hits.word_count > 0);
+    for (page.hits.words[0..page.hits.word_count]) |word| {
+        try std.testing.expect(word.x >= test_layout.margin_x);
+        const right = word.x + @as(i32, @intCast(word.w));
+        try std.testing.expect(right <= test_page_size.width - test_layout.margin_x + 1);
+        for (drawn[word.para][word.start..word.end]) |*count| count.* += 1;
+    }
+}
+
+test "a table's words are each drawn once over its pages, each the same drawn on its own" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    const again: *TestPage = try .create();
+    defer again.destroy();
+    var prng = std.Random.DefaultPrng.init(0x726f7773);
+    const random = prng.random();
+    for (0..60) |round| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var t: TestRows = .{ .alloc = arena.allocator() };
+        try t.add_text(test_text);
+        const words_max: u32 = if (round % 3 == 0) 60 else 8;
+        for (0..random.intRangeAtMost(u32, 1, 12)) |_| try t.add_row(random, words_max);
+        t.header_rows = @intFromBool(t.rows.items.len > 1);
+        try t.add_text(test_text);
+        const paras = t.paras.items;
+        const tables = [_]Table{t.table()};
+        tables[0].check(paras);
+        var layout = test_layout;
+        layout.tables = &tables;
+        const drawn = try t.alloc.alloc([]u8, paras.len);
+        for (drawn, paras) |*counts, para| {
+            counts.* = try t.alloc.alloc(u8, para.text.len);
+            @memset(counts.*, 0);
+        }
+        var at: Pos = .{};
+        for (0..paras.len * test_text.len) |_| {
+            if (at.para == paras.len) break;
+            try out.draw(&font, paras, at, layout);
+            try std.testing.expect(at.is_before(out.next));
+            try count_drawn(out, drawn);
+            var stopped = layout;
+            stopped.stop = out.next;
+            try again.draw(&font, paras, at, stopped);
+            try out.expect_same(again);
+            at = out.next;
+        } else return error.NeverEnds;
+        for (drawn, paras) |counts, para| for (counts, para.text) |count, byte| {
+            const want: u8 = if (std.ascii.isAlphabetic(byte)) 1 else count;
+            try std.testing.expectEqual(want, count);
+        };
+    }
+}
+
+/// Draws the pages of `paras` from `from` up to where `layout` stops, or the end, each to start
+/// where `page_start` says one does, adding what they show to `drawn`.
+fn draw_pages(
+    font: *Font,
+    out: *TestPage,
+    paras: []const Paragraph,
+    from: Pos,
+    layout: *const Layout,
+    drawn: []const []u8,
+) !void {
+    assert(paras.len == drawn.len);
+    const end = layout.stop orelse Pos{ .para = @intCast(paras.len) };
+    assert(!end.is_before(from));
+    const geometry: Page = .{
+        .buf = &out.pixels,
+        .width = test_page_size.width,
+        .height = test_page_size.height,
+        .stride = test_page_size.width,
+    };
+    var unstopped = layout.*;
+    unstopped.stop = null;
+    var at = from;
+    for (0..paras.len * test_text.len) |_| {
+        if (!at.is_before(end)) break;
+        try std.testing.expectEqual(at, try page_start(font, geometry, paras, at, &unstopped));
+        try out.draw(font, paras, at, layout.*);
+        try count_drawn(out, drawn);
+        at = out.next;
+    } else return error.NeverEnds;
+    try std.testing.expectEqual(end, at);
+}
+
+test "pages before a place in a table and from it on show all there is once, its header kept" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var prng = std.Random.DefaultPrng.init(0x68656164);
+    const random = prng.random();
+    var moved_to_header: [2]u32 = @splat(0);
+    for (0..60) |round| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var t: TestRows = .{ .alloc = arena.allocator() };
+        for (0..random.intRangeAtMost(u32, 1, 30)) |_| try t.add_text("Above.");
+        t.header_rows = random.intRangeAtMost(u32, 1, 4);
+        const words_max: u32 = if (round % 3 == 0) 60 else 6;
+        for (0..t.header_rows + 2) |_| try t.add_row(random, words_max);
+        try t.add_text(test_text);
+        const paras = t.paras.items;
+        var layout = test_layout;
+        layout.tables = &.{t.table()};
+        const geometry: Page = .{
+            .buf = &out.pixels,
+            .width = test_page_size.width,
+            .height = test_page_size.height,
+            .stride = test_page_size.width,
+        };
+        for (t.rows.items) |*row| {
+            const place = row.cells[row.cells.len - 1].from;
+            const start = try page_start(&font, geometry, paras, place, &layout);
+            const drawn = try t.alloc.alloc([]u8, paras.len);
+            for (drawn, paras) |*counts, para| {
+                counts.* = try t.alloc.alloc(u8, para.text.len);
+                @memset(counts.*, 0);
+            }
+            var before = layout;
+            before.stop = start;
+            try draw_pages(&font, out, paras, .{}, &before, drawn);
+            try draw_pages(&font, out, paras, start, &layout, drawn);
+            for (drawn, paras) |counts, para| for (counts, para.text) |count, byte| {
+                const want: u8 = if (std.ascii.isAlphabetic(byte)) 1 else count;
+                try std.testing.expectEqual(want, count);
+            };
+            if (row != &t.rows.items[t.header_rows]) continue;
+            moved_to_header[@intFromBool(start.is_before(row.start()))] += 1;
+        }
+    }
+    for (moved_to_header) |rounds| try std.testing.expect(rounds > 0);
+}
+
+/// Two columns of a name and what it is, each row a paragraph.
+const test_table = struct {
+    const paras = [_]Paragraph{
+        .{ .text = "Above." },
+        .{ .text = "Name What" },
+        .{ .text = "ant small and busy" },
+        .{ .text = "Below." },
+    };
+    const header = cells_at(1, 5);
+    const body = cells_at(2, 4);
+    const rows_made = [_]Row{
+        .{ .from = 1, .to = 2, .cells = &header },
+        .{ .from = 2, .to = 3, .cells = &body },
+    };
+
+    fn cells_at(para: u32, second: u32) [2]table_model.Cell {
+        const first: Pos = .{ .para = para };
+        const next: Pos = .{ .para = para, .byte = second };
+        return .{
+            .{ .from = first, .column = 0, .span = 1, .alignment = .auto },
+            .{ .from = next, .column = 1, .span = 1, .alignment = .justify },
+        };
+    }
+
+    fn with_needs(needs: []const table_model.Need) Table {
+        assert(needs.len > 0);
+        return .{ .rows = &rows_made, .columns = 2, .header_rows = 1, .needs = needs };
+    }
+};
+
+const test_needs = [_]table_model.Need{
+    .{
+        .column = 0,
+        .span = 1,
+        .words = &.{.{ .para = 1, .from = 0, .to = 5, .start = 0, .end = 4 }},
+        .lines = &.{},
+    },
+    .{
+        .column = 1,
+        .span = 1,
+        .words = &.{.{ .para = 2, .from = 4, .to = 18, .start = 4, .end = 9 }},
+        .lines = &.{.{ .para = 2, .from = 4, .to = 18, .start = 4, .end = 18 }},
+    },
+};
+
+test "a row's cells start at one height, each column at one place, a line under the header" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var layout = test_layout;
+    layout.tables = &.{test_table.with_needs(&test_needs)};
+    try out.draw(&font, &test_table.paras, .{}, layout);
+    try std.testing.expectEqual(@as(u32, test_table.paras.len), out.next.para);
+    const words = out.hits.words[1..out.hits.word_count];
+    const name, const what, const ant, const small = words[0..4].*;
+    try std.testing.expectEqual(name.y, what.y);
+    try std.testing.expectEqual(ant.y, small.y);
+    try std.testing.expectEqual(name.x, ant.x);
+    try std.testing.expectEqual(what.x, small.x);
+    try std.testing.expect(what.x > name.x + @as(i32, @intCast(name.w)));
+    const between: u32 = @intCast(@divTrunc(name.x + @as(i32, @intCast(name.w)) + what.x, 2));
+    var rules: u32 = 0;
+    for (0..@intCast(ant.y)) |y| {
+        const is_ink = out.pixels[y * test_page_size.width + between] == 0;
+        const above_is = out.pixels[(y -| 1) * test_page_size.width + between] == 0;
+        if (is_ink and !above_is) rules += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), rules);
+}
+
+test "a place in a row opens the row whole under its header, a page from it what's after" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var layout = test_layout;
+    layout.tables = &.{test_table.with_needs(&test_needs)};
+    const geometry: Page = .{
+        .buf = &out.pixels,
+        .width = test_page_size.width,
+        .height = test_page_size.height,
+        .stride = test_page_size.width,
+    };
+    const inside: Pos = .{ .para = 2, .byte = 10 };
+    const start = try page_start(&font, geometry, &test_table.paras, inside, &layout);
+    try std.testing.expectEqual(Pos{ .para = 1 }, start);
+    const in_text: Pos = .{ .para = 3, .byte = 2 };
+    const same = try page_start(&font, geometry, &test_table.paras, in_text, &layout);
+    try std.testing.expectEqual(in_text, same);
+    try out.draw(&font, &test_table.paras, inside, layout);
+    try std.testing.expectEqual(@as(u32, 10), out.hits.words[0].start);
+}
+
+test "a table with a word too long for its columns is set as its paragraphs are" {
+    var font = try test_font();
+    const plain: *TestPage = try .create();
+    defer plain.destroy();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    var paras = test_table.paras;
+    paras[3].text = "incomprehensibleuncharacteristicallyinterdisciplinary";
+    const length: u32 = @intCast(paras[3].text.len);
+    var needs = test_needs;
+    needs[0].words = &.{.{ .para = 3, .from = 0, .to = length, .start = 0, .end = length }};
+    var layout = test_layout;
+    try plain.draw(&font, &paras, .{}, layout);
+    layout.tables = &.{test_table.with_needs(&needs)};
+    try out.draw(&font, &paras, .{}, layout);
+    try plain.expect_same(out);
+}
+
+test "a table none of whose text takes room is set as its paragraphs are" {
+    var font = try test_font();
+    const plain: *TestPage = try .create();
+    defer plain.destroy();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    for (test_unseen) |unseen| {
+        const length: u32 = @intCast(unseen.len);
+        var paras = test_table.paras;
+        paras[1].text = unseen;
+        paras[2].text = unseen;
+        const words = [_]table_model.Words{
+            .{ .para = 1, .from = 0, .to = length, .start = 0, .end = length },
+            .{ .para = 2, .from = 0, .to = length, .start = 0, .end = length },
+        };
+        const needs = [_]table_model.Need{
+            .{ .column = 0, .span = 1, .words = words[0..1], .lines = words[0..1] },
+            .{ .column = 1, .span = 1, .words = words[1..], .lines = words[1..] },
+        };
+        var layout = test_layout;
+        out.* = .{};
+        plain.* = .{};
+        try plain.draw(&font, &paras, .{}, layout);
+        layout.tables = &.{test_table.with_needs(&needs)};
+        try out.draw(&font, &paras, .{}, layout);
+        try plain.expect_same(out);
+    }
+}
+
+test "a table's header is never left alone at the foot of a page" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    const lines_most = test_page_size.height / @as(u32, @intCast(font.line_height));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var carried: u32 = 0;
+    for (1..lines_most) |above| {
+        const shift: u32 = @intCast(above);
+        const paras = try alloc.alloc(Paragraph, shift + 3);
+        @memset(paras, .{ .text = "Above." });
+        paras[shift..][0..3].* = test_table.paras[1..4].*;
+        var needs = test_needs;
+        for (&needs) |*need| {
+            const words = try alloc.dupe(table_model.Words, need.words);
+            for (words) |*range| range.para += shift - 1;
+            need.words = words;
+            need.lines = words;
+        }
+        const header = test_table.cells_at(shift, 5);
+        const body = test_table.cells_at(shift + 1, 4);
+        const table_rows_made = [_]Row{
+            .{ .from = shift, .to = shift + 1, .cells = &header },
+            .{ .from = shift + 1, .to = shift + 2, .cells = &body },
+        };
+        var layout = test_layout;
+        layout.tables = &.{.{
+            .rows = &table_rows_made,
+            .columns = 2,
+            .header_rows = 1,
+            .needs = &needs,
+        }};
+        out.* = .{};
+        try out.draw(&font, paras, .{}, layout);
+        try std.testing.expect(out.next.para != shift + 1);
+        if (out.next.para == shift) carried += 1;
+    }
+    try std.testing.expect(carried > 1);
+}
+
+test "a line over a cell's paragraph is drawn in its column, over its first one's too" {
+    var font = try test_font();
+    const out: *TestPage = try .create();
+    defer out.destroy();
+    const ruled: book_model.Look = .{ .rule_before = true };
+    const paras = [_]Paragraph{
+        .{ .text = "a" }, .{ .text = "b", .look = ruled }, .{ .text = "c", .look = ruled },
+    };
+    const cells = [_]table_model.Cell{
+        .{ .from = .{}, .column = 0, .span = 1, .alignment = .left },
+        .{ .from = .{ .para = 2 }, .column = 1, .span = 1, .alignment = .left },
+    };
+    const words = [_]table_model.Words{
+        .{ .para = 0, .from = 0, .to = 1, .start = 0, .end = 1 },
+        .{ .para = 2, .from = 0, .to = 1, .start = 0, .end = 1 },
+    };
+    const needs = [_]table_model.Need{
+        .{ .column = 0, .span = 1, .words = words[0..1], .lines = words[0..1] },
+        .{ .column = 1, .span = 1, .words = words[1..], .lines = words[1..] },
+    };
+    var layout = test_layout;
+    layout.tables = &.{.{
+        .rows = &.{.{ .from = 0, .to = 3, .cells = &cells }},
+        .columns = 2,
+        .header_rows = 0,
+        .needs = &needs,
+    }};
+    try out.draw(&font, &paras, .{}, layout);
+    const a, const b, const c = out.hits.words[0..3].*;
+    try std.testing.expectEqual(a.y + font.line_height, c.y);
+    for ([_]book_model.Word{ b, c }) |under| {
+        const top: u32 = @intCast(under.y - font.line_height);
+        const middle: u32 = @intCast(under.x + @divTrunc(@as(i32, @intCast(under.w)), 2));
+        var inked: u32 = 0;
+        for (top..@intCast(under.y)) |y| {
+            inked += @intFromBool(out.pixels[y * test_page_size.width + middle] == 0);
+        }
+        try std.testing.expectEqual(layout.underline.thick_px, inked);
+    }
 }

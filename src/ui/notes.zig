@@ -7,6 +7,7 @@ const Font = @import("../gfx/font.zig").Font;
 const book_model = @import("../model/book.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const settings_model = @import("../model/settings.zig");
+const lines = @import("../layout/lines.zig");
 const text = @import("../layout/text.zig");
 
 pub const max_parts = 8;
@@ -32,7 +33,7 @@ const line_most = settings_model.sizes[settings_model.sizes.len - 1] *
 const text_gap = style.space.medium;
 const text_room_below = style.space.roomy;
 
-const layout = text.Layout{
+const layout = lines.Layout{
     .margin_x = margin,
     .margin_top = header + text_gap,
     .margin_bottom = text_room_below,

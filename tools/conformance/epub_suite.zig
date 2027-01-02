@@ -397,7 +397,7 @@ fn lay_out(
     const ttf = try std.Io.Dir.cwd().readFileAlloc(ctx.io, ctx.font, ctx.gpa, .limited(16 << 20));
     var font = try core.font.Font.init(ttf, settings.px(), 1);
     font.line_height = settings.line_height();
-    const layout: core.text.Layout = .{
+    const layout: core.lines.Layout = .{
         .margin_x = core.settings.margins[settings.margin],
         .margin_top = core.style.reading.top,
         .margin_bottom = core.style.reading.bottom,
@@ -407,6 +407,7 @@ fn lay_out(
             .above_foot_px = core.style.reading.underline_above_foot,
         },
         .images = .{ .ctx = pictures, .draw = Pictures.draw },
+        .tables = book.tables,
     };
     const screen = core.device.screen(core.device.target);
     const pixels = try ctx.gpa.alloc(u8, screen.width_px * screen.height_px);
@@ -419,7 +420,7 @@ fn lay_out(
         .stride = screen.width_px,
         .shapes = &shapes,
     };
-    const hits = try ctx.gpa.create(core.text.Hits);
+    const hits = try ctx.gpa.create(core.hits.Hits);
     var shown: Shown = .{};
     var position: Pos = .{};
     for (0..pages_max) |index| {
@@ -441,7 +442,7 @@ fn lay_out(
 fn note_words(
     ctx: *const common.Context,
     book: *const Book,
-    hits: *const core.text.Hits,
+    hits: *const core.hits.Hits,
     shown: *Shown,
 ) !void {
     assert(hits.word_count <= hits.words.len);

@@ -50,11 +50,20 @@ pub const Settled = struct {
     links: []const links.Link,
     inserts: []const book.Insert,
     cuts: []const book.Cut,
+    /// What was taken out of its text, until it's cleared: null for nothing.
+    taken: ?*const cuts.Cuts,
     /// The book hides it whole. It keeps its text, as it's still a paragraph (book.zig).
     hidden: bool,
     /// The size all of its text has, against the book's; null when it's of several, or none is
     /// shown.
     size: ?f32,
+
+    /// Where in its text byte `at` of it as it was read is.
+    pub fn place(settled: *const Settled, at: u32) u32 {
+        const moved = if (settled.taken) |taken| taken.moved(at) else at;
+        assert(moved <= at);
+        return @intCast(@min(moved, settled.text.len));
+    }
 };
 
 /// What the paragraph holds goes as it's cleared; how the markup sets its text, and what it
@@ -301,6 +310,7 @@ pub const Draft = struct {
             .links = d.links.items,
             .inserts = try d.settle_inserts(hidden),
             .cuts = left_out,
+            .taken = if (left_out.len > 0) &d.cuts else null,
             .hidden = hidden,
             .size = if (one_size) d.extent.size_most else null,
         };

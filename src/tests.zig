@@ -22,6 +22,7 @@ test {
     _ = @import("epub/gap.zig");
     _ = @import("epub/inline_svg.zig");
     _ = @import("epub/links.zig");
+    _ = @import("epub/numbers.zig");
     _ = @import("epub/package.zig");
     _ = @import("epub/paths.zig");
     _ = @import("epub/pictures.zig");
@@ -169,6 +170,7 @@ test {
     _ = @import("gfx/type1.zig");
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
+    _ = @import("model/table.zig");
     _ = @import("model/quick.zig");
     _ = @import("sys/zone.zig");
     _ = @import("screens/lock.zig");
@@ -243,6 +245,7 @@ test {
     _ = @import("ui/keyboard.zig");
     _ = @import("ui/search_sheet.zig");
     _ = @import("ui/pin_pad.zig");
+    _ = @import("layout/columns.zig");
     _ = @import("layout/hyphen.zig");
     _ = @import("model/journal.zig");
     _ = @import("ui/stats.zig");
@@ -285,6 +288,8 @@ test {
     _ = @import("sys/state.zig");
     _ = @import("sys/calls.zig");
     _ = @import("sys/dir.zig");
+    _ = @import("layout/hits.zig");
+    _ = @import("layout/lines.zig");
     _ = @import("layout/text.zig");
     _ = @import("ui/toolbar.zig");
     _ = @import("input/touch.zig");

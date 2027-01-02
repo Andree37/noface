@@ -11,6 +11,7 @@ const paginate = @import("paginate.zig");
 const check = @import("../../base/check.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const book_model = @import("../../model/book.zig");
+const Table = @import("../../model/table.zig").Table;
 const stats = @import("../../model/stats.zig");
 const settings_model = @import("../../model/settings.zig");
 const pagination = @import("pagination.zig");
@@ -24,6 +25,7 @@ const os = @import("../../sys/os.zig");
 const state = @import("../../sys/state.zig");
 const platform = @import("../../platform.zig");
 const file = @import("../../sys/file.zig");
+const hits_mod = @import("../../layout/hits.zig");
 const text = @import("../../layout/text.zig");
 const now_us = os.now_us;
 const unix_time = os.unix_time;
@@ -75,6 +77,7 @@ const near_steps_max = display.slots_count;
 pub const Session = struct {
     app: *app.App,
     paragraphs: []const book_model.Paragraph,
+    tables: []const Table,
     /// The hyphenation of the book's language, or none: the book's, never the App's.
     hyphenator: ?*const hyphen.Hyphenator,
     /// The book's pages, by its kind (pagination.zig).
@@ -349,9 +352,13 @@ pub const Session = struct {
         return true;
     }
 
-    /// The book's text as it's laid out: its paragraphs, and their hyphenation.
+    /// The book's text as it's laid out.
     pub fn book_text(s: *const Session) paginate.Text {
-        return .{ .paragraphs = s.paragraphs, .hyphenator = s.hyphenator };
+        return .{
+            .paragraphs = s.paragraphs,
+            .tables = s.tables,
+            .hyphenator = s.hyphenator,
+        };
     }
 
     /// How far in the reader's page is, from 0 on the first to 100 on the last, or null
@@ -509,11 +516,8 @@ pub const Session = struct {
         const page = a.display.page(drawing.slot.buf);
         const hits = &drawing.slot.hits;
         assert(a.layout.marks.len == 0);
-        assert(a.layout.hyphenator == null);
-        var layout = a.layout;
+        var layout = s.book_text().layout(a, s.page_end(index));
         layout.marks = s.notes.marks.items;
-        layout.hyphenator = s.hyphenator;
-        layout.stop = s.page_end(index);
         switch (s.paging.kind) {
             .fixed => |f| {
                 const para = s.paging.pages[index].para;
@@ -826,12 +830,12 @@ fn middle_of_word(w: book_model.Word) style.Point {
 }
 
 /// Whether a hit takes up room a finger can land on, as `touchable` for a word.
-fn has_room(h: text.Hit) bool {
+fn has_room(h: hits_mod.Hit) bool {
     return h.w > 0 and h.h > 0;
 }
 
 /// The middle of what a hit covers.
-fn middle_of(h: text.Hit) style.Point {
+fn middle_of(h: hits_mod.Hit) style.Point {
     assert(h.w > 0);
     assert(h.h > 0);
     return .{ .x = h.x + @divTrunc(h.w, 2), .y = h.y + @divTrunc(h.h, 2) };

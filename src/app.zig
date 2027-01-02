@@ -34,7 +34,7 @@ const Languages = @import("languages.zig").Languages;
 const clock = @import("base/clock.zig");
 const formats = @import("formats.zig");
 const quick_model = @import("model/quick.zig");
-const text = @import("layout/text.zig");
+const lines = @import("layout/lines.zig");
 const journal_model = @import("model/journal.zig");
 const hidden_pin = @import("model/hidden_pin.zig");
 const os = @import("sys/os.zig");
@@ -151,7 +151,7 @@ pub const App = struct {
     /// The status as last read, with the offset from UTC every local time is read with.
     quick: quick_model.Quick = .{},
     clock_minute: u64 = 0,
-    layout: text.Layout,
+    layout: lines.Layout,
     /// Hyphenation and dictionaries, by language (languages.zig).
     languages: Languages,
 

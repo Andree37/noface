@@ -55,6 +55,17 @@ pub const styled = "<h1 class=\"head\">The Letter from Ulm</h1>" ++
     "<ul class=\"plain\"><li>bread</li><li>apples</li></ul>" ++
     "<p>They wrote <q class=\"bare\">come soon</q>, and no more.</p>";
 
+/// A chapter of a table with a header and cells over several columns, and one in a list.
+pub const tables = "<h1>The Weather</h1><p>What each month was like by the river.</p>" ++
+    "<table><thead><tr><th>Month</th><th>Days of rain</th><th>What the gardener wrote</th>" ++
+    "</tr></thead><tbody><tr><td>January</td><td style=\"text-align: right\">11</td>" ++
+    "<td>Ice as far as the bridge, and nothing to do but mend the gate.</td></tr>" ++
+    "<tr><td>February</td><td style=\"text-align: right\">9</td><td>Snowdrops.</td></tr>" ++
+    "<tr><td>March</td><td colspan=\"2\">No notes were kept, the gardener being away all " ++
+    "month with his brother.</td></tr></tbody></table><p>And what to sow:</p>" ++
+    "<ul><li>early<table><tr><td>peas</td><td>in rows</td></tr><tr><td>beans</td>" ++
+    "<td>along the wall</td></tr></table></li></ul><p>The rest can wait.</p>";
+
 /// A drawing with words in it, a chapter of its own: labels beside and in its shapes, the
 /// lowest set first and along a slope, and room with none.
 pub const labelled_drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" " ++

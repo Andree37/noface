@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const page_ink = @import("page_ink.zig");
+const Table = @import("table.zig").Table;
 const list_marker = @import("../text/list_marker.zig");
 
 /// What a book's bytes say it is (formats.zig `kind`): one of the device family's own formats,
@@ -517,6 +518,8 @@ pub const Chapter = struct { title: []const u8, para: u32, depth: u8 };
 pub const Book = struct {
     paragraphs: []Paragraph,
     chapters: []Chapter = &.{},
+    /// Those whose rows are set in columns, in the text's order.
+    tables: []const Table = &.{},
     sections: u32,
     /// Its pages laid out by the file itself (a PDF): a paragraph a page, its text, the page
     /// drawn as the file draws it.
@@ -724,6 +727,8 @@ pub const Word = struct {
     /// Its box is its line's whole height, every letter inside it. False for a word in a PDF
     /// or a picture, whose letters may reach past its font's size (pdf/walk.zig).
     box_is_line: bool = true,
+    /// It's the first of a line, or of one in a table's column.
+    starts_line: bool = false,
 };
 
 /// The number of a book's first character: 1 since noface's first version, as saved IDs and

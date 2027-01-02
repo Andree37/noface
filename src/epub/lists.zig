@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
+const integer_in = @import("numbers.zig").integer_in;
 const list_marker = @import("../text/list_marker.zig");
 const book = @import("../model/book.zig");
 const shelves = @import("shelves.zig");
@@ -100,7 +101,7 @@ pub const Lists = struct {
         const list = &l.open_lists[l.depth - 1];
         const before = list.next;
         const numbered = list.item(counts, tag, marks) orelse return null;
-        assert(numbered.marker.number == before or number_in(tag, "value") != null);
+        assert(numbered.marker.number == before or integer_in(tag, "value") != null);
         return numbered;
     }
 };
@@ -125,7 +126,7 @@ const List = struct {
     ) error{OutOfMemory}!List {
         const ordered = std.mem.eql(u8, tag.name, "ol");
         assert(ordered or std.mem.eql(u8, tag.name, "ul"));
-        const start = number_in(tag, "start");
+        const start = integer_in(tag, "start");
         const reversed = ordered and xml.attribute(tag.attributes, "reversed") != null;
         const counted = if (reversed and start == null) try counts.add(alloc) else null;
         if (counted) |list| assert(counts.items.items[list] == 0);
@@ -144,7 +145,7 @@ const List = struct {
         assert(std.mem.eql(u8, tag.name, "li"));
         assert(l.step != 0);
         if (l.counted) |list| counts.items.items[list] += 1;
-        const own = number_in(tag, "value");
+        const own = integer_in(tag, "value");
         if (own != null) l.over = null;
         const number = own orelse l.next;
         l.next = number +| l.step;
@@ -156,13 +157,6 @@ const List = struct {
         return .{ .marker = .{ .style = style, .number = number }, .over = l.over };
     }
 };
-
-/// The whole number `tag`'s attribute `name` gives, or null for none, or for no number.
-fn number_in(tag: *const xml.Tag, name: []const u8) ?i32 {
-    const written = xml.attribute(tag.attributes, name) orelse return null;
-    assert(written.len <= tag.attributes.len);
-    return std.fmt.parseInt(i32, std.mem.trim(u8, written, xml.whitespace), 10) catch null;
-}
 
 /// How a list's items are marked by its tag: as its `type` says, else numbers for an
 /// ordered list and bullets for any other.

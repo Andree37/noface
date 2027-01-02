@@ -84,7 +84,7 @@ pub const Places = struct {
     /// Where each book's place and cover are, and the series set by hand.
     state_dir: []const u8,
     /// The index's folder.
-    dir: []const u8,
+    dir: [:0]const u8,
     /// How the index is read. Its heartbeat, of the launcher's watchdog, is beaten too through a
     /// build that may outlast its two minutes.
     reading: index.Reading,
@@ -245,8 +245,8 @@ const Build = struct {
     }
 };
 
-/// Builds the index in `places.dir` from the sources, afresh, and opens it, its header put in
-/// place last. Closes `last`, the index built before, whose books it reads first.
+/// Builds the index in `places.dir` from the sources, afresh, and opens it. Closes `last`, built
+/// before, whose books it reads first and whose files it leaves, its header replaced at the end.
 pub fn build(
     buffers: *const Buffers,
     arenas: *const Arenas,
@@ -270,12 +270,12 @@ pub fn build(
     defer b.by_title.reset();
     const start = scratch.mark();
     defer scratch.rewind(start);
+    const generation = generation_of(&sources, if (last) |ix| ix.header.generation() else null);
     try gather_books(&b, last);
     try b.by_path.finish();
     try add_books(&b);
     b.by_path.reset();
     try b.by_title.finish();
-    const generation = std.hash.Wyhash.hash(os.now_us(), std.mem.asBytes(&sources)) | 1;
     const built = try write_data(&b, generation);
     const built_from = if (b.incomplete) never_matching(sources) else sources;
     const header: index.Header = .of_build(generation, built, built_from);
@@ -285,31 +285,44 @@ pub fn build(
     return ix;
 }
 
+/// The number of a build of `sources` made now over build `last`, another than its.
+pub fn generation_of(sources: *const index.Sources, last: ?u64) u64 {
+    var hasher = std.hash.Wyhash.init(os.now_us());
+    hasher.update(std.mem.asBytes(sources));
+    const over: u64 = last orelse 0;
+    hasher.update(std.mem.asBytes(&over));
+    const generation = hasher.final() | 1;
+    assert(generation != last);
+    return generation;
+}
+
 /// Gathers all that's known of each book, by path, and closes `last`. A book in the cloud has
 /// no path, and is added at once. Fails when the hidden books can't be read.
 fn gather_books(b: *Build, last: ?*index.Index) !void {
     defer if (last) |ix| ix.close();
     assert(b.by_path.pushed == 0);
     b.hidden = try read_hidden(b);
+    const names_alone = b.scratch.live;
     if (last) |ix| try gather_last(b, ix);
     try gather_series(b);
     try gather_listed(b);
     try gather_walked(b);
     assert(b.failed == null);
+    assert(b.scratch.live == names_alone);
 }
 
-/// Writes the index's files from the books in order, and puts them in place.
+/// Writes the index's files from the books in order, each whole under its build's own name.
 fn write_data(b: *Build, generation: u64) !index.Header.Built {
     var records: file.Beside = undefined;
     var text: file.Beside = undefined;
     var coming: file.Beside = undefined;
     assert(b.by_title.step == .giving);
     const folder = b.places.dir;
-    try create_data(&records, folder, "records", generation, b.buffers.records);
+    try create_data(&records, folder, .records, generation, b.buffers.records);
     defer records.abandon();
-    try create_data(&text, folder, "text", generation, b.buffers.text);
+    try create_data(&text, folder, .text, generation, b.buffers.text);
     defer text.abandon();
-    try create_data(&coming, folder, "coming", generation, b.buffers.coming);
+    try create_data(&coming, folder, .coming, generation, b.buffers.coming);
     defer coming.abandon();
     var built: index.Header.Built = .{ .count = 0, .local = 0, .downloading = 0, .text_size = 0 };
     for (0..b.by_title.pushed) |i| {
@@ -354,17 +367,17 @@ fn never_matching(sources: index.Sources) index.Sources {
     return changed;
 }
 
-/// A new data file beside the one named `name` in `folder`, its head written.
+/// A new data file of build `generation` in `folder`, its head written.
 fn create_data(
     out: *file.Beside,
     folder: []const u8,
-    name: []const u8,
+    data: index.Data,
     generation: u64,
     buffer: []u8,
 ) !void {
-    assert(generation != 0);
+    assert(buffer.len > 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    try out.create(try path_in(&path_buffer, folder, name), buffer);
+    try out.create(try index.data_path(&path_buffer, folder, data, generation), buffer);
     const head = index.file_format.head(generation);
     out.writer.write(std.mem.asBytes(&head));
     assert(out.writer.size == index.file_head_bytes);
@@ -506,6 +519,8 @@ fn gather_listed(b: *Build) !void {
 fn gather_walked(b: *Build) !void {
     assert(b.places.documents.len > 0);
     assert(b.failed == null);
+    const start = b.scratch.mark();
+    defer b.scratch.rewind(start);
     const documents = b.places.documents;
     const alloc = b.scratch.allocator();
     const skipped = b.places.skipped_folders;

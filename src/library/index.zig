@@ -9,10 +9,29 @@ const unicode = @import("../text/unicode.zig");
 const catalog = @import("../model/catalog.zig");
 const sort_key = @import("../model/sort_key.zig");
 const file = @import("../sys/file.zig");
+const calls = @import("../sys/calls.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const saved_file = @import("../base/saved_file.zig");
 const test_paths = @import("../sys/test_paths.zig");
+
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.library);
+
+/// The files a build writes: the records, the texts, and the ids of the books coming down.
+pub const Data = enum { records, text, coming };
+
+/// The path in `dir` of the file of `data` that build `generation` wrote, a name no other has.
+pub fn data_path(
+    buffer: []u8,
+    dir: []const u8,
+    data: Data,
+    generation: u64,
+) error{NoSpaceLeft}![:0]const u8 {
+    assert(dir.len > 0);
+    assert(generation != 0);
+    return std.fmt.bufPrintSentinel(buffer, "{s}/{t}-{x:0>16}", .{ dir, data, generation }, 0);
+}
 
 /// A text field kept: a title, author or series is cut to this, at a whole character.
 pub const text_bytes_max: u32 = sort_key.text_bytes_max;
@@ -357,15 +376,15 @@ pub const Index = struct {
         var ix: Index = .{
             .dir = dir,
             .header = header,
-            .records_file = try open_data(dir, "records", generation, reading.records_window),
+            .records_file = try open_data(dir, .records, generation, reading.records_window),
             .text_file = undefined,
             .coming_file = undefined,
             .beats = .start(reading.heartbeat),
         };
         errdefer ix.records_file.close();
-        ix.text_file = try open_data(dir, "text", generation, reading.text_window);
+        ix.text_file = try open_data(dir, .text, generation, reading.text_window);
         errdefer ix.text_file.close();
-        ix.coming_file = try open_data(dir, "coming", generation, reading.records_window);
+        ix.coming_file = try open_data(dir, .coming, generation, reading.records_window);
         errdefer ix.coming_file.close();
         try ix.check_whole();
         return ix;
@@ -435,7 +454,8 @@ pub const Index = struct {
         if (!r.sound()) return error.Damaged;
         if (r.text_len == 0 or r.text_len > blob_bytes_max) return error.Damaged;
         if (r.text_offset < file_head_bytes) return error.Damaged;
-        if (r.text_offset > ix.text_file.size - r.text_len) return error.Damaged;
+        if (r.text_offset > ix.text_file.size) return error.Damaged;
+        if (r.text_len > ix.text_file.size - r.text_offset) return error.Damaged;
         try check_book(&r, try ix.read_from(&ix.text_file, r.text_offset, r.text_len));
     }
 
@@ -465,8 +485,7 @@ pub const Index = struct {
         return e;
     }
 
-    /// Book `id` without its texts, all empty, and so nothing said of its cover: for sorting
-    /// by its numbers first.
+    /// Book `id` without its texts, all empty, and so nothing said of its cover.
     pub fn numbers(ix: *Index, id: u32) catalog.Entry {
         const r = ix.record(id);
         const none: [8][:0]const u8 = @splat("");
@@ -512,7 +531,7 @@ pub const Index = struct {
         r.seal();
         r.invariants();
         var path_buffer: [files.path_bytes_max]u8 = undefined;
-        const path = try path_in(&path_buffer, ix.dir, "records");
+        const path = try data_path(&path_buffer, ix.dir, .records, ix.header.generation());
         if (!files.write_at(path, record_at(id), std.mem.asBytes(r))) return error.CantWrite;
         const now = ix.read_whole(&ix.records_file, record_at(id), @sizeOf(Record));
         if (!std.mem.eql(u8, now, std.mem.asBytes(r))) return error.CantWrite;
@@ -552,11 +571,51 @@ fn read_header(dir: []const u8) !Header {
     return header;
 }
 
+/// Removes the files in `dir`, the index's folder, but the header and those of the build it
+/// names: another build's, and what a noface stopped while building or sorting left.
+pub fn remove_others(dir: [:0]const u8) void {
+    const Others = struct {
+        dir: []const u8,
+        kept: [kept_max][:0]const u8 = undefined,
+        kept_count: u32 = 0,
+
+        const kept_max = 1 + std.enums.values(Data).len;
+
+        fn entry(others: *@This(), name: []const u8, is_dir: bool) void {
+            assert(name.len > 0);
+            if (is_dir) return;
+            var path_buffer: [files.path_bytes_max]u8 = undefined;
+            const path = path_in(&path_buffer, others.dir, name) catch return;
+            for (others.kept[0..others.kept_count]) |kept| {
+                if (std.mem.eql(u8, kept, path)) return;
+            }
+            files.remove(path);
+        }
+    };
+    assert(dir.len > 0);
+    var buffers: [Others.kept_max][files.path_bytes_max]u8 = undefined;
+    var others: Others = .{ .dir = dir };
+    others.kept[0] = path_in(&buffers[0], dir, "header") catch return;
+    others.kept_count = 1;
+    const built: ?Header = read_header(dir) catch null;
+    if (built) |header| {
+        for (std.enums.values(Data), buffers[1..], others.kept[1..]) |data, *buffer, *kept| {
+            kept.* = data_path(buffer, dir, data, header.generation()) catch return;
+        }
+        others.kept_count = Others.kept_max;
+    }
+    const listing = calls.each_entry(dir, &others, Others.entry);
+    if (listing != .whole) log.info("library: files left behind not all found", .{});
+}
+
 /// A data file of the index, checked to be of the build `generation`.
-fn open_data(dir: []const u8, name: []const u8, generation: u64, window: u32) !file.Window {
-    assert(generation != 0);
+fn open_data(dir: []const u8, data_of: Data, generation: u64, window: u32) !file.Window {
+    assert(window > 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    var data: file.Window = try .open(try path_in(&path_buffer, dir, name), window);
+    var data: file.Window = try .open(
+        try data_path(&path_buffer, dir, data_of, generation),
+        window,
+    );
     errdefer data.close();
     if (data.size < file_head_bytes) return error.Damaged;
     if (!file_format.holds(try data.at(0, file_head_bytes), generation)) return error.Damaged;
@@ -953,29 +1012,74 @@ fn test_check_path(path_len: u16) !void {
     std.mem.writeInt(u16, blob[0..2], path_len, .little);
     @memset(blob[16..][0..path_len], 'x');
     const blob_len: u32 = 16 + @as(u32, path_len) + 8;
+    try test_check_text(blob[0..blob_len], blob_len);
+}
+
+/// Whether an index of one book, its record giving its texts as `text_len` bytes, reads as whole
+/// with `text` all its text file has.
+fn test_check_text(text: []const u8, text_len: u32) !void {
+    assert(text.len <= blob_bytes_max);
     const e: catalog.Entry = .{ .path = "", .title = "", .author = "", .percent = 0, .last = 0 };
-    const r = record_of(&e, file_head_bytes, blob_len);
+    const r = record_of(&e, file_head_bytes, text_len);
     const built: Header.Built = .{
         .count = 1,
         .local = 1,
         .downloading = 0,
-        .text_size = file_head_bytes + blob_len,
+        .text_size = file_head_bytes + text.len,
     };
-    const head = file_format.head(1);
+    const generation = 1;
+    const head = file_format.head(generation);
     var dir_buffer: [64]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "index");
     defer test_paths.remove_folder(dir);
-    const names = [_][]const u8{ "records", "text", "coming" };
-    for (names, [_][]const u8{ std.mem.asBytes(&r), blob[0..blob_len], "" }) |name, bytes| {
+    const contents = [_][]const u8{ std.mem.asBytes(&r), text, "" };
+    for (std.enums.values(Data), contents) |data, bytes| {
         var whole: [file_head_bytes + blob_bytes_max]u8 = undefined;
         whole[0..file_head_bytes].* = std.mem.toBytes(head);
         @memcpy(whole[file_head_bytes..][0..bytes.len], bytes);
         var path_buffer: [96]u8 = undefined;
-        const path = try path_in(&path_buffer, dir, name);
+        const path = try data_path(&path_buffer, dir, data, generation);
         try std.testing.expect(file.write_small(path, whole[0 .. file_head_bytes + bytes.len]));
     }
-    var ix = try Index.open_as(dir, .{ .heartbeat = null }, .of_build(1, built, .{}));
+    var ix = try Index.open_as(dir, .{ .heartbeat = null }, .of_build(generation, built, .{}));
     ix.close();
+}
+
+test "a text file shorter than its one book's texts reads as damage" {
+    const all_empty: [16 + 8]u8 = @splat(0);
+    try test_check_text(&all_empty, all_empty.len);
+    try std.testing.expectError(error.Damaged, test_check_text(all_empty[0..1], all_empty.len));
+}
+
+test "what's in the index's folder but its header and its build's files is removed" {
+    var dir_buffer: [64]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "index-others");
+    defer test_paths.remove_folder(dir);
+    const built: Header.Built = .{ .count = 0, .local = 0, .downloading = 0, .text_size = 0 };
+    const generation = 0xab;
+    var header: Header = .of_build(generation, built, .{});
+    const left = [_][]const u8{
+        "records",                 "text-00000000000000ac", "coming-00000000000000ac.tmp",
+        "records-00000000000000a", "titles-0.run",          "header.tmp",
+    };
+    const its_own = [_][]const u8{
+        "records-00000000000000ab", "text-00000000000000ab", "coming-00000000000000ab",
+    };
+    var buffer: [96]u8 = undefined;
+    for (left ++ its_own) |name| {
+        try std.testing.expect(file.write_small(try path_in(&buffer, dir, name), "left"));
+    }
+    try write_header_to(dir, &header);
+    remove_others(dir);
+    for (left) |name| {
+        try std.testing.expect(!file.exists(try path_in(&buffer, dir, name)));
+    }
+    for (its_own) |name| try std.testing.expect(file.exists(try path_in(&buffer, dir, name)));
+    files.remove(try path_in(&buffer, dir, "header"));
+    remove_others(dir);
+    for (its_own) |name| {
+        try std.testing.expect(!file.exists(try path_in(&buffer, dir, name)));
+    }
 }
 
 test "a text longer than any kept reads as damage, built again, though its record is sound" {

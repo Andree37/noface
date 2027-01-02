@@ -2161,7 +2161,7 @@ const Browser = struct {
             if (last_look) b.watch_until = null;
             return b.reload_if_downloaded();
         }
-        if (!b.lib.catalog_changed()) return .nothing;
+        if (!b.lib.may_have_changed()) return .nothing;
         return b.reload_if_downloaded();
     }
 
@@ -2387,8 +2387,8 @@ const Browser = struct {
         return .{ .everything = .{} };
     }
 
-    /// The library read again when a watched book arrived or the catalog moved on, and its page
-    /// drawn when that changed the books shown. A book arrived is listed by a new build.
+    /// The library read again when a watched book arrived, the catalog moved on or a failed build
+    /// is due again, its page drawn when that changed the books shown.
     fn reload_if_downloaded(b: *Browser) Next {
         b.invariants();
         assert(b.over == .none);

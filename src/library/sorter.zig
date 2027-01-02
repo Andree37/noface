@@ -380,25 +380,6 @@ fn element_of(head: Head, bytes: []const u8) Element {
     };
 }
 
-/// Removes the run files in `folder` that a noface stopped while sorting left there.
-pub fn remove_left_behind(folder: [:0]const u8) void {
-    const Left = struct {
-        folder: []const u8,
-
-        fn entry(left: *@This(), name: []const u8, is_dir: bool) void {
-            if (is_dir or !std.mem.endsWith(u8, name, run_suffix)) return;
-            var path_buffer: [files.path_bytes_max]u8 = undefined;
-            const format = "{s}/{s}";
-            const parts = .{ left.folder, name };
-            files.remove(std.fmt.bufPrintSentinel(&path_buffer, format, parts, 0) catch return);
-        }
-    };
-    assert(folder.len > 0);
-    var left: Left = .{ .folder = folder };
-    const listing = calls.each_entry(folder, &left, Left.entry);
-    if (listing != .whole) log.info("library: run files left behind not all found", .{});
-}
-
 /// A key of the tests', and how many of their elements have one.
 const test_element_bytes = element_bytes(test_key_bytes, @sizeOf(u32));
 const test_key_bytes = 12;
@@ -529,19 +510,4 @@ test "a run cut short or damaged is an error, never read past" {
         try std.testing.expect(file.write_small(first, bytes));
         try std.testing.expectError(error.CantRead, s.finish());
     }
-}
-
-test "run files a noface stopped while sorting left behind are removed, and no other file" {
-    var folder_buffer: [64]u8 = undefined;
-    const folder = try test_paths.folder_path(&folder_buffer, "sorter-left");
-    defer test_paths.remove_folder(folder);
-    var buffer: [96]u8 = undefined;
-    for ([_][]const u8{ "titles-0.run", "titles-71.run", "records" }) |name| {
-        const path = try std.fmt.bufPrintSentinel(&buffer, "{s}/{s}", .{ folder, name }, 0);
-        try std.testing.expect(file.write_small(path, "left"));
-    }
-    remove_left_behind(folder);
-    try std.testing.expectEqual(0, try test_runs_in(folder));
-    const not_a_run = try std.fmt.bufPrintSentinel(&buffer, "{s}/records", .{folder}, 0);
-    try std.testing.expect(file.exists(not_a_run));
 }

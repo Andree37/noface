@@ -104,6 +104,29 @@ pub const Download = enum {
     /// The catalog changed: export the list and read it again to learn what did, if
     /// anything.
     catalog_changed,
+    /// The last build failed, and it's time to try again.
+    rebuild_due,
+};
+
+/// A build that failed: tried again after a gap, each twice the one before, up to
+/// `gap_us_max`.
+const FailedBuild = struct {
+    gap_us: u64,
+    due_us: u64,
+
+    const gap_us_min = std.time.us_per_min;
+    const gap_us_max = 32 * std.time.us_per_min;
+
+    /// A build that failed at `now`, after `last` failed: one tried ahead of its time leaves it.
+    fn after(last: ?FailedBuild, now: u64) FailedBuild {
+        const gap_us = if (last) |l| gap: {
+            if (now < l.due_us) return l;
+            break :gap @min(2 * l.gap_us, gap_us_max);
+        } else gap_us_min;
+        assert(gap_us >= gap_us_min);
+        assert(gap_us <= gap_us_max);
+        return .{ .gap_us = gap_us, .due_us = now + gap_us };
+    }
 };
 
 /// What tells two readings of the library apart on screen: the build, and how many books
@@ -282,6 +305,8 @@ const State = struct {
     /// A book the index has as coming down is whole: the next load builds the index again
     /// to list it as here, though nothing it's built from changed.
     build_again: bool = false,
+    /// The last build, if it failed: whatever it was for is still to be listed.
+    failed_build: ?FailedBuild = null,
     look: Look = .{},
     /// The ids of the books the look lets through, by rank in its order.
     arranged: sorter.Sorter,
@@ -297,10 +322,10 @@ const State = struct {
     /// The cover being made, the worker's while it's posted (`Library.make_cover`).
     cover_job: CoverJob = .{},
 
-    fn dir(s: *const State) []const u8 {
+    fn dir(s: *const State) [:0]const u8 {
         assert(s.dir_len > 0);
         assert(s.dir_len <= s.dir_buffer.len);
-        return s.dir_buffer[0..s.dir_len];
+        return s.dir_buffer[0..s.dir_len :0];
     }
 
     /// The index, when one is open.
@@ -364,18 +389,40 @@ pub const Library = struct {
     }
 
     /// Whether a download watched has arrived. The catalog changed at all counts too: a book may
-    /// come by a sync, or its flag be stuck. None without an index: the next reload builds one.
+    /// come by a sync, or its flag be stuck.
     pub fn watch_download(l: *Library) Download {
-        const s = l.state;
         assert(l.shared.in_use);
-        const ix = s.opened() orelse return .waiting;
+        if (l.rebuild_due()) return .rebuild_due;
+        const acted_on_already = l.state.failed_build != null;
+        if (!acted_on_already and l.download_whole()) return .arrived;
+        if (!l.catalog_changed()) return .waiting;
+        return .catalog_changed;
+    }
+
+    /// Whether a file the index has as coming is whole.
+    fn download_whole(l: *Library) bool {
+        assert(l.shared.in_use);
+        const ix = l.state.opened() orelse return false;
         assert(ix.header.downloading <= ix.header.records());
         for (0..ix.header.downloading) |i| {
             const id = ix.coming(@intCast(i));
-            if (l.sources.catalog.downloaded(ix.entry(id).path)) return .arrived;
+            if (l.sources.catalog.downloaded(ix.entry(id).path)) return true;
         }
-        if (!l.catalog_changed()) return .waiting;
-        return .catalog_changed;
+        return false;
+    }
+
+    /// Whether the last build failed long enough ago to try again: the next reload does.
+    fn rebuild_due(l: *const Library) bool {
+        assert(l.shared.in_use);
+        const failed = l.state.failed_build orelse return false;
+        assert(failed.due_us >= failed.gap_us);
+        return os.now_us() >= failed.due_us;
+    }
+
+    /// Whether reading the library again may list other books, no download being watched: cheap
+    /// enough for every tick.
+    pub fn may_have_changed(l: *const Library) bool {
+        return l.rebuild_due() or l.catalog_changed();
     }
 
     /// The catalog taken as seen as it was read just `before` an export. Read after one, it
@@ -392,8 +439,8 @@ pub const Library = struct {
     }
 
     /// Whether the device's catalog changed since the library was read, by its files' sizes
-    /// and times: cheap enough for every tick.
-    pub fn catalog_changed(l: *const Library) bool {
+    /// and times.
+    fn catalog_changed(l: *const Library) bool {
         assert(l.shared.in_use);
         return !std.meta.eql(CatalogFacts.read(), l.state.catalog_seen);
     }
@@ -456,6 +503,7 @@ pub const Library = struct {
             .listed => {
                 const listed: view.InPart = .{ .ix = ix, .part = .listed };
                 const place = catalog.pick_hero(listed) orelse return null;
+                assert(place < listed.count());
                 return listed.id(place);
             },
             .hidden => return null,
@@ -850,6 +898,7 @@ pub const Library = struct {
         s.ix = null;
         open_index(l.sources, s);
         l.lay_out();
+        if (s.ix == null) assert(l.count() == 0);
     }
 };
 
@@ -932,7 +981,7 @@ pub fn load(sources: Sources) !Library {
     s.* = .{ .arranged = undefined, .beats = .start(sources.reading.heartbeat) };
     const folder = try index_folder(&s.dir_buffer, sources.state_dir);
     make_folder(folder);
-    sorter.remove_left_behind(folder);
+    index.remove_others(folder);
     s.dir_len = @intCast(folder.len);
     s.arranged = arrangement(sources.shared.arenas[0], s, "arranged");
     sources.shared.in_use = true;
@@ -967,36 +1016,17 @@ fn open_index(sources: Sources, s: *State) void {
     scratch.restart();
     defer scratch.reset(.give_back);
     defer scratch.report();
-    const places: builder.Places = .{
-        .source = sources.catalog,
-        .documents = sources.documents,
-        .skipped_folders = platform.storage.skipped_folders,
-        .state_dir = sources.state_dir,
-        .dir = s.dir(),
-        .reading = sources.reading,
-        .cover = cover_size,
-        .kind_of = formats.kind,
-    };
+    const places = places_of(&sources, s.dir());
     const arenas = &sources.shared.arenas;
     assert(s.arranged.pushed == 0);
     defer for (arenas) |arena| sources.budget.region.?.empty_block(arena);
     const wanted = builder.sources_now(scratch, places);
-    var last: ?index.Index = index.Index.open(places.dir, places.reading) catch null;
-    if (last) |*ix| {
-        if (std.meta.eql(ix.header.sources, wanted) and !s.build_again) s.ix = ix.*;
-    }
-    if (s.ix == null) {
-        const was = if (last) |*ix| ix else null;
-        const t0 = os.now_us();
-        if (builder.build(&sources.shared.buffers, arenas, scratch, places, wanted, was)) |ix| {
-            const ms = (os.now_us() - t0) / std.time.us_per_ms;
-            log.info("library: index built, {d} books in {d} ms", .{ ix.header.count, ms });
-            s.ix = ix;
-            s.build_again = false;
-        } else |err| {
-            log.info("library: index not built ({s})", .{@errorName(err)});
-            s.ix = kept_index(&places, &wanted);
-        }
+    s.ix = index.Index.open(places.dir, places.reading) catch null;
+    const up_to_date = if (s.opened()) |ix| std.meta.eql(ix.header.sources, wanted) else false;
+    if (up_to_date and !s.build_again) {
+        s.failed_build = null;
+    } else {
+        build_index(sources, s, places, wanted);
     }
     const ix = s.opened() orelse return;
     const lists_every_book = std.meta.eql(ix.header.sources, wanted);
@@ -1007,6 +1037,45 @@ fn open_index(sources: Sources, s: *State) void {
     };
     mark_read_by_percent(ix, sources.state_dir);
     assert(s.arranged.pushed == 0);
+}
+
+/// Where the books of `sources` are, and `dir`, where their index is.
+fn places_of(sources: *const Sources, dir: [:0]const u8) builder.Places {
+    assert(dir.len > 0);
+    assert(sources.documents.len > 0);
+    return .{
+        .source = sources.catalog,
+        .documents = sources.documents,
+        .skipped_folders = platform.storage.skipped_folders,
+        .state_dir = sources.state_dir,
+        .dir = dir,
+        .reading = sources.reading,
+        .cover = cover_size,
+        .kind_of = formats.kind,
+    };
+}
+
+/// Builds `s`'s index from `wanted`, over the one open, if any. A build that fails is noted, to be
+/// tried again, and the index it was to replace opened again. Only one build's files are left.
+fn build_index(sources: Sources, s: *State, places: builder.Places, wanted: index.Sources) void {
+    assert(sources.scratch.live == 0);
+    const last = s.opened();
+    const t0 = os.now_us();
+    const shared = sources.shared;
+    const scratch = sources.scratch;
+    if (builder.build(&shared.buffers, &shared.arenas, scratch, places, wanted, last)) |ix| {
+        const ms = (os.now_us() - t0) / std.time.us_per_ms;
+        log.info("library: index built, {d} books in {d} ms", .{ ix.header.count, ms });
+        s.ix = ix;
+        s.build_again = false;
+        s.failed_build = null;
+    } else |err| {
+        s.failed_build = .after(s.failed_build, os.now_us());
+        log.info("library: index not built ({s})", .{@errorName(err)});
+        s.ix = kept_index(&places, &wanted);
+    }
+    index.remove_others(s.dir());
+    assert(s.ix != null or s.failed_build != null);
 }
 
 /// The index at `places` from before a build that failed, where it's whole still and hides the
@@ -1105,6 +1174,7 @@ fn test_page(library: *Library, page_index: u32) []catalog.Entry {
 /// A cover picture `bytes` long, made in `alloc`: a small gray PNG, and after its end,
 /// which a decoder never reads past, zeros up to a large cover's size.
 fn test_cover(alloc: std.mem.Allocator, bytes: u32) ![]u8 {
+    assert(bytes > 0);
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     var pixels: [test_cover_side * test_cover_side * 4 / 3]u8 = undefined;
@@ -1493,6 +1563,7 @@ test "a cover made beside while the library is read again is written to its book
 
 /// Every cover of `library`'s first page made, those made beside waited for one at a time.
 fn test_make_covers(library: *Library) !void {
+    assert(library.shared.in_use);
     const calls_max = 4 * test_covers_made;
     for (0..calls_max) |_| {
         if (!library.making_cover() and !test_covers_unmade(library, 0)) break;
@@ -1507,6 +1578,42 @@ fn test_fail_writes_to(path: [:0]const u8) !void {
     assert(!file.exists(path));
     try std.testing.expect(!os.failed(calls.mkdir(path, 0o755)));
 }
+
+/// The path in `buffer` of the file of `data` the next build of `library` writes, while the time
+/// stands still (`os.fake_us`).
+fn test_next_data(library: *const Library, buffer: []u8, data: index.Data) ![:0]const u8 {
+    assert(os.fake_us != null);
+    assert(library.sources.scratch.live == 0);
+    const folder = library.state.dir();
+    const places = places_of(&library.sources, folder);
+    const wanted = builder.sources_now(library.sources.scratch, places);
+    const last = if (library.state.ix) |*ix| ix.header.generation() else null;
+    return index.data_path(buffer, folder, data, builder.generation_of(&wanted, last));
+}
+
+/// The path in `buffer` of the file of `data` that `library` has open.
+fn test_open_data(library: *const Library, buffer: []u8, data: index.Data) ![:0]const u8 {
+    assert(library.shared.in_use);
+    assert(library.state.ix != null);
+    return index.data_path(buffer, library.state.dir(), data, library.shelf().generation);
+}
+
+/// How many files are in `library`'s index's folder.
+fn test_index_files(library: *const Library) !u32 {
+    const Count = struct {
+        fn entry(count: *u32, _: []const u8, is_dir: bool) void {
+            if (!is_dir) count.* += 1;
+        }
+    };
+    assert(library.shared.in_use);
+    var count: u32 = 0;
+    const listing = calls.each_entry(library.state.dir(), &count, Count.entry);
+    try std.testing.expectEqual(.whole, listing);
+    return count;
+}
+
+/// The files of a whole index: its header, and its build's.
+const test_index_files_whole = 1 + std.enums.values(index.Data).len;
 
 /// The folder `test_fail_writes_to` made taken away: the drive has room again.
 fn test_let_writes_to(path: [:0]const u8) !void {
@@ -2493,16 +2600,16 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
     test_arrange(&good, .author, .all, "");
     const count = good.count();
     const generation = good.shelf().generation;
-    good.deinit();
     var records_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const first_records = try test_open_data(&good, &records_buffer, .records);
+    good.deinit();
     var header_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const records_path = try t.data_path(&records_buffer, "library/records");
     const header_path = try t.data_path(&header_buffer, "library/header");
     const torn: [32]u8 = @splat(0x55);
     comptime assert(torn.len < @sizeOf(index.Record));
     const eighth_record_at = index.file_head_bytes + 7 * @sizeOf(index.Record);
     const damage = [_]struct { path: [:0]const u8, at: u64, bytes: []const u8 }{
-        .{ .path = records_path, .at = eighth_record_at, .bytes = &torn },
+        .{ .path = first_records, .at = eighth_record_at, .bytes = &torn },
         .{ .path = header_path, .at = 20, .bytes = "x" },
     };
     var last = generation;
@@ -2515,6 +2622,9 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
         try std.testing.expect(rebuilt.shelf().generation != last);
         last = rebuilt.shelf().generation;
     }
+    var whole = try load(t.sources);
+    const records_path = try test_open_data(&whole, &records_buffer, .records);
+    whole.deinit();
     const records = try file.map(records_path);
     const shorter = try std.testing.allocator.dupe(u8, records[0 .. records.len - 10]);
     file.unmap(records);
@@ -2524,9 +2634,12 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
     defer rebuilt.deinit();
     test_arrange(&rebuilt, .author, .all, "");
     try std.testing.expectEqual(count, rebuilt.count());
+    try std.testing.expect(rebuilt.shelf().generation != last);
 }
 
-test "a build whose files can't be put in place leaves the library empty, not crashed" {
+test "a first build that fails leaves the library empty, tried again once it's due" {
+    os.fake_us = std.time.us_per_s;
+    defer os.fake_us = null;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 5, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -2534,26 +2647,30 @@ test "a build whose files can't be put in place leaves the library empty, not cr
     try t.init(root, .in_turn);
     defer t.deinit();
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
-    var records_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try t.data_path(&dir_buffer, "library");
     try std.testing.expect(!os.failed(calls.mkdir(dir, 0o755)));
-    const records_path = try t.data_path(&records_buffer, "library/records");
-    try test_fail_writes_to(records_path);
+    var header_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const header_path = try t.data_path(&header_buffer, "library/header");
+    try test_fail_writes_to(header_path);
     var library = try load(t.sources);
     defer library.deinit();
     try std.testing.expect(library.state.ix == null);
     try std.testing.expectEqual(0, library.count());
-    try test_let_writes_to(records_path);
+    try std.testing.expectEqual(0, try test_index_files(&library));
+    try test_let_writes_to(header_path);
     test_arrange(&library, .title, .all, "");
-    try std.testing.expect(library.state.ix == null);
     try std.testing.expectEqual(Download.waiting, library.watch_download());
     try std.testing.expect(library.state.ix == null);
+    os.fake_us.? += FailedBuild.gap_us_min;
+    try std.testing.expectEqual(Download.rebuild_due, library.watch_download());
     library.reload(null);
-    try std.testing.expect(library.state.ix != null);
+    try std.testing.expectEqual(Download.waiting, library.watch_download());
     try std.testing.expectEqual(5, library.count() + @intFromBool(library.hero() != null));
 }
 
-test "a build that fails leaves the books it was to replace, and the next that goes through lists" {
+test "a build that fails at any file leaves the last in use, and the next that goes through lists" {
+    os.fake_us = std.time.us_per_s;
+    defer os.fake_us = null;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 5, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -2562,29 +2679,120 @@ test "a build that fails leaves the books it was to replace, and the next that g
     defer t.deinit();
     var library = try load(t.sources);
     defer library.deinit();
-    const names = [_][]const u8{ "records", "text", "coming", "header" };
-    for (names, 1..) |name, more| {
-        const before = library.local_count();
+    const Failure = struct { data: ?index.Data, as: []const u8 };
+    const failures = [_]Failure{
+        .{ .data = .records, .as = file.Beside.suffix }, .{ .data = .records, .as = "" },
+        .{ .data = .text, .as = file.Beside.suffix },    .{ .data = .text, .as = "" },
+        .{ .data = .coming, .as = file.Beside.suffix },  .{ .data = .coming, .as = "" },
+        .{ .data = null, .as = file.Beside.suffix },
+    };
+    for (failures, 1..) |failure, more| {
+        const before = library.shelf();
         var rows: [1 << 10]u8 = undefined;
         var w: std.Io.Writer = .fixed(&rows);
         for (0..5 + more) |i| try w.print("/mnt/us/documents/K{d}.azw3\tK{d}\tx\n", .{ i, i });
         try std.testing.expect(file.write_small(t.sources.catalog.path, w.buffered()));
-        var in_library: [32]u8 = undefined;
+        var target_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const target = if (failure.data) |data|
+            try test_next_data(&library, &target_buffer, data)
+        else
+            try t.data_path(&target_buffer, "library/header");
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const relative = try std.fmt.bufPrint(&in_library, "library/{s}.tmp", .{name});
-        const path = try t.data_path(&path_buffer, relative);
+        const parts = .{ target, failure.as };
+        const path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}{s}", parts, 0);
         try test_fail_writes_to(path);
         library.reload(null);
-        const data_replaced = std.mem.eql(u8, name, "header");
-        const shown: u32 = if (data_replaced) 0 else before;
-        try std.testing.expectEqual(shown, library.local_count());
+        try std.testing.expectEqual(before, library.shelf());
+        try std.testing.expectEqual(before.local, test_shown(&library));
+        try std.testing.expectEqual(test_index_files_whole, try test_index_files(&library));
         try test_let_writes_to(path);
         library.reload(null);
         try std.testing.expectEqual(5 + more, library.local_count());
+        try std.testing.expectEqual(test_index_files_whole, try test_index_files(&library));
     }
 }
 
+/// How many books `library` shows, the one to continue among them.
+fn test_shown(library: *const Library) u32 {
+    assert(library.state.look.filter == .all);
+    return library.count() + @intFromBool(library.hero() != null);
+}
+
+test "a download whose build fails is tried again after growing gaps, and listed once one can be" {
+    os.fake_us = std.time.us_per_s;
+    defer os.fake_us = null;
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 0, 1 << 10);
+    defer test_paths.remove_folder(root);
+    var t: TestLibrary = undefined;
+    try t.init(root, .in_turn);
+    defer t.deinit();
+    var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const book = try path_in(&book_buffer, root, "documents/B.kfx");
+    var row_buffer: [400]u8 = undefined;
+    const row = try std.fmt.bufPrint(&row_buffer, "{s}\tB\tx\t0\t0\t0\t\t0\t2\n", .{book});
+    try std.testing.expect(file.write_small(t.sources.catalog.path, row));
+    var library = try load(t.sources);
+    defer library.deinit();
+    try std.testing.expect(file.write_small(book, test_whole_book));
+    try std.testing.expectEqual(Download.arrived, library.watch_download());
+    var header_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const header_path = try t.data_path(&header_buffer, "library/header.tmp");
+    try test_fail_writes_to(header_path);
+    library.arrived();
+    library.reload(null);
+    var gap_us: u64 = FailedBuild.gap_us_min;
+    for (0..8) |_| {
+        try std.testing.expectEqual(1, library.downloading_count());
+        try std.testing.expectEqual(Download.waiting, library.watch_download());
+        os.fake_us.? += gap_us - 1;
+        library.reload(null);
+        try std.testing.expectEqual(Download.waiting, library.watch_download());
+        os.fake_us.? += 1;
+        try std.testing.expect(library.may_have_changed());
+        try std.testing.expectEqual(Download.rebuild_due, library.watch_download());
+        library.reload(null);
+        gap_us = @min(2 * gap_us, FailedBuild.gap_us_max);
+    }
+    try std.testing.expectEqual(FailedBuild.gap_us_max, gap_us);
+    try test_let_writes_to(header_path);
+    os.fake_us.? += gap_us;
+    try std.testing.expectEqual(Download.rebuild_due, library.watch_download());
+    library.reload(null);
+    try std.testing.expectEqual(0, library.downloading_count());
+    try std.testing.expectEqual(1, library.local_count());
+    try std.testing.expect(!library.may_have_changed());
+    try std.testing.expectEqual(Download.waiting, library.watch_download());
+}
+
+test "a build holds nothing of the folders it walked" {
+    const folders = 40;
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 0, 1 << 10);
+    defer test_paths.remove_folder(root);
+    var t: TestLibrary = undefined;
+    try t.init(root, .in_turn);
+    defer t.deinit();
+    const data = try test_epub(std.testing.allocator, "Inside", 1 << 10, null);
+    defer std.testing.allocator.free(data);
+    for (0..folders) |i| {
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/documents/{d}", .{
+            root, i,
+        }, 0);
+        try std.testing.expect(!os.failed(calls.mkdir(folder, 0o755)));
+        var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const book = try path_in(&book_buffer, folder, "Inside.epub");
+        try std.testing.expect(file.write_small(book, data));
+    }
+    var library = try load(t.sources);
+    defer library.deinit();
+    try std.testing.expectEqual(folders, library.local_count());
+}
+
 test "a build that fails shows no book hidden since the last" {
+    os.fake_us = std.time.us_per_s;
+    defer os.fake_us = null;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 5, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -2597,7 +2805,7 @@ test "a build that fails shows no book hidden since the last" {
     const hidden_path = try hidden.file_path(&hidden_buffer, t.sources.state_dir);
     try std.testing.expect(file.write_small(hidden_path, "/mnt/us/documents/Kindle 1.azw3\n"));
     var text_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const text_path = try t.data_path(&text_buffer, "library/text.tmp");
+    const text_path = try test_next_data(&library, &text_buffer, .text);
     try test_fail_writes_to(text_path);
     library.reload(null);
     try std.testing.expect(library.state.ix == null);
@@ -2620,19 +2828,17 @@ test "a build through the least memory writes the same index as through all of i
     const whole = t.shared.arenas;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const names = [_][]const u8{ "records", "text", "coming" };
-    var written: [names.len][2][]const u8 = undefined;
+    const all_data = std.enums.values(index.Data);
+    var written: [all_data.len][2][]const u8 = undefined;
     for ([_]builder.Arenas{ whole, test_least_of(whole) }, 0..) |lent, round| {
         t.shared.arenas = lent;
         var library = try load(t.sources);
         defer library.deinit();
         library.arrived();
         library.reload(null);
-        for (names, &written) |name, *rounds| {
-            var in_library: [32]u8 = undefined;
+        for (all_data, &written) |data_of, *rounds| {
             var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-            const relative = try std.fmt.bufPrint(&in_library, "library/{s}", .{name});
-            const data = try file.map(try t.data_path(&path_buffer, relative));
+            const data = try file.map(try test_open_data(&library, &path_buffer, data_of));
             defer file.unmap(data);
             rounds[round] = try arena.allocator().dupe(u8, data[index.file_head_bytes..]);
         }

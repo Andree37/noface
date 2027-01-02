@@ -825,19 +825,24 @@ macroblocks at a time, its luma alone, its chroma read past.
 the head of its version and the build it's part of (`base/saved_file.zig`): `records`, a
 record of fixed size for each book, those listed and then those hidden, each part in order
 by title, so nothing that looks through the books listed meets a hidden one; `text`, each
-book's texts; `coming`, the ids of the books coming down; and `header`, written last, so a
-build cut short leaves the old index or none. The user drive's
-FUSE file system faults on a mapped file that's renamed over, so an index is closed before a
-build's files take its place. An index is checked whole as it's opened. After that only
-noface writes it, a record at a time.
+book's texts; `coming`, the ids of the books coming down; and `header`. The first three
+have their build's number in their names, so a build's files never replace another's. The
+header names the build in use and is put in place last, in one step, which switches from
+the old files to the new. What's in the folder of any other build is then removed
+(`index.remove_others`), and again as the library is opened, for one a build was cut short
+in. An index is checked whole as it's opened. After that only noface writes it, a record
+at a time.
 
-It takes any number of books. The files are read through windows, each a range of the file
-mapped at a time (`sys/file.zig` `Window`), so a file longer than its window costs no more
-address space, and one that fits is mapped once. Texts read through one are good until the
-next book's are read: what's kept longer is copied (`index.Slot`). A window about to move
-beats the watchdog's heartbeat, as every pass over a large library moves them. What bounds
-a library is the drive: a build needs room for the new index beside the old, and for its
-run files, and one that can't be written whole fails.
+It has no limit of its own on books but its ids, 32 bits each. The files are read through
+windows, each a range of the file mapped at a time (`sys/file.zig` `Window`), so a file
+longer than its window costs no more address space, and one that fits is mapped once.
+Texts read through one are good until the next book's are read: what's kept longer is
+copied (`index.Slot`). A window about to move beats the watchdog's heartbeat, as every
+pass over a large library moves them. What bounds a library is the drive: a build needs
+room for the new index beside the old, and for its run files, each of 1 GiB at most, and
+each file must be one the drive's file system can hold. Where that's 4 GiB less a byte, as
+on vfat, `records` ends at about 48.8 million books, 88 bytes each, and `text` sooner when
+a book's texts take more. A build that can't be written whole fails.
 
 A build (`builder.zig`) sorts twice, each time by keys that compare as bytes
 (`model/sort_key.zig`), in memory of fixed size (`sorter.zig`): what doesn't fit is written
@@ -846,8 +851,13 @@ screens sort what they show the same way (`view.zig`), by numbers alone in most 
 ids already go by title, and find a page's books by their rank. In a build, first
 everything known of a book is brought together by its path: what the last build kept of it,
 its series set by hand, its row of the device's list, and its file as the walk found it.
-Then each book is sorted by title, and its place in that order is its id. A build that
-fails leaves the last index shown, unless the books hidden have changed since.
+Then each book is sorted by title, and its place in that order is its id.
+
+A build that fails, wherever it does, leaves the last index in use, unless the books hidden
+have changed since: then none is shown. The library keeps when it failed (`FailedBuild` in
+`screens/books.zig`) and tries again by itself after a minute, then after gaps twice as long
+each, up to about half an hour. A download that arrived waits for that too, and a change to
+the device's catalog doesn't.
 
 An index is built again when what it was built from has changed (`index.Sources`): the size
 and time of the device's list and of the series and hidden books' files, and the paths of
@@ -1006,10 +1016,11 @@ A file noface keeps is written beside the old one, synced, and only then renamed
 (`sys/file.zig` `Beside`): renamed first, a power cut could leave the name over contents
 never written, and the old gone. The folder is synced after, so the name is the new
 file's; if that fails the file is in place all the same, and a power cut loses only the
-newest save. A file on the user drive (vfat behind FUSE) that's renamed over while mapped
-faults the program on its next read of the mapping, so a file noface may replace while
-it's in use is read into memory, and the library's index, which is mapped, is closed
-before its new files are put in place.
+newest save. A file on the user drive (behind FUSE, vfat on some models) that's renamed
+over while mapped faults the program on its next read of the mapping, so a file noface may
+replace while it's in use is read into memory. The library's index, which is mapped, is
+never renamed over: a new one's files have other names, and the old one's are removed once
+it's closed.
 
 ## How the screen is refreshed
 

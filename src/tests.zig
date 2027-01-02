@@ -22,6 +22,7 @@ test {
     _ = @import("epub/gap.zig");
     _ = @import("epub/inline_svg.zig");
     _ = @import("epub/links.zig");
+    _ = @import("epub/numbers.zig");
     _ = @import("epub/package.zig");
     _ = @import("epub/paths.zig");
     _ = @import("epub/pictures.zig");
@@ -287,6 +288,8 @@ test {
     _ = @import("sys/state.zig");
     _ = @import("sys/calls.zig");
     _ = @import("sys/dir.zig");
+    _ = @import("layout/hits.zig");
+    _ = @import("layout/lines.zig");
     _ = @import("layout/text.zig");
     _ = @import("ui/toolbar.zig");
     _ = @import("input/touch.zig");

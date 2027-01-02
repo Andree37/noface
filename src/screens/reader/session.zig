@@ -25,6 +25,7 @@ const os = @import("../../sys/os.zig");
 const state = @import("../../sys/state.zig");
 const platform = @import("../../platform.zig");
 const file = @import("../../sys/file.zig");
+const hits_mod = @import("../../layout/hits.zig");
 const text = @import("../../layout/text.zig");
 const now_us = os.now_us;
 const unix_time = os.unix_time;
@@ -829,12 +830,12 @@ fn middle_of_word(w: book_model.Word) style.Point {
 }
 
 /// Whether a hit takes up room a finger can land on, as `touchable` for a word.
-fn has_room(h: text.Hit) bool {
+fn has_room(h: hits_mod.Hit) bool {
     return h.w > 0 and h.h > 0;
 }
 
 /// The middle of what a hit covers.
-fn middle_of(h: text.Hit) style.Point {
+fn middle_of(h: hits_mod.Hit) style.Point {
     assert(h.w > 0);
     assert(h.h > 0);
     return .{ .x = h.x + @divTrunc(h.w, 2), .y = h.y + @divTrunc(h.h, 2) };

@@ -52,7 +52,7 @@ const sample_title = "A sample book title";
 const sample_page_index = 36;
 const sample_page_count = 280;
 /// A body page's layout, as the reader sets one.
-const body_layout = text.Layout{
+const body_layout = core.lines.Layout{
     .margin_x = core.settings.margins[(core.settings.Settings{}).margin],
     .margin_top = core.style.reading.top,
     .margin_bottom = core.style.reading.bottom,

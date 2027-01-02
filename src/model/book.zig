@@ -727,6 +727,8 @@ pub const Word = struct {
     /// Its box is its line's whole height, every letter inside it. False for a word in a PDF
     /// or a picture, whose letters may reach past its font's size (pdf/walk.zig).
     box_is_line: bool = true,
+    /// It's the first of a line, or of one in a table's column.
+    starts_line: bool = false,
 };
 
 /// The number of a book's first character: 1 since noface's first version, as saved IDs and

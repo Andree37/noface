@@ -114,11 +114,12 @@ pub fn draw(page: Page, selected: []const book_model.Word) void {
     page.disc(end.x, end.y, handle_radius, style.black);
 }
 
-/// Whether word `next` is after `before` along its line.
+/// Whether word `next` is after `before` along its line, in the same column.
 fn goes_on(before: book_model.Word, next: book_model.Word) bool {
     assert(before.w > 0);
     assert(next.w > 0);
-    return next.y == before.y and next.h == before.h and next.x >= before.x + before.w;
+    const same_line = next.y == before.y and next.h == before.h and !next.starts_line;
+    return same_line and next.x >= before.x + before.w;
 }
 
 pub const Band = struct { top: u32, height: u32 };
@@ -206,6 +207,33 @@ test "words chosen up the page and back along a line are underlined, all in the 
         const inside = row >= b.top and row < b.top + b.height;
         const inked = std.mem.indexOfScalar(u8, pixels[row * side ..][0..side], 0) != null;
         if (inked) try std.testing.expect(inside);
+    }
+}
+
+test "a selection over two columns leaves the gap between them without a line" {
+    const gap_row: u32 = @intCast(word(0, 0).h - style.stroke - 1);
+    const apart = 3 * style.space.wide;
+    const room = handle_reach + handle_radius;
+    var words = [_]book_model.Word{ word(room, room), word(room + apart, room) };
+    const side: u32 = @intCast(2 * room + 2 * apart);
+    const pixels = try std.testing.allocator.alloc(u8, side * side);
+    defer std.testing.allocator.free(pixels);
+    var shapes: page_mod.Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page: Page = .{
+        .buf = pixels,
+        .width = side,
+        .height = side,
+        .stride = side,
+        .shapes = &shapes,
+    };
+    const between: u32 = @intCast(room + @divTrunc(words[0].w + apart, 2));
+    const at = (@as(u32, @intCast(room)) + gap_row) * side + between;
+    for ([_]bool{ false, true }) |starts_line| {
+        words[1].starts_line = starts_line;
+        @memset(pixels, 0xff);
+        draw(page, &words);
+        try std.testing.expectEqual(starts_line, pixels[at] == 0xff);
     }
 }
 

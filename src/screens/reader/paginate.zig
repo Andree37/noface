@@ -7,6 +7,7 @@ const app = @import("../../app.zig");
 const book_model = @import("../../model/book.zig");
 const Table = @import("../../model/table.zig").Table;
 const check = @import("../../base/check.zig");
+const lines = @import("../../layout/lines.zig");
 const text = @import("../../layout/text.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 
@@ -18,7 +19,7 @@ pub const Text = struct {
     hyphenator: ?*const hyphen.Hyphenator,
 
     /// `a`'s layout for it, its page ending at `stop` at the latest.
-    pub fn layout(t: *const Text, a: *const app.App, stop: ?book_model.Pos) text.Layout {
+    pub fn layout(t: *const Text, a: *const app.App, stop: ?book_model.Pos) lines.Layout {
         assert(a.layout.hyphenator == null);
         assert(a.layout.tables.len == 0);
         var own = a.layout;

@@ -26,7 +26,7 @@ const Page = core.page.Page;
 const memory = core.memory;
 
 /// Words a page's hits hold, as the reader's: those past it aren't found by a tap.
-const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
+const words_max = @typeInfo(@FieldType(core.hits.Hits, "words")).array.len;
 /// Times the document is opened alone, for its time: the reader opens it once.
 const opens = 3;
 /// The slowest pages listed.

@@ -65,7 +65,7 @@ pub const Table = struct {
     rows: []const Row,
     /// Two at least, each with a cell that starts in it.
     columns: u8,
-    /// How many of its first rows are its header.
+    /// How many of its first rows are its header: fewer than it has.
     header_rows: u32,
     /// By how many columns they're over, the fewest first.
     needs: []const Need,
@@ -83,20 +83,20 @@ pub const Table = struct {
         return table.from() <= para;
     }
 
-    /// Its row that paragraph `para` is in, if one is.
-    pub fn row_with(table: *const Table, para: u32) ?*const Row {
+    /// Which of its rows paragraph `para` is in, if one is.
+    pub fn row_with(table: *const Table, para: u32) ?u32 {
         assert(table.rows.len > 0);
         const begun = std.sort.partitionPoint(Row, table.rows, para, Row.starts_by);
         if (begun == 0) return null;
-        const row = &table.rows[begun - 1];
-        return if (para < row.to) row else null;
+        const index: u32 = @intCast(begun - 1);
+        return if (para < table.rows[index].to) index else null;
     }
 
     /// Asserts what holds of it in a book of `paragraphs`.
     pub fn check(table: *const Table, paragraphs: []const book.Paragraph) void {
         assert(table.columns > 1);
         assert(table.columns <= columns_max);
-        assert(table.header_rows <= table.rows.len);
+        assert(table.header_rows < table.rows.len);
         assert(table.to() <= paragraphs.len);
         var row_to: u32 = 0;
         for (table.rows) |*row| {
@@ -110,7 +110,11 @@ pub const Table = struct {
                 assert(cell.from.byte <= paragraphs[cell.from.para].text.len);
             }
         }
-        for (table.needs) |*need| assert(need.column + need.span <= table.columns);
+        for (table.needs) |*need| {
+            assert(need.column + need.span <= table.columns);
+            assert(need.words.len > 0);
+            for (need.words) |*words| assert(paragraphs[words.para].flows());
+        }
     }
 };
 
@@ -137,9 +141,9 @@ test "a paragraph's table and row are found, and none for one between rows or ta
     };
     const want = [_]?struct { u32, ?u32 }{
         null,         null,
-        .{ 0, 2 },    .{ 0, 2 },
-        .{ 0, null }, .{ 0, 5 },
-        .{ 1, 6 },    null,
+        .{ 0, 0 },    .{ 0, 0 },
+        .{ 0, null }, .{ 0, 1 },
+        .{ 1, 0 },    null,
     };
     for (want, 0..) |expected, index| {
         const para: u32 = @intCast(index);
@@ -147,7 +151,6 @@ test "a paragraph's table and row are found, and none for one between rows or ta
         try std.testing.expectEqual(expected == null, table == null);
         const in = expected orelse continue;
         try std.testing.expectEqual(&tables[in[0]], table.?);
-        const row = table.?.row_with(para);
-        try std.testing.expectEqual(in[1], if (row) |found| found.from else null);
+        try std.testing.expectEqual(in[1], table.?.row_with(para));
     }
 }

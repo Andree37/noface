@@ -7,7 +7,7 @@ const page_mod = @import("gfx/page.zig");
 const Page = page_mod.Page;
 const platform = @import("platform.zig");
 const epd = @import("epd/screen.zig");
-const text = @import("layout/text.zig");
+const hits_mod = @import("layout/hits.zig");
 const library = @import("ui/library.zig");
 const style = @import("ui/style.zig");
 const page_cache = @import("layout/page_cache.zig");
@@ -27,7 +27,7 @@ const flash_bar_px = style.flash_bar;
 pub const Slot = struct {
     page: ?u32 = null,
     buf: []u8,
-    hits: text.Hits = .{},
+    hits: hits_mod.Hits = .{},
     /// How many times a page has been drawn into it, so pixels lent from it are known
     /// stale once another is (`Backdrop`).
     drawn: u32 = 0,

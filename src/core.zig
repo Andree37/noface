@@ -49,6 +49,8 @@ pub const opds_catalogs = @import("opds_catalogs.zig");
 /// When noface turns Wi-Fi off for reading, and how long Wi-Fi is given to connect.
 pub const wifi_pause = @import("model/wifi_pause.zig");
 pub const text = @import("layout/text.zig");
+pub const lines = @import("layout/lines.zig");
+pub const hits = @import("layout/hits.zig");
 pub const cover = @import("gfx/image.zig");
 pub const font = @import("gfx/font.zig");
 pub const page = @import("gfx/page.zig");

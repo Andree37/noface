@@ -124,7 +124,9 @@ a size or a typeface finds them, and the words counted once for all of them.
   next (epub/gap.zig), past what most of its paragraphs have, which is the reader's own;
   a heading of several lines keeps them together. And a paragraph's first line starts
   where its `text-indent` says, out to the left for verse, unless that's where most of
-  the book's do, which is the reader's own.
+  the book's do, which is the reader's own. And text is set in the letters its
+  `text-transform` asks for, pages start where the book has them, and what's floated to the
+  right, a verse's number say, is kept apart from the words by it.
 
 ## A PDF's text and measures
 

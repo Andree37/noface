@@ -52,6 +52,9 @@ const block_names = [_][]const u8{
 const bold_names = [_][]const u8{ "b", "strong" };
 const italic_names = [_][]const u8{ "i", "em", "cite" };
 
+const underlined_names = [_][]const u8{ "u", "ins" };
+const struck_names = [_][]const u8{ "s", "strike", "del" };
+
 /// Tags whose text is set above its line, or under it.
 pub const raised_names = [_][]const u8{"sup"};
 pub const lowered_names = [_][]const u8{"sub"};
@@ -109,6 +112,8 @@ pub fn heading_style(name: []const u8) ?Said {
 pub fn tag_style(name: []const u8, in_heading: bool) Said {
     if (eql_any(name, &bold_names)) return .{ .bold = .{ .value = true } };
     if (eql_any(name, &italic_names)) return .{ .italic = .{ .value = true } };
+    if (eql_any(name, &underlined_names)) return .{ .lines = .{ .under = true } };
+    if (eql_any(name, &struck_names)) return .{ .lines = .{ .through = true } };
     if (lists.is_list(name)) return .{ .marks = .{ .value = .tagged } };
     if (std.mem.eql(u8, name, "blockquote")) return quotation_style;
     if (in_heading) return .{};

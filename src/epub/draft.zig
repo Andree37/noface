@@ -22,6 +22,8 @@ pub const Setting = struct {
     bold: ?bool = null,
     italic: ?bool = null,
     small_caps: ?bool = null,
+    case: ?book.Case = null,
+    lines: ?book.Lines = null,
     level: book.Level = .base,
 };
 
@@ -65,6 +67,8 @@ pub const Draft = struct {
     links: std.ArrayList(links.Link) = .empty,
     /// What the markup shows beside the text so far (book.zig `Insert`).
     inserts: std.ArrayList(Shown) = .empty,
+    /// Where text set apart from what's beside it starts and ends.
+    edges: std.ArrayList(u32) = .empty,
     /// What's left out of the text as it's settled.
     cuts: cuts.Cuts = .{},
     extent: Extent = .{},
@@ -122,6 +126,8 @@ pub const Draft = struct {
             .bold = d.setting.bold,
             .italic = d.setting.italic,
             .small_caps = d.setting.small_caps,
+            .case = d.setting.case,
+            .lines = d.setting.lines,
             .level = d.setting.level,
         });
     }
@@ -247,6 +253,13 @@ pub const Draft = struct {
         assert(d.inserts.items.len > 0);
     }
 
+    /// What comes before here and after it are kept apart, as two spaces do, where they'd touch.
+    pub fn set_apart(d: *Draft) !void {
+        if (d.edges.getLastOrNull()) |last| assert(last <= d.length());
+        try d.edges.append(d.alloc, d.length());
+        assert(d.edges.items.len > 0);
+    }
+
     /// Shows `text` after what came last, closing what an insert before it opened: neither
     /// round nothing.
     pub fn insert_closing(d: *Draft, text: []const u8) !void {
@@ -300,6 +313,7 @@ pub const Draft = struct {
         d.runs.clearRetainingCapacity();
         d.links.clearRetainingCapacity();
         d.inserts.clearRetainingCapacity();
+        d.edges.clearRetainingCapacity();
         d.cuts.clear();
         d.extent = .{};
         if (d.hidden_start != null) d.hidden_start = 0;
@@ -325,7 +339,7 @@ pub const Draft = struct {
         return before - after;
     }
 
-    /// Takes the cuts out of the text, its runs, links and inserts moved with what's left;
+    /// Takes the cuts out of the text, its runs, links, inserts and edges moved with the rest;
     /// what went, for the paragraph to keep.
     fn take_cuts(d: *Draft) ![]const book.Cut {
         assert(d.extent.shown_end > 0);
@@ -333,6 +347,7 @@ pub const Draft = struct {
         d.move_ranges(book.Run, d.runs.items);
         d.move_ranges(links.Link, d.links.items);
         for (d.inserts.items) |*shown| shown.insert.at = d.cuts.moved(shown.insert.at);
+        for (d.edges.items) |*edge| edge.* = d.cuts.moved(edge.*);
         d.text.shrinkRetainingCapacity(d.cuts.take(d.text.items));
         const trimmed = d.trim_end();
         assert(!d.is_empty());
@@ -353,7 +368,7 @@ pub const Draft = struct {
     fn settle_inserts(d: *const Draft, hidden: bool) ![]const book.Insert {
         const text = d.text.items;
         assert(text.len > 0);
-        const settled = try d.alloc.alloc(book.Insert, d.inserts.items.len);
+        const settled = try d.alloc.alloc(book.Insert, d.inserts.items.len + d.edges.items.len);
         var kept: u32 = 0;
         for (d.inserts.items) |*noted| {
             if (noted.hidden and !hidden) continue;
@@ -371,9 +386,30 @@ pub const Draft = struct {
             settled[kept] = .{ .at = at, .side = shown.side, .text = shown.text };
             kept += 1;
         }
+        kept += d.settle_edges(settled[kept..]);
         assert(kept <= settled.len);
         std.sort.block(book.Insert, settled[0..kept], {}, comes_first);
         return settled[0..kept];
+    }
+
+    /// The room at each of the text's edges that touches what's beside it, into `rooms`, after
+    /// what ends there; how many.
+    fn settle_edges(d: *const Draft, rooms: []book.Insert) u32 {
+        const text = d.text.items;
+        assert(rooms.len >= d.edges.items.len);
+        var count: u32 = 0;
+        var last: u32 = 0;
+        for (d.edges.items) |edge| {
+            assert(edge >= last);
+            if (edge == last or edge >= text.len) continue;
+            last = edge;
+            if (text[edge - 1] == ' ' or text[edge] == ' ') continue;
+            const room = no_break_space ++ no_break_space;
+            rooms[count] = .{ .at = edge, .side = .after, .text = room };
+            count += 1;
+        }
+        assert(count <= rooms.len);
+        return count;
     }
 
     fn comes_first(_: void, a: book.Insert, b: book.Insert) bool {

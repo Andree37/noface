@@ -43,6 +43,8 @@ pub const Look = struct {
     italic: bool = false,
     /// Its small letters set as small capitals.
     small_caps: bool = false,
+    case: Case = .own,
+    lines: Lines = .{},
     /// Index into `size_scales`.
     size: u8 = normal_size,
     alignment: Alignment = .auto,
@@ -64,6 +66,21 @@ pub const Look = struct {
     rule_before: bool = false,
 
     pub const Alignment = enum { auto, left, center, right, justify };
+};
+
+/// The letters text is shown in, whatever it's written in: as it is, all capitals, none, or
+/// each word's first.
+pub const Case = enum { own, upper, lower, title };
+
+/// The lines drawn along text: under it, and through it.
+pub const Lines = packed struct(u2) {
+    under: bool = false,
+    through: bool = false,
+
+    pub fn with(lines: Lines, more: Lines) Lines {
+        const both: u2 = @as(u2, @bitCast(lines)) | @as(u2, @bitCast(more));
+        return @bitCast(both);
+    }
 };
 
 /// Text sizes, relative to the reader's chosen size. Book sizes snap to these.
@@ -100,14 +117,16 @@ pub fn size_class(rem: f64) u8 {
 /// lowered under it (an index, a chemical formula's count), a step smaller than its line.
 pub const Level = enum { base, raised, lowered };
 
-/// Text over part of a paragraph set apart from its look: in weight, slant or capitals, each
-/// null where it's as the look says, or raised or lowered.
+/// Text over part of a paragraph set apart from its look: in weight, slant, letters or lines,
+/// each null where it's as the look says, or raised or lowered.
 pub const Run = struct {
     start: u32,
     end: u32,
     bold: ?bool = null,
     italic: ?bool = null,
     small_caps: ?bool = null,
+    case: ?Case = null,
+    lines: ?Lines = null,
     level: Level = .base,
 };
 

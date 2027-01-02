@@ -529,13 +529,13 @@ const Pieces = struct {
         var small: ?bool = null;
         var bytes: u32 = 0;
         var used: u32 = 0;
+        var in_word = goes_on_word(whole, at);
         while (it.next()) |character| {
-            const starts_word = !follows_letter(whole, at + it.at - character.len);
             const own = switch (case) {
                 .own => character.cp,
                 .upper => unicode.uppercase(character.cp),
                 .lower => unicode.lowercase(character.cp),
-                .title => if (starts_word) unicode.uppercase(character.cp) else character.cp,
+                .title => if (in_word) character.cp else unicode.uppercase(character.cp),
             };
             const shown = if (small_caps) unicode.uppercase(own) else own;
             const is_small = shown != own;
@@ -548,20 +548,29 @@ const Pieces = struct {
             @memcpy(p.cased[used..][0..length], encoded);
             used += length;
             bytes = it.at;
+            if (!is_inside_word(character.cp)) in_word = unicode.is_letter_or_number(character.cp);
         }
         assert(bytes > 0);
         return .{ .text = p.cased[0..used], .bytes = bytes, .small = small.? };
     }
 };
 
-/// Whether the character at byte `at` of `text` goes on a word: after a letter or a number, or
-/// a mark on one or an apostrophe.
-fn follows_letter(text: []const u8, at: u32) bool {
-    if (at == 0) return false;
-    const start = unicode.start_at_or_before(text, at - 1);
-    const before = unicode.character_or_replacement(text, start).cp;
-    return unicode.is_letter_or_number(before) or unicode.is_combining(before) or
-        before == '\'' or before == '\u{2019}';
+/// Whether the character at byte `at` of `text` goes on a word: the last before it that isn't
+/// one found inside words is a letter or a number.
+fn goes_on_word(text: []const u8, at: u32) bool {
+    assert(at <= text.len);
+    var before = at;
+    while (before > 0) {
+        before = unicode.start_at_or_before(text, before - 1);
+        const cp = unicode.character_or_replacement(text, before).cp;
+        if (!is_inside_word(cp)) return unicode.is_letter_or_number(cp);
+    }
+    return false;
+}
+
+/// Whether `cp` neither starts nor ends a word it's in: an accent, an apostrophe, a soft hyphen.
+fn is_inside_word(cp: u21) bool {
+    return unicode.is_combining(cp) or unicode.is_invisible(cp) or cp == '\'' or cp == '\u{2019}';
 }
 
 /// The width of the word at bytes `start` to `end`, all its pieces side by side.
@@ -627,7 +636,7 @@ fn draw_word(
     while (try pieces.next()) |piece| {
         try piece.font.draw(page, pen, place.baseline + piece.drop(line_height), piece.text);
         const width = try piece.font.measure(piece.text);
-        draw_lines_along(page, piece.lines, place, pen, width);
+        draw_lines_along(page, piece.lines, place, piece.drop(line_height), pen, width);
         if (piece.target) |target| {
             if (place.hits) |hits| hits.add(.{
                 .x = @intFromFloat(pen),
@@ -649,11 +658,12 @@ const under_parts = 10;
 const through_parts = 4;
 
 /// Draws the book's `lines` along `width` of a line's text, from `x`, as its paragraph's font
-/// has them (CSS 2.1, 16.3.1).
+/// has them (CSS 2.1, 16.3.1): the one through it moved by the text's own `drop`.
 fn draw_lines_along(
     page: Page,
     lines: book_model.Lines,
     place: *const LinePlace,
+    drop: i32,
     x: f32,
     width: f32,
 ) void {
@@ -665,7 +675,8 @@ fn draw_lines_along(
     const length = @as(u32, @intFromFloat(x + width)) - left;
     const baseline: f32 = @floatFromInt(place.baseline);
     const under: u32 = @intFromFloat(baseline + em / under_parts);
-    const through: u32 = @intFromFloat(@max(baseline - em / through_parts, 0));
+    const through_y = baseline + @as(f32, @floatFromInt(drop)) - em / through_parts;
+    const through: u32 = @intFromFloat(@max(through_y, 0));
     if (lines.under) page.fill_rect(left, under, length, thick, 0x00);
     if (lines.through) page.fill_rect(left, through, length, thick, 0x00);
 }
@@ -1349,13 +1360,15 @@ fn draw_line(
         const after = line.gap_after(@intCast(word_index), place.gap);
         if (after > 0) {
             const along = source.lines_at(word.end);
-            draw_lines_along(page, along, place, x + measured, after);
+            draw_lines_along(page, along, place, 0, x + measured, after);
         }
         x += measured + after;
     }
     if (line.hyphen_at) |at| {
         const hyphen_font = try source.text_font(line.words[line.count - 1].start);
         try hyphen_font.draw(page, last_word_x + at, place.baseline, "-");
+        const along = source.lines_at(line.next - 1);
+        draw_lines_along(page, along, place, 0, last_word_x + at, try hyphen_font.measure("-"));
     }
 }
 
@@ -2097,8 +2110,12 @@ test "text is shown in the letters its case asks for, and its places are its own
         try std.testing.expectEqual(@as(u32, text.len), piece.bytes);
         try std.testing.expectEqual(&faces.regular, piece.font);
     }
-    try std.testing.expect(follows_letter("it's", 3));
-    try std.testing.expect(!follows_letter("a b", 2));
+    const on = [_]struct { []const u8, u32 }{ .{ "it's", 3 }, .{ "won\u{00ad}der", 5 } };
+    for (on) |case| try std.testing.expect(goes_on_word(case[0], case[1]));
+    const starting = [_]struct { []const u8, u32 }{
+        .{ "a b", 2 }, .{ "'quoted", 1 }, .{ "so \u{2019}twas", 6 },
+    };
+    for (starting) |case| try std.testing.expect(!goes_on_word(case[0], case[1]));
 }
 
 test "a book's lines run along its words and the spaces between them, and no further" {

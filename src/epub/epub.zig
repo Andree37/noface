@@ -408,7 +408,10 @@ const Builder = struct {
         const placed = b.styles.placed(tag, c.elements.path());
         const said = b.said_of(&placed, &usual);
         b.start_hidden(tag, said.hidden orelse false);
-        if (c.hidden == null) try b.start_apart(tag.name, &said);
+        if (tags.is_block(tag.name)) b.start_pages(tag.name, &said);
+        const floats = c.hidden == null and !tags.is_block(tag.name) and
+            (said.floats_right orelse false);
+        if (floats) try b.draft.set_apart();
         const holds_text = !tag.self_closing;
         if (holds_text) try b.enter(tag, &placed, &said);
         const empty = tag.self_closing or tags.eql_any(tag.name, &tags.void_names);
@@ -449,14 +452,16 @@ const Builder = struct {
         if (std.mem.eql(u8, tag.name, "pre")) c.preformatted += 1;
     }
 
-    /// What's shown of the element `name`, said to be styled as `said`, starts a page when
-    /// it's a block its book has one before, and is kept apart when it's set to the right.
-    fn start_apart(b: *Builder, name: []const u8, said: *const Said) !void {
-        assert(b.chapter.hidden == null);
-        if (tags.is_block(name)) {
-            assert(b.draft.is_empty());
-            if (said.breaks_before orelse false) b.start_page();
-        } else if (said.floats_right orelse false) try b.draft.set_apart(.after);
+    /// The block `name`, just opened and said to be styled as `said`, starts a page where its
+    /// book has one before it; else a title does by the rule for every format.
+    fn start_pages(b: *Builder, name: []const u8, said: *const Said) void {
+        assert(tags.is_block(name));
+        assert(b.draft.is_empty());
+        const shown = b.chapter.hidden == null;
+        if (shown and (said.breaks_before orelse false)) return b.start_page();
+        const is_title = std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 1;
+        if (!is_title) return;
+        if (b.starts.top_heading()) |lead| b.made.at(lead).page_start = true;
     }
 
     /// The book has a page start here.
@@ -516,8 +521,8 @@ const Builder = struct {
         const closed_as_it_opened = tags.eql_any(name, &tags.void_names);
         if (closed_as_it_opened) return;
         const ends = c.elements.leave(name);
-        if (ends.page) b.start_page();
-        if (ends.apart) try b.draft.set_apart(.before);
+        if (ends.page and tags.is_block(name)) b.start_page();
+        if (ends.apart) try b.draft.set_apart();
         try b.draft.set(c.setting());
         try b.end_hidden(name);
     }
@@ -622,11 +627,6 @@ const Builder = struct {
         assert(b.draft.is_empty());
         if (std.mem.eql(u8, name, "br")) return;
         if (tags.heading_style(name) == null) return;
-        const is_title = std.mem.eql(u8, name, "h1") and b.chapter.heading_depth == 0;
-        if (is_title) {
-            const leads_into_it = b.starts.top_heading();
-            if (leads_into_it) |lead| b.made.at(lead).page_start = true;
-        }
         b.chapter.heading_depth += 1;
     }
 
@@ -1879,12 +1879,47 @@ test "what's floated right is kept apart from the words by it, whose places stay
     const first, const last = paragraphs[0..2].*;
     try std.testing.expectEqualStrings("5Of arms", first.text);
     try std.testing.expectEqualStrings("I sing10", last.text);
-    const before_words = first.inserts[first.inserts.len - 1];
-    try std.testing.expectEqual(book.Side.before, before_words.side);
-    try std.testing.expectEqual(@as(u32, 1), before_words.at);
-    const after_words = last.inserts[0];
-    try std.testing.expectEqual(book.Side.after, after_words.side);
-    try std.testing.expectEqual(@as(u32, 6), after_words.at);
+    try std.testing.expectEqual(@as(u32, 1), first.inserts[0].at);
+    try std.testing.expectEqual(@as(u32, 6), last.inserts[0].at);
+}
+
+test "what's floated right has room only where words would touch it, and keeps a quotation whole" {
+    const room = "\u{00a0}\u{00a0}";
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "wo<span class=\"n\"></span>rd", &.{room} },
+        .{ "a<span class=\"n\"><span class=\"n\">5</span></span>b", &.{ room, room } },
+        .{ "a <span class=\"n\">5</span> b", &.{} },
+        .{ "<span class=\"n\"><img src=\"x.jpg\"/></span>Text", &.{} },
+        .{
+            "<q>Left<span class=\"n\">30</span></q>she",
+            &.{ "\u{201c}", room, "\u{201d}", room },
+        },
+    };
+    for (cases) |case| {
+        var t: TestChapter = undefined;
+        try t.init(&.{test_jpeg_file});
+        defer t.deinit();
+        const markup = try std.mem.concat(t.arena.allocator(), u8, &.{
+            "<html><head><style>.n{float:right}</style></head><body><p>",
+            case[0],
+            "</p></body></html>",
+        });
+        const paragraphs = try t.read(markup);
+        const inserts = paragraphs[paragraphs.len - 1].inserts;
+        try std.testing.expectEqual(case[1].len, inserts.len);
+        for (case[1], inserts) |want, insert| {
+            try std.testing.expectEqualStrings(want, insert.text);
+        }
+    }
+}
+
+test "a block left open in text that runs on starts no page, and a title's own break starts one" {
+    const style = "<html><head><style>.a{page-break-after:always}.b{page-break-before:always}" ++
+        "</style></head><body>";
+    try expect_page_starts(style ++ "<center><p class=\"a\">one</center> on<p>two</p>" ++
+        "</body></html>", &.{ true, false });
+    try expect_page_starts(style ++ "<p>It ended.</p><p>2</p><h1 class=\"b\">Two</h1>" ++
+        "<p>x.</p></body></html>", &.{ true, false, true, false });
 }
 
 test "an unclosed paragraph's hiding ends at the next one, and a heading at 1em is still one" {
